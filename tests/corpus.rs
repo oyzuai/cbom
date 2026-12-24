@@ -467,7 +467,7 @@ the lists under the table say what is known to go wrong.
          - Libraries that a program loads when it runs, and that are not in the\n\
          \x20 artifact, are not looked for.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
-           library for it, is not recognised.\n\
+         \x20 library for it, is not recognised.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",

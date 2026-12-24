@@ -77,7 +77,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
 - An algorithm that a program has its own code for, instead of asking a known
-library for it, is not recognised.
+  library for it, is not recognised.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
