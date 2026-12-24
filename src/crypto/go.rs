@@ -502,8 +502,26 @@ const HELPERS: &[&str] = &[
 
 /// Packages that bring one algorithm of their own are known by their path, and
 /// others that sound like cryptography are named as not known.
+/// Whether a dependency's name says that it is about cryptography, and it isn't
+/// one that is known.
+fn may_bring_its_own(package: &str) -> bool {
+    static KNOWN: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+        let all = WANTED.iter().map(|name| self::package(name));
+        all.chain(PACKAGES.iter().map(|(path, _)| *path)).collect()
+    });
+    let is_standard = !package.split('/').next().unwrap_or(package).contains('.');
+    let telling = package
+        .split(['/', '-', '_'])
+        .skip(1)
+        .any(|part| TELLING.contains(&part));
+    telling
+        && !is_standard
+        && !HELPERS.iter().any(|helper| package.starts_with(helper))
+        && !package.contains("/internal/")
+        && !KNOWN.iter().any(|known| known.starts_with(package))
+}
+
 fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Build) {
-    let known: BTreeSet<_> = WANTED.iter().map(|name| package(name)).collect();
     let (mut found, mut unknown) = (BTreeSet::new(), BTreeSet::new());
     let mut last = "";
     for function in program.functions() {
@@ -518,18 +536,7 @@ fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Bui
         }
         // Those of the standard library are only reached through its public
         // ones, and the project's own code calls what is known.
-        if build.whose(function) != Whose::Dependency
-            || known.contains(package)
-            || HELPERS.iter().any(|helper| package.starts_with(helper))
-            || package.contains("/internal/")
-        {
-            continue;
-        }
-        let telling = package
-            .split(['/', '-', '_'])
-            .skip(1)
-            .any(|part| TELLING.contains(&part));
-        if telling && !known.iter().any(|known| known.starts_with(package)) {
+        if build.whose(function) == Whose::Dependency && may_bring_its_own(package) {
             unknown.insert(package);
         }
     }

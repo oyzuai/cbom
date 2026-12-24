@@ -255,7 +255,11 @@ pub(crate) fn shown<'a>(
     let mut answers = BTreeSet::new();
     let firsts: Vec<_> = places
         .clone()
-        .filter(|place| place["ships"].as_str().is_some_and(|word| answers.insert(word)))
+        .filter(|place| {
+            place["ships"]
+                .as_str()
+                .is_some_and(|word| answers.insert(word))
+        })
         .collect();
     let is_first = move |place: &&Value| firsts.iter().any(|first| std::ptr::eq(*first, *place));
     let mut left = MAX_OCCURRENCES;
@@ -270,9 +274,11 @@ pub(crate) fn shipping(place: &Value) -> Option<String> {
         "yes" => "ships",
         "dependency" => "came with a dependency",
         "not-found" => "not found in what ships",
-        _ => "can't tell whether it ships, or from where",
+        _ => "no certain match",
     };
-    let matched = place["matched_by"].as_str().zip(place["counterpart"].as_str());
+    let matched = place["matched_by"]
+        .as_str()
+        .zip(place["counterpart"].as_str());
     Some(match matched {
         Some((by, counterpart)) => format!("{answer}, matched by {by} to {counterpart}"),
         None => answer.to_owned(),

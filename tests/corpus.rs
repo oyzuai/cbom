@@ -27,6 +27,19 @@ use std::{
 struct Corpus {
     planted: BTreeMap<String, Vec<Planted>>,
     cases: Vec<Case>,
+    joined: Vec<Joined>,
+}
+
+/// A program that is there both as it was written and as it was built. In its
+/// source, each line that uses something ends with `ships: ` and the answer that
+/// the join has to give for all that is found in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Joined {
+    stack: String,
+    /// The folder in `src/joined`.
+    source: String,
+    artifact: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -268,10 +281,81 @@ fn what_was_planted_is_what_is_found() {
 
 #[test]
 fn every_artifact_has_a_case() {
-    let cases: BTreeSet<_> = CORPUS.cases.iter().map(|case| &*case.artifact).collect();
+    let joined = CORPUS.joined.iter().map(|joined| &*joined.artifact);
+    let cases = CORPUS.cases.iter().map(|case| &*case.artifact);
+    let cases: BTreeSet<_> = cases.chain(joined).collect();
     for file in fs::read_dir(folder().join("corpus/built")).unwrap() {
         let name = file.unwrap().file_name().into_string().unwrap();
         assert!(cases.contains(&*name), "{name} is in no case");
+    }
+}
+
+/// The answers for a checkout and what was built from it, joined.
+fn join(joined: &Joined) -> (Value, Value) {
+    let read = |path: PathBuf, name: &str, detector: Cryptography| {
+        let mut detector = detector.naming_all();
+        walk::artifact(&path, name, &mut [&mut detector], Limits::default())
+    };
+    let corpus = folder().join("corpus");
+    let (source, artifact) = (&joined.source, &joined.artifact);
+    let checkout = corpus.join("src/joined").join(source);
+    let mut source = read(checkout, source, Cryptography::of_source([]));
+    let built = corpus.join("built").join(artifact);
+    let mut built = read(built, artifact, Cryptography::new([]));
+    oyzu_cbom::join::join(&mut source, &mut [(artifact.clone(), &mut built)]);
+    (source, built)
+}
+
+fn all_files(folder: &Path, into: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all_files(&path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+#[test]
+fn source_says_what_ships() {
+    for joined in &CORPUS.joined {
+        let (source, built) = join(joined);
+        // By file and line.
+        let mut expected = BTreeMap::new();
+        let corpus = folder().join("corpus/src/joined");
+        let mut files = Vec::new();
+        all_files(&corpus.join(&joined.source), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let name = file.strip_prefix(&corpus).unwrap().to_str().unwrap();
+            for (index, line) in text.lines().enumerate() {
+                if let Some((_, answer)) = line.split_once("ships: ") {
+                    let answer = answer.split_whitespace().next().unwrap();
+                    expected.insert(format!("{name}:{}", index + 1), answer.to_owned());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        for finding in findings(&source) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                let at = format!("{}:{}", text(&place["location"]), place["line"]);
+                let answer = text(&place["ships"]).to_owned();
+                let before = found.insert(at.clone(), answer.clone());
+                assert!(before.is_none_or(|before| before == answer), "{at}");
+            }
+        }
+        assert_eq!(found, expected, "{}", joined.stack);
+        for words in ["yes", "not-found"] {
+            assert!(expected.values().any(|answer| answer == words), "{words}");
+        }
+        for finding in findings(&built) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                if place["evidence"] == "own-call" {
+                    assert_eq!(place["ships"], "yes", "{}: {place}", finding["name"]);
+                }
+            }
+        }
     }
 }
 
@@ -368,6 +452,26 @@ fn both_formats_follow_their_official_schemas() {
         let unique: BTreeSet<_> = references.iter().collect();
         assert_eq!(unique.len(), references.len(), "{}", of[0].name);
     }
+    for joined in &CORPUS.joined {
+        let (source, built) = join(joined);
+        let artifacts = [
+            (&joined.source, &source, true),
+            (&joined.artifact, &built, false),
+        ];
+        let artifacts = artifacts.map(|(name, answer, is_source)| Artifact {
+            name,
+            sha256: None,
+            is_source,
+            answer,
+        });
+        let bill = cyclonedx::bill(&artifacts);
+        assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", joined.stack);
+        assert_eq!(invalid(&sarif, &sarif::log(&artifacts)), [""; 0]);
+        // What doesn't ship is marked in CycloneDX's own words too.
+        let excluded = |component: &&Value| component["scope"] == "excluded";
+        let components = bill["components"].as_array().unwrap();
+        assert!(components.iter().any(|component| excluded(&component)));
+    }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
     bill["components"][1]["cryptoProperties"]["assetType"] = "spell".into();
@@ -400,7 +504,8 @@ fn planned(out: &mut String) {
     out.push_str(
         "\n## What is still to come\n\n\
          Everything that this tool is meant to read. *Started* means that a row in the\n\
-         table at the top shows some of it. What isn't there yet is reported as not\n\
+         table at the top shows some of it, and for source, that a program was planted\n\
+         both as written and as built. What isn't there yet is reported as not\n\
          read. How source is joined to what ships is in [docs/source.md](docs/source.md).\n",
     );
     let mut started = BTreeSet::new();
@@ -425,7 +530,12 @@ fn planned(out: &mut String) {
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let source = if planned.source { "Not yet" } else { "–" };
+            let mut joined = CORPUS.joined.iter();
+            let source = match joined.any(|joined| Some(&*joined.stack) == of) {
+                true => "**Started**",
+                false if planned.source => "Not yet",
+                false => "–",
+            };
             let (name, forms) = (
                 &planned.name,
                 if planned.forms == "-" {

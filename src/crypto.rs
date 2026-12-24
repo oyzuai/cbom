@@ -311,7 +311,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "5"
+        "6"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -344,8 +344,14 @@ impl Detector for Cryptography {
             if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
                 return Ok(());
             }
-            if file.name() == "go.mod" {
-                go::module(self, file);
+            match file.name() {
+                "go.mod" => {
+                    go::module(self, file);
+                    return Ok(());
+                }
+                // The digests of what `go.mod` names.
+                "go.sum" => return Ok(()),
+                _ => {}
             }
         }
         let kind = match kind(file) {

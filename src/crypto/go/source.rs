@@ -28,6 +28,9 @@ pub(in crate::crypto) struct Later {
     /// The path of each module, by its folder.
     modules: BTreeMap<String, String>,
     uses: Vec<Pending>,
+    /// Packages that may bring cryptography of their own, each with the first
+    /// file that imports it.
+    unknown: BTreeMap<String, String>,
 }
 
 struct Pending {
@@ -60,6 +63,18 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
 
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.go);
+    for (path, file) in &later.unknown {
+        let is_own = later.modules.values().any(|module| {
+            let rest = path.strip_prefix(&**module);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        if !is_own {
+            into.missed(
+                file,
+                format!("uses {path}, which may bring cryptography of its own"),
+            );
+        }
+    }
     for mut pending in later.uses {
         let own = folder(&pending.place.location);
         // The nearest module around it.
@@ -211,6 +226,16 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if source.imports.values().any(|path| *path == "C") {
         into.missed(file.path, "the C code in it is not read yet");
     }
+    for path in source.imports.values() {
+        if super::may_bring_its_own(path)
+            && !into.go.unknown.contains_key(*path)
+            && into.keep(path.len() + file.path.len())
+        {
+            into.go
+                .unknown
+                .insert((*path).to_owned(), file.path.to_owned());
+        }
+    }
     source.numbers();
     let found = source.uses(file).ok_or(crate::SPENT)?;
     let is_vendored = file.path.split('/').any(|part| part == "vendor");
@@ -266,8 +291,8 @@ impl<'a> Source<'a> {
 
     /// Reads the imports, and says whether the package is a program.
     fn header(&mut self) -> bool {
-        let is_main = self.what(0) == Some(What::Name("package"))
-            && self.what(1) == Some(What::Name("main"));
+        let is_main =
+            self.what(0) == Some(What::Name("package")) && self.what(1) == Some(What::Name("main"));
         let mut at = 2;
         loop {
             match self.what(at) {
@@ -350,7 +375,8 @@ impl<'a> Source<'a> {
         for at in 0..self.tokens.len() {
             match self.tokens[at].what {
                 What::Sign(b'(' | b'[' | b'{') => {
-                    is_list |= depth == 0 && at > 0 && self.what(at - 1) == Some(What::Name("const"));
+                    is_list |=
+                        depth == 0 && at > 0 && self.what(at - 1) == Some(What::Name("const"));
                     depth += 1;
                 }
                 What::Sign(b')' | b']' | b'}') => {
@@ -358,7 +384,8 @@ impl<'a> Source<'a> {
                     is_list &= depth > 0;
                 }
                 What::Name(name) if depth == 0 || is_list && depth == 1 => {
-                    let is_const = is_list || at > 0 && self.what(at - 1) == Some(What::Name("const"));
+                    let is_const =
+                        is_list || at > 0 && self.what(at - 1) == Some(What::Name("const"));
                     if let Some(number) = self.assignment(at).filter(|_| is_const) {
                         self.numbers.insert(name, number);
                     }

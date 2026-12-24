@@ -989,6 +989,116 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+/// The answer for one file of Go in a checkout.
+fn go_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "a.go", detectors, Limits::default())
+}
+
+fn names(answer: &Value) -> Vec<String> {
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    all.iter()
+        .map(|finding| finding["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn go_source_is_read_as_go_reads_it() {
+    let program = |import: &str, body: &str| {
+        names(&go_source(&format!(
+            "package a\n{import}\nfunc f() {{\n{body}\n}}\n"
+        )))
+    };
+    let md5 = "import \"crypto/md5\"";
+    assert_eq!(program(md5, "md5.New()"), ["MD5"]);
+    assert_eq!(program("import m \"crypto/md5\"", "m.New()"), ["MD5"]);
+    assert_eq!(program("import . \"crypto/md5\"", "New()"), ["MD5"]);
+    // None of these calls it.
+    for body in [
+        "// md5.New()",
+        "/* md5.New() */",
+        "x := \"md5.New()\"",
+        "x := `md5.New()`",
+        "a.md5.New()",
+        "sha1.New()",
+    ] {
+        assert!(program(md5, body).is_empty(), "{body}");
+    }
+    let rsa = "import \"crypto/rsa\"\nconst bits = 2048";
+    let make = "rsa.GenerateKey(r, bits)";
+    assert_eq!(program(rsa, make), ["RSA-2048"]);
+    assert_eq!(program(rsa, &format!("bits := 3072; {make}")), ["RSA-3072"]);
+    // Whatever these are, they aren't the constant.
+    for body in [
+        "bits := g()",
+        "bits := 2048 * n",
+        "bits := 1024; bits = g()",
+    ] {
+        assert_eq!(program(rsa, &format!("{body}; {make}")), ["RSA"], "{body}");
+    }
+    let taken = go_source(&format!(
+        "package a\n{rsa}\nfunc f(r io.Reader, bits int) {{ {make} }}"
+    ));
+    assert_eq!(names(&taken), ["RSA"]);
+    let modes = "import (\"crypto/aes\"; \"crypto/cipher\"; \"crypto/des\")";
+    let two = "a, _ := aes.NewCipher(k); b, _ := des.NewCipher(k);";
+    let found = program(modes, &format!("{two} cipher.NewCTR(b, iv)"));
+    assert_eq!(found, ["AES", "DES", "DES-CTR"]);
+    let found = program(modes, &format!("{two} cipher.NewCTR(c, iv)"));
+    assert_eq!(found, ["AES", "DES", "Unknown cipher-CTR"]);
+}
+
+#[test]
+fn broken_go_source_is_not_said_to_be_read() {
+    for text in [
+        "package a /*",
+        "package a\nvar x = `",
+        "package a\nvar x = \"\\",
+    ] {
+        let answer = go_source(text);
+        assert_eq!(state(&answer), "not-covered", "{text}");
+        assert!(unread(&answer).contains("not whole"), "{answer}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    let whole = include_str!("corpus/src/go/planted/main.go");
+    for end in (0..whole.len()).step_by(7) {
+        let said = unread(&go_source(&whole[..end]));
+        assert!(!said.contains("broke this tool"), "{end}: {said}");
+    }
+}
+
+#[test]
+fn calls_in_calls_end_somewhere() {
+    let start = Instant::now();
+    let calls = "sha256.Sum256(hmac.New(".repeat(200_000);
+    let imports = "import (\"crypto/hmac\"; \"crypto/sha256\")";
+    let answer = go_source(&format!("package a\n{imports}\nfunc f() {{ {calls} }}"));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn many_uses_that_look_the_same_are_joined_in_time() {
+    let calls = "md5.New()\n".repeat(50_000);
+    let source = format!("package main\nimport \"crypto/md5\"\nfunc main() {{\n{calls}}}\n");
+    let mut detector = Cryptography::of_source([]).naming_all();
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let mut source = walk::bytes(source.as_bytes(), "a.go", detectors, Limits::default());
+    let mut built = source.clone();
+    for place in built["findings"]["cryptography"][0]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+    {
+        place["evidence"] = "own-call".into();
+        place["source"] = "b.go:1".into();
+    }
+    let start = Instant::now();
+    oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(source.to_string().contains("\"unknown\":50000"));
+}
+
 #[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();

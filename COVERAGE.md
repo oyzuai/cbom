@@ -70,17 +70,19 @@ not counted as used.
 ## What is still to come
 
 Everything that this tool is meant to read. *Started* means that a row in the
-table at the top shows some of it. What isn't there yet is reported as not
+table at the top shows some of it, and for source, that a program was planted
+both as written and as built. What isn't there yet is reported as not
 read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 
 ### Languages
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | Not yet |
+| Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | Not yet | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
