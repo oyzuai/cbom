@@ -179,6 +179,12 @@ impl Reader<'_, '_> {
             }
             return;
         }
+        // Azure writes "HTTP settings" as one word, and a vault that is there for
+        // the encryption of disks does none itself.
+        let is_http = low.contains("httpsettings") || low.contains("httpstatus");
+        if is_http || low.starts_with("enabledfor") {
+            return;
+        }
         // Names of protocols for HTTP, which come with TLS.
         if low.contains("alpn") {
             return;
@@ -228,6 +234,45 @@ impl Reader<'_, '_> {
     fn by_name(&mut self, one: &One) -> bool {
         let (low, value) = (one.low, one.value);
         let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
+        // Whose key it is, and what may be done with one.
+        let is_whose = low == "keytype" && matches!(value, "Account" | "Service")
+            || low == "policytype" && matches!(value, "Predefined" | "Custom")
+            || low == "certificatetype" && value == "ManagedCertificate"
+            || low == "type" && matches!(value, "ServiceManaged" | "UserManaged")
+            // The program that does what `encryptionOperation` says.
+            || low == "type" && value.starts_with("AzureDiskEncryption")
+            || ends(&["encryptionsets", "nonsslport"]);
+        const MAY: &[&str] = &[
+            "decrypt",
+            "encrypt",
+            "sign",
+            "unwrapKey",
+            "verify",
+            "wrapKey",
+        ];
+        if is_whose || matches!(low, "keys" | "keyops") && MAY.contains(&value) {
+            return true;
+        }
+        if low == "terminatetls" {
+            if let Some(on) = switch(value) {
+                return self.switched(one, on);
+            }
+        }
+        if low == "sslstate" && matches!(value, "SniEnabled" | "IpBasedEnabled") {
+            self.tls(one.of.shown, one.of.line);
+            return true;
+        }
+        if ends(&["dhgroup", "pfsgroup"]) || low.starts_with("ipsec") || low.starts_with("ike") {
+            // What a VPN takes, as Azure and Windows write it.
+            if let Some(algorithms) = vpn(value) {
+                self.set(&algorithms, one.of.shown, one.of.line);
+                return true;
+            }
+            if ends(&["group"]) && !matches!(&*value.to_ascii_lowercase(), "none" | "default") {
+                self.missed(one.of.shown, one.of.line, reason(value));
+                return true;
+            }
+        }
         if ends(&[
             "ciphers",
             "ciphersuites",
@@ -255,7 +300,8 @@ impl Reader<'_, '_> {
             "tlspolicy",
             "sslnegotiationpolicy",
             "securitypolicy",
-        ]) {
+        ]) || one.tls && low == "policyname"
+        {
             self.policy(one);
         } else if one.is_version() {
             return self.versions(one);
@@ -496,7 +542,9 @@ impl Reader<'_, '_> {
             self.set(&cloud, shown, line);
             return true;
         }
-        if let Some(algorithms) = names::algorithms(one.value) {
+        // `RSA-HSM` is a key that stays in the device.
+        let name = one.value.strip_suffix("-HSM").unwrap_or(one.value);
+        if let Some(algorithms) = names::algorithms(name) {
             self.keyed(one, algorithms);
             return true;
         }
@@ -557,6 +605,17 @@ impl Reader<'_, '_> {
             self.set(&cloud, shown, line);
             return true;
         }
+        let low = one.value.to_ascii_lowercase();
+        if low == "disableencryption" {
+            return true;
+        }
+        if low.starts_with("enableencryption") || low.starts_with("encryptionatrest") {
+            self.missed(shown, line, ENCRYPTS);
+            return true;
+        }
+        if one.value.contains(';') && self.algorithm(one) {
+            return true;
+        }
         let is_code = |ends: &[&str]| ends.iter().any(|end| one.low.ends_with(end));
         match switch(one.value) {
             Some(false) => {}
@@ -564,7 +623,7 @@ impl Reader<'_, '_> {
                 self.tls(shown, line);
             }
             // It says that a file is behind a password, or asks for a check.
-            Some(true) if ENCRYPTED_WITH_AES.contains(&one.of.kind) => {
+            Some(true) if is_aes(one.of.kind) => {
                 let aes = names::algorithms("AES-256").unwrap_or_default();
                 self.set(&aes, shown, line);
             }
@@ -815,8 +874,52 @@ fn reason(value: &str) -> &'static str {
 
 /// What Amazon's services call their own ways to encrypt. Its documentation says
 /// that they all are AES with 256 bits in Galois mode.
+fn vpn(value: &str) -> Option<Algorithms> {
+    let low = value.to_ascii_lowercase();
+    let with = |name: &str, more: Option<&'static str>| -> Option<Algorithms> {
+        let found = names::algorithms(name)?;
+        Some(found.iter().map(|one| one.with(more)).collect())
+    };
+    let name = match &*low {
+        "gcmaes128" => "AES-128-GCM",
+        "gcmaes192" => "AES-192-GCM",
+        "gcmaes256" => "AES-256-GCM",
+        "ecp256" | "dhgroup19" => return with("ECDH", curve("P-256")),
+        "ecp384" | "dhgroup20" => return with("ECDH", curve("P-384")),
+        group => {
+            // By its number, or by its size.
+            let number = group
+                .strip_prefix("dhgroup")
+                .or(group.strip_prefix("pfs"))?;
+            let bits = match number {
+                "1" => "768",
+                "2" => "1024",
+                "14" | "24" | "2048" => "2048",
+                "15" => "3072",
+                "16" => "4096",
+                _ => return None,
+            };
+            return with("DH", bits.parse().ok().and_then(size));
+        }
+    };
+    names::algorithms(name)
+}
+
+fn is_aes(kind: &str) -> bool {
+    let same = super::tree::pulumi::terraform(kind);
+    ENCRYPTED_WITH_AES.contains(&same.as_deref().unwrap_or(kind))
+}
+
 fn cloud(value: &str) -> Option<Algorithms> {
-    matches!(value, "aws:kms" | "aws:kms:dsse").then(|| names::algorithms("AES-256-GCM"))?
+    let name = match value {
+        "aws:kms" | "aws:kms:dsse" => "AES-256-GCM",
+        // Azure writes SHA-2 so.
+        "SHA2256" => "SHA-256",
+        "SHA2384" => "SHA-384",
+        "SHA2512" => "SHA-512",
+        _ => return None,
+    };
+    names::algorithms(name)
 }
 
 /// Where Amazon's documentation says that turning on encryption means AES-256.
@@ -848,6 +951,7 @@ const ALGORITHM: &[&str] = &[
     "algorithm",
     "algorithms",
     "keytype",
+    "kty",
     "keyspec",
     "masterkeyspec",
     "defaultmd",
@@ -934,6 +1038,7 @@ const CURVES: &[&str] = &[
     "curve",
     "ellipticcurve",
     "curvename",
+    "crv",
     "size",
     "keysize",
     "bits",

@@ -1,0 +1,29 @@
+name: shop
+runtime: yaml
+config:
+  signature: {type: string}
+resources:
+  key:
+    type: aws:kms:Key
+  disk:
+    type: aws:ebs:Volume
+    properties:
+      availabilityZone: us-east-1a
+      size: 8
+      encrypted: true
+  own:
+    type: tls:PrivateKey
+    properties:
+      algorithm: ECDSA
+      ecdsaCurve: P256
+  machine:
+    type: aws:ec2:Instance
+    properties:
+      userData:
+        fn::toBase64: |
+          #!/bin/bash
+          openssl dgst -sha512 /opt/shop > /opt/shop.sum
+  other:
+    type: tls:SelfSignedCert
+    properties:
+      signatureAlgorithm: ${signature}
