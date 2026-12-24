@@ -527,6 +527,61 @@ fn a_newer_go_is_not_checked() {
     );
 }
 
+/// What Java's TLS offers is up to the Java that is there with the program.
+#[test]
+fn tls_of_java_goes_by_its_runtime() {
+    // `watch/probes/java/Client.java`, compiled for Java 17.
+    let class = include_bytes!("made/Client.class");
+    let answer = |version: Option<&str>| {
+        let folder = std::env::temp_dir().join(format!("{}-{version:?}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Client.class"), class).unwrap();
+        if let Some(version) = version {
+            let release = format!("IMPLEMENTOR=\"A\"\nJAVA_VERSION=\"{version}\"\n");
+            fs::write(folder.join("release"), release).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
+        let tls = findings(&answer).iter().find(|one| one["name"] == "TLS");
+        let record = &answer["detectors"][0];
+        let said = format!(
+            "{} {} {}",
+            record["state"], record["reason"], record["parts"]
+        );
+        (tls.unwrap()["groups"].to_string(), said)
+    };
+    let hybrid = "X25519MLKEM768";
+    let (groups, said) = answer(None);
+    assert_eq!(groups, "null");
+    assert!(said.contains("which isn't in here"), "{said}");
+    let (groups, said) = answer(Some("25.0.5.1"));
+    assert!(
+        groups.contains(hybrid) && groups.contains("ffdhe8192"),
+        "{groups}"
+    );
+    assert_eq!(said, "\"covered\" null null");
+    let (groups, _) = answer(Some("25.0.4"));
+    assert!(
+        groups.contains("X25519") && !groups.contains(hybrid),
+        "{groups}"
+    );
+    let (_, said) = answer(Some("27.0.9"));
+    assert!(
+        said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
+        "{said}"
+    );
+    let (groups, said) = answer(Some("99"));
+    assert!(groups.contains(hybrid), "{groups}");
+    assert!(
+        said.starts_with("\"partial\"") && said.contains("is Java 99, and"),
+        "{said}"
+    );
+    let (groups, said) = answer(Some("1.8.0_512"));
+    assert_eq!(groups, "null");
+    assert!(said.contains("what Java 8 offers isn't known"), "{said}");
+}
+
 /// What only the code of a protocol uses says so, and what the program uses as
 /// well doesn't.
 #[test]
@@ -906,6 +961,7 @@ the lists under the table say what is known to go wrong.
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
          \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
          \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\

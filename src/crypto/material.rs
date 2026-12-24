@@ -117,7 +117,8 @@ fn bits(number: &[u8]) -> Option<&'static str> {
     size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
 }
 
-fn curve(id: &str) -> Option<&'static str> {
+/// A curve by its number.
+pub(super) fn curve(id: &str) -> Option<&'static str> {
     Some(match id {
         "1.2.840.10045.3.1.1" => "P-192",
         "1.3.132.0.33" => "P-224",
@@ -125,9 +126,20 @@ fn curve(id: &str) -> Option<&'static str> {
         "1.3.132.0.34" => "P-384",
         "1.3.132.0.35" => "P-521",
         "1.3.132.0.10" => "secp256k1",
+        "1.3.36.3.3.2.8.1.1.1" => "brainpoolP160r1",
+        "1.3.36.3.3.2.8.1.1.2" => "brainpoolP160t1",
+        "1.3.36.3.3.2.8.1.1.3" => "brainpoolP192r1",
+        "1.3.36.3.3.2.8.1.1.4" => "brainpoolP192t1",
+        "1.3.36.3.3.2.8.1.1.5" => "brainpoolP224r1",
+        "1.3.36.3.3.2.8.1.1.6" => "brainpoolP224t1",
         "1.3.36.3.3.2.8.1.1.7" => "brainpoolP256r1",
+        "1.3.36.3.3.2.8.1.1.8" => "brainpoolP256t1",
+        "1.3.36.3.3.2.8.1.1.9" => "brainpoolP320r1",
+        "1.3.36.3.3.2.8.1.1.10" => "brainpoolP320t1",
         "1.3.36.3.3.2.8.1.1.11" => "brainpoolP384r1",
+        "1.3.36.3.3.2.8.1.1.12" => "brainpoolP384t1",
         "1.3.36.3.3.2.8.1.1.13" => "brainpoolP512r1",
+        "1.3.36.3.3.2.8.1.1.14" => "brainpoolP512t1",
         _ => return None,
     })
 }

@@ -33,6 +33,7 @@ pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
 pub(super) const TOO_MUCH: &str = "has more settings than are read of one file";
+pub(super) const OFFERED: &str = "names cryptography that is only used if the other side offers it";
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
 /// The longest list of ciphers that anyone writes is far shorter.
@@ -579,11 +580,7 @@ impl Reader<'_, '_> {
             | "VERIFY_IDENTITY" => {
                 self.tls(shown, line);
             }
-            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(
-                shown,
-                line,
-                "names cryptography that is only used if the other side offers it",
-            ),
+            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(shown, line, OFFERED),
             _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
                 self.tls(shown, line);
             }

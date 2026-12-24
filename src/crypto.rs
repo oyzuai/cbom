@@ -18,6 +18,7 @@ mod checks;
 mod dotnet;
 mod go;
 mod java;
+mod knowledge;
 mod marks;
 mod material;
 mod native;
@@ -264,6 +265,7 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    runtimes: java::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
     /// The same for JavaScript.
@@ -604,9 +606,10 @@ impl Detector for Cryptography {
                 "go.sum" => return Ok(()),
                 name if [".csproj", ".props", ".targets"]
                     .iter()
-                    .any(|end| name.ends_with(end)) =>
+                    .any(|end| name.ends_with(end))
+                    && dotnet::project(self, file) =>
                 {
-                    dotnet::project(self, file);
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -692,7 +695,7 @@ impl Detector for Cryptography {
             Kind::Text => {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
-                if !scripts::package(self, file, name) {
+                if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
                     plist::text(self, file);
                     settings::read(self, file, &marks);
                 }
@@ -727,6 +730,7 @@ impl Detector for Cryptography {
         scripts::finish(self);
         python::finish(self);
         self.look_for_needed();
+        java::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);

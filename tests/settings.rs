@@ -152,6 +152,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("corpus/src/settings/dotnet/app.config"),
     ),
     (
+        "applicationHost.config",
+        include_str!("corpus/src/settings/iis/applicationHost.config"),
+    ),
+    (
         "machine.config",
         include_str!("corpus/src/settings/dotnet/machine.config"),
     ),
@@ -246,6 +250,11 @@ fn a_secret_is_never_repeated() {
         ("server.xml", "<Server><Interceptor className='a.EncryptInterceptor' encryptionAlgorithm='SECRET' encryptionKey='SECRET'/><CredentialHandler className='a.MessageDigestCredentialHandler' algorithm='SECRET'/><Realm digest='SECRET'/><Resource tlsPassword='SECRET' url='jdbc:a://b?sslmode=SECRET'/></Server>"),
         ("context.xml", "<Context><Environment name='tls.key' value='SECRET'/><Parameter name='SECRET' value='SECRET'/><Resource className='SECRET'/></Context>"),
         ("web.xml", "<web-app><auth-method>SECRET</auth-method><context-param><param-name>tls.key</param-name><param-value>SECRET</param-value></context-param><transport-guarantee>SECRET</transport-guarantee>SECRET"),
+        ("applicationHost.config", "<a><providers><add name='SECRET' type='a.AesProtectedConfigurationProvider' useOAEP='SECRET' sessionKey='SECRET'/><add type='a.CngProtectedConfigurationProvider' sessionKey='SECRET'/></providers></a>"),
+        ("applicationHost.config", "<a><processModel password='[enc:SECRET:SECRET:enc]'/><b tlsPassword='[enc:AesProvider:SECRET'/><oneToOneMappings><add password='SECRET' certificate='SECRET'/></oneToOneMappings></a>"),
+        ("applicationHost.config", "<a><access sslFlags='SECRET'/><ftpServer><ssl serverCertHash='SECRET' controlChannelPolicy='SECRET'/></ftpServer><hsts enabled='true' redirectHttpToHttps='SECRET'/><digestAuthentication enabled='true' realm='SECRET'/></a>"),
+        ("a.cmd", "appcmd set config /section:SECRET /tls:SECRET /sslFlags:SECRET\nappcmd set apppool /processModel.password:SECRET \"/+[protocol='https',a='SECRET']\"\nnetsh http add sslcert certhash=SECRET\nnetsh wlan set a key=SECRET sha1\n"),
+        ("a.ps1", "Set-WebConfigurationProperty -Name tls.SECRET -Value SECRET\nSet-WebConfigurationProperty -Filter SECRET -Name sslFlags -Value SECRET\nNew-Item IIS:\\SslBindings\\SECRET -Value SECRET\n$a.AddSslCertificate('SECRET')\n"),
         ("a.sql", "CREATE USER a IDENTIFIED WITH SECRET BY 'SECRET';\nCREATE USER b PASSWORD 'SECRET';\n"),
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
@@ -309,6 +318,8 @@ fn what_a_variable_or_a_template_chooses_is_not_guessed() {
         ("web.config", "<a><add key='JwtAlgorithm' value='%ALG%'/></a>"),
         ("web.config", "<a><add connectionString='Server=a;Encrypt={{Encrypt}}'/></a>"),
         ("web.config", "<a><message algorithmSuite='#{Suite}'/></a>"),
+        ("web.config", "<a><access sslFlags='#{Flags}'/></a>"),
+        ("web.config", "<a><ftpServer><ssl serverCertHash='#{Hash}'/></ftpServer></a>"),
         ("a.properties", "server.ssl.enabled-protocols=${PROTOCOLS:TLSv1.2}\n"),
         ("a.properties", "jwt.algorithm=@alg@\n"),
         ("a.properties", "jwt.algorithm=#{systemProperties['alg']}\n"),
@@ -857,6 +868,9 @@ fn a_text_cannot_take_long() {
         "a.properties",
         format!("a.ssl.enabled=false\n{}=1\n", many("a.")),
     ));
+    for part in ["<ssl serverCertHash='1'>", "<add>", "<add a='1'/>"] {
+        texts.push(("a.config", format!("<ftpServer>{}", many(part))));
+    }
     for part in [
         "<Connector SSLEnabled='true'>",
         "<Connector SSLEnabled='true' ciphers='RC4-SHA'/>",
@@ -877,6 +891,11 @@ fn a_text_cannot_take_long() {
         ("a.sh", "openssl ciphers ", "RC4-SHA:"),
         ("a.sh", "echo ", "md5 "),
         ("a.sh", "java ", "-Da.md5=md5 "),
+        ("a.config", "<access sslFlags='", "Ssl,"),
+        ("a.config", "<access sslFlags='", "#{a}"),
+        ("a.cmd", "appcmd set config ", "/sslFlags:Ssl "),
+        ("a.cmd", "appcmd set config ", "/bindings:https "),
+        ("a.cmd", "netsh ", "sha1 "),
         ("a.sh", "export JAVA_OPTS='", "-Da.md5=md5 "),
         ("a.properties", "a=", "${"),
         ("a.properties", "a=", "${a}"),
@@ -1937,5 +1956,61 @@ fn what_java_does_not_check_is_said() {
             ),
             None => assert!(!findings.contains("off\""), "{text}: {findings}"),
         }
+    }
+}
+
+#[test]
+fn what_iis_has_of_its_own_is_read() {
+    for (name, text, expected, reason) in [
+        ("applicationHost.config", "<configuration><binding protocol='https' bindingInformation='*:443:' sslFlags='1'/></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><binding protocol='http' bindingInformation='*:80:' sslFlags='0'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><ftpServer><ssl serverCertHash='8a' controlChannelPolicy='SslRequire'/></ftpServer></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><ftpServer><ssl serverCertHash='8a'/></ftpServer></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><ftpServer><ssl serverCertHash='8a' controlChannelPolicy='SslAllow'/></ftpServer></configuration>", &[][..], "if the other side offers"),
+        ("applicationHost.config", "<configuration><ftpServer><ssl serverCertHash='' controlChannelPolicy='SslRequire'/></ftpServer></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><access sslFlags='Ssl, Ssl128'/></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><access sslFlags='264'/></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><access sslFlags='32'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><access sslFlags='SslNegotiateCert'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><digestAuthentication enabled='true'/></configuration>", &[][..], "its own default"),
+        ("applicationHost.config", "<configuration><digestAuthentication enabled='false'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><hsts enabled='true' redirectHttpToHttps='true'/></configuration>", &["TLS"][..], ""),
+        ("applicationHost.config", "<configuration><hsts enabled='false' redirectHttpToHttps='true'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><mimeMap fileExtension='.p7b' mimeType='application/x-pkcs7-certificates'/></configuration>", &[][..], ""),
+        ("applicationHost.config", "<configuration><processModel password='[enc:IISWASOnlyAesProvider:57:enc]'/></configuration>", &["AES"][..], ""),
+        ("applicationHost.config", "<configuration><processModel password='[enc:Own:57:enc]'/></configuration>", &[][..], "turns on encryption"),
+        ("applicationHost.config", "<configuration><add type='Microsoft.ApplicationHost.AesProtectedConfigurationProvider' useOAEP='true'/></configuration>", &["AES", "RSAES-OAEP"][..], ""),
+        ("applicationHost.config", "<configuration><add type='Microsoft.ApplicationHost.CngProtectedConfigurationProvider'/></configuration>", &[][..], "its own default"),
+        ("a.cmd", "appcmd set config /section:access /sslFlags:Ssl,SslRequireCert\n", &["TLS"][..], ""),
+        ("a.cmd", "%windir%\\system32\\inetsrv\\appcmd.exe set site /site.name:Contoso /+bindings.[protocol='https',bindingInformation='*:443:']\n", &["TLS"][..], ""),
+        ("a.cmd", "%windir%\\system32\\inetsrv\\appcmd.exe set site /site.name:Contoso /-bindings.[protocol='https',bindingInformation='*:443:']\n", &[][..], ""),
+        ("a.cmd", "appcmd add site /name:a /bindings:\"http/*:80:,https/*:443:\"\n", &["TLS"][..], ""),
+        ("a.cmd", "appcmd.exe set config -section:system.applicationHost/sites /+\"[name='Contoso'].bindings.[protocol='https',bindingInformation='*:443:']\" /commit:apphost\n", &["TLS"][..], ""),
+        ("a.cmd", "appcmd set config -section:system.webServer/security/authentication/digestAuthentication /enabled:true\n", &[][..], "its own default"),
+        ("a.cmd", "appcmd set site a /[name='a'].ftpServer.security.ssl.controlChannelPolicy:SslRequire\n", &["TLS"][..], ""),
+        ("a.cmd", "netsh http add sslcert ipport=0.0.0.0:443 certhash=8a7b appid={a}\n", &["TLS"][..], ""),
+        ("a.cmd", "netsh http delete sslcert ipport=0.0.0.0:443\n", &[][..], ""),
+        ("a.cmd", "netsh advfirewall consec add rule name=a qmsecmethods=esp:sha1-3des\n", &[][..], "names cryptography"),
+        ("a.cmd", "netsh interface show interface\n", &[][..], ""),
+        ("a.cmd", "appcmd list config\n", &[][..], ""),
+        ("a.cmd", "appcmd set config /section:machineKey /validation:SHA1\n", &[][..], "names cryptography"),
+        ("a.ps1", "New-WebBinding -Name a -Protocol https -Port 443 -SslFlags 1\n", &["TLS"][..], ""),
+        ("a.ps1", "Set-WebConfigurationProperty -Filter /system.webServer/security/access -Name sslFlags -Value Ssl\n", &["TLS"][..], ""),
+        ("a.ps1", "Set-WebConfigurationProperty -PSPath IIS:\\ -Filter \"/system.webServer/security/authentication/digestAuthentication\" -Name enabled -Value $true\n", &[][..], "its own default"),
+        ("a.ps1", "Set-WebConfigurationProperty -Filter /a -Name enabled -Value True\n", &[][..], ""),
+        ("a.ps1", "Set-ItemProperty IIS:\\Sites\\a -Name ftpServer.security.ssl.controlChannelPolicy -Value 1\n", &["TLS"][..], ""),
+        ("a.ps1", "Set-ItemProperty IIS:\\Sites\\a -Name ftpServer.security.ssl.serverCertHash -Value $hash\n", &[][..], ""),
+        ("a.ps1", "(Get-WebBinding -Name a -Protocol https).AddSslCertificate($t, \"my\")\n", &["TLS"][..], ""),
+        ("a.ps1", "New-Item IIS:\\SslBindings\\0.0.0.0!443 -Value $c\n", &["TLS"][..], ""),
+        ("a.ps1", "& \"$env:windir\\system32\\inetsrv\\appcmd.exe\" set config /section:access /sslFlags:Ssl\n", &["TLS"][..], ""),
+        ("a.ps1", "netsh http add sslcert ipport=0.0.0.0:443 certhash=$h \"appid={a}\"\n", &["TLS"][..], ""),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        let said = unread(&answer);
+        assert_eq!(named, expected, "{text}: {said}");
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
 }

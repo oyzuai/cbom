@@ -8,7 +8,7 @@ use super::{
         Evidence,
     },
     dotnet::protocols,
-    embedded,
+    embedded, iis,
     meaning::{
         alone, is_crypto, is_open, names_any, switch, CipherList, Reader, Setting, BROKEN, CHOSEN,
         ENCRYPTS, KEYED, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
@@ -1298,6 +1298,15 @@ impl Script {
                     }
                 }
             }
+        } else if name == "addsslcertificate" {
+            // It gives a binding of IIS its certificate.
+            reader.found(
+                tls(),
+                None,
+                "AddSslCertificate",
+                member.line,
+                Evidence::OwnCall,
+            );
         } else if names_any(&member.text) {
             reader.missed(&shown_type(&member.text), member.line, UNKNOWN);
         }
@@ -1534,7 +1543,9 @@ fn is_command(name: &str) -> bool {
         }
         None => {
             const OWN: &[&str] = &["curl", "iex", "irm", "iwr", "saps", "wget"];
-            const PROGRAMS: &[&str] = &["certreq", "certutil", "cipher", "makecert", "signtool"];
+            const PROGRAMS: &[&str] = &[
+                "appcmd", "certreq", "certutil", "cipher", "makecert", "netsh", "signtool",
+            ];
             OWN.contains(&name) || PROGRAMS.contains(&name) || shell::is_program(name)
         }
     }
@@ -1881,7 +1892,16 @@ impl Call {
                     self.missed(reader, "has source code in it, which is not read yet");
                 }
             }
-            "new-item" | "new-itemproperty" | "set-itemproperty" => self.registry(reader),
+            "new-item" | "new-itemproperty" | "set-itemproperty" => {
+                if !self.of_iis(reader) {
+                    self.registry(reader);
+                }
+            }
+            "add-webconfigurationproperty" | "set-webconfigurationproperty" => {
+                if !self.of_iis(reader) {
+                    self.options(reader);
+                }
+            }
             "reg" => reg(reader, &self.words, line),
             "powershell" | "pwsh" => shell_of_windows(reader, &self.words, line),
             _ if windows(reader, &self.name, &self.shown, &self.words, line) => {}
@@ -1909,6 +1929,40 @@ impl Call {
         ]
         .iter()
         .any(|name| self.given.iter().any(|given| given.name == *name))
+    }
+
+    /// `New-Item IIS:\SslBindings\0.0.0.0!443`, and one setting by its name:
+    /// `-Name ftpServer.security.ssl.controlChannelPolicy -Value SslRequire`.
+    fn of_iis(&self, reader: &mut Reader) -> bool {
+        let is_binding = |given: &Given| {
+            let start = given.value.get(..16).unwrap_or_default();
+            start.eq_ignore_ascii_case("iis:\\sslbindings")
+        };
+        if self.name == "new-item" && self.given.iter().any(is_binding) {
+            self.tls(reader);
+            return true;
+        }
+        let (Some(name), Some(value)) = (self.option(&["name"]), self.option(&["value"])) else {
+            return false;
+        };
+        if iis::property(reader, name, &self.shown, value, self.line) {
+            return true;
+        }
+        let filter = self.option(&["filter"]).unwrap_or_default();
+        let is_web = self.name.ends_with("-webconfigurationproperty");
+        if is_web && name.eq_ignore_ascii_case("enabled") {
+            let is_digest = filter
+                .to_ascii_lowercase()
+                .ends_with("digestauthentication");
+            if is_digest && switch(value) != Some(false) {
+                self.missed(reader, KEYED);
+            }
+            return true;
+        }
+        if is_web && !is_open(name) {
+            setting(reader, name, &self.shown, value, self.line);
+        }
+        is_web
     }
 
     /// `…\SCHANNEL\Protocols\TLS 1.2\Server` with `Enabled` as 1.
@@ -2139,6 +2193,8 @@ pub(super) fn windows(
                 or(&["encryptionmethod", "em"]);
             }
         }
+        "appcmd" => iis::appcmd(reader, words, line),
+        "netsh" => iis::netsh(reader, words, line),
         "cipher" => {
             if low.iter().any(|word| word == "e") {
                 reader.missed(shown, line, KEYED);
