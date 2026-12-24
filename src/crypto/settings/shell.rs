@@ -3,19 +3,26 @@
 //! known for the ones listed here.
 
 use super::{
-    super::{algorithms::ssh, algorithms::tls, Evidence, Finding},
+    super::{
+        address::{is_tls, ADDRESS, HANDED},
+        algorithms::ssh,
+        algorithms::tls,
+        Evidence, Finding,
+    },
     meaning::{
         alone, is_crypto, is_open, is_place, low, names_any, CipherList, Reader, Setting, BROKEN,
         CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
-    powershell::{is_https, shell_of_windows, windows},
-    Format,
+    powershell::{shell_of_windows, windows},
+    web, Format,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Commands in commands.
 const MAX_DEEP: usize = 50;
+/// Variables that are kept to see whether they are addresses.
+const MAX_ADDRESSES: usize = 10_000;
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     if reader.file.budget.spend(text.len()).is_none() {
@@ -27,6 +34,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         line: 1,
         commands: Vec::new(),
         waiting: Vec::new(),
+        addresses: HashMap::new(),
     };
     if let Err(line) = script.until(None, 0) {
         reader.missed("", line, BROKEN);
@@ -138,6 +146,8 @@ struct Script<'t> {
     /// Texts that begin in the next line: the word that ends each, whether tabs
     /// before it count, whether values are put in, and whose they are.
     waiting: Vec<(String, bool, bool, usize)>,
+    /// Variables so far, and whether each only had addresses with TLS.
+    addresses: HashMap<String, bool>,
 }
 
 /// The line where it can't be read any more.
@@ -258,6 +268,7 @@ impl Script<'_> {
             if let Some((name, value)) = word.split_once('=') {
                 let name = name.trim_end_matches('+');
                 if is_variable(name) {
+                    self.remember(&word);
                     now.sets.push((name.to_owned(), value.to_owned()));
                     return;
                 }
@@ -267,7 +278,42 @@ impl Script<'_> {
         if now.is_function && now.words.len() == 1 && word == "{" {
             return self.done(now);
         }
+        const SETS: &[&str] = &["export", "local", "readonly", "declare", "typeset"];
+        if now
+            .words
+            .first()
+            .is_some_and(|name| SETS.contains(&name.as_str()))
+        {
+            self.remember(&word);
+        }
         now.words.push(word);
+    }
+
+    /// `URL="https://a/$VERSION"`
+    fn remember(&mut self, word: &str) {
+        let Some((name, value)) = word.split_once('=') else {
+            return;
+        };
+        let is_added = name.ends_with('+');
+        let is_tls = is_added || is_tls(value.as_bytes());
+        let name = name.trim_end_matches('+');
+        if let Some(known) = self.addresses.get_mut(name) {
+            *known &= is_tls;
+        } else if self.addresses.len() < MAX_ADDRESSES && name.len() <= super::super::MAX_NAME {
+            self.addresses.insert(name.to_owned(), is_tls && !is_added);
+        }
+    }
+
+    /// Puts down what a variable is, as far as it is known.
+    fn variable(&self, text: &str, out: &mut String) {
+        let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let end = text.find(|c| !is_part(c)).unwrap_or(text.len());
+        // Something of it that changes its beginning.
+        let is_whole = !text[end..].starts_with([':', '#', '/', '+', '-', '[']);
+        if out.is_empty() && is_whole && self.addresses.get(&text[..end]) == Some(&true) {
+            out.push_str("https://");
+        }
+        out.push(marked(text));
     }
 
     fn done(&mut self, now: &mut Command) {
@@ -502,6 +548,7 @@ impl Script<'_> {
                 line: begun,
                 commands: Vec::new(),
                 waiting: Vec::new(),
+                addresses: HashMap::new(),
             };
             if deep > MAX_DEEP {
                 return Err(begun);
@@ -539,7 +586,7 @@ impl Script<'_> {
                     _ => {}
                 }
             }
-            out.push(marked(&self.text[start..self.at - 1]));
+            self.variable(&self.text[start..self.at - 1], out);
         } else if self.peek() == Some('\'') {
             // The word goes on with a text in quotes.
         } else {
@@ -557,7 +604,7 @@ impl Script<'_> {
                     }
                 }
             }
-            out.push(marked(&rest[..end]));
+            self.variable(&rest[..end], out);
             self.at += end;
         }
         Ok(())
@@ -910,6 +957,7 @@ fn run(reader: &mut Reader, command: &Command) {
     }
     let mut words = &command.words[..];
     let mut name = "";
+    let mut is_fed = false;
     // The arguments in a manifest are for the program of the image.
     while let Some((first, rest)) = words
         .split_first()
@@ -917,6 +965,7 @@ fn run(reader: &mut Reader, command: &Command) {
     {
         name = first.rsplit('/').next().unwrap_or(first);
         words = rest;
+        is_fed |= name == "xargs";
         // `$SUDO openssl md5 x`
         if is_only_open(first) && rest.first().is_some_and(|next| is_program(next)) {
             continue;
@@ -955,6 +1004,7 @@ fn run(reader: &mut Reader, command: &Command) {
     if let Some((input, start)) = &command.input {
         given(reader, command, &call, input, *start);
     }
+    connects(reader, &call, is_fed);
     // Texts that are run have a depth, and this one is put together again.
     let mut all = |words: &[String]| {
         let text = words.join(" ");
@@ -1836,10 +1886,28 @@ fn htpasswd(reader: &mut Reader, call: &Call) {
     }
 }
 
-fn download(reader: &mut Reader, call: &Call) {
-    if call.words.iter().any(|word| is_https(word)) {
+/// The connections to addresses that a program is given.
+fn connects(reader: &mut Reader, call: &Call, is_fed: bool) {
+    let web = match call.name {
+        "curl" | "wget" => web::download(call.name, call.words, is_fed),
+        name if MESSAGES.contains(&name.trim_start_matches('_')) => return,
+        name => web::other(name, call.words),
+    };
+    if web.tls {
         call.tls(reader);
     }
+    if web.ssh {
+        reader.found(ssh(), None, &call.shown, call.line, Evidence::OwnCall);
+    }
+    if web.open {
+        call.missed(reader, ADDRESS);
+    }
+    if web.handed {
+        call.missed(reader, HANDED);
+    }
+}
+
+fn download(reader: &mut Reader, call: &Call) {
     for word in call.words {
         let version = word
             .strip_prefix("--")
