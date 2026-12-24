@@ -248,6 +248,7 @@ enum Kind {
     Go,
     GoSource,
     Java,
+    JavaSource,
     Dotnet,
     /// JavaScript or TypeScript.
     Script,
@@ -441,6 +442,7 @@ impl Detector for Cryptography {
         }
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             kind => kind,
         };
         // They can be written into any file, also into one that is not read.
@@ -453,6 +455,7 @@ impl Detector for Cryptography {
             Kind::Go => go::read(self, file)?,
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
+            Kind::JavaSource => java::source(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file)?,
