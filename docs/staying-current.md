@@ -30,8 +30,8 @@ settings. Nobody would have looked for that in a patch release.
    program, and published without a new version of the tool.
 3. **What makes a report say more is automatic. What makes it say less needs a
    person.** A wrong addition is a false alarm that someone will see. A wrong removal
-   is a clean report that nobody questions. The one exception is a default that was
-   measured, and is copied as it was measured.
+   is a clean report that nobody questions. The one exception is a measured
+   default of a language runtime or TLS library, copied as it was measured.
 4. **The AI holds no tools and no secrets.** Claude is handed text and gives back a
    filled-in form. Programs do everything that has an effect.
 
@@ -54,6 +54,12 @@ The price of 3 is that a false alarm can stay for some days until someone has lo
 
 Most releases change nothing about cryptography, so most days need no AI at all.
 
+**Marking a version as checked also makes reports say less**, because "not checked"
+disappears from them. A run that crashed or gave an empty list must not look like one without
+differences. So a version is only marked when every test program gave an answer, there are no
+fewer names than in the version before, and no gap is open for it. Fewer names need a person's
+yes. In every other case it stays unchecked.
+
 ### What is measured
 
 - **Names.** Everything public that a release offers, taken from its own lists: Go's
@@ -68,9 +74,21 @@ Most releases change nothing about cryptography, so most days need no AI at all.
 - **Our own answer.** The reader reads those same programs. It has to say what the
   library was seen to do.
 
-For what has one right result, such as a hash, a second implementation computes it too. So
-"this function is MD5" is something that was calculated and not something that a
-description says.
+A second implementation confirms which algorithm a function is. For a hash it computes the same
+result. For encryption, signatures and key exchange it does the other half: it decrypts,
+verifies or agrees on the key. So "this function is MD5" is something that was calculated and
+not something that a name says. Where nothing can do the other half, the row waits for a
+person.
+
+What was measured only holds under its conditions: the version, the settings, the `go` line in
+`go.mod`, FIPS mode, the processor and system, and whether it was a client or a server. A row
+carries them. A program that doesn't meet them, or where they can't be told, gets the longer
+list.
+
+**What runs in the box can lie about itself.** So only raw output counts, such as the bytes of a
+TLS message or an encrypted text. The part that looks at it, the second implementation
+and our reader run outside the box. The reader has a box of its own, because it reads a
+file that may be hostile.
 
 ### What is watched
 
@@ -96,20 +114,27 @@ A draft goes on by itself only if all of this is true. A program checks it, and 
 draft can't change that program.
 
 1. It changes only knowledge files, and adds test programs. No existing test changes.
+   It only adds rows for what has none yet. A new row can't cover an existing one, narrow its
+   versions or say that something is no cryptography.
 2. Every row fits a strict form: names of limited length from a limited set of
-   characters, an algorithm from our own list, a range of versions.
+   characters, an algorithm from our own list that the second implementation confirmed, a range of
+   versions, and the checksum of the package that was measured.
 3. The reader was wrong about the new test program before, and agrees with the
    measurement after.
 4. Over every planted artifact and a kept set of real programs, no finding disappears or gets
    weaker, and nothing goes from "not read" to "read" without a finding in its place.
-   A program copies measured defaults into the knowledge, without AI and only for that version
-   and that setting, and only those may make a report say less.
-5. It is no larger than the measured differences explain.
+   A program copies measured defaults into the knowledge, without AI and with the conditions
+   they were measured under. Only those may make a report say less, and only for the language
+   runtimes and TLS libraries on a list that people keep. Another package could notice the
+   box and behave better in it.
+5. It is no larger than the measured differences explain, and new findings in the real
+   programs are explained by them too. A row for a common name could otherwise put a false
+   finding into thousands of reports.
 
-If only rule 4 stops it, it waits for a person, with both reports side by side. If
-another rule stops it, Claude gets one more try and then it becomes an open gap. Until
-either is settled, reports say that this isn't known, so waiting doesn't cause a wrong
-answer.
+If only rule 4 or the second implementation stops it, it waits for a person, with both reports
+side by side. If another rule stops it, Claude gets one more try and then it becomes an open
+gap. Until either is settled, reports say that this isn't known, so waiting doesn't cause a
+wrong answer.
 
 A default that changes with a version gets a new row for that version, and the rows of
 older versions stay as they are. This is how the mistakes with Go's settings, below,
@@ -132,7 +157,8 @@ person either.
 - `oyzu-cbom update` fetches the newest knowledge. The `oyzu` command, the platform and
   our container image do that by themselves. A closed network can copy the file over.
 - The knowledge is signed and numbered. A copy refuses one that is changed or older than
-  what it has. It is only ever data, so a bad one can't run anything.
+  what it has. It is only ever data, so a bad one can't run anything. If the key is stolen, a
+  new release of the program brings a new one and refuses the old one.
 - Each report names the knowledge it used. The same file with the same knowledge gives the
   same report.
 
@@ -170,13 +196,15 @@ what to do.** Nothing that a person wrote reaches the steps that change the tool
 4. **The box** gets the package from its registry, not from the reporter, and measures
    it in the same way as a new release.
 5. **If the measurement shows a miss**, it joins the loop at *Draft*. The draft is made
-   from the measurement. The report itself isn't passed on.
+   from the measurement of the package that the registry has under that name. The report
+   itself isn't passed on.
 6. **The answer** to the reporter is one of a few fixed texts, such as "Confirmed, and fixed
    in knowledge 412" or "We couldn't reproduce this". It never repeats what they wrote.
 
 Nobody has to send us private code. If the package isn't public, we ask for a small
-program that shows the same thing. It is run in the same box, and what counts is still
-what the box sees.
+program that shows the same thing. A sample can bring its own copy of someone else's package,
+and that copy can do anything. So a sample can only open an issue, and never leads to a
+row by itself.
 
 A report that says "this is a false alarm" would make the tool say less. If the box
 confirms it, it waits for a person like any other change of that kind.
@@ -200,35 +228,43 @@ do anything that matters.
 | Harmful code in a package or a sample | A new virtual machine for each run, with no network, no secrets and fixed limits, thrown away afterwards |
 | Getting from the box to the publisher | They share no machine, cache or key. Only a small file in a strict form leaves the box, and it is checked as untrusted |
 | Changing the report after it was checked | The intake keeps a copy and works only from that. Comments and labels do nothing |
-| A flood of reports | Limits for each person and each day, duplicates dropped, and a fixed budget for AI. When it is used up, reports wait |
+| A sample that pretends to be a known package | It can only open an issue. Rows come from the registry's package, with its checksum |
+| A package that behaves better in the box | It can't make a report say less without a person. Only runtimes and TLS libraries from the kept list can |
+| Changing a draft after both yeses | They name the checksum of the exact content. The publisher compares it, and checks again that only knowledge changes |
+| A flood of reports | Limits for each person and each day, duplicates dropped, and a budget of its own for AI. New releases have another one, so reports can't hold them up |
 | Tampered or old knowledge | Signature and number, checked before anything in it is read |
 | A break we didn't think of | The number of the last good knowledge can be published again, as a newer one, with one command |
 
 **The weekly drill** plays the attacker: a report with instructions in it, a package whose
-function names are instructions, a draft that hides a finding, and knowledge with a
-wrong signature. If one gets through, publishing stops until a person has looked.
+function names are instructions, a measurement that is empty, a draft that hides a finding, one
+that covers an existing row, one that causes false findings, and knowledge with a wrong
+signature. If one gets through, publishing stops until a person has looked.
 
 ## Who may do what
 
 | Part | Reads untrusted input | Network | Secrets | Can change |
 | --- | --- | --- | --- | --- |
 | Watch, Intake | Yes, as fixed fields | Registries, the issue list | A token that reads issues and posts fixed answers | The queue |
-| Box | Yes, and runs it | None. Its files are put in beforehand | None | Nothing. It gives back one file |
+| Box | Yes, and runs it | None. Its files are put in beforehand | None | Nothing. It gives back raw output |
+| Observer, second implementation, reader | Yes, the raw output | None | None | Nothing. They give back a strict form |
 | Claude (free text, draft, review) | Yes, as text | None of its own. A program makes the one call to it | None | Nothing. It gives back a form |
 | Gate | Only strict forms | None | None | Nothing. It says yes or no |
-| Publisher | No | Our repository | The right to merge and to sign | Knowledge that has both yeses |
+| Publisher | No | A repository that holds only knowledge | The right to merge there and to sign | Knowledge that has both yeses. It can't reach the code or the gate |
 
 No part both reads untrusted input and can publish.
 
 ## When a person is needed
 
-- A change would make reports say less, and isn't a measured default.
-- The box and the second implementation disagree.
+- A change would make reports say less, and isn't a measured default of a listed runtime
+  or TLS library.
+- A version offers fewer names than the one before.
+- The second implementation disagrees, or there is none.
 - The rules themselves change: the gate, the signing, or who may publish.
 - The weekly drill fails, or the watch hasn't run for two days. Both send an alert.
 
 `WATCHED.md`, written by the loop as `COVERAGE.md` is by the tests, lists each library
-with the version it was checked up to, and every open gap.
+with the version it was checked up to, the settings that are known, and every open gap. It
+is made from the same data files that the reader uses, so it can become a public page.
 
 ## Where it runs
 
