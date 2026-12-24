@@ -171,7 +171,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Go | Programs | **Started** | **Started** |
-| Java | Classes, jar, war, ear | **Started** | Not yet |
+| Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
@@ -244,9 +244,14 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   another is reported as chosen when the program runs.
 - An address without its beginning, such as `/a` in the script of a page, is not
   reported. It goes to where the page came from.
-- Connections go by lists of libraries. One that isn't in them is only reported
-  if it is given an address with `https:` in a usual way.
-- `curl https://…` in a shell script is not reported as a use of TLS.
+- Connections go by lists of libraries and programs. One that isn't in them is
+  only reported if it is given an address with `https:` in a usual way. What
+  package managers and other programs connect to by themselves is not told.
+- That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,
+  Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like
+  have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and
+  Git, it isn't told yet. A library that leaves the check out by itself isn't
+  told either, nor what a Python function hands on with `**options`.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
@@ -260,6 +265,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
+- Java source that uses a library for cryptography, such as `DigestUtils` or
+  `Hashing`, is reported as not read, and so is a class that is made to be an
+  algorithm. This goes by a list of libraries. One that isn't in it, and
+  commands that Java source runs, are not looked for yet, and nothing is said.
 - A list of shortened names is believed if it has the number that the Android app
   says, or its classes with their methods. One that was changed by hand, or an app
   that moved a library below a name of its own, can hide the library.
@@ -267,6 +276,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
+- Java that opens a TLS connection without saying so, such as its `HttpClient`
+  does for an `https` address, is not listed as using TLS.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
@@ -274,12 +285,15 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Whether its own native code was changed is not looked at.
 - The sums in LZ4 files, dmg images, packages and vhdx disks are not checked, so
   a change there isn't noticed. What is in them is read as it is.
+- A disk image that changes while it is read is told by its size and its times. On
+  a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, and the extended attributes that a tar
   has of its files, are not looked at.
 - Bytes that stand behind the end of a compressed stream, but inside of the size
   that a 7z archive, an installer or a file of macOS says it has, are only looked
   at in some of them. Remarks in the list of a pkg are not.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
-  digests in the headers of an rpm, are cryptography in use that isn't listed.
+  digests in the headers of an rpm, are cryptography in use that isn't listed. So
+  are the sums of files that Linux keeps in their attributes.
 - Frames that LZ4 and Zstandard tell every reader to skip are skipped without
   saying so.

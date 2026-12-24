@@ -150,6 +150,11 @@ impl Program {
         number
     }
 
+    /// The number of a name that is known, without making it one.
+    pub(super) fn find(&self, name: &str) -> Option<Name> {
+        self.numbers.get(name).copied()
+    }
+
     pub(super) fn name(&self, number: Name) -> &str {
         &self.names[number as usize]
     }
@@ -164,6 +169,28 @@ impl Program {
         above.retain(|above| seen.insert(*above));
         self.kept += 64 + 4 * above.len();
         self.classes.entry(name).or_default().above.extend(above);
+    }
+
+    /// Whether a class has a method from one above it that `is` tells, and not
+    /// from one before that.
+    pub(super) fn inherits(&self, class: Name, method: &str, is: impl Fn(&str) -> bool) -> bool {
+        const MAX_LINE: usize = 100;
+        let mut class = class;
+        for _ in 0..MAX_LINE {
+            if is(self.name(class)) {
+                return true;
+            }
+            let Some(about) = self.classes.get(&class) else {
+                return false;
+            };
+            let method = self.find(method).unwrap_or(Name::MAX);
+            let mut own = about.declares.range((method, 0)..=(method, Name::MAX));
+            // The class that it extends comes first.
+            let above = about.above.first().filter(|_| own.next().is_none());
+            let Some(above) = above else { return false };
+            class = *above;
+        }
+        false
     }
 
     pub(super) fn declare(&mut self, class: Name, name: Name, kind: Name, is_open: bool) {
@@ -258,7 +285,8 @@ impl Followed<'_> {
             }
             at += 1;
         }
-        self.spend(line.len())?;
+        // Each is looked up several times.
+        self.spend(line.len() * 8)?;
         Some(line)
     }
 

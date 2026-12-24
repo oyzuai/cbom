@@ -15,6 +15,9 @@ pub enum Node<F> {
     File(F),
     /// A file that is small enough to be here.
     Bytes(Vec<u8>),
+    /// What the file of this name, or this folder if there is none, has besides its
+    /// contents. It is only read once it is its turn, since many can share one value.
+    Besides(F),
     /// With the path that it leads to.
     Link(Vec<u8>),
     /// Devices and the like: there is nothing in them to read.
@@ -25,6 +28,10 @@ pub enum Node<F> {
 pub trait Tree {
     type Place;
     fn list(&mut self, folder: &Self::Place) -> io::Result<Vec<(String, Node<Self::Place>)>>;
+    /// Extended attributes, by their names.
+    fn besides(&mut self, _file: &Self::Place) -> io::Result<Vec<(String, Node<Self::Place>)>> {
+        Ok(Vec::new())
+    }
     fn open<'a>(&'a mut self, file: &Self::Place) -> io::Result<Box<dyn Read + 'a>>;
 }
 
@@ -86,15 +93,25 @@ pub fn walk<T: Tree>(
         };
         for (name, node) in entries {
             out.pay(ENTRY)?;
-            let name = match path.is_empty() {
+            let below = |name: String| match path.is_empty() {
                 true => name,
                 false => format!("{path}/{name}"),
             };
+            if let Node::Besides(place) = &node {
+                match tree.besides(place) {
+                    Ok(all) => {
+                        for (attribute, value) in all {
+                            out.pay(ENTRY)?;
+                            let name = below(super::attribute_name(&name, &attribute));
+                            simple(&name, value, out)?;
+                        }
+                    }
+                    Err(_) => out.missed(&below(super::attribute_name(&name, "")), BROKEN),
+                }
+                continue;
+            }
+            let name = below(name);
             match node {
-                Node::Nothing => out.empty(&name),
-                Node::Link(to) => super::link(&name, &mut &to[..], out)?,
-                Node::Bytes(bytes) => out.file(&name, &mut &bytes[..]),
-                Node::Unread(reason) => out.missed(&name, reason),
                 Node::Folder(..) | Node::Moved(..) if name.len() > MAX_PATH => {
                     out.missed(&name, LONG);
                 }
@@ -113,7 +130,19 @@ pub fn walk<T: Tree>(
                     Ok(mut content) => out.file(&name, &mut content),
                     Err(_) => out.missed(&name, BROKEN),
                 },
+                node => simple(&name, node, out)?,
             }
         }
     }
+}
+
+/// Give out something that is all here.
+fn simple<F>(name: &str, node: Node<F>, out: &mut dyn Out) -> io::Result<()> {
+    match node {
+        Node::Link(to) => super::link(name, &mut &to[..], out)?,
+        Node::Bytes(bytes) => out.file(name, &mut &bytes[..]),
+        Node::Unread(reason) => out.missed(name, reason),
+        _ => out.empty(name),
+    }
+    Ok(())
 }

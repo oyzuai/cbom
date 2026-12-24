@@ -156,10 +156,7 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         let path = path.canonicalize().map_err(failed)?;
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy().into_owned();
-        let state = |path: &Path| {
-            let about = path.metadata()?;
-            Ok((about.len(), about.modified()?))
-        };
+        let state = |path: &Path| walk::state(&path.metadata()?);
         let before = state(&path).map_err(failed)?;
         let sha256 = digest(&path).map_err(failed)?;
         let mut detector = match is_source {

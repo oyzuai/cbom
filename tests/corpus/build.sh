@@ -45,6 +45,9 @@ pack "$work/go-joined" go-joined
 java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
+javac -g:source,lines --release 17 -d "$work/java/joined" \
+  "$here"/src/joined/java/src/main/java/com/example/shop/*.java
+jar_of "$out/joined.jar" -C "$work/java/joined" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .

@@ -411,8 +411,8 @@ impl Walk<'_, '_> {
                 self.guarded(&inner, "could not be read", read);
             }
         } else if kind.is_file() {
-            let mut file = std::fs::File::open(path)?;
-            let before = state(&file)?;
+            let mut file = open(path)?;
+            let before = state(&file.metadata()?)?;
             self.allow(file.metadata()?.len());
             self.guarded(name, DAMAGED, |walk| {
                 let mut head = Vec::new();
@@ -429,7 +429,7 @@ impl Walk<'_, '_> {
                         digest = Hashed::new(&mut file).finish();
                     }
                     // Both have to be about the same bytes.
-                    if state(&file)? != before {
+                    if state(&file.metadata()?)? != before {
                         walk.unread(name, CHANGED);
                     } else if let Some(digest) = digest {
                         walk.contents.add(name, Content::new(digest, false));
@@ -801,14 +801,25 @@ impl Walk<'_, '_> {
     }
 }
 
+/// Windows keeps no time that nobody can set back, but it can keep others from writing.
+fn open(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.read(true).open(path)
+}
+
 /// What changes with the contents of a file. Unix also has the time of the last
 /// change that nobody can set back.
-fn state(file: &std::fs::File) -> io::Result<impl PartialEq> {
-    let about = file.metadata()?;
+pub fn state(about: &std::fs::Metadata) -> io::Result<impl PartialEq> {
     #[cfg(unix)]
     let changed = {
         use std::os::unix::fs::MetadataExt;
-        (about.ctime(), about.ctime_nsec())
+        (about.dev(), about.ino(), about.ctime(), about.ctime_nsec())
     };
     #[cfg(not(unix))]
     let changed = ();

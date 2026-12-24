@@ -81,9 +81,30 @@ def attributes(folder: Path, certificate: bytes) -> None:
         os.setxattr(path, name, value, follow_symlinks=False)
 
 
+def shared(image: Path) -> None:
+    """Give every file of an ext4 image with blocks of 64 KiB the same long attribute."""
+    data, block = bytearray(image.read_bytes()), 65536
+    per_group = struct.unpack_from("<I", data, 1024 + 40)[0]
+    value = b"q" * 65000
+    entry = struct.pack("<BBHIII", 1, 1, block - len(value), 0, len(value), 0) + b"v"
+    last = len(data) // block - 1
+    assert not any(data[last * block :])
+    head = struct.pack("<IIII", 0xEA020000, 1024, 1, 0).ljust(32, b"\0") + entry
+    data[last * block :] = head.ljust(block - len(value), b"\0") + value
+    for number in range(11, struct.unpack_from("<I", data, 1024)[0]):
+        table = struct.unpack_from("<I", data, block + number // per_group * 32 + 8)[0]
+        at = table * block + number % per_group * 128
+        if struct.unpack_from("<H", data, at)[0] & 0xF000 == 0x8000:
+            struct.pack_into("<I", data, at + 104, last)
+    image.write_bytes(data)
+
+
 def main(kind: str, out: str, *parts: str) -> None:
     if kind == "attributes":
         attributes(Path(out), Path(parts[0]).read_bytes())
+        return
+    if kind == "shared":
+        shared(Path(out))
         return
     images = [Path(part).read_bytes() for part in parts]
     Path(out).write_bytes({"mbr": mbr, "gpt": gpt}[kind](images) if images else elf())

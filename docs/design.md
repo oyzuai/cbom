@@ -71,7 +71,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source and `Cargo.lock`, so any change to them is another version.
+source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -198,8 +198,16 @@ and the source map leads back.
 A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
 `LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
 scripts have a `connections.rs` each, with the libraries they know and where these take
-the address. An address that isn't known, and one with `https:` that goes to something
+the address, and the shell reader has `settings/web.rs` for `curl https://…` and other
+programs. An address that isn't known, and one with `https:` that goes to something
 unknown, are reported as not read.
+
+Whether it also checks who answers is a word on each place (`crypto/checks.rs`): `off`,
+or `hostname-off` where the certificate can be that of anyone. It comes from what is
+written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
+as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
+reaches isn't told. A value that is only known when the program runs is reported as
+not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes

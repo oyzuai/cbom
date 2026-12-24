@@ -5,6 +5,7 @@
 //! Nothing is run, and what an algorithm's name is made of when the program runs
 //! is reported as not known.
 
+mod checks;
 mod code;
 mod connections;
 mod lua;
@@ -19,6 +20,7 @@ mod table;
 use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{size, ssh, tls, Algorithm},
+    checks::{Checks, MAYBE},
     material::Marks,
     node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
@@ -639,6 +641,7 @@ fn code(
         evidence,
         imported: HashMap::new(),
         used: BTreeSet::new(),
+        has_clients: checks::has_clients(language, bytes),
     };
     reader.imports();
     for index in 0..program.count() {
@@ -651,6 +654,7 @@ fn code(
             reader.used(&found);
         }
         reader.word(index);
+        reader.checks(index);
         reader.quoted(index);
         reader.loads(index);
     }
@@ -674,6 +678,8 @@ struct Reader<'a, 'b> {
     imported: HashMap<&'a str, &'a str>,
     /// The modules of which something was seen.
     used: BTreeSet<String>,
+    /// The file names what `verify` can be a setting of.
+    has_clients: bool,
 }
 
 impl Reader<'_, '_> {
@@ -1656,6 +1662,18 @@ impl Reader<'_, '_> {
             } else {
                 self.into.missed(self.path, CHOSEN);
             }
+        }
+    }
+
+    /// TLS where a setting turns its check of certificates off.
+    fn checks(&mut self, index: u32) {
+        match self.program.checks(index, self.has_clients) {
+            Some((_, None)) => self.into.missed(self.path, MAYBE),
+            Some((name, Some(checks))) if checks != Checks::Unseen => {
+                let place = self.place(index, name.to_owned());
+                self.into.found_checked(checks, place);
+            }
+            _ => {}
         }
     }
 
