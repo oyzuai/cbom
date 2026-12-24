@@ -17,6 +17,7 @@ mod table;
 
 use super::{
     algorithms::{size, ssh, tls, Algorithm},
+    material::Marks,
     node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{contains, phar, Look, SPENT};
@@ -234,7 +235,7 @@ struct Waiting {
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
-    let later = std::mem::take(&mut into.scripts);
+    let later = std::mem::take(&mut into.shared);
     for (names, path) in later.strange.values() {
         const SHOWN: usize = 6;
         let more = names.len().saturating_sub(SHOWN);
@@ -350,25 +351,31 @@ fn is_dependency(path: &str) -> bool {
     FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
-pub(super) fn read(into: &mut Cryptography, file: &File, language: Language, form: Form) -> Look {
+pub(super) fn read(
+    into: &mut Cryptography,
+    file: &File,
+    marks: &Marks,
+    language: Language,
+    form: Form,
+) -> Look {
     if language == Language::Php && is_encoded(file.bytes) {
         return Err(HIDDEN.into());
     }
     if form == Form::Blade {
         file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
-        page(into, file, &around_blade(file.bytes));
+        page(into, file, marks, &around_blade(file.bytes));
     }
     let bytes = match form {
         Form::Blade => Cow::Owned(blade(file.bytes)),
         _ if language == Language::Php => Cow::Borrowed(phar::program(file.bytes)),
         _ => Cow::Borrowed(file.bytes),
     };
-    code(into, file, &bytes, language, form == Form::Page)
+    code(into, file, marks, &bytes, language, form == Form::Page)
 }
 
 /// Reads the JavaScript of a page that has other code in it, for which there is
 /// a value in its place: `var a = <?= b() ?>;`
-fn page(into: &mut Cryptography, file: &File, around: &[(usize, usize)]) {
+fn page(into: &mut Cryptography, file: &File, marks: &Marks, around: &[(usize, usize)]) {
     let mut bytes = Vec::with_capacity(file.bytes.len());
     for (start, end) in around {
         let code = &file.bytes[bytes.len().min(*start)..*start];
@@ -384,7 +391,7 @@ fn page(into: &mut Cryptography, file: &File, around: &[(usize, usize)]) {
         bytes: &bytes,
         ..*file
     };
-    if let Err(reason) = node::page(into, &around) {
+    if let Err(reason) = node::page(into, &around, marks) {
         into.missed(file.path, reason);
     }
 }
@@ -520,6 +527,7 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
 fn code(
     into: &mut Cryptography,
     file: &File,
+    marks: &Marks,
     bytes: &[u8],
     language: Language,
     is_page: bool,
@@ -530,7 +538,7 @@ fn code(
         into.missed(path, reason);
     }
     if is_page {
-        page(into, file, &code.page);
+        page(into, file, marks, &code.page);
     }
     if language == Language::Php && has_data(bytes, &code) {
         into.missed(path, "has data behind its code that was not read");
@@ -738,7 +746,7 @@ impl Reader<'_, '_> {
                 .into
                 .missed(self.path, "uses more of a library than is kept");
         }
-        let all = &mut self.into.scripts.strange;
+        let all = &mut self.into.shared.strange;
         let entry = all.entry((language, library.to_owned()));
         let (names, _) = entry.or_insert_with(|| (BTreeSet::new(), self.path.to_owned()));
         names.insert(symbol);
@@ -1141,7 +1149,7 @@ impl Reader<'_, '_> {
                 {
                     return true;
                 }
-                self.into.scripts.waiting.push(Waiting {
+                self.into.shared.waiting.push(Waiting {
                     language: self.program.language,
                     what,
                     name,
@@ -1382,7 +1390,7 @@ impl Reader<'_, '_> {
             }
             let is_open = values.open || texts.len() < values.known.len();
             let key = (self.program.language, name);
-            let entry = self.into.scripts.constants.entry(key).or_default();
+            let entry = self.into.shared.constants.entry(key).or_default();
             entry.0.extend(texts);
             entry.1 |= is_open;
         }

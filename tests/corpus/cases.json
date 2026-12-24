@@ -616,6 +616,518 @@
         "kind": "password"
       }
     ],
+    "chart": [
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CTR-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "Camellia-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      }
+    ],
+    "kubernetes": [
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "XSalsa20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest"
+      },
+      {
+        "name": "CN=secret.example",
+        "kind": "certificate"
+      },
+      {
+        "name": "EC-P-256 private key",
+        "kind": "private key"
+      }
+    ],
+    "terraform": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "terraform-code": [
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "docker": [
+      {
+        "name": "Camellia-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA-P-521",
+        "kind": "signature"
+      },
+      {
+        "name": "DH-2048",
+        "kind": "key exchange"
+      }
+    ],
+    "nginx": [
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "openssl": [
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "sshd": [
+      {
+        "name": "ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-2048",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CTR-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "UMAC",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "DSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SSH",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "shell": [
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-secp256k1",
+        "kind": "signature"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "DSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "SSH",
+        "kind": "protocol"
+      },
+      {
+        "name": "Twofish",
+        "kind": "cipher"
+      }
+    ],
+    "sql": [
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "HMAC-SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "node-app": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      }
+    ],
+    "node-app-source": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      }
+    ],
     "php": [
       {
         "name": "AES-GCM-256",
@@ -1306,7 +1818,6 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "is text that names cryptography",
         "native code is not read yet"
       ],
       "partly": {
@@ -1428,6 +1939,27 @@
       "coverage": "covered"
     },
     {
+      "artifact": "node-shipped.tar.gz",
+      "stack": "Node.js",
+      "shape": "Minified bundle with its source map",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "node-checkout.tar.gz",
+      "stack": "Node.js",
+      "shape": "Checkout of the source of that bundle",
+      "planted": [
+        "node-app",
+        "node-app-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
       "artifact": "clean-1.0.0.tgz",
       "stack": "Node.js",
       "shape": "npm package without cryptography",
@@ -1478,6 +2010,130 @@
       "misses": {
         "MD5": "Native code is not read yet"
       }
+    },
+    {
+      "artifact": "chart.tgz",
+      "stack": "Helm and Kubernetes",
+      "shape": "Chart made by `helm package`",
+      "planted": [
+        "chart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses which"
+      ],
+      "also": {
+        "RSA": "The certificate for one of the ciphers for TLS"
+      }
+    },
+    {
+      "artifact": "kubernetes.yaml",
+      "stack": "Helm and Kubernetes",
+      "shape": "Manifests, with a certificate in a Secret",
+      "planted": [
+        "kubernetes"
+      ],
+      "coverage": "covered",
+      "also": {
+        "EC-P-256": "The key of the certificate",
+        "ECDSA": "It signs the certificate"
+      }
+    },
+    {
+      "artifact": "terraform-plan.json",
+      "stack": "Terraform",
+      "shape": "Plan as JSON",
+      "planted": [
+        "terraform"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a policy of a cloud"
+      ]
+    },
+    {
+      "artifact": "terraform.tar.gz",
+      "stack": "Terraform",
+      "shape": "Module",
+      "planted": [
+        "terraform",
+        "terraform-code"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a policy of a cloud",
+        "a variable or template chooses which"
+      ]
+    },
+    {
+      "artifact": "Dockerfile",
+      "stack": "Dockerfiles",
+      "shape": "Dockerfile",
+      "planted": [
+        "docker"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses which"
+      ]
+    },
+    {
+      "artifact": "nginx.conf",
+      "stack": "Server settings",
+      "shape": "nginx",
+      "planted": [
+        "nginx"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "only as a group"
+      ]
+    },
+    {
+      "artifact": "openssl.cnf",
+      "stack": "Server settings",
+      "shape": "OpenSSL",
+      "planted": [
+        "openssl"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "sshd_config",
+      "stack": "Server settings",
+      "shape": "OpenSSH",
+      "planted": [
+        "sshd"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "only as a group"
+      ]
+    },
+    {
+      "artifact": "keys.sh",
+      "stack": "Shell",
+      "shape": "Script for Bash",
+      "planted": [
+        "shell"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses which"
+      ]
+    },
+    {
+      "artifact": "schema.sql",
+      "stack": "SQL",
+      "shape": "Script for PostgreSQL",
+      "planted": [
+        "sql"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "its own default decides",
+        "a variable or template chooses which"
+      ]
     },
     {
       "artifact": "php-composer.zip",

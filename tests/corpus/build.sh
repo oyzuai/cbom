@@ -4,8 +4,9 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22 with npm (which fetches the bundlers), python3, php, ruby and
-# bcprov.jar (its path in BCPROV), which only the Java compiler reads.
+# gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
+# terraform, php, ruby and bcprov.jar
+# (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -93,6 +94,14 @@ tool webpack --mode production --target node --entry ./index.js --output-library
 cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
+# One program as it is written, and as it is shipped with its source map.
+packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$node_src/app" .
+mkdir -p "$work/shipped/node_modules"
+cp -r "$node_src/app/." "$work/shipped"
+cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
+(cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
+  --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
+packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
 "$here/scripts.sh" "$out"
 
@@ -109,6 +118,20 @@ pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
 (cd "$work/rust" && cargo build -q --release)
 pack "$work/rust/target/release/planted" rust-linux-amd64
+
+# Settings and scripts, most of which are used the way they are written.
+settings=$here/src/settings
+helm package "$settings/chart" --destination "$work" > /dev/null
+mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
+cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
+cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
+# It makes a plan without an account, since nothing in it asks for one.
+cp -r "$settings/terraform" "$work/terraform"
+(cd "$work/terraform" && terraform init -input=false > /dev/null \
+  && terraform plan -input=false -refresh=false -out=plan > /dev/null \
+  && terraform show -json plan > "$out/terraform-plan.json")
 
 # Certificates and keys. The keys are made here and used nowhere.
 mkdir "$work/keys" && cd "$work/keys"

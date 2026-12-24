@@ -1,11 +1,261 @@
 //! Text files: settings, scripts and lists. What a setting means depends on the
-//! program that reads it, so a text that names cryptography is reported as not
-//! read, and one that doesn't has nothing to report. Certificates and keys in
-//! it are found as in any other file.
+//! program that reads it. Those in a language that is known are read by what
+//! they set. Another text that names cryptography is reported as not read, and
+//! one that doesn't has nothing to report. Certificates and keys in it are found
+//! as in any other file.
+
+mod docker;
+mod lines;
+mod meaning;
+mod names;
+mod nginx;
+mod shell;
+mod sql;
+mod suites;
+mod template;
+mod terraform;
+mod tree;
+mod yaml;
 
 use super::{material, Cryptography, Evidence, File, Occurrence};
 use aho_corasick::AhoCorasick;
-use std::sync::LazyLock;
+use meaning::{Reader, TOO_MUCH, UNKNOWN};
+use std::{borrow::Cow, sync::LazyLock};
+
+/// The languages that settings and scripts are written in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Format {
+    /// Also JSON, and both with what a template puts into them.
+    Yaml,
+    Terraform,
+    Docker,
+    Nginx,
+    /// `name = value` in lines, as in OpenSSL's settings.
+    Lines,
+    Ssh,
+    Shell,
+    Sql,
+}
+
+impl Format {
+    /// It does something, and doesn't only say how.
+    pub(super) fn is_code(self) -> bool {
+        matches!(self, Self::Shell | Self::Sql)
+    }
+}
+
+/// Larger ones are data, and not settings.
+const MAX_TEXT: usize = 16 << 20;
+/// Texts in texts.
+const MAX_DEPTH: u8 = 6;
+
+/// The language of a text, by its name and how it begins.
+pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
+    let path = path.to_ascii_lowercase();
+    let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let first = bytes
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    if let Some(program) = first.strip_prefix(b"#!") {
+        let program = String::from_utf8_lossy(program);
+        let mut words = program.split_whitespace().map(|word| {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            name.to_owned()
+        });
+        let is_shell = |word: String| {
+            matches!(
+                word.as_str(),
+                "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh"
+            )
+        };
+        return words.any(is_shell).then_some(Format::Shell);
+    }
+    let start = name.split('.').next().unwrap_or(name);
+    if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
+        return Some(Format::Docker);
+    }
+    let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
+    if is_ssh(name)
+        || path.contains("sshd_config.d/")
+        || path.contains("ssh_config.d/")
+        || path.ends_with(".ssh/config")
+    {
+        return Some(Format::Ssh);
+    }
+    if name.starts_with(".env") || name.starts_with("openssl.c") {
+        return Some(Format::Lines);
+    }
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    // A text for people that is filled in.
+    if name.ends_with(".md.gotmpl") {
+        return None;
+    }
+    match extension {
+        "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
+        "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
+        "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
+        "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
+        "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
+        // Those of nginx have no name of their own.
+        "conf" | "" | "vhost" | "nginx" | "inc" => {
+            let is_near = path.contains("nginx/") || name.starts_with("nginx");
+            let is_nginx = || {
+                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+                nginx::is_nginx(&text)
+            };
+            (!extension.is_empty() || is_near)
+                .then(is_nginx)?
+                .then_some(Format::Nginx)
+        }
+        _ => None,
+    }
+}
+
+/// A file in a language that is known.
+pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
+    if marks.ssh {
+        for line in file.bytes.split(|byte| *byte == b'\n') {
+            public_key(into, file, line);
+        }
+    }
+    if file.bytes.len() > MAX_TEXT {
+        return into.missed(file.path, TOO_MUCH);
+    }
+    let text = String::from_utf8_lossy(file.bytes);
+    let mut reader = Reader {
+        into,
+        file,
+        before: 0,
+        flat: false,
+        caller: None,
+        depth: 0,
+        said: 0,
+    };
+    of(&mut reader, &text, format);
+}
+
+fn of(reader: &mut Reader, text: &str, format: Format) {
+    // Windows ends its lines with two letters.
+    let text = match text.contains('\r') {
+        true => Cow::Owned(text.replace("\r\n", "\n")),
+        false => Cow::Borrowed(text),
+    };
+    match format {
+        Format::Yaml => yaml::read(reader, &text),
+        Format::Terraform => terraform::read(reader, &text),
+        Format::Docker => docker::read(reader, &text),
+        Format::Nginx => nginx::read(reader, &text),
+        Format::Lines => lines::openssl(reader, &text),
+        Format::Ssh => lines::ssh_settings(reader, &text),
+        Format::Shell => shell::read(reader, &text),
+        Format::Sql => sql::read(reader, &text),
+    }
+}
+
+/// A text in another, such as a file in a ConfigMap. It begins in this line, and
+/// `flat` says that its line ends are written as `\n`. Its language is known, or
+/// told by its name.
+fn embedded(
+    reader: &mut Reader,
+    name: &str,
+    text: &str,
+    line: u32,
+    flat: bool,
+    known: Option<Format>,
+) {
+    if reader.depth >= MAX_DEPTH || reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed(name, line, TOO_MUCH);
+    }
+    let before = reader.at(line) - 1;
+    reader.into.text(name);
+    let mut inner = Reader {
+        into: &mut *reader.into,
+        file: reader.file,
+        before,
+        flat: flat || reader.flat,
+        caller: reader.caller.clone(),
+        depth: reader.depth + 1,
+        said: 0,
+    };
+    let known = known.or_else(|| format(name, text.as_bytes()));
+    let fits =
+        |format: &Format| !matches!(format, Format::Yaml) || yaml::fits(reader.file.budget, text);
+    let known = known.or_else(|| told(text).filter(fits));
+    match known {
+        Some(format) => of(&mut inner, text, format),
+        // What a setting is called can say that there is nothing to choose in it.
+        None if meaning::is_told(name) => {}
+        None => {
+            let mut inside = false;
+            for (number, row) in (1..).zip(text.lines()) {
+                // The key of a server, as SSH keeps it.
+                if row.contains(" AAAA") {
+                    continue;
+                }
+                let mut named = row.contains(meaning::OPEN_NAMED);
+                outside(row.as_bytes(), &mut inside, |part| {
+                    named |= meaning::is_crypto(&String::from_utf8_lossy(part));
+                });
+                if named {
+                    inner.missed(name, number, UNKNOWN);
+                    break;
+                }
+            }
+        }
+    }
+    reader.said += inner.said;
+}
+
+/// The language of a text without a name, by how it begins.
+fn told(text: &str) -> Option<Format> {
+    let mut rows = text.lines().map(str::trim_end);
+    let first = rows.find(|row| !row.is_empty() && !row.starts_with(['#', '-']))?;
+    let word = first.split_whitespace().next()?;
+    const SQL: &[&str] = &[
+        "ALTER", "CREATE", "INSERT", "SELECT", "SET", "UPDATE", "WITH",
+    ];
+    if SQL.iter().any(|start| word.eq_ignore_ascii_case(start)) && first.len() > word.len() {
+        return Some(Format::Sql);
+    }
+    let is_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    let (name, value) = first.split_once(':')?;
+    let is_yaml = is_name(name)
+        && (value.is_empty() || value.starts_with(' '))
+        && !first.ends_with([';', ',', '{', '('])
+        && rows.any(|row| {
+            row.starts_with(' ') || row.split_once(':').is_some_and(|(name, _)| is_name(name))
+        });
+    is_yaml.then_some(Format::Yaml)
+}
+
+/// A value in base64, as a Secret of Kubernetes has them. Certificates and keys
+/// in it are found, and nothing else of it is told.
+fn hidden(reader: &mut Reader, value: &str, line: u32) {
+    let Some(bytes) = material::base64(value.as_bytes()) else {
+        return;
+    };
+    if reader.file.budget.spend(bytes.len()).is_none() {
+        return reader.missed("", line, TOO_MUCH);
+    }
+    let file = File {
+        bytes: &bytes,
+        ..*reader.file
+    };
+    material::embedded(reader.into, &file, is_text(&bytes));
+    // DER, and the key stores of Java.
+    if bytes.starts_with(&[0x30, 0x82]) || bytes.starts_with(&[0xfe, 0xed, 0xfe, 0xed]) {
+        if let Err(reason) = material::binary(reader.into, &file) {
+            reader.missed("", line, reason);
+        }
+    }
+}
 
 /// Words that are only used for cryptography, also with more behind them:
 /// `sha256sum`, `hmacsha1`, `aes256gcm`.
@@ -216,22 +466,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         if line.len() < 3 && !inside {
             continue;
         }
-        let key = marks.ssh.then(|| material::ssh_key(line)).flatten();
-        if let Some((algorithm, comment)) = key {
-            into.found(
-                algorithm,
-                None,
-                Occurrence {
-                    evidence: Evidence::Certificate,
-                    location: file.path.to_owned(),
-                    line: None,
-                    symbol: comment.clone(),
-                    caller: None,
-                    source: None,
-                },
-            );
-            material::key(into, file, &algorithm.full_name(), "public-key", false);
-        } else if named.is_some() {
+        if marks.ssh && public_key(into, file, line) {
+            continue;
+        }
+        if named.is_some() {
             if !marks.ssh {
                 break;
             }
@@ -249,6 +487,27 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             "is text that names cryptography, and what it sets is not read yet",
         );
     }
+}
+
+/// A key for SSH, if this line is one.
+fn public_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
+    let Some((algorithm, comment)) = material::ssh_key(line) else {
+        return false;
+    };
+    into.found(
+        algorithm,
+        None,
+        Occurrence {
+            evidence: Evidence::Certificate,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: comment,
+            caller: None,
+            source: None,
+        },
+    );
+    material::key(into, file, &algorithm.full_name(), "public-key", false);
+    true
 }
 
 /// What of a line is not part of a certificate or key. They can begin and end

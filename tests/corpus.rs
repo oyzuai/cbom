@@ -74,7 +74,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Signature, "Signatures and their keys"),
     (Kind::KeyExchange, "Key exchange"),
     (Kind::Password, "Password and key derivation"),
-    (Kind::Protocol, "TLS"),
+    (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
     (Kind::PrivateKey, "Private keys"),
 ];
@@ -89,6 +89,9 @@ struct Case {
     /// where the same things are in several: `go@server`.
     planted: Vec<String>,
     coverage: String,
+    /// It is a checkout, and not something that was built.
+    #[serde(default)]
+    source: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -115,8 +118,16 @@ struct Planned {
     forms: String,
     /// The stack of the cases above that show that the artifact is read.
     artifact: Option<String>,
+    source: Source,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Source {
     /// Whether it has source that is worth reading.
-    source: bool,
+    Meant(bool),
+    /// The stack of the cases that show that it is read.
+    Read(String),
 }
 
 /// By group.
@@ -150,12 +161,17 @@ static CORPUS: LazyLock<Corpus> = LazyLock::new(|| {
 });
 static ANSWERS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let cases = CORPUS.cases.iter();
-    cases.map(|case| scan(&case.artifact)).collect()
+    cases
+        .map(|case| scan(&case.artifact, case.source))
+        .collect()
 });
 
-fn scan(artifact: &str) -> Value {
+fn scan(artifact: &str, is_source: bool) -> Value {
     let path = folder().join("corpus/built").join(artifact);
-    let mut detector = Cryptography::new([]);
+    let mut detector = match is_source {
+        true => Cryptography::of_source([]),
+        false => Cryptography::new([]),
+    };
     walk::artifact(&path, artifact, &mut [&mut detector], Limits::default())
 }
 
@@ -192,6 +208,10 @@ fn planted(case: &Case) -> Vec<Planted> {
         };
         all.extend(CORPUS.planted[list].iter().cloned().map(|planted| Planted {
             r#in: file.clone().or(planted.r#in),
+            evidence: match case.source {
+                true => Some("source".to_owned()),
+                false => planted.evidence,
+            },
             ..planted
         }));
     }
@@ -371,7 +391,7 @@ fn a_program_without_cryptography_has_none() {
 #[test]
 fn a_find_names_its_line() {
     let source = include_str!("corpus/src/java/planted/ex/Planted.java");
-    let answer = scan("planted.jar");
+    let answer = scan("planted.jar", false);
     for (name, code) in [
         ("SHA-1", "digest(\"SHA-1\")"),
         ("RC4", "getInstance(\"RC4\")"),
@@ -389,7 +409,7 @@ fn a_find_names_its_line() {
         .position(|line| line.contains("hmac.New(sha256.New"))
         .unwrap();
     for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
-        let answer = scan(program);
+        let answer = scan(program, false);
         let at = format!("main.go:{line}\"");
         let found = findings(&answer).iter().any(|finding| {
             text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
@@ -403,7 +423,7 @@ fn a_find_names_its_line() {
 #[test]
 fn a_part_of_a_protocol_says_so() {
     let part_of = |artifact: &str, name: &str| {
-        let answer = scan(artifact);
+        let answer = scan(artifact, false);
         let findings = findings(&answer).iter();
         let mut found = findings.filter(|finding| text(&finding["name"]) == name);
         found.next().unwrap()["part_of"].clone()
@@ -416,7 +436,12 @@ fn a_part_of_a_protocol_says_so() {
 #[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
-        assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);
+        assert_eq!(
+            &scan(&case.artifact, case.source),
+            answer,
+            "{}",
+            case.artifact
+        );
     }
 }
 
@@ -532,24 +557,30 @@ fn planned(out: &mut String) {
         .unwrap();
         out.push_str("| --- | --- | --- | --- |\n");
         for planned in all {
-            let mut cases = CORPUS.cases.iter();
+            let is_read = |of: &str| {
+                CORPUS.cases.iter().any(|case| {
+                    case.stack == of && case.coverage != "not-covered" && !case.planted.is_empty()
+                })
+            };
             let of = planned.artifact.as_deref();
-            let is_read = cases.any(|case| {
-                Some(&*case.stack) == of
-                    && case.coverage != "not-covered"
-                    && !case.planted.is_empty()
-            });
             started.extend(of);
-            let artifact = match (is_read, &*planned.forms) {
+            let artifact = match (of.is_some_and(is_read), &*planned.forms) {
                 (_, "-") => "–",
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
             let mut joined = CORPUS.joined.iter();
-            let source = match joined.any(|joined| Some(&*joined.stack) == of) {
-                true => "**Started**",
-                false if planned.source => "Not yet",
-                false => "–",
+            let source = match &planned.source {
+                Source::Read(of) => {
+                    started.insert(of);
+                    is_read(of)
+                }
+                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+            };
+            let source = match (source, &planned.source) {
+                (true, _) => "**Started**",
+                (false, Source::Meant(false)) => "–",
+                (false, _) => "Not yet",
             };
             let (name, forms) = (
                 &planned.name,
@@ -680,6 +711,61 @@ the lists under the table say what is known to go wrong.
          \x20 Whether its own native code was changed is not looked at.\n",
     );
     out
+}
+
+/// The name, function, file and line of what a program does by itself.
+fn places(answer: &Value, evidence: &str) -> BTreeSet<[String; 4]> {
+    let mut all = BTreeSet::new();
+    for finding in findings(answer) {
+        for place in finding["occurrences"].as_array().unwrap() {
+            if place["evidence"] != evidence {
+                continue;
+            }
+            // The bundle says where it came from.
+            let (file, line) = match place["source"].as_str() {
+                Some(source) => source.rsplit_once(':').unwrap(),
+                None => {
+                    let file = text(&place["location"]).split_once("!/checkout/").unwrap();
+                    (file.1, &*place["line"].to_string())
+                }
+            };
+            let caller = place["caller"].as_str().unwrap_or("-");
+            all.insert([text(&finding["name"]), caller, file, line].map(str::to_owned));
+        }
+    }
+    all
+}
+
+#[test]
+fn a_bundle_leads_to_the_lines_of_its_source() {
+    let source = places(&scan("node-checkout.tar.gz", true), "source");
+    let shipped = places(&scan("node-shipped.tar.gz", false), "own-call");
+    assert!(
+        shipped.len() >= 3 && shipped.is_subset(&source),
+        "{shipped:?} {source:?}"
+    );
+    let left_out: BTreeSet<_> = source
+        .difference(&shipped)
+        .map(|place| &*place[0])
+        .collect();
+    assert_eq!(left_out, ["MD5", "RSA-2048"].into());
+}
+
+/// An image names each layer by its digest, which is not made here.
+#[test]
+fn a_layer_has_the_digest_that_its_image_names_it_by() {
+    let answer = scan("image.tar.zst", false);
+    let containers = answer["containers"].as_array().unwrap();
+    let mut layers = 0;
+    for container in containers {
+        let name = text(&container["path"]).split_once("blobs/sha256/");
+        if let Some((_, name)) = name.filter(|(_, name)| !name.contains("!/")) {
+            assert_eq!(container["sha256"], name);
+            assert!(container["unpacked_sha256"].is_string());
+            layers += 1;
+        }
+    }
+    assert_eq!(layers, 2);
 }
 
 #[test]

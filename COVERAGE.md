@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -42,22 +42,22 @@ the lists under the table say what is known to go wrong.
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
-| PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
-| PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
-| PHP | App with its dependencies and a page | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
-| PHP | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Ruby | Gem | In part, and it says so | 5 of 5 | 5 of 5 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
-| Ruby | App with its gems | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
-| Ruby | Gem without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Perl | CPAN package | In part, and it says so | 4 of 4 | 5 of 5 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
-| Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
+| Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
+| Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
+| Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – |
+| Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
+| SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
 
 ## Not found
 
@@ -114,19 +114,18 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
-| PHP | Composer packages, phar, apps | **Started** | **Started** |
-| Ruby | Gems, apps | **Started** | **Started** |
+| PHP | Composer packages, phar | Not yet | Not yet |
+| Ruby | Gems | Not yet | Not yet |
 | Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
-| Perl | CPAN packages | **Started** | Not yet |
-| Lua | Rocks, OpenResty apps | **Started** | Not yet |
-| R, Julia | Packages | Not yet | Not yet |
+| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
-| Shell, PowerShell | – | – | Not yet |
-| SQL | – | – | Not yet |
+| Shell | – | – | **Started** |
+| PowerShell, batch files | – | – | Not yet |
+| SQL | – | – | **Started** |
 
 ### Packages and apps
 
@@ -149,11 +148,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
-| Helm charts, Kubernetes | Charts, manifests | Not yet | Not yet |
-| Terraform, OpenTofu, Pulumi, CloudFormation, Bicep | Plans, modules | Not yet | Not yet |
+| Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
+| Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
+| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
 | Ansible, Chef, Puppet | – | – | Not yet |
-| Dockerfiles, build and CI files | – | – | Not yet |
-| Server settings | nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java | Not yet | Not yet |
+| Dockerfiles | – | – | **Started** |
+| Build and CI files | – | – | Not yet |
+| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
