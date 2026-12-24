@@ -376,6 +376,314 @@
         "name": "SHA-256",
         "kind": "digest"
       }
+    ],
+    "php": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "XSalsa20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "XChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "BLAKE2b",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "php page": [
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      }
+    ],
+    "php library": [
+      {
+        "name": "SHA-512/256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "ruby": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "ruby library": [
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "perl": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "Blowfish-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "lua": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
     ]
   },
   "cases": [
@@ -772,9 +1080,148 @@
       "misses": {
         "MD5": "Native code is not read yet"
       }
+    },
+    {
+      "artifact": "php-composer.zip",
+      "stack": "PHP",
+      "shape": "Composer package",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "planted.phar",
+      "stack": "PHP",
+      "shape": "Phar",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "planted-gz.phar",
+      "stack": "PHP",
+      "shape": "Phar with compressed files",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "php-app.tar.gz",
+      "stack": "PHP",
+      "shape": "App with its dependencies and a page",
+      "planted": [
+        "php",
+        "php page",
+        "php library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "php-clean.zip",
+      "stack": "PHP",
+      "shape": "Package without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-1.0.0.gem",
+      "stack": "Ruby",
+      "shape": "Gem",
+      "planted": [
+        "ruby"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "SHA-512": "The hash of the HMAC, which is made by itself"
+      }
+    },
+    {
+      "artifact": "ruby-app.tar.gz",
+      "stack": "Ruby",
+      "shape": "App with its gems",
+      "planted": [
+        "ruby",
+        "ruby library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "SHA-512": "The hash of the HMAC, which is made by itself"
+      }
+    },
+    {
+      "artifact": "clean-1.0.0.gem",
+      "stack": "Ruby",
+      "shape": "Gem without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "Example-Planted-1.0.0.tar.gz",
+      "stack": "Perl",
+      "shape": "CPAN package",
+      "planted": [
+        "perl"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "perl-clean.tar.gz",
+      "stack": "Perl",
+      "shape": "Package without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-1.0.0-1.src.rock",
+      "stack": "Lua",
+      "shape": "Rock",
+      "planted": [
+        "lua"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "lua-clean.rock",
+      "stack": "Lua",
+      "shape": "Rock without cryptography",
+      "planted": [],
+      "coverage": "covered"
     }
   ],
   "joined": [
-    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"}
+    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"},
+    {"stack": "PHP", "source": "php", "artifact": "php-joined.zip"},
+    {"stack": "Ruby", "source": "ruby", "artifact": "ruby-joined.gem"}
   ]
 }

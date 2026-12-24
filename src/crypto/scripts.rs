@@ -19,7 +19,7 @@ use super::{
     algorithms::{size, ssh, tls, Algorithm},
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
-use crate::{contains, Budget, Look, SPENT};
+use crate::{contains, phar, Budget, Look, SPENT};
 use code::{Kind, HOLE};
 use names::Meaning;
 use program::{Program, Use, Value, Values};
@@ -354,6 +354,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, language: Language, for
     }
     let bytes = match form {
         Form::Blade => Cow::Owned(blade(file.bytes)),
+        _ if language == Language::Php => Cow::Borrowed(phar::program(file.bytes)),
         _ => Cow::Borrowed(file.bytes),
     };
     code(
@@ -364,6 +365,23 @@ pub(super) fn read(into: &mut Cryptography, file: &File, language: Language, for
         form == Form::Page,
         file.budget,
     )
+}
+
+/// Whether something is kept behind the code. The files of a phar are shown by
+/// themselves, and what is wrong with their list is said there.
+fn has_data(bytes: &[u8], code: &code::Code) -> bool {
+    let Some(last) = code.tokens.last() else {
+        return false;
+    };
+    let last = last.start as usize..last.end as usize;
+    let mut rest = &bytes[last.end..];
+    for part in [&b"("[..], b")", b";", b"?>"] {
+        let start = rest.trim_ascii_start();
+        rest = start.strip_prefix(part).unwrap_or(start);
+    }
+    bytes[last].eq_ignore_ascii_case(b"__halt_compiler")
+        && !rest.trim_ascii().is_empty()
+        && matches!(phar::files(bytes), (files, None) if files.is_empty())
 }
 
 /// Programs that hide PHP begin with a call to what can read it.
@@ -458,6 +476,9 @@ fn code(
     let code = code::read(bytes, language, is_page, budget)?;
     for reason in &code.missed {
         into.missed(path, reason);
+    }
+    if language == Language::Php && has_data(bytes, &code) {
+        into.missed(path, "has data behind its code that was not read");
     }
     let program = Program::new(bytes, &code, language, budget, table::is_library).ok_or(SPENT)?;
     let evidence = match is_dependency(path) {

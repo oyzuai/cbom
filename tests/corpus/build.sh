@@ -4,7 +4,7 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22, python3 and bcprov.jar
+# gcc, cargo, node 22, python3, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -60,6 +60,8 @@ done
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
+
+"$here/scripts.sh" "$out"
 
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '
