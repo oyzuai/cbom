@@ -21,6 +21,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -44,6 +45,13 @@ struct Joined {
     /// The folder in `src/joined`.
     source: String,
     artifact: String,
+}
+
+impl Joined {
+    /// Not of a program that is always read in part, as in Rust.
+    fn tells_what_is_missing(&self) -> bool {
+        self.stack != "Rust"
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -410,7 +418,12 @@ fn source_says_what_ships() {
             }
         }
         assert_eq!(found, expected, "{}", joined.stack);
-        for words in ["yes", "not-found"] {
+        let not_there = if joined.tells_what_is_missing() {
+            "not-found"
+        } else {
+            "unknown"
+        };
+        for words in ["yes", not_there] {
             assert!(expected.values().any(|answer| answer == words), "{words}");
         }
         for finding in findings(&built) {
@@ -476,6 +489,109 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{program}, {at}: {answer}");
     }
+}
+
+/// A Go that came out after the last look at one isn't read as if it were known.
+#[test]
+fn a_newer_go_is_not_checked() {
+    let path = folder().join("corpus/built/go-linux-amd64.zst");
+    let mut program = Vec::new();
+    let packed = fs::File::open(path).unwrap();
+    let mut packed = ruzstd::decoding::StreamingDecoder::new(packed).unwrap();
+    packed.read_to_end(&mut program).unwrap();
+    let start = b"go1.";
+    let build = b"\xff Go buildinf:";
+    let build = program
+        .windows(build.len())
+        .position(|bytes| bytes == build);
+    let at = build.unwrap() + 33;
+    assert_eq!(&program[at..at + 4], start);
+    let length = usize::from(program[at - 1]);
+    let answer = |version: &str| {
+        let mut program = program.clone();
+        // What follows the version is no part of its number.
+        let version = format!("{version:length$}");
+        program[at..at + length].copy_from_slice(version.as_bytes());
+        let mut detector = Cryptography::new([]);
+        let limits = Limits::default();
+        let path = std::env::temp_dir().join(format!("{}-{}", std::process::id(), version.trim()));
+        fs::write(&path, program).unwrap();
+        let answer = walk::artifact(&path, "server", &mut [&mut detector], limits);
+        fs::remove_file(path).unwrap();
+        answer["detectors"][0].clone()
+    };
+    let known = answer("go1.27.5");
+    assert_eq!(
+        (text(&known["state"]), &known["reason"]),
+        ("covered", &Value::Null)
+    );
+    let patch = answer("go1.27.9");
+    assert_eq!(text(&patch["state"]), "covered");
+    assert!(
+        text(&patch["reason"]).contains("was built with Go 1.27.9"),
+        "{patch}"
+    );
+    let line = answer("go1.99.1");
+    assert_eq!(text(&line["state"]), "partial");
+    assert!(
+        text(&line["parts"][0]).contains("was built with Go 1.99.1"),
+        "{line}"
+    );
+}
+
+/// What Java's TLS offers is up to the Java that is there with the program.
+#[test]
+fn tls_of_java_goes_by_its_runtime() {
+    // `watch/probes/java/Client.java`, compiled for Java 17.
+    let class = include_bytes!("made/Client.class");
+    let answer = |version: Option<&str>| {
+        let folder = std::env::temp_dir().join(format!("{}-{version:?}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Client.class"), class).unwrap();
+        if let Some(version) = version {
+            let release = format!("IMPLEMENTOR=\"A\"\nJAVA_VERSION=\"{version}\"\n");
+            fs::write(folder.join("release"), release).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
+        let tls = findings(&answer).iter().find(|one| one["name"] == "TLS");
+        let record = &answer["detectors"][0];
+        let said = format!(
+            "{} {} {}",
+            record["state"], record["reason"], record["parts"]
+        );
+        (tls.unwrap()["groups"].to_string(), said)
+    };
+    let hybrid = "X25519MLKEM768";
+    let (groups, said) = answer(None);
+    assert_eq!(groups, "null");
+    assert!(said.contains("which isn't in here"), "{said}");
+    let (groups, said) = answer(Some("25.0.5.1"));
+    assert!(
+        groups.contains(hybrid) && groups.contains("ffdhe8192"),
+        "{groups}"
+    );
+    assert_eq!(said, "\"covered\" null null");
+    let (groups, _) = answer(Some("25.0.4"));
+    assert!(
+        groups.contains("X25519") && !groups.contains(hybrid),
+        "{groups}"
+    );
+    let (_, said) = answer(Some("27.0.9"));
+    assert!(
+        said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
+        "{said}"
+    );
+    let (groups, said) = answer(Some("99"));
+    assert!(groups.contains(hybrid), "{groups}");
+    assert!(
+        said.starts_with("\"partial\"") && said.contains("is Java 99, and"),
+        "{said}"
+    );
+    let (groups, said) = answer(Some("1.8.0_512"));
+    assert_eq!(groups, "null");
+    assert!(said.contains("what Java 8 offers isn't known"), "{said}");
 }
 
 /// What only the code of a protocol uses says so, and what the program uses as
@@ -581,10 +697,10 @@ fn connections_without_a_check_say_so() {
     let written = walk::bytes(source.as_bytes(), "Checks.cs", all, Limits::default());
     let built = scan("checks.dll", false);
     assert_eq!(told(&built), told(&written));
-    assert_eq!(told(&built).len(), source.matches("// check: ").count() - 5);
+    assert_eq!(told(&built).len(), source.matches("// check: ").count() - 7);
     let parts = built["detectors"][0]["parts"].to_string();
     assert!(
-        parts.contains(MAYBE) && parts.contains("5 times"),
+        parts.contains(MAYBE) && parts.contains("7 times"),
         "{parts}"
     );
 }
@@ -727,7 +843,13 @@ fn both_formats_follow_their_official_schemas() {
         // What doesn't ship is marked in CycloneDX's own words too.
         let excluded = |component: &&Value| component["scope"] == "excluded";
         let components = bill["components"].as_array().unwrap();
-        assert!(components.iter().any(|component| excluded(&component)));
+        let has_excluded = components.iter().any(|component| excluded(&component));
+        assert_eq!(
+            has_excluded,
+            joined.tells_what_is_missing(),
+            "{}",
+            joined.stack
+        );
     }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
@@ -937,10 +1059,9 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
          - Of WebAssembly only names, fixed numbers and tables are told, and always that\n\
-         \x20 there can be more. The crates that a module of Rust was made from are not\n\
-         \x20 told yet. A module in a script is found in base64, hex, a list of numbers or\n\
-         \x20 the bytes themselves, also compressed as zlib or gzip. One that was packed in\n\
-         \x20 another way is only told by the code that runs it.\n\
+         \x20 there can be more. A module in a script is found in base64, hex, a list of\n\
+         \x20 numbers or the bytes themselves, also compressed as zlib or gzip. One that was\n\
+         \x20 packed in another way is only told by the code that runs it.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
@@ -969,13 +1090,20 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - Code that is only made during a build, by a macro or a build script, is not\n\
+         \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files and in the headers of packages are not checked, so a\n\
+         - The sums in LZ4 files, packages and vhdx disks are not checked, so a\n\
          \x20 change there isn't noticed. What is in them is read as it is.\n\
+         - A disk image that changes while it is read is told by its size and its times. On\n\
+         \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
+         - What was deleted from a file system, and the extended attributes that a tar\n\
+         \x20 has of its files, are not looked at.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
-         \x20 digests in the headers of an rpm, are cryptography in use that isn't listed.\n\
+         \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
+         \x20 are the sums of files that Linux keeps in their attributes.\n\
          - Frames that LZ4 and Zstandard tell every reader to skip are skipped without\n\
          \x20 saying so.\n",
     );

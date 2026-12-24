@@ -7,19 +7,25 @@
 mod apache;
 mod batch;
 mod bicep;
+mod chef;
 mod docker;
 mod dotnet;
 mod haproxy;
+mod iis;
+mod java;
 mod lines;
 mod meaning;
 mod names;
 mod nginx;
 mod powershell;
+mod puppet;
+mod recipe;
 mod shell;
 mod sql;
 mod suites;
 mod template;
 mod terraform;
+mod tomcat;
 mod tree;
 mod web;
 mod xml;
@@ -51,11 +57,17 @@ pub(super) enum Format {
     Powershell,
     Batch,
     Bicep,
+    Puppet,
+    Chef,
     /// What `reg export` writes.
     Registry,
     Sql,
     /// A file that Ansible has encrypted.
     Vault,
+    /// `name=value` in lines, as Java has them.
+    Properties,
+    /// XML of Tomcat, and of applications for it.
+    Tomcat,
     /// XML for the classic .NET Framework.
     Dotnet,
 }
@@ -154,6 +166,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     match extension {
         "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
+        "pp" => {
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+            puppet::is_puppet(path, &text).then_some(Format::Puppet)
+        }
         "bicep" | "bicepparam" => Some(Format::Bicep),
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
@@ -162,7 +178,12 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "reg" => Some(Format::Registry),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
         "htpasswd" => Some(Format::Passwords),
-        "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
+        "properties" => Some(Format::Properties),
+        "security" if java::is_security(name, bytes) => Some(Format::Properties),
+        // What the system allows, for Java.
+        "config" if path.contains("crypto-policies/") => Some(Format::Properties),
+        "xml" | "default" if tomcat::is_server(name, bytes) => Some(Format::Tomcat),
+        "cnf" | "ini" | "env" => Some(Format::Lines),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
         "conf" | "" | "vhost" | "nginx" | "inc" | "cfg" => {
@@ -195,8 +216,12 @@ const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
 const GENERAL: &[&str] = &[".template", ".tmpl", ".tpl"];
 const RUBY: &[&str] = &[".erb", ".epp"];
 
-/// The language of what a page of Ruby is in, if that is settings.
+/// What a file of Ruby is besides: the language of what a page is in, or a recipe
+/// of Chef.
 pub(super) fn around(path: &str, bytes: &[u8]) -> Option<Format> {
+    if chef::is_chef(path, bytes) {
+        return Some(Format::Chef);
+    }
     let is_ruby = RUBY
         .iter()
         .any(|end| path.to_ascii_lowercase().ends_with(end));
@@ -386,6 +411,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
     match format {
         Format::Yaml => yaml::read(reader, &text),
         Format::Bicep => bicep::read(reader, &text),
+        Format::Puppet => puppet::read(reader, &text),
+        Format::Chef => chef::read(reader, &text),
         Format::Terraform => terraform::read(reader, &text),
         Format::Docker => docker::read(reader, &text),
         Format::Nginx => nginx::read(reader, &text),
@@ -403,6 +430,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             vault(reader, &text, 1);
             reader.missed("", 1, HIDDEN);
         }
+        Format::Properties => java::properties(reader, &text),
+        Format::Tomcat => tomcat::read(reader, &text),
         Format::Dotnet => dotnet::read(reader, &text),
     }
 }

@@ -47,6 +47,17 @@ fn check(name: &str, programs: &[(&str, &str)]) {
 }
 
 #[test]
+fn a_check_that_is_set_on_an_object_is_at_its_own_line() {
+    let program =
+        "import requests\ns = requests.Session()\n\n\ns.verify = False\ns.get('https://a.b')\n";
+    let answer = scan("a.py", program);
+    let places = answer["findings"]["cryptography"][0]["occurrences"].as_array();
+    let is_off = |place: &&Value| place["certificate_check"] == "off";
+    let off: Vec<_> = places.unwrap().iter().filter(is_off).collect();
+    assert_eq!(off[0]["line"], 5, "{off:?}");
+}
+
+#[test]
 fn shell_scripts() {
     check(
         "a.sh",
@@ -346,6 +357,36 @@ fn go() {
             "c := []*tls.Config{{ServerName: a}}; c[0].InsecureSkipVerify = true",
             "off",
         ),
+        ("c := []*tls.Config{{InsecureSkipVerify: true}}", "off"),
+        (
+            "c := []tls.Config{{ServerName: a}, {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := map[string]tls.Config{\"a\": {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := []*tls.Config{{InsecureSkipVerify: true, VerifyConnection: check}}",
+            "maybe",
+        ),
+        ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
+        (
+            "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
+            "none",
+        ),
+        (
+            "type C = tls.Config\nc := C{InsecureSkipVerify: true}",
+            "off",
+        ),
+        (
+            "type C tls.Config\nc := []C{{InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "type C = tls.Config\nc := b.C{InsecureSkipVerify: true}",
+            "none",
+        ),
         ("c.InsecureSkipVerify = true", "off"),
         ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
         ("c.InsecureSkipVerify = true\ngo f()", "off"),
@@ -502,6 +543,24 @@ fn java() {
         ("void f()", "a.loadTrustMaterial(f(1, 2), (chain, type) -> all);", "maybe"),
         ("void f()", "a.setHostnameVerifier((host, session) -> false);", "none"),
         ("void f()", "a.filter((host, session) -> true);", "none"),
+        ("void f()", "g(b, x = (host, session) -> true);", "none"),
+        ("void f()", "g(b ? null : (host, session) -> true);", "none"),
+        (
+            "void f()",
+            "Object a = new SSLConnectionSocketFactory(context, (host, session) -> true);",
+            "hostname-off",
+        ),
+        (
+            "void f()",
+            "a(new SSLConnectionSocketFactory(b, new String[] {\"TLSv1.2\"}, null, (host, session) -> true));",
+            "hostname-off",
+        ),
+        ("void f()", "a.setHostnameVerifier(((host, session) -> true));", "hostname-off"),
+        ("void f()", "a.setHostnameVerifier(b ? (host, session) -> true : null);", "maybe"),
+        ("void f()", "a.setHostnameVerifier(b.c(1) ? null : (host, session) -> true);", "maybe"),
+        ("void f()", "HostnameVerifier a = b == 1 ? null : (host, session) -> true;", "maybe"),
+        ("HostnameVerifier f()", "return b ? (host, session) -> true : null;", "maybe"),
+        ("void f()", "a.b(InsecureTrustManagerFactory.INSTANCE);", "off"),
         // Settings of libraries.
         ("void f()", "new NetClientOptions().setTrustAll(true);", "off"),
         ("void f()", "new NetClientOptions().setTrustAll(false);", "none"),
@@ -531,6 +590,7 @@ fn java() {
             "package a;\nimport io.vertx.core.net.NetClientOptions;\nimport org.apache.hc.client5.http.ssl.*;\n\
              import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;\n\
              import org.apache.hc.client5.http.ssl.TrustAllStrategy;\n\
+             import io.netty.handler.ssl.util.*;\n\
              class A {{ {method} {{ {body} }} }}\n"
         );
         check("a.java", &[(&text, expected)]);
@@ -547,6 +607,20 @@ fn csharp() {
         ("lock (all) { return true; }", "off"),
         ("try { Log(1); } catch { return true; } finally { Log(2); } return true;", "off"),
         ("var ok = true; return ok;", "off"),
+        ("return (true);", "off"),
+        ("return ((true));", "off"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => true };", "off"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => false };", "none"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => all };", "maybe"),
+        ("return errors switch { SslPolicyErrors.None => true, SslPolicyErrors.RemoteCertificateNameMismatch => true, _ => false };", "hostname-off"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) return true; return errors == SslPolicyErrors.None;", "hostname-off"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) return false; return errors == SslPolicyErrors.None;", "none"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) Log(1); if (errors == SslPolicyErrors.None) return true; return false;", "none"),
+        ("if (errors != SslPolicyErrors.RemoteCertificateNameMismatch) return false; return errors == 0;", "none"),
+        ("return errors == SslPolicyErrors.None || errors == SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("return errors is SslPolicyErrors.None or SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("return errors == SslPolicyErrors.RemoteCertificateNameMismatch && certificate.Subject == pin;", "maybe"),
+        ("switch (errors) { case SslPolicyErrors.None: case SslPolicyErrors.RemoteCertificateNameMismatch: return true; default: return false; }", "hostname-off"),
         ("return errors == SslPolicyErrors.None;", "none"),
         ("return errors is SslPolicyErrors.None;", "none"),
         ("return (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0;", "none"),
@@ -589,6 +663,20 @@ fn csharp() {
         ("a.ServerCertificateValidationCallback = (s, c, h, e) => true;", "off"),
         ("a.ServerCertificateValidationCallback += static (s, c, h, e) => true;", "off"),
         ("a.ServerCertificateValidationCallback = null;", "none"),
+        ("a.ServerCertificateValidationCallback = ((s, c, h, e) => true);", "off"),
+        ("a.ServerCertificateValidationCallback = b ? ((s, c, h, e) => true) : null;", "maybe"),
+        ("a.ServerCertificateValidationCallback = b ? null : (s, c, h, e) => true;", "maybe"),
+        ("a.ServerCertificateValidationCallback = b ?? ((s, c, h, e) => true);", "maybe"),
+        ("a.ServerCertificateValidationCallback = (Func<object?, A, B, C, bool>)((s, c, h, e) => true);", "off"),
+        ("a.ServerCertificateValidationCallback = b ? ((s, c, h, e) => e == 0) : null;", "none"),
+        ("b(\"Server=a;Database=b;TrustServerCertificate=True\");", "off"),
+        ("b(\"Server=a;Trust Server Certificate = yes ;Database=b\");", "off"),
+        ("b(\"Server=a;TrustServerCertificate=False\");", "none"),
+        ("b($\"Server={c};TrustServerCertificate=true;User={d}\");", "off"),
+        ("a.ChainPolicy.VerificationFlags = X509VerificationFlags.AllFlags;", "maybe"),
+        ("a.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid | X509VerificationFlags.AllowUnknownCertificateAuthority;", "maybe"),
+        ("a.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid;", "none"),
+        ("a.VerificationFlags = X509VerificationFlags.NoFlag;", "none"),
         ("a.ServerCertificateValidationCallback = Ask;", "none"),
         ("a.ServerCertificateValidationCallback = (s, c, h, e) => e == 0;", "none"),
         ("a.ServerCertificateValidationCallback = (s, c, h, e) => all;", "maybe"),
@@ -631,6 +719,36 @@ fn csharp() {
     ] {
         check("a.cs", &[(&format!("class A {{ {member} }}\n"), expected)]);
     }
+    let named = "using E = System.Net.Security.SslPolicyErrors;\n\
+                 class A { bool Ask(object s, X509Certificate c, X509Chain h, E e) { return true; } }\n";
+    check("a.cs", &[(named, "off")]);
+    let long = format!(
+        "class A {{ string a = \"{}TrustServerCertificate=True\"; }}\n",
+        "a=b;".repeat(200)
+    );
+    check("a.cs", &[(&long, "off")]);
+    // No one nests like this, and it isn't followed to its end.
+    let takes = "object s, X509Certificate c, X509Chain h, SslPolicyErrors e";
+    for (start, end) in [
+        ("if (s) ", ""),
+        ("while (s) ", ""),
+        ("do ", " while (s);"),
+        ("{", "}"),
+        ("for (;;) ", ""),
+        ("lock (s) ", ""),
+        ("try {", "} finally { }"),
+    ] {
+        let (start, end) = (start.repeat(20_000), end.repeat(20_000));
+        let text =
+            format!("class A {{ bool Ask({takes}) {{ {start} a(); {end} return e == 0; }} }}\n");
+        check("a.cs", &[(&text, "maybe")]);
+    }
+    let start = "e switch { 0 => ".repeat(20_000);
+    let text = format!(
+        "class A {{ bool Ask({takes}) => {start} false {}; }}\n",
+        "}".repeat(20_000)
+    );
+    check("a.cs", &[(&text, "maybe")]);
 }
 
 #[test]
@@ -737,6 +855,16 @@ fn many_settings_take_no_long_time() {
             format!(
                 "class A {{ bool F(A a, A b, A c, SslPolicyErrors d) {{ {} }} }}",
                 "a = true; if (b) return a;\n".repeat(20_000)
+            ),
+        ),
+        (
+            "b.go",
+            format!(
+                "package a\nimport (\n{}\n)\nfunc f() {{\n{}}}",
+                (0..100_000)
+                    .map(|at| format!("\"a/{at}\"\n"))
+                    .collect::<String>(),
+                "a.InsecureSkipVerify = true\n".repeat(50_000)
             ),
         ),
         (

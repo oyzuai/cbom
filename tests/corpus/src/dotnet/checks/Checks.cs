@@ -129,7 +129,45 @@ public class Checks
         authentication.CertificateValidationMode = X509CertificateValidationMode.None; // check: off
     }
 
+    public static bool AnyName(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) // check: hostname-off
+        {
+            return true;
+        }
+        return errors == SslPolicyErrors.None;
+    }
+
+    public static bool AnyNameToo(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        return errors == SslPolicyErrors.None || errors == SslPolicyErrors.RemoteCertificateNameMismatch; // check: hostname-off
+    }
+
+    public static bool Choice(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        return errors switch { SslPolicyErrors.None => (true), _ => true }; // check: off
+    }
+
+    public SqlConnectionStringBuilder Text()
+    {
+        return new SqlConnectionStringBuilder("Server=db;Database=shop;TrustServerCertificate=True"); // check: off
+    }
+
     // Only known when it runs.
+
+    public void Flags(X509Chain chain)
+    {
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllFlags; // check: maybe
+    }
+
+    public static bool OneName(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors == SslPolicyErrors.RemoteCertificateNameMismatch && certificate.Subject == Pin) // check: maybe
+        {
+            return true;
+        }
+        return errors == SslPolicyErrors.None;
+    }
 
     public bool ByField(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
     {
@@ -173,6 +211,15 @@ public class Checks
     }
 
     // These still check.
+
+    public static bool Told(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+    {
+        if (errors == SslPolicyErrors.RemoteCertificateNameMismatch)
+        {
+            Console.WriteLine("the name is another");
+        }
+        return errors == SslPolicyErrors.None;
+    }
 
     public void Plain(HttpClientHandler handler)
     {

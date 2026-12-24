@@ -6,6 +6,7 @@
 
 mod packages;
 mod program;
+mod source;
 mod table;
 
 use super::{
@@ -15,6 +16,7 @@ use super::{
 use crate::Budget;
 use aho_corasick::{AhoCorasick, MatchKind};
 use program::{plain, Program};
+pub(super) use source::{finish, manifest, read as read_source, Later};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::LazyLock,
@@ -53,32 +55,36 @@ struct Names {
     search: AhoCorasick,
     says: Vec<Says>,
     /// The first part of each path: the crate it is in.
-    crates: BTreeSet<&'static str>,
+    crates: BTreeSet<String>,
 }
 
-static NAMES: LazyLock<Names> = LazyLock::new(|| {
-    let mut paths: Vec<(String, Says)> = PATHS
-        .iter()
-        .map(|(path, says)| ((*path).to_owned(), *says))
-        .collect();
-    for ring in ["ring", "aws_lc_rs"] {
-        let all = RING.iter();
-        paths.extend(all.map(|(path, says)| (format!("{ring}::{path}"), *says)));
+impl Names {
+    /// The paths of programs, and these.
+    fn new(more: Vec<(String, Says)>) -> Self {
+        let own = PATHS.iter().map(|(path, says)| ((*path).to_owned(), *says));
+        let mut paths: Vec<_> = own.chain(more).collect();
+        for ring in ["ring", "aws_lc_rs"] {
+            let all = RING.iter();
+            paths.extend(all.map(|(path, says)| (format!("{ring}::{path}"), *says)));
+        }
+        let search = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(paths.iter().map(|(path, _)| path))
+            .expect("the paths are fixed and few");
+        let crates = paths.iter().filter_map(|(path, _)| path.split("::").next());
+        let crates = crates.map(str::to_owned).collect();
+        Self {
+            search,
+            says: paths.into_iter().map(|(_, says)| says).collect(),
+            crates,
+        }
     }
-    let search = AhoCorasick::builder()
-        .match_kind(MatchKind::LeftmostLongest)
-        .build(paths.iter().map(|(path, _)| path))
-        .expect("the paths are fixed and few");
-    let crates = PATHS.iter().filter_map(|(path, _)| path.split("::").next());
-    Names {
-        search,
-        says: paths.into_iter().map(|(_, says)| says).collect(),
-        crates: crates.chain(["ring", "aws_lc_rs"]).collect(),
-    }
-});
+}
+
+static NAMES: LazyLock<Names> = LazyLock::new(|| Names::new(Vec::new()));
 
 /// Everything that a name says, each thing once.
-fn says(name: &str) -> BTreeSet<Says> {
+fn says(names: &Names, name: &str) -> BTreeSet<Says> {
     let is_word = |letter: u8| letter.is_ascii_alphanumeric() || letter == b'_';
     let bytes = name.as_bytes();
     let mut out = BTreeSet::new();
@@ -89,7 +95,7 @@ fn says(name: &str) -> BTreeSet<Says> {
     if asks.iter().any(|word| function.contains(word)) {
         return out;
     }
-    for found in NAMES.search.find_iter(name) {
+    for found in names.search.find_iter(name) {
         let before = found.start().checked_sub(1).map(|at| bytes[at]);
         if before.is_some_and(|letter| is_word(letter) || letter == b':') {
             continue;
@@ -102,7 +108,7 @@ fn says(name: &str) -> BTreeSet<Says> {
             false => rest.starts_with(b"::"),
         };
         if whole || OPEN.iter().any(|open| path.ends_with(open)) {
-            out.insert(NAMES.says[found.pattern().as_usize()]);
+            out.insert(names.says[found.pattern().as_usize()]);
         }
     }
     out
@@ -254,11 +260,11 @@ fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
 /// An algorithm by its whole name, with a size or curve at the end of it.
 fn algorithm(name: &str) -> Option<Algorithm> {
     named(name).or_else(|| {
-        let (base, of) = ["AES-GCM", "ECDSA", "ECDH", "EC"]
-            .iter()
-            .find_map(|base| Some((*base, name.strip_prefix(base)?.strip_prefix('-')?)))?;
-        let of = curve(of).or_else(|| super::algorithms::size(of.parse().ok()?))?;
-        Some(named(base)?.with(Some(of)))
+        name.match_indices('-').find_map(|(at, _)| {
+            let of = &name[at + 1..];
+            let of = curve(of).or_else(|| super::algorithms::size(of.parse().ok()?))?;
+            Some(named(&name[..at])?.with(Some(of)))
+        })
     })
 }
 
@@ -386,6 +392,32 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Callers {
     Reader::new(into, file, file.bytes).read(into)
 }
 
+/// Reads what a module of WebAssembly that was made from Rust says of its crates.
+/// `known` is what its numbers and tables have shown, at the line of a script that
+/// it is packed into. Whether it is one of Rust at all.
+pub(super) fn module(
+    into: &mut Cryptography,
+    file: &File,
+    line: Option<u32>,
+    known: &BTreeSet<Algorithm>,
+) -> bool {
+    let mut reader = Reader::new(into, file, file.bytes);
+    if reader.sources.is_empty() {
+        return false;
+    }
+    reader.line = line;
+    for algorithm in known {
+        let place = reader.place(Evidence::Linked, "constants", None);
+        reader.found((*algorithm, None), place);
+    }
+    reader.files();
+    reader.only_there();
+    reader.unknown(into, &Whole::default(), false);
+    let crates = std::mem::take(&mut reader.crates);
+    reader.write(into, &crates);
+    true
+}
+
 /// What the rest of a program is read with: what was found, and whose code each
 /// function is.
 pub(super) struct Callers {
@@ -409,6 +441,7 @@ impl Callers {
 
 struct Reader<'a> {
     file: &'a File<'a>,
+    line: Option<u32>,
     bytes: &'a [u8],
     crates: Crates,
     sources: BTreeSet<Source<'a>>,
@@ -442,6 +475,7 @@ impl<'a> Reader<'a> {
         own.retain(|name| !others.contains(name));
         Self {
             file,
+            line: None,
             bytes,
             crates: Crates { own, others },
             sources,
@@ -464,7 +498,7 @@ impl<'a> Reader<'a> {
         Occurrence {
             evidence,
             location: self.file.path.to_owned(),
-            line: None,
+            line: self.line,
             symbol: super::name(symbol),
             caller,
             source: None,
@@ -576,7 +610,7 @@ impl<'a> Reader<'a> {
             if !crates.contains(first) {
                 crates.insert(first.to_owned());
             }
-            let says = says(&name);
+            let says = says(&NAMES, &name);
             if !says.is_empty() {
                 kept += name.len();
                 if kept > MAX_NAMES {
@@ -834,33 +868,35 @@ const INNER: &[&str] = &[
     "des::des::gen_keys",
 ];
 
-/// Whether this one is the other, said more exactly, or made of it.
-fn says_more(this: &Algorithm, other: &Algorithm) -> bool {
-    if this == other {
-        return false;
-    }
-    if other.mode.is_none() && this.mode.is_some() && this.name == other.name {
-        return true;
-    }
-    let same = this.parameter == other.parameter;
-    let open = other.parameter.is_none();
-    match other.name {
-        "AES" => this.family == Some("AES") && this.name != "AES",
-        "AES-GCM" => open && this.name == "AES-GCM",
-        "Blowfish" => this.name == "bcrypt",
-        "ChaCha" => this.name.starts_with("ChaCha20"),
-        "ChaCha20" => this.name == "ChaCha20-Poly1305",
-        "DES" => this.name == "3DES",
-        "EC" => matches!(this.name, "ECDSA" | "ECDH" | "ECDSA-secp256k1") && same,
-        "ECDSA" | "ECDH" => open && this.name.starts_with(other.name),
-        "HMAC" => this.name.starts_with("HMAC-"),
-        "ML-DSA" | "ML-KEM" => this.name.starts_with(other.name),
-        "Poly1305" => this.name.ends_with("-Poly1305"),
-        "RSA" => open && this.name.starts_with("RSA"),
-        "BLAKE2" => this.family == Some("BLAKE2"),
-        "SHA-3" => this.family == Some("SHA-3"),
-        _ => false,
-    }
+/// Whether one of these says all that the other does, and more.
+fn says_more(one: &Algorithm, other: &Algorithm) -> bool {
+    let known = other.parameter.is_some();
+    one != other
+        && (one.name == other.name && !known && other.mode.is_none()
+            || one.name == other.name && one.parameter == other.parameter && other.mode.is_none()
+            || match other.name {
+                "AES" => {
+                    one.family == Some("AES")
+                        && one.name != "AES"
+                        && (!known || one.parameter == other.parameter)
+                }
+                "Blowfish" => one.name == "bcrypt",
+                "ChaCha" => one.name.starts_with("ChaCha20"),
+                "ChaCha20" => one.name.ends_with("ChaCha20-Poly1305"),
+                "DES" => one.name == "3DES",
+                "ECDSA" => !known && one.name.starts_with("ECDSA"),
+                "EC" => {
+                    matches!(one.name, "ECDSA" | "ECDH" | "ECDSA-secp256k1")
+                        && one.parameter == other.parameter
+                }
+                "HMAC" => one.name.starts_with("HMAC-"),
+                "ML-DSA" | "ML-KEM" => one.name.starts_with(other.name),
+                "Poly1305" => one.name.ends_with("-Poly1305"),
+                "RSA" => !known && one.name.starts_with("RSA"),
+                "BLAKE2" => one.family == Some("BLAKE2"),
+                "SHA-3" => one.family == Some("SHA-3"),
+                _ => false,
+            })
 }
 
 /// The versions of TLS that rustls was built with. Each has files of its own.
@@ -1009,14 +1045,25 @@ mod tests {
 
     #[test]
     fn a_path_counts_as_a_whole() {
-        assert_eq!(says("sha2::Sha256"), [Says::Is("SHA-256", None)].into());
-        assert!(says("sha2::Sha256Wrapper").is_empty());
-        assert!(says("my::sha2::Sha256").is_empty());
-        assert!(says("my_sha2::Sha256").is_empty());
-        assert!(says("hkdf").is_empty());
+        assert_eq!(
+            says(&NAMES, "sha2::Sha256"),
+            [Says::Is("SHA-256", None)].into()
+        );
+        assert!(says(&NAMES, "sha2::Sha256Wrapper").is_empty());
+        assert!(says(&NAMES, "my::sha2::Sha256").is_empty());
+        assert!(says(&NAMES, "my_sha2::Sha256").is_empty());
+        assert!(says(&NAMES, "hkdf").is_empty());
         // What asks for the abilities of the processor, and what works on it.
-        assert!(says("aes::autodetect::aes_intrinsics::init_get::init_inner").is_empty());
-        assert!(!says("<sha2::Sha256 as planted::Seal<planted::cpuid::Id>>::seal").is_empty());
+        assert!(says(
+            &NAMES,
+            "aes::autodetect::aes_intrinsics::init_get::init_inner"
+        )
+        .is_empty());
+        assert!(!says(
+            &NAMES,
+            "<sha2::Sha256 as planted::Seal<planted::cpuid::Id>>::seal"
+        )
+        .is_empty());
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub(in crate::crypto) enum Piece<'a> {
     Sign(u8),
     /// `->` or `=>`
     Arrow,
+    /// `==`, where that is told.
+    Same,
     /// `||`, and in Java `&&` too.
     Or,
     And,
@@ -132,6 +134,11 @@ pub(in crate::crypto) struct Body {
     /// What a call gave back.
     pub says_other: bool,
     pub says_unknown: bool,
+    /// It says yes to a certificate for another name, and whether that is
+    /// certain.
+    pub takes_name: Option<bool>,
+    /// It nests deeper than is read, so not all of it is known.
+    pub is_deep: bool,
 }
 
 impl Body {
@@ -139,6 +146,9 @@ impl Body {
     /// to go on: `None` if it isn't seen to turn anything off, and otherwise
     /// whether that is certain.
     pub(in crate::crypto) fn accepts(&self) -> Option<bool> {
+        if self.is_deep {
+            return Some(false);
+        }
         let is_all = self.says_yes && !(self.says_no || self.says_unknown || self.says_other);
         (is_all || self.is_free || self.says_unknown).then_some(is_all && !self.throws)
     }
@@ -152,6 +162,11 @@ enum Kept {
     Decided,
 }
 
+/// Deeper than people nest what they write.
+const MAX_DEPTH: usize = 200;
+/// What the platform calls it when only the name in a certificate is wrong.
+const OTHER_NAME: &str = "RemoteCertificateNameMismatch";
+
 struct Walk<'b, P> {
     check: Check<'b>,
     code: &'b P,
@@ -161,6 +176,10 @@ struct Walk<'b, P> {
     budget: &'b Budget,
     /// The last `if` asked something that isn't known, and that is no check.
     by_open: bool,
+    /// The last `if` asked whether only the name is wrong, and whether it asked
+    /// nothing else.
+    by_name: Option<bool>,
+    depth: usize,
     body: Body,
 }
 
@@ -199,6 +218,8 @@ impl<'b, P: Pieces> Walk<'b, P> {
             at,
             budget,
             by_open: false,
+            by_name: None,
+            depth: 0,
             body: Body::default(),
         }
     }
@@ -288,8 +309,38 @@ impl<'b, P: Pieces> Walk<'b, P> {
         Some(false)
     }
 
+    /// Whether it asks here if only the name is wrong, and nothing else.
+    fn asks_for_name(&self, from: usize, to: usize) -> Option<bool> {
+        // `SslPolicyErrors.RemoteCertificateNameMismatch == errors`, too.
+        let mut pieces = (from..to).map(|at| self.what(at));
+        let is_named = pieces.clone().any(|piece| piece == Piece::Word(OTHER_NAME));
+        let mut asks = pieces.clone();
+        let is_asked = asks.any(|piece| matches!(piece, Piece::Same | Piece::Word("is")));
+        let is_other = |piece| {
+            matches!(
+                piece,
+                Piece::And | Piece::Word("not") | Piece::Sign(b'!' | b'(' | b'?')
+            )
+        };
+        (is_named && is_asked).then(|| !pieces.any(is_other))
+    }
+
+    /// The same as [`Self::next`], unless it nests too deep.
     fn one(&mut self, to: usize, reaches: bool) -> Option<bool> {
         self.budget.spend(1)?;
+        if self.depth >= MAX_DEPTH {
+            self.body.is_deep = true;
+            self.at = to;
+            return Some(true);
+        }
+        self.depth += 1;
+        let reaches = self.next(to, reaches);
+        self.depth -= 1;
+        reaches
+    }
+
+    /// One statement, with all that is in it.
+    fn next(&mut self, to: usize, reaches: bool) -> Option<bool> {
         let Piece::Word(word) = self.what(self.at) else {
             if self.is(b'{') {
                 return self.inside(reaches);
@@ -303,8 +354,11 @@ impl<'b, P: Pieces> Walk<'b, P> {
                 loop {
                     self.at += 1;
                     self.by_open = self.is_by_open()?;
+                    self.by_name = self.asks_for_name(self.at + 1, self.close());
+                    self.budget.spend(self.close() - self.at)?;
                     reaches &= self.condition()?;
                     past |= self.one(to, reaches)?;
+                    self.by_name = None;
                     if self.at >= to || !self.is_word("else") {
                         return Some(past | reaches);
                     }
@@ -323,6 +377,9 @@ impl<'b, P: Pieces> Walk<'b, P> {
             "do" => {
                 self.at += 1;
                 let reaches = self.one(to, reaches)?;
+                if self.at >= to {
+                    return Some(reaches);
+                }
                 self.at += 1;
                 Some(reaches & self.condition()?)
             }
@@ -345,12 +402,19 @@ impl<'b, P: Pieces> Walk<'b, P> {
                     self.at = self.at.max(before + 1);
                 }
                 self.at = close + 1;
+                self.by_name = None;
                 Some(past)
             }
             "case" | "default" => {
+                // `case one: case other: return true;`
+                let is_more = self.at > 0 && self.what(self.at - 1) == Piece::Sign(b':');
+                self.by_name = self.by_name.filter(|_| is_more);
                 // Up to where its code begins.
                 while self.at < to && !self.is(b':') && self.what(self.at) != Piece::Arrow {
                     self.budget.spend(1)?;
+                    if self.is_word(OTHER_NAME) {
+                        self.by_name = Some(true);
+                    }
                     self.at += 1;
                 }
                 self.at += 1;
@@ -411,10 +475,29 @@ impl<'b, P: Pieces> Walk<'b, P> {
     /// A value is given back, which ends here.
     fn says(&mut self, end: usize, reaches: bool) -> Option<()> {
         let from = self.at;
+        self.at = end + 1;
+        self.gives(from, end, reaches)
+    }
+
+    /// What the expression here says.
+    fn gives(&mut self, mut from: usize, mut end: usize, reaches: bool) -> Option<()> {
+        // `return (true);`
+        while end > from + 2
+            && self.what(from) == Piece::Sign(b'(')
+            && self.code.close(from) == end - 1
+        {
+            self.budget.spend(1)?;
+            (from, end) = (from + 1, end - 1);
+        }
+        if let Some(open) = self.choices(from, end)? {
+            return self.chosen(from, open, reaches);
+        }
         let has_check = self.checks(from, end)?;
         let is_free = reaches && !has_check;
         self.body.escapes |= is_free;
-        self.at = end + 1;
+        if let Some(is_only) = self.asks_for_name(from, end) {
+            self.body.takes_name = Some(is_only && self.body.takes_name.unwrap_or(true));
+        }
         self.budget.spend(end.saturating_sub(from))?;
         let is_one = end == from + 1;
         let word = match self.what(from) {
@@ -425,6 +508,7 @@ impl<'b, P: Pieces> Walk<'b, P> {
             Some(Kept::Yes) => {
                 self.body.says_yes = true;
                 self.body.is_free |= is_free || self.by_open;
+                self.body.takes_name = self.by_name.or(self.body.takes_name);
             }
             Some(Kept::No) => self.body.says_no = true,
             Some(Kept::Decided) => self.body.says_other = true,
@@ -438,6 +522,57 @@ impl<'b, P: Pieces> Walk<'b, P> {
         Some(())
     }
 
+    /// Where the choices of `errors switch { … }` begin, if that is all there is.
+    fn choices(&self, from: usize, end: usize) -> Option<Option<usize>> {
+        if !matches!(self.check, Check::Argument(_)) || self.what(end - 1) != Piece::Sign(b'}') {
+            return Some(None);
+        }
+        self.budget.spend(end - from)?;
+        let mut words = from + 1..end;
+        let at = words.find(|at| self.what(*at) == Piece::Word("switch"));
+        Some(at.map(|at| at + 1).filter(|open| {
+            self.what(*open) == Piece::Sign(b'{') && self.code.close(*open) == end - 1
+        }))
+    }
+
+    /// `errors switch { SslPolicyErrors.None => true, _ => all }`
+    fn chosen(&mut self, from: usize, open: usize, reaches: bool) -> Option<()> {
+        if self.depth >= MAX_DEPTH {
+            self.body.is_deep = true;
+            return Some(());
+        }
+        self.depth += 1;
+        let reaches = reaches & !self.checks(from, open)?;
+        let close = self.code.close(open);
+        let mut at = open + 1;
+        while at < close {
+            // `SslPolicyErrors.None when all => …`
+            let start = at;
+            while at < close && self.what(at) != Piece::Arrow {
+                self.budget.spend(1)?;
+                at += 1;
+            }
+            let is_named = (start..at).any(|at| self.what(at) == Piece::Word(OTHER_NAME));
+            let value = at + 1;
+            at = value;
+            while at < close && self.what(at) != Piece::Sign(b',') {
+                self.budget.spend(1)?;
+                if matches!(self.what(at), Piece::Sign(b'(' | b'[' | b'{')) {
+                    at = self.code.close(at).max(at);
+                }
+                at += 1;
+            }
+            if value < at.min(close) {
+                self.by_name = is_named.then_some(true);
+                self.gives(value, at.min(close), reaches)?;
+                self.by_name = None;
+            }
+            at += 1;
+        }
+        self.depth -= 1;
+        Some(())
+    }
+
     /// What a variable is by the time it is given back here. `Some(None)` if that
     /// isn't known.
     fn kept(&mut self, name: &str, to: usize) -> Option<Option<Kept>> {
@@ -446,7 +581,7 @@ impl<'b, P: Pieces> Walk<'b, P> {
             "false" => return Some(Some(Kept::No)),
             _ => {}
         }
-        self.budget.spend(to - self.from)?;
+        self.budget.spend(4 * (to - self.from))?;
         let (mut yes, mut no, mut other) = (false, false, false);
         for at in self.from..to {
             if self.what(at) != Piece::Word(name) {

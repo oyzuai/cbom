@@ -4,7 +4,7 @@
 //!
 //! https://webassembly.github.io/spec/core/binary/modules.html
 
-use super::*;
+use super::{super::rust, *};
 
 const BROKEN: &str = "is WebAssembly that could not be read to its end";
 const OWN_CODE: &str =
@@ -86,8 +86,14 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File, from: From) 
     }
     let mut found = by_marks(&marks::find_in_wasm(bytes, &module.code));
     not_told(&mut found, &own);
-    for algorithm in found {
-        into.found(algorithm, None, place(Evidence::Linked, "constants"));
+    if !rust::module(into, file, from.line, &found) {
+        for algorithm in found {
+            into.found(algorithm, None, place(Evidence::Linked, "constants"));
+        }
+    }
+    // Names of files that are left out by that would be missing in silence.
+    if file.budget.is_spent() {
+        into.missed(file.path, crate::SPENT);
     }
     if own.is_empty() {
         if let Some(library) = built_in(bytes) {

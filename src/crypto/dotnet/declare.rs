@@ -5,7 +5,10 @@
 //! and only what is told apart from everything around it is taken from a file.
 
 use super::super::address::is_tls;
-use super::tokens::{self, *};
+use super::{
+    checks,
+    tokens::{self, *},
+};
 use crate::{Budget, SPENT};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
@@ -63,6 +66,17 @@ pub(super) struct Field {
     pub of: Written,
     /// The tokens of what it always is.
     pub constant: Option<Span>,
+    pub reach: Reach,
+}
+
+/// How others get to a method or property, besides calling it by its name.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) struct Reach {
+    /// One below it can take its place, or it takes the place of one above.
+    pub is_virtual: bool,
+    pub is_public: bool,
+    /// It is a property that all can set.
+    pub is_setting: bool,
 }
 
 pub(super) struct Method {
@@ -75,6 +89,7 @@ pub(super) struct Method {
     pub gives: Written,
     /// It can be called on what it takes first.
     pub extends: bool,
+    pub reach: Reach,
 }
 
 /// From one token up to another.
@@ -295,6 +310,7 @@ struct Parser<'a> {
 
 #[derive(Default)]
 struct Modifiers {
+    reach: Reach,
     is_static: bool,
     is_constant: bool,
     is_partial: bool,
@@ -310,7 +326,9 @@ pub(super) fn declared(
         What::Name(word) => words.is_telling(word),
         What::Text(word) => {
             let text = words.text(word);
-            text.starts_with("http://www.w3.org/") || is_tls(text.as_bytes())
+            text.starts_with("http://www.w3.org/")
+                || is_tls(text.as_bytes())
+                || checks::trusts(text)
         }
         _ => false,
     });
@@ -441,8 +459,10 @@ impl Parser<'_> {
                 return out;
             };
             match word {
-                PUBLIC | PRIVATE | PROTECTED | INTERNAL | ABSTRACT | SEALED | VIRTUAL
-                | OVERRIDE | EXTERN | UNSAFE | VOLATILE | READONLY | NEW | FIXED | REF => {}
+                PUBLIC => out.reach.is_public = true,
+                ABSTRACT | VIRTUAL | OVERRIDE => out.reach.is_virtual = true,
+                PRIVATE | PROTECTED | INTERNAL | SEALED | EXTERN | UNSAFE | VOLATILE | READONLY
+                | NEW | FIXED | REF => {}
                 STATIC => out.is_static = true,
                 CONST => (out.is_static, out.is_constant) = (true, true),
                 // Names too, unless more follows.
@@ -695,6 +715,7 @@ impl Parser<'_> {
                     is_open,
                     gives,
                     extends: false,
+                    reach: Reach::default(),
                 });
                 self.finish();
                 return Ok(true);
@@ -706,6 +727,7 @@ impl Parser<'_> {
                     name: *name,
                     of: of.clone(),
                     constant: None,
+                    reach: Reach::default(),
                 });
             }
             self.unit.kinds[kind as usize].has_constructor = true;
@@ -872,6 +894,7 @@ impl Parser<'_> {
                         name,
                         of,
                         constant: None,
+                        reach: Reach::default(),
                     });
                 }
             }
@@ -897,6 +920,7 @@ impl Parser<'_> {
                 is_open,
                 gives: Written::default(),
                 extends: false,
+                reach: Reach::default(),
             });
             let mut makes = Made::Plain;
             if self.is(b':') {
@@ -992,19 +1016,27 @@ impl Parser<'_> {
                 is_open,
                 gives: of.clone(),
                 extends,
+                reach: Reach {
+                    is_public: modifiers.reach.is_public && !modifiers.is_static,
+                    ..modifiers.reach
+                },
             });
             self.code_of(kind, name, takes, of, None);
             return Ok(());
         }
         if self.is(b'{') || self.is(ARROW) {
             let text = self.words.text(name).to_owned();
+            let at = self.unit.fields.len();
             self.unit.fields.push(Field {
                 kind,
                 name,
                 of: of.clone(),
                 constant: None,
+                reach: modifiers.reach,
             });
-            self.property(kind, &text, from, of.clone(), Vec::new());
+            let is_set = self.property(kind, &text, from, of.clone(), Vec::new());
+            let reach = &mut self.unit.fields[at].reach;
+            reach.is_setting = is_set && reach.is_public;
             if self.is(b'=') {
                 self.value(kind, made, name, of);
                 self.finish();
@@ -1028,6 +1060,7 @@ impl Parser<'_> {
                 name,
                 of: of.clone(),
                 constant,
+                reach: Reach::default(),
             });
             if !self.is(b',') {
                 break;
@@ -1092,7 +1125,7 @@ impl Parser<'_> {
         from: Option<Word>,
         of: Written,
         takes: Vec<(Word, Written)>,
-    ) {
+    ) -> bool {
         let from = match from {
             Some(from) => format!("{}.", self.words.text(from)),
             None => String::new(),
@@ -1100,16 +1133,20 @@ impl Parser<'_> {
         if self.is(ARROW) {
             let name = self.words.number(&format!("{from}get_{name}"));
             self.code_of(kind, name, takes, of, None);
-            return;
+            return false;
         }
         if !self.is(b'{') {
-            return;
+            return false;
         }
+        let mut is_set = false;
         let close = self.code.close(self.at);
         self.at += 1;
         while self.at < close {
             self.attributes();
+            let from_at = self.at;
             self.modifiers();
+            // `private set;`
+            let is_open = self.at == from_at;
             let start = match self.code.what(self.at) {
                 What::Name(GET) => "get",
                 What::Name(SET | INIT) => "set",
@@ -1121,6 +1158,7 @@ impl Parser<'_> {
                 }
             };
             self.at += 1;
+            is_set |= is_open && start == "set";
             let mut takes = takes.clone();
             if start != "get" {
                 takes.push((self.words.number("value"), of.clone()));
@@ -1133,6 +1171,7 @@ impl Parser<'_> {
             self.code_of(kind, name, takes, gives, None);
         }
         self.at = close + 1;
+        is_set
     }
 
     /// The code of a method, if it has some.

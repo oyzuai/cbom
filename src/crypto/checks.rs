@@ -68,6 +68,7 @@ const ON: &[&str] = &[
     "strictssl",
     "tlsverify",
     "validatecerts",
+    "verifyservercertificate",
     "verifyssl",
 ];
 
@@ -80,6 +81,7 @@ const OFF: &[&str] = &[
     "sslnoverify",
     "tlsinsecureskipverify",
     "tlsskipverify",
+    "trustservercertificate",
 ];
 
 const HOSTNAME: &[&str] = &["checkhostname", "sslverifyhost", "verifyhostname"];

@@ -23,13 +23,26 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Disks, file systems and Flatpak apps are read here and there instead of from one end
+to the other, so they can be larger than memory. Each is a `Disk` that gives the
+bytes at a place: a file on the disk of this machine, one in memory, a part of
+another, or the image of a virtual machine, which unpacks its pieces as they are
+asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
+say so if one is inside itself. What stands before the first and behind the last
+block of an image is shown as a file too, because a jar put there still opens. So is
+whatever stands between the partitions of a disk, what no table of a virtual disk
+leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
+where Linux keeps signatures. An image that changes while it is read is reported, and
+gets no digest.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
-do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
-because the system makes what is in those.
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left
+out, because what is in those is made while the system runs. `/run` is too, but a
+container gets its keys there, so only a few places in it are left out.
 
-![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
@@ -42,7 +55,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
+source, `knowledge/`, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -55,6 +68,9 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  What TLS offers is up to the Java that runs them, so that is told by the file
+  `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
+  answer says that it isn't known.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
@@ -81,7 +97,7 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
@@ -209,8 +225,11 @@ this is told: many bring such a class for whoever asks for it, and that isn't ye
 function says whether to go on. `dotnet/checks.rs` finds it by what it takes, wherever it
 is written: a method, a lambda, a `delegate`. One that says yes on every way turns the
 check off. One that says yes without a look at what is wrong, or because of a field, may
-do so. The walk over the words of the source (`crypto/checks/body.rs`) is the same as for
-Java. Settings of libraries such as `TrustServerCertificate` are known by name.
+do so. One that also says yes if only the name is another leaves that check out. What a
+function is given to can choose between it and another one, which source shows and an
+assembly doesn't. The walk over the words of the source (`crypto/checks/body.rs`) is the
+same as for Java. Settings of libraries such as `TrustServerCertificate` are known by
+name, also in a connection string.
 
 A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 
@@ -295,7 +314,9 @@ and those it offers or has a name for, and looks these up in the same lists. Too
 that make a module small leave no names. Then the numbers and tables remain: some lie
 in the data as in any program, others in the code, in groups of seven bits. So every
 place in the code that could be a number is taken for one, and no list of instructions
-is needed that would have to grow with each version of WebAssembly. A module with code
+is needed that would have to grow with each version of WebAssembly. One made from Rust
+also names source files of its crates in the messages of a panic, and `crypto/rust.rs`
+reads those as it does in a program (see below). A module with code
 is always reported as read in part.
 
 Many packages for JavaScript have the module inside a script: in base64, hex, a list
@@ -329,6 +350,15 @@ there. Code that was built into its caller, or that can't panic, can leave nothi
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
+
+Rust source, also in a crate, is read by its words and signs and not compiled
+(`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and
+the other names for types of its file to the crate it is from: `Mac256::new` is
+`hmac::Hmac<sha2::Sha256>::new`. The function around it is spelled as the compiler
+spells it, with the name of the crate from `Cargo.toml`. All code counts, also what a
+feature turns off. What another file hands on is not followed: the line that hands it
+on is a finding, or is reported when it could be any part of a crate. Algorithms that
+a project has its own code for are found by their constants, as in programs.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -369,8 +399,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, Android's files, .NET metadata, DER, Go tables and
-  packages are written here.
+- The parsers for class files, Android's files, .NET metadata, DER, Go tables,
+  packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust. Programs are taken apart with `object`, and the names of Rust
   with `rustc-demangle`, which are what the compiler's own tools use.

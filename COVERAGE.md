@@ -45,7 +45,13 @@ the lists under the table say what is known to go wrong.
 | Linux packages | rpm compressed with bzip2 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | apk | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | Arch package | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | AppImage | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | Snap | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | Flatpak in one file | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
@@ -109,6 +115,7 @@ the lists under the table say what is known to go wrong.
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
 | Azure templates | Bicep and JSON | In part, and it says so | 2 of 2 | 1 of 1 | 2 of 2 | 2 of 2 | – | 1 of 1 | – | – |
 | Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Puppet and Chef | Manifests, recipes, attributes | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 5 of 5 | – | 2 of 2 | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | Android | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
@@ -122,10 +129,13 @@ the lists under the table say what is known to go wrong.
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – |
 | Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| Java settings | Spring, java.security and Tomcat | Yes | 5 of 5 | 6 of 6 | 4 of 4 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
+| IIS settings | applicationHost.config | Yes | 2 of 2 | – | – | – | – | 1 of 1 | – | – |
 | WebAssembly | Module with the names of its functions, linked to OpenSSL | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | WebAssembly | npm package with a module without names, and one packed into a text | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – |
 
 ## Not found
 
@@ -232,7 +242,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
-| Rust | Programs, libraries, crates | **Started** | Not yet |
+| Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
@@ -257,14 +267,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | --- | --- | --- | --- |
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
-| Linux apps | AppImage, Snap, Flatpak | Not yet | – |
+| Linux apps | AppImage, Snap, Flatpak | **Started** | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
 | Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
-| Disk images and firmware | iso, squashfs, qcow2, UEFI | **Started** | – |
+| Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
 ### Settings and keys
@@ -278,12 +288,13 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Bicep, Azure Resource Manager | Templates and their parameters | **Started** | **Started** |
 | Pulumi | Programs in YAML, settings of stacks | **Started** | **Started** |
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
-| Chef, Puppet | – | – | Not yet |
+| Chef, Puppet | Manifests, recipes, attributes, templates | **Started** | **Started** |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
-| Settings of Java and IIS | Files | Not yet | Not yet |
+| Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
+| Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
 
 ## Known limits
 
@@ -315,10 +326,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
 - Of WebAssembly only names, fixed numbers and tables are told, and always that
-  there can be more. The crates that a module of Rust was made from are not
-  told yet. A module in a script is found in base64, hex, a list of numbers or
-  the bytes themselves, also compressed as zlib or gzip. One that was packed in
-  another way is only told by the code that runs it.
+  there can be more. A module in a script is found in base64, hex, a list of
+  numbers or the bytes themselves, also compressed as zlib or gzip. One that was
+  packed in another way is only told by the code that runs it.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
@@ -347,12 +357,19 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- Code that is only made during a build, by a macro or a build script, is not
+  in the source. It is found in what was built.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 files and in the headers of packages are not checked, so a
+- The sums in LZ4 files, packages and vhdx disks are not checked, so a
   change there isn't noticed. What is in them is read as it is.
+- A disk image that changes while it is read is told by its size and its times. On
+  a file system that only keeps whole seconds, two changes in one second are one.
+- What was deleted from a file system, and the extended attributes that a tar
+  has of its files, are not looked at.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
-  digests in the headers of an rpm, are cryptography in use that isn't listed.
+  digests in the headers of an rpm, are cryptography in use that isn't listed. So
+  are the sums of files that Linux keeps in their attributes.
 - Frames that LZ4 and Zstandard tell every reader to skip are skipped without
   saying so.

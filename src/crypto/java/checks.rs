@@ -57,6 +57,9 @@ impl Asked {
     /// for one that isn't seen to turn anything off, and otherwise it is said
     /// whether that is certain.
     pub(super) fn verdict(self, body: &Body) -> Option<bool> {
+        if body.is_deep {
+            return Some(false);
+        }
         match self {
             Self::Manager | Self::OldVerifier if !body.escapes => None,
             Self::Manager | Self::OldVerifier => Some(!body.throws && !body.checks),
@@ -112,9 +115,13 @@ pub(super) fn asked_in_source(name: &str, kinds: &[(&str, u8)], back: &str) -> O
 /// What a function without a name is for, by the type of what it is put into or
 /// by the call that it is given to.
 pub(super) fn asked_of(kind: &str) -> Option<Asked> {
+    // `new SSLConnectionSocketFactory(context, (host, session) -> …)`
+    const TAKE_VERIFIER: &[&str] = &["HostnameVerifier", "SocketFactory", "TlsStrategy"];
+    if TAKE_VERIFIER.iter().any(|end| kind.ends_with(end)) {
+        return Some(Asked::Verifier);
+    }
     match kind {
-        "HostnameVerifier"
-        | "hostnameVerifier"
+        "hostnameVerifier"
         | "setDefaultHostnameVerifier"
         | "setHostnameVerifier"
         | "setSSLHostnameVerifier" => Some(Asked::Verifier),
@@ -233,6 +240,12 @@ const OPEN: &[(&str, &str, Checks)] = &[
         Checks::Off,
     ),
 ];
+
+/// Whether a class turns it off in some way, for `import io.vertx.core.net.*`.
+pub(super) fn is_known(class: &str) -> bool {
+    let mut settings = SETTINGS.iter();
+    open_class(class, None).is_some() || settings.any(|(start, ..)| class.starts_with(start))
+}
 
 /// A field of a class that has something like it, or an object of it.
 pub(super) fn open_class(class: &str, field: Option<&str>) -> Option<(&'static str, Checks)> {

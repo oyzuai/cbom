@@ -32,14 +32,14 @@
   "Packages and apps": [
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
-    {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": null, "source": false},
+    {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
     {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": null, "source": false},
     {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": null, "source": false},
     {"name": "Android apps", "forms": "apk, aab, aar", "artifact": "Android", "source": false},
     {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": null, "source": false},
     {"name": "Browser and editor extensions", "forms": "crx, xpi, vsix", "artifact": null, "source": false},
     {"name": "Serverless functions", "forms": "zip, layers", "artifact": null, "source": false},
-    {"name": "Disk images and firmware", "forms": "iso, squashfs, qcow2, UEFI", "artifact": "Disk images and firmware", "source": false},
+    {"name": "Disk images and firmware", "forms": "iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI", "artifact": "Disk images and firmware", "source": false},
     {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
   ],
   "Settings and keys": [
@@ -50,11 +50,12 @@
     {"name": "Bicep, Azure Resource Manager", "forms": "Templates and their parameters", "artifact": "Azure templates", "source": "Azure templates"},
     {"name": "Pulumi", "forms": "Programs in YAML, settings of stacks", "artifact": "Pulumi", "source": "Pulumi"},
     {"name": "Ansible", "forms": "Playbooks, roles, vaults", "artifact": "Ansible", "source": "Ansible"},
-    {"name": "Chef, Puppet", "forms": "-", "artifact": null, "source": true},
+    {"name": "Chef, Puppet", "forms": "Manifests, recipes, attributes, templates", "artifact": "Puppet and Chef", "source": "Puppet and Chef"},
     {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
     {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},
-    {"name": "Settings of Java and IIS", "forms": "Files", "artifact": null, "source": true}
+    {"name": "Settings of Java, Spring, Kafka and Tomcat", "forms": "Properties, java.security, server.xml, context.xml, web.xml", "artifact": "Java settings", "source": "Java settings"},
+    {"name": "Settings of IIS", "forms": "applicationHost.config, web.config, appcmd, netsh, PowerShell", "artifact": "IIS settings", "source": "IIS settings"}
   ]
 }

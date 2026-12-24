@@ -8,9 +8,21 @@
 
 pub mod compress;
 pub mod cpio;
+pub mod disk;
+mod ext;
+mod fat;
+mod flatpak;
+mod iso;
+mod lzo;
+mod machine;
+mod parts;
+pub mod program;
 pub mod rpm;
+mod squashfs;
+mod tree;
 
 use crate::{Budget, SPENT};
+use disk::{Disk, Part, Pieces};
 use std::{
     io::{self, Read},
     rc::Rc,
@@ -44,6 +56,9 @@ pub trait Out {
     fn link(&mut self, name: &str, to: &str);
     /// The same file goes on as something else, such as an archive behind a header.
     fn same(&mut self, content: &mut dyn Read) -> io::Result<()>;
+    /// A disk or a part of one, whatever is on it. Without a name it is what this
+    /// file is.
+    fn disk(&mut self, name: &str, disk: &dyn Disk);
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
     fn pay(&mut self, work: usize) -> io::Result<()>;
@@ -53,6 +68,58 @@ pub trait Out {
     /// How much more may be taken.
     fn memory(&self) -> u64;
 }
+
+const ATTRIBUTES: &str = "are extended attributes, which are not read yet";
+
+fn attribute_name(file: &str, name: &str) -> String {
+    match (file, name) {
+        ("", name) => format!("(attribute {name})"),
+        (file, "") => format!("{file} (attributes)"),
+        (file, name) => format!("{file} (attribute {name})"),
+    }
+}
+
+/// An extended attribute of a file or a folder, by its whole name. Linux keeps the
+/// signatures of files in them, and programs whatever they like.
+fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
+    // How each of the first two begins says whether it is a signature or a sum. The
+    // others say who may do what, if they are no longer than for that.
+    match (name, &value[..]) {
+        ("security.ima", [3 | 6, ..]) | ("security.evm", [3 | 5, ..]) => {
+            tree::Node::Unread(SIGNATURE)
+        }
+        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => tree::Node::Nothing,
+        ("security.evm", [2, ..]) if value.len() == 1 + 20 => tree::Node::Nothing,
+        ("security.capability", _) if value.len() <= 24 => tree::Node::Nothing,
+        ("system.posix_acl_access" | "system.posix_acl_default", list) if is_access_list(list) => {
+            tree::Node::Nothing
+        }
+        _ => tree::Node::Bytes(value),
+    }
+}
+
+/// Its version, and then who (one of six kinds), what they may do, and their number.
+fn is_access_list(bytes: &[u8]) -> bool {
+    let rows = match disk::u32_at(bytes, 0) {
+        1 | 2 => bytes.get(4..).unwrap_or_default(),
+        _ => return false,
+    };
+    let mut at = 0;
+    while at < rows.len() {
+        let kind = disk::u16_at(rows, at);
+        if !matches!(kind, 1 | 2 | 4 | 8 | 16 | 32) || disk::u16_at(rows, at + 2) > 7 {
+            return false;
+        }
+        // On disk those that are about nobody in particular have no number.
+        at += match (disk::u32_at(bytes, 0), kind) {
+            (1, 1 | 4 | 16 | 32) => 4,
+            _ => 8,
+        };
+    }
+    at == rows.len()
+}
+
+pub const SIGNATURE: &str = "is a signature, which is not read yet";
 
 /// What stands behind the end of something, which is a file by itself.
 pub const BEHIND: &str = "(behind the end)";
@@ -81,6 +148,145 @@ pub fn unknown(head: &[u8]) -> Option<&'static str> {
     }
     let known = KNOWN.iter().find(|(mark, _)| head.starts_with(mark));
     known.map(|(_, reason)| *reason)
+}
+
+type Reader = Box<dyn Fn(&dyn Disk, &mut dyn Out) -> io::Result<()>>;
+type Kind = (
+    fn(&dyn Disk) -> bool,
+    fn(&dyn Disk, &mut dyn Out) -> io::Result<()>,
+);
+
+/// How to read this, if it is a file system or a disk with some.
+pub fn image(disk: &dyn Disk) -> Option<Reader> {
+    if let Some(kind) = machine::kind(disk) {
+        return Some(Box::new(move |disk, out| machine::read(kind, disk, out)));
+    }
+    if iso::is_iso(disk) {
+        // It can be written to a stick too, and then has more parts.
+        return Some(Box::new(|disk, out| {
+            let end = iso::read(disk, out)?;
+            match parts::is_divided(disk) {
+                true => parts::read(disk, end, out),
+                false => behind(disk, end, out),
+            }
+        }));
+    }
+    let kinds: [Kind; 5] = [
+        (squashfs::is_squashfs, squashfs::read),
+        (flatpak::is_flatpak, flatpak::read),
+        (fat::is_fat, fat::read),
+        (ext::is_ext, ext::read),
+        (parts::is_divided, |disk, out| parts::read(disk, 0, out)),
+    ];
+    if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
+        return Some(Box::new(read));
+    }
+    let known = UNREAD
+        .iter()
+        .find(|(at, mark, _)| disk::has(disk, *at, mark));
+    known.map(|(_, _, reason)| {
+        let missed = |_: &dyn Disk, out: &mut dyn Out| {
+            out.missed("(files)", reason);
+            Ok(())
+        };
+        Box::new(missed) as Reader
+    })
+}
+
+/// File systems that are known by a mark at this place, and nothing more.
+const UNREAD: [(u64, &[u8], &str); 14] = [
+    (0, b"XFSB", "is an XFS file system, which is not read yet"),
+    (
+        65_600,
+        b"_BHRfS_M",
+        "is a Btrfs file system, which is not read yet",
+    ),
+    (
+        1024,
+        b"\xe2\xe1\xf5\xe0",
+        "is an EROFS file system, which is not read yet",
+    ),
+    (
+        1024,
+        b"\x10\x20\xf5\xf2",
+        "is an F2FS file system, which is not read yet",
+    ),
+    (
+        3,
+        b"NTFS    ",
+        "is an NTFS file system, which is not read yet",
+    ),
+    (
+        3,
+        b"EXFAT   ",
+        "is an exFAT file system, which is not read yet",
+    ),
+    (3, b"-FVE-FS-", "is encrypted with BitLocker"),
+    (32, b"NXSB", "is an APFS file system, which is not read yet"),
+    (
+        1024,
+        b"H+\0\x04",
+        "is an HFS+ file system, which is not read yet",
+    ),
+    (
+        1024,
+        b"HX\0\x05",
+        "is an HFS+ file system, which is not read yet",
+    ),
+    (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
+    (
+        512,
+        b"LABELONE",
+        "is a part of a volume group, which is not read yet",
+    ),
+    (
+        0,
+        b"sqsh",
+        "is a SquashFS file system in an old form, which is not read yet",
+    ),
+    (
+        0,
+        b"\x45\x3d\xcd\x28",
+        "is a cramfs file system, which is not read yet",
+    ),
+];
+
+/// What stands behind the end of an image, unless it only fills it up.
+fn behind(disk: &dyn Disk, at: u64, out: &mut dyn Out) -> io::Result<()> {
+    if has_content(disk, at, &out.meter())? {
+        out.file(BEHIND, &mut Pieces::from(disk, at));
+    }
+    Ok(())
+}
+
+/// What comes before it, which belongs to nobody. Machines start from there.
+fn before(disk: &dyn Disk, end: u64, out: &mut dyn Out) -> io::Result<()> {
+    let start = Part::new(disk, 0, end);
+    if has_content(&start, 0, &out.meter())? {
+        out.file("(start)", &mut Pieces::whole(&start));
+    }
+    Ok(())
+}
+
+/// Whether there is anything but zeros from here on.
+fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> {
+    let size = disk.size().saturating_sub(at).min(64 << 10);
+    let mut buffer = vec![0; size as usize];
+    while at < disk.size() {
+        let hole = disk.hole(at)?;
+        if hole > 0 {
+            at += hole;
+            continue;
+        }
+        let count = (disk.size() - at).min(buffer.len() as u64) as usize;
+        meter.pay(count)?;
+        disk.read_at(at, &mut buffer[..count])?;
+        if buffer[..count].iter().any(|byte| *byte != 0) {
+            return Ok(true);
+        }
+        at += count as u64;
+    }
+    Ok(false)
 }
 
 /// Updates for processors of Intel and AMD, which most systems start with.

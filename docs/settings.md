@@ -11,17 +11,19 @@ and the folder beside it.
 | --- | --- |
 | YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, Ansible, any other |
 | Bicep | `.bicep`, `.bicepparam`; Azure's templates in JSON and Pulumi's in YAML are read with those |
+| Puppet, Chef | Manifests (`.pp`), and the recipes, attributes and resources of cookbooks (`.rb`) |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
+| Lines | `openssl.cnf`, `.env`, `.ini` |
+| Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
 | PowerShell, batch files | `.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd`, and `.reg` files, also in UTF-16 |
 | Templates | `nginx.conf.j2`, `sshd_config.erb` and `my.cnf.template` are read as what their name says before the end |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
-| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
+| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework, `applicationHost.config` of IIS |
 
 A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
 in Terraform, SQL in a command. It goes to its own reader, and what is found has the
@@ -93,6 +95,22 @@ the table is asked, as Microsoft's documentation has them:
 
 Names of classes and assemblies aren't settings. What is in them is found where they are.
 
+## IIS
+
+Its part of `web.config` and `applicationHost.config` are read with the settings of
+.NET, since both are in one file. `settings/iis.rs` has what IIS means by them, also for
+`appcmd`, `netsh http add sslcert` and the commands of PowerShell that set the same.
+
+- A `binding` for `https` is TLS. Its `sslFlags` say how it finds a certificate, and those
+  of `access` say whether TLS is needed, by names or as a number.
+- An FTP server uses TLS only when it is given a certificate. With `SslAllow` it is up to
+  the other side, and reported so.
+- Which versions and ciphers there are is chosen in the registry of Windows (SCHANNEL),
+  not here. Those are read in scripts and `.reg` files.
+- `[enc:AesProvider:…:enc]` is a password that IIS encrypted with AES. The key for it is
+  written in the same file, encrypted with RSA. Neither is ever in the output.
+- Digest authentication is reported: no setting names its hash.
+
 ## CloudFormation
 
 A template is YAML or JSON with functions in it. `!Sub a` and `{"Fn::Sub": "a"}` are the
@@ -129,6 +147,29 @@ setting is then the module that does the work.
 A template of Puppet or Chef (`.erb`, `.epp`) is read as the settings around what Ruby
 puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an `if` are read, as in Helm.
 
+## Puppet and Chef
+
+Both say what a machine is to have in resources with settings. `settings/recipe.rs` has
+the words, values and resources of both, `puppet.rs` and `chef.rs` the statements. A
+recipe is also a program in Ruby, so the reader for Ruby reads it too.
+
+- Only a value that is written where it is used counts. What a variable, a function, a
+  lookup or a condition gives is reported as chosen when it runs. A setting that only
+  hands a certificate on (`ssl_key => $ssl_key`) is reported too, since often there is none.
+- Parameters of a class or a resource, and what they are by default, are choices and no
+  use. The attributes of a cookbook are what it sets unless somebody else does, so they
+  are read.
+- `ensure => absent` and `action :delete` take something away, so nothing in it is used.
+- `exec`, `cron`, `execute`, `bash` and `powershell_script` go to the readers for
+  scripts, with what they ask before (`unless`, `not_if`). Code for another language is
+  only reported. What `file` and `file_line` write is read as the file it goes into.
+- Resources that make keys take what their own code has when nothing is said: `dhparam`
+  of Puppet 512 bits, `openssl_dhparam` of Chef 2048. A certificate for a key that is
+  there says nothing about it. No setting names the hash it is signed with.
+- `pw_hash`, `mysql::password`, `sha256` and other functions of Puppet do cryptography
+  themselves, also in `Deferred`.
+- `.pp` is Pascal too. A file that begins like that isn't taken for Puppet.
+
 ## Azure and Pulumi
 
 - Parameters of a template are what someone chooses when it is used. What is allowed for
@@ -147,6 +188,33 @@ puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an 
   passphrase: AES-256 in GCM, with a key from PBKDF2 with SHA-256. With
   `secretsprovider` another service has the key, and that is reported.
 - Programs for Pulumi in other languages are read as programs in those.
+
+## Java
+
+Java's own settings, those of Spring, Kafka and Quarkus, and what `-D` sets on a command
+or in `JAVA_OPTS` have the same form, so one reader has them all.
+
+- `server.ssl.enabled=false` is for everything that begins with `server.ssl.`, so nothing
+  there is used. The same goes for a group `ssl` or `tls` in YAML with `enabled: false`.
+- What `jdk.tls.disabledAlgorithms` and others like it list is refused, and so never a
+  finding. `SunX509` and `PKIX` are called algorithms there, and only say who looks at
+  certificates.
+- `ssl.endpoint.identification.algorithm=` with nothing after it turns off that the name
+  in a certificate is compared. That, `trust-all` and `trustServerCertificate` are told
+  with the TLS they are for.
+- An address says it too: `rediss://`, `?sslmode=require`, `;encrypt=true`. That of a page,
+  `https://…`, doesn't say who goes there, so it is no finding.
+- `${name:default}`, `#{…}` and `@name@` are chosen when it is built or runs. `ENC(…)` of
+  Jasypt and `{cipher}…` of Spring are reported as encrypted.
+- Programs keep what they say to people in the same kind of file. A text is told by its
+  words, a place such as `{0}`, or letters that settings don't have. In a file that has
+  mostly texts, or whose name says it is one (`messages_en.properties`), they are left
+  out. Elsewhere one that names cryptography is reported.
+
+Tomcat's `Connector` uses TLS only with `SSLEnabled="true"`. `scheme="https"` and `secure`
+tell of a proxy in front. A `CredentialHandler` says how passwords are kept, and an
+`EncryptInterceptor` how servers talk to each other. `web.xml` can ask that a page is only
+given over TLS. The XML of Jetty, WildFly and Liberty is still reported as not read.
 
 ## Scripts of Windows
 

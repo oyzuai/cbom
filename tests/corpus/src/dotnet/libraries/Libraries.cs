@@ -3,6 +3,8 @@ namespace Microsoft.Data.SqlClient
 {
     public class SqlConnectionStringBuilder
     {
+        public SqlConnectionStringBuilder() { }
+        public SqlConnectionStringBuilder(string text) { }
         public string DataSource { get; set; }
         public bool TrustServerCertificate { get; set; }
     }

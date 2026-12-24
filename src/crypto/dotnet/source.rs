@@ -5,7 +5,7 @@
 //! instructions of an assembly.
 
 use super::{
-    addresses::{self, Gives, Place as Taker, Program, Value as From},
+    addresses::{self, Gives, How, Place as Taker, Program, Value as From},
     api::{self, Constant, Overload, API},
     checks, cipher,
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
@@ -25,7 +25,7 @@ use crate::{
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -267,6 +267,8 @@ impl Type {
 #[derive(Clone)]
 struct Slot {
     owner: Type,
+    /// The address that the object is made of.
+    object: From,
     name: Word,
     line: u32,
 }
@@ -349,6 +351,8 @@ struct Follower<'a> {
     /// Where addresses go, and the calls that open one.
     addresses: RefCell<Program>,
     openings: RefCell<Vec<(Occurrence, From)>>,
+    /// Methods that are handed on, to be called by anyone.
+    reached: RefCell<HashSet<At>>,
 }
 
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
@@ -388,6 +392,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         made: HashMap::new(),
         addresses: RefCell::default(),
         openings: RefCell::default(),
+        reached: RefCell::default(),
     };
     follower.declare(&all.projects, &all.globals);
     let mut is_spent = vec![false; all.sources.len()];
@@ -879,11 +884,17 @@ impl<'a> Follower<'a> {
     /// What the methods of a file use.
     /// What the addresses are that something connects to.
     fn connections(&mut self, into: &mut Cryptography) {
-        let program = self.addresses.get_mut();
         self.budget.begin(self.words.kept);
+        self.opens_reached();
+        let program = self.addresses.get_mut();
         let is_known = program.solve(&self.budget).is_some();
-        for (place, from) in self.openings.take() {
-            match program.address(&from) {
+        let openings = self.openings.take();
+        let has_base = openings
+            .iter()
+            .any(|(place, _)| place.symbol.ends_with(".set_BaseAddress"));
+        for (place, from) in openings {
+            let is_http = place.symbol.starts_with("Http");
+            match program.address(&from, has_base || !is_http) {
                 _ if !is_known => into.missed(&place.location, SPENT),
                 Some(Address::Tls) => {
                     into.found(tls(), None, place);
@@ -892,6 +903,60 @@ impl<'a> Follower<'a> {
                 None => {}
             }
         }
+    }
+
+    /// What others can give or put in place of what is in the checkout.
+    fn opens_reached(&self) {
+        let mut program = self.addresses.borrow_mut();
+        for (file, source) in self.files.iter().enumerate() {
+            for (number, method) in source.unit.methods.iter().enumerate() {
+                let at = (file, number);
+                if self.budget.spend(4 + method.takes.len()).is_none() {
+                    return;
+                }
+                if self.is_reached(at, method) {
+                    for index in 0..method.takes.len() {
+                        program.opens(Taker::Taken(at, index));
+                    }
+                }
+                let form = source.unit.kinds[method.kind as usize].form;
+                if method.reach.is_virtual || form == Form::Interface {
+                    program.opens(Taker::Given(at));
+                }
+            }
+            for (number, field) in source.unit.fields.iter().enumerate() {
+                self.budget.spend(1);
+                let form = source.unit.kinds[field.kind as usize].form;
+                let reach = field.reach;
+                if reach.is_virtual || reach.is_setting || form == Form::Interface {
+                    program.opens(Taker::Holds((file, number)));
+                }
+            }
+        }
+    }
+
+    /// Whether a method can be called in a way that isn't followed: through what
+    /// is above its class, or because it is handed on.
+    fn is_reached(&self, at: At, method: &Method) -> bool {
+        // These have nothing that takes an address.
+        const HARMLESS: &[&str] = &["BackgroundService", "IAsyncDisposable", "IDisposable"];
+        let reach = method.reach;
+        if reach.is_virtual || self.reached.borrow().contains(&at) {
+            return true;
+        }
+        reach.is_public
+            && self
+                .line(self.nodes[at.0][method.kind as usize])
+                .iter()
+                .any(|above| {
+                    self.budget.spend(4);
+                    match above.is {
+                        Is::Own(node) => self.methods.contains_key(&(node, method.name)),
+                        Is::Outside(word) => !HARMLESS.contains(&self.words.text(word)),
+                        Is::Unknown => true,
+                        Is::Known(_) => false,
+                    }
+                })
     }
 
     /// The method that some code is of.
@@ -946,7 +1011,11 @@ impl<'a> Follower<'a> {
         if has_own {
             into.missed(path, OWN);
         }
-        let names = checks::Names::new(self.words);
+        let others = self.usings[file].iter().filter_map(|using| match using {
+            Using::Alias(name, of) => Some((*name, of)),
+            _ => None,
+        });
+        let names = checks::Names::new(self.words, others);
         for body in &unit.bodies {
             let symbol = self.symbol(file, body.kind);
             if self.budget.spend(16 + symbol.len()).is_none() {
@@ -1120,6 +1189,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 // `value`, in what sets a property.
                 if let Some(place) = place.or(field.map(Taker::Holds)) {
                     value.from = self.taken(place);
+                    self.keeps(&mut value);
                 }
             }
             self.locals.insert(*name, value);
@@ -1424,7 +1494,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     } else {
                         of.clone()
                     };
-                    let value = Value {
+                    let mut value = Value {
                         slot: None,
                         is_type: false,
                         space: None,
@@ -1432,6 +1502,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         of,
                         ..value
                     };
+                    self.keeps(&mut value);
                     self.locals.insert(name, value);
                     let next = self.code.name(self.at + 1).filter(|_| self.is(b','));
                     let next =
@@ -1550,8 +1621,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
                 What::Name(WITH) if self.ahead(1) == What::Sign(b'{') => {
                     self.at += 1;
-                    let of = left.of.clone();
-                    self.filled(&of);
+                    let (of, object) = (left.of.clone(), left.from.clone());
+                    self.filled(&of, &object);
                     continue;
                 }
                 _ => break,
@@ -1674,7 +1745,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 // It isn't what it started with any more.
                 (local.number, local.text) = (None, None);
                 if sign != ADDS {
-                    local.from.merge(&right.from);
+                    let mut program = self.all.addresses.borrow_mut();
+                    // `address += "s://…"`
+                    let begun = (sign == CHANGES).then(|| program.begins(&local.from));
+                    program.gets(&mut local.from, begun.as_ref().unwrap_or(&right.from));
                 }
                 if local.of.is == Is::Unknown && sign == b'=' {
                     local.of = right.of.clone();
@@ -1686,10 +1760,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if sign == ADDS {
             (value.bits, value.number) = (left.bits | right.bits, None);
         }
-        self.set_member(&slot.owner, slot.name, value, slot.line);
+        if sign == CHANGES {
+            let begun = self.all.addresses.borrow_mut().begins(&left.from);
+            value.from = begun;
+        }
+        self.set_member((&slot.owner, &slot.object), slot.name, value, slot.line);
     }
 
-    fn set_member(&mut self, owner: &Type, name: Word, value: Value, line: u32) {
+    fn set_member(&mut self, (owner, object): (&Type, &From), name: Word, value: Value, line: u32) {
         let own = self
             .all
             .own(owner)
@@ -1706,7 +1784,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 values: vec![value],
                 is_named: false,
             };
-            self.outside(&Value::of(owner.clone()), &name, &given, line);
+            let on = Value {
+                from: object.clone(),
+                ..Value::of(owner.clone())
+            };
+            self.outside(&on, &name, &given, line);
             return;
         };
         let name = format!("set_{}", self.all.words.text(name));
@@ -1830,7 +1912,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// A value and all that is asked of it.
     fn operand(&mut self, wanted: Option<&Type>) -> Value {
         let mut is_less = false;
-        let (mut waits, mut is_out) = (false, false);
+        let (mut waits, mut is_out, mut is_lent) = (false, false, false);
         loop {
             match self.what() {
                 What::Sign(b'-') => is_less = !is_less,
@@ -1840,10 +1922,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
                 What::Name(sign @ (REF | OUT)) => {
                     is_out |= sign == OUT;
+                    is_lent = true;
                     let local = self.code.name(self.at + 1);
                     if let Some(local) = local.and_then(|name| self.locals.get_mut(&name)) {
                         (local.number, local.text) = (None, None);
-                        local.from.merge(&From::open());
+                        let mut program = self.all.addresses.borrow_mut();
+                        program.gets(&mut local.from, &From::open());
                     }
                 }
                 What::Name(IN | THROW | STACKALLOC | CONST | SCOPED) => {}
@@ -1875,6 +1959,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let first = self.primary(wanted);
         let mut value = self.asked(first);
+        // `Set(ref this.address)`
+        if let Some(slot) = value.slot.as_ref().filter(|_| is_lent) {
+            let own = self.all.own(&slot.owner);
+            if let Some(field) = own.and_then(|node| self.all.field(node, slot.name)) {
+                self.puts(Taker::Holds(field), &From::open());
+            }
+        }
         if waits {
             // `await key.LoadAsync()`
             if let Some(inner) = value.of.arguments.first() {
@@ -2143,7 +2234,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             },
         }
         if self.is(b'{') {
-            self.filled(&of);
+            self.filled(&of, &from);
         }
         Value {
             from,
@@ -2170,7 +2261,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// `{ Mode = CipherMode.CBC, Key = key }`, from the bracket on.
-    fn filled(&mut self, of: &Type) {
+    fn filled(&mut self, of: &Type, object: &From) {
         if !self.enter() {
             return;
         }
@@ -2185,10 +2276,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     self.at += 2;
                     let wanted = self.type_of_member(of, name);
                     if self.is(b'{') {
-                        self.filled(&wanted);
+                        self.filled(&wanted, &From::open());
                     } else {
                         let value = self.expression(Some(&wanted));
-                        self.set_member(of, name, value, line);
+                        self.set_member((of, object), name, value, line);
                     }
                 }
                 None if self.is(b'{') => self.listed(None),
@@ -2305,6 +2396,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         // Its own fields, and those of the types around it.
         let mut node = self.node;
         while node != ROOT && !self.all.places[node as usize].kinds.is_empty() {
+            self.hands_on(node, name);
             if let Some(field) = self.all.field(node, name) {
                 let owner = self.all.type_of(node);
                 return self.field_value(field, owner, name, line);
@@ -2385,7 +2477,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             self.makes_cipher(self.all.nodes[field.0][about.kind as usize], name, true);
         }
         Value {
-            slot: Some(Slot { owner, name, line }),
+            slot: Some(Slot {
+                owner,
+                object: From::open(),
+                name,
+                line,
+            }),
             from: match self.is_set() {
                 true => From::open(),
                 false => self.taken(Taker::Holds(field)),
@@ -2588,6 +2685,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     fn member_of(&mut self, on: &Value, name: Word, line: u32) -> Value {
         let (of, is_type) = (&on.of, on.is_type);
         if let Some(node) = self.all.own(of) {
+            self.hands_on(node, name);
             if let Some(field) = self.all.field(node, name) {
                 return self.field_value(field, of.clone(), name, line);
             }
@@ -2599,6 +2697,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 // `client.BaseAddress = …`
                 slot = Some(Slot {
                     owner: of.clone(),
+                    object: on.from.clone(),
                     name,
                     line,
                 });
@@ -2648,6 +2747,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let slot = Some(Slot {
             owner: of.clone(),
+            object: From::open(),
             name,
             line,
         });
@@ -2754,6 +2854,27 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         self.all.addresses.borrow_mut().value(place)
     }
 
+    /// A method that is named and not called can be called by anyone.
+    fn hands_on(&self, node: Node, name: Word) {
+        if self.reader.is_none() || self.all.words.text(name).len() > 1 << 10 {
+            return;
+        }
+        if let Some((_, methods)) = self.all.methods(node, name) {
+            if self.all.budget.spend(8 * methods.len()).is_some() {
+                self.all.reached.borrow_mut().extend(methods);
+            }
+        }
+    }
+
+    /// What is put into a variable can be there wherever it is used, also above
+    /// that, in a loop.
+    fn keeps(&self, value: &mut Value) {
+        if self.reader.is_some() && is_followed(&value.of) && !value.from.is_open() {
+            let mut program = self.all.addresses.borrow_mut();
+            value.from = program.fresh(&value.from, How::Same);
+        }
+    }
+
     fn puts(&self, place: Taker, from: &From) {
         // What only looks for ciphers comes by here too.
         if self.reader.is_some() {
@@ -2827,7 +2948,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if (kind, name) == ("Uri", "TryCreate") {
             let local = given.values.last().and_then(|value| value.local);
             if let Some(local) = local.and_then(|name| self.locals.get_mut(&name)) {
-                local.from = all[0].from.clone();
+                let mut program = self.all.addresses.borrow_mut();
+                local.from = program.fresh(&all[0].from, How::Same);
                 local.of = on.of.clone();
             }
             return None;
@@ -2837,7 +2959,25 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let client = self.all.words.find("HttpClient");
             return Some(Value::of(Type::of(client.map_or(Is::Unknown, Is::Outside))));
         }
+        if let (Some(how), false) = (addresses::changes(kind, name), all.is_empty()) {
+            let open = From::open();
+            let value = how.and_then(|_| all.get(1));
+            let value = value.map_or(&open, |value| &value.from);
+            let mut program = self.all.addresses.borrow_mut();
+            program.adds(&all[0].from, value, how.unwrap_or(How::Same));
+        }
         let from = match addresses::gives(kind, name, all.len().max(1))? {
+            // These can get more, or something else, once they are made.
+            Gives::Same(index)
+                if name == ".ctor" && matches!(kind, "StringBuilder" | "UriBuilder") =>
+            {
+                let given = &all.get(index)?.from;
+                self.all.addresses.borrow_mut().fresh(given, How::Same)
+            }
+            Gives::Changed(index) => {
+                let given = &all.get(index)?.from;
+                self.all.addresses.borrow_mut().fresh(given, How::Changed)
+            }
             Gives::Same(index) => all.get(index)?.from.clone(),
             Gives::Begins(index) => {
                 let is_text = |at: usize| {
@@ -2851,11 +2991,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     _ => false,
                 };
                 let first = all.get(index + usize::from(is_later))?;
-                self.all.addresses.borrow_mut().begins(&first.from)
+                let how = match name {
+                    "Format" => How::Format,
+                    _ => How::Piece,
+                };
+                self.all.addresses.borrow_mut().fresh(&first.from, how)
             }
         };
         let of = match (kind, name) {
-            ("StringBuilder", "Append") => on.of.clone(),
+            ("StringBuilder", "Append" | "Insert" | "Replace" | ".ctor") => on.of.clone(),
             _ => Type::of(Is::Outside(STRING)),
         };
         Some(Value {
@@ -2879,10 +3023,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// `new ServiceClient("https://…")`, of a library that isn't here.
     fn handed(&mut self, of: &Type, given: &Given) {
         let kind = self.kind(of);
-        let ends = ["Client", "Channel", "Connection", "Service"];
-        if !ends.iter().any(|end| kind.ends_with(end))
+        if !addresses::may_connect(kind)
             || addresses::opened_by(kind, ".ctor").is_some()
-            || !given.values.iter().any(|value| value.from.is_tls())
+            || !given.values.iter().any(|value| {
+                let program = self.all.addresses.borrow();
+                program.is_tls(&value.from)
+            })
         {
             return;
         }

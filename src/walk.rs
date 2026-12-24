@@ -12,13 +12,17 @@ use crate::{
     image::{self, Images},
     links::{self, Links},
     packed, phar, shortened,
-    unpack::{self, compress, cpio, rpm, Meter},
+    unpack::{
+        self, compress, cpio,
+        disk::{Disk, OnDisk, Pieces},
+        program, rpm, Meter,
+    },
     Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
     rc::Rc,
@@ -68,6 +72,7 @@ const WORK_PER_BYTE: u64 = 1 << 10;
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
+const CHANGED: &str = "changed while it was read";
 const TWICE: &str = "is an archive with more than one file of the same name, and only one was read";
 const UNLISTED: &str = "is an archive with files that its list of files leaves out";
 const MORE: &str = "is an archive with something between or behind its files that it does not list";
@@ -172,6 +177,15 @@ type Unpack = fn(&mut dyn Read, &mut dyn unpack::Out) -> io::Result<()>;
 /// What it costs to begin with a compressed file, or with one of a package.
 const COMPRESSED: usize = 4 << 10;
 const PACKED: usize = 256;
+/// What it costs to tell what a disk or a part of one is. No real one has many.
+const DISK: usize = 16 << 10;
+/// How much of a file tells what it is, if that is read as it comes.
+const HEAD: u64 = archive::BLOCK as u64;
+
+fn within(archive: &str, name: &str) -> String {
+    let path = format!("{archive}!/{}", name.trim_end_matches('/'));
+    shortened(&path, MAX_PATH).into_owned()
+}
 
 /// What is read from one end to the other.
 fn is_stream(head: &[u8]) -> bool {
@@ -232,6 +246,21 @@ impl unpack::Out for Files<'_, '_, '_> {
 
     fn same(&mut self, content: &mut dyn Read) -> io::Result<()> {
         self.walk.stream(self.path, content, self.depth + 1)
+    }
+
+    fn disk(&mut self, name: &str, disk: &dyn Disk) {
+        let path = match name {
+            "" => self.path.to_owned(),
+            _ => within(self.path, name),
+        };
+        let depth = self.depth + 1;
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            match walk.image(&path, disk, depth)? {
+                true => Ok(()),
+                false => walk.stream(&path, &mut Pieces::whole(disk), depth),
+            }
+        });
     }
 
     fn meter(&self) -> Meter {
@@ -382,9 +411,32 @@ impl Walk<'_, '_> {
                 self.guarded(&inner, "could not be read", read);
             }
         } else if kind.is_file() {
-            let mut file = std::fs::File::open(path)?;
+            let mut file = open(path)?;
+            let before = state(&file.metadata()?)?;
             self.allow(file.metadata()?.len());
-            self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
+            self.guarded(name, DAMAGED, |walk| {
+                let mut head = Vec::new();
+                (&mut file).take(HEAD).read_to_end(&mut head)?;
+                let inside = walk.contents.inside;
+                // The image of a disk can be larger than memory.
+                if !is_stream(&head) && walk.image(name, &OnDisk::new(file.try_clone()?)?, 0)? {
+                    // The digest of the artifact itself is known already.
+                    let mut digest = None;
+                    if walk.contents.inside > inside && !root.is_file() {
+                        file.seek(io::SeekFrom::Start(0))?;
+                        digest = Hashed::new(&mut file).finish();
+                    }
+                    // Both have to be about the same bytes.
+                    if state(&file.metadata()?)? != before {
+                        walk.unread(name, CHANGED);
+                    } else if let Some(digest) = digest {
+                        walk.contents.add(name, Content::new(digest, false));
+                    }
+                    return Ok(());
+                }
+                file.seek(io::SeekFrom::Start(0))?;
+                walk.stream(name, &mut file, 0)
+            });
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -393,6 +445,20 @@ impl Walk<'_, '_> {
             self.unread(name, "is not a file or folder");
         }
         Ok(())
+    }
+
+    /// If this is a disk or a file system, what is on it. `false` if it isn't.
+    fn image(&mut self, path: &str, disk: &dyn Disk, depth: usize) -> io::Result<bool> {
+        let Some(read) = unpack::image(disk) else {
+            return Ok(false);
+        };
+        if self.files >= self.limits.files || depth > self.limits.depth {
+            self.unread(path, PAST_LIMIT);
+            return Ok(true);
+        }
+        self.files += 1;
+        read(disk, &mut Files::new(self, path, depth))?;
+        Ok(true)
     }
 
     /// Read a file, and keep its digest if there are others in it.
@@ -496,9 +562,13 @@ impl Walk<'_, '_> {
         self.images.file(path, &bytes);
         self.held += bytes.len() as u64;
         let before = self.contents.inside;
-        self.whole(path, &bytes, depth);
+        if !self.image(path, &&bytes[..], depth)? {
+            self.whole(path, &bytes, depth);
+        }
         let is_program = contents::is_program(&bytes);
         if is_program || self.contents.inside > before {
+            // What is behind a program was read by the same path.
+            self.contents.take(path);
             let digest = contents::sha256(&bytes);
             self.contents.add(path, Content::new(digest, is_program));
         }
@@ -552,7 +622,13 @@ impl Walk<'_, '_> {
         for wrong in wrong {
             self.unread(path, wrong);
         }
-        self.show(path, bytes);
+        // An AppImage has its files behind the program that starts it.
+        let end = program::with_image(bytes).unwrap_or(bytes.len());
+        self.show(path, &bytes[..end]);
+        if end < bytes.len() {
+            let mut files = Files::new(self, path, depth);
+            unpack::Out::disk(&mut files, "", &&bytes[end..]);
+        }
     }
 
     /// Returns whether more files may follow.
@@ -671,8 +747,7 @@ impl Walk<'_, '_> {
         self.images.entry(archive, name);
         self.there(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
-        let path = format!("{archive}!/{}", name.trim_end_matches('/'));
-        let path = shortened(&path, MAX_PATH);
+        let path = within(archive, name);
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
@@ -681,6 +756,31 @@ impl Walk<'_, '_> {
         }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
     }
+}
+
+/// Windows keeps no time that nobody can set back, but it can keep others from writing.
+fn open(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.read(true).open(path)
+}
+
+/// What changes with the contents of a file. Unix also has the time of the last
+/// change that nobody can set back.
+pub fn state(about: &std::fs::Metadata) -> io::Result<impl PartialEq> {
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (about.dev(), about.ino(), about.ctime(), about.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = ();
+    Ok((about.len(), about.modified()?, changed))
 }
 
 /// All of it, without taking twice the memory for something that is very large.

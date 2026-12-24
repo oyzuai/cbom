@@ -8,8 +8,8 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, checks, choice, chosen, curve, is_inside, is_key_builder,
-    is_name, is_piece, is_text, library, names, opened, parse,
+    archive, ask, asks, by_class, checks, choice, chosen, connecting, curve, is_inside,
+    is_key_builder, is_name, is_piece, is_text, library, names, opened, parse,
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -452,6 +452,15 @@ const PARTS: &[&str] = &[
     "SignatureSpi",
 ];
 
+/// Whether a class of a library, or one inside of it, opens addresses or puts them
+/// together, for `import okhttp3.*`.
+fn is_to_connect(class: &str) -> bool {
+    connecting().any(|known| {
+        let rest = known.strip_prefix(class);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
+    }) || opened(class, "<init>").is_some()
+}
+
 /// Whether the name of a type is that of one of the [`PARTS`] of Java.
 fn is_security_part(simple: &str, name: &str, unit: &Unit, program: &Program) -> bool {
     let packages = ["java.security", "javax.crypto"];
@@ -650,7 +659,10 @@ impl<'a> Follower<'a> {
             self.budget.spend(path.len() + first.len() + 32)?;
             // It can be all of a package, or all of a class.
             let package = format!("{}/{first}", path.replace('.', "/"));
-            if PLATFORM.contains(&&*package) || by_class(&package).is_some() {
+            let is_there = PLATFORM.contains(&&*package)
+                || by_class(&package).is_some()
+                || is_to_connect(&package);
+            if is_there {
                 let found = program.number(&package);
                 return Some(below(program, found));
             }
@@ -664,6 +676,15 @@ impl<'a> Follower<'a> {
         if LANGUAGE.contains(&first) {
             let found = program.number(&format!("java/lang/{first}"));
             return Some(below(program, found));
+        }
+        for import in unit.imports.iter().filter(|import| import.is_all) {
+            let path = program.name(import.path);
+            self.budget.spend(path.len() + first.len() + 256)?;
+            let package = format!("{}/{first}", path.replace('.', "/"));
+            if checks::is_known(&package) {
+                let found = program.number(&package);
+                return Some(below(program, found));
+            }
         }
         let is_whole = !rest.is_empty() && first.starts_with(|c: char| c.is_lowercase());
         let is_primitive = rest.is_empty() && parse::PRIMITIVES.contains(&first);
