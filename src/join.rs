@@ -308,7 +308,7 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                     .map(|caller| texts.one(&plain(caller))),
                 is_number: place["symbol"]
                     .as_str()
-                    .is_some_and(|symbol| symbol.starts_with("crypto.")),
+                    .is_some_and(|symbol| symbol.starts_with("crypto.") && path.ends_with(".go")),
             });
         }
     }
@@ -504,6 +504,11 @@ impl Matching<'_> {
                     continue;
                 }
                 let own = place.evidence != Evidence::DependencyCall;
+                // Made of several files, and names that were made short say nothing.
+                let is_bundle = place.file.is_empty()
+                    || own
+                        && !place.name().is_some_and(|name| files.contains_key(name))
+                        && place.caller.as_ref().is_some_and(|caller| caller.len() > 2);
                 // Nothing shows a use here, so one that has its match explains it.
                 let weak = place.evidence == Evidence::Weak;
                 let candidates = match step {
@@ -538,7 +543,7 @@ impl Matching<'_> {
                         "package" if place.file.is_empty() => is_free,
                         "package" => is_free && same_folder(&other.file, &place.file),
                         "caller" if place.is_bare() => {
-                            place.file.is_empty() || same_file(&other.file, &place.file)
+                            is_bundle || same_file(&other.file, &place.file)
                         }
                         _ => true,
                     };
@@ -726,6 +731,10 @@ mod tests {
         let moved = json!({"evidence": "own-call", "caller": "open",
             "location": "app!/src/auth.js", "line": 9});
         assert_eq!(joined(source(), built(moved)).0, ["yes"]);
+        // In a bundle, which has a name of its own.
+        let bundled = |caller: &str| json!({"evidence": "own-call", "caller": caller, "location": "app.js", "line": 1});
+        assert_eq!(joined(source(), built(bundled("open"))).0, ["yes"]);
+        assert_eq!(joined(source(), built(bundled("o"))).0, ["unknown"]);
     }
 
     /// The compiler put `seal` into `main`, and the program has no lines.
