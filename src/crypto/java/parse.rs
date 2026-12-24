@@ -499,7 +499,24 @@ struct Modifiers {
     is_private: bool,
 }
 
-pub(super) fn parse(text: &str, budget: &Budget, program: &mut Program) -> Result<Unit> {
+/// The packages of Java's own modules that [`super::source`] looks for.
+const BASE: &[&str] = &[
+    "java.io",
+    "java.security",
+    "java.security.spec",
+    "java.util",
+    "java.util.concurrent",
+    "javax.crypto",
+    "javax.net.ssl",
+];
+
+/// `name` is that of the file, without its end.
+pub(super) fn parse(
+    text: &str,
+    name: &str,
+    budget: &Budget,
+    program: &mut Program,
+) -> Result<Unit> {
     let tokens = tokens(text.trim_start_matches('\u{feff}'))?;
     let mut closes = vec![0; tokens.len()];
     let mut open = Vec::new();
@@ -535,7 +552,7 @@ pub(super) fn parse(text: &str, budget: &Budget, program: &mut Program) -> Resul
         depth: 0,
         nameless: HashMap::new(),
     };
-    parser.file()?;
+    parser.file(name)?;
     Ok(parser.unit)
 }
 
@@ -664,7 +681,7 @@ impl<'a> Parser<'a, '_> {
         number
     }
 
-    fn file(&mut self) -> Result<()> {
+    fn file(&mut self, name: &'a str) -> Result<()> {
         while self.what() != What::End {
             if self.takes(b';')? {
                 continue;
@@ -679,6 +696,15 @@ impl<'a> Parser<'a, '_> {
                 }
                 What::Name("import") => {
                     self.next()?;
+                    if self.is_word("module") && matches!(self.ahead(1), What::Name(_)) {
+                        self.next()?;
+                        let module = self.dotted()?;
+                        self.wants(b';')?;
+                        if module == "java.base" || module == "java.se" {
+                            self.base();
+                        }
+                        continue;
+                    }
                     let is_static = self.takes_word("static")?;
                     let path = self.dotted()?;
                     let is_all = self.takes(b'*')?;
@@ -693,14 +719,32 @@ impl<'a> Parser<'a, '_> {
                 // `module-info.java` only says which packages there are.
                 What::Name("module" | "open") => return Ok(()),
                 _ => {
+                    let start = self.at;
                     self.modifiers()?;
                     if !self.class()? {
-                        return Err(NOT_JAVA);
+                        // `void main() {…}` in no class is in one that is
+                        // named after the file, with all that follows.
+                        self.at = start;
+                        self.base();
+                        let path = format!("{}{name}", self.unit.package);
+                        return self.body(&path, name, Vec::new(), "", None);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Everything of Java that is of interest can be used by its name.
+    fn base(&mut self) {
+        for package in BASE {
+            let path = self.number_of(package);
+            self.unit.imports.push(Import {
+                path,
+                is_static: false,
+                is_all: true,
+            });
+        }
     }
 
     /// `java.util.List`, or `java.util.` before a star.
@@ -939,6 +983,12 @@ impl<'a> Parser<'a, '_> {
         let read = |parser: &mut Self| {
             if let Some(at) = header {
                 parser.record(class, first, at)?;
+            }
+            if word.is_empty() {
+                while parser.what() != What::End {
+                    parser.member(class, first, name, false)?;
+                }
+                return Ok(());
             }
             parser.wants(b'{')?;
             if word == "enum" {

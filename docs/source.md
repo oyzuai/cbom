@@ -102,6 +102,10 @@ parameters, fields and what methods give back work alike in both.
 - Code that is made by tools before it is compiled isn't in the checkout. A call to it is
   open, and is reported where an algorithm depends on it.
 - A name that is written into an array after the array was given away isn't followed.
+- Libraries that are only named in the source are not known by what they offer:
+  `DigestUtils.md5Hex`, `Hashing.md5()`. Nor are programs that Java code runs, and
+  algorithms that are asked for by `getService` or `Class.forName`. These are not
+  reported yet.
 
 Other languages for the Java machine can have a parser of their own that gives the same
 `Unit`, and share the rest.

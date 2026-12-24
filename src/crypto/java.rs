@@ -129,6 +129,9 @@ pub(super) struct Later {
     left: u64,
     /// Source, until all types are known.
     sources: source::Files,
+    /// Classes that are asked for an algorithm by a method that others could
+    /// have given them, with the file that does.
+    inherited: BTreeSet<(Name, String)>,
 }
 
 /// An Android file, until it is known which mapping is about it.
@@ -429,6 +432,15 @@ struct Asked {
     /// Which of its arguments the name is, with the object itself as the first.
     argument: usize,
     symbol: &'static str,
+}
+
+/// Whether a method gives back what has a name for its algorithm. Classes made
+/// from `MessageDigest` have its `getInstance` too, by their own name.
+fn gives_factory(kind: &str) -> bool {
+    let given = kind
+        .rsplit_once(")L")
+        .and_then(|(_, kind)| kind.strip_suffix(';'));
+    given.is_some_and(|given| asks(given, "getInstance", "(Ljava/lang/String;)V", 1).is_some())
 }
 
 /// Whether a call is given the name of an algorithm.
@@ -1360,6 +1372,15 @@ impl<'a, 'b> Reading<'a, 'b> {
                 chosen(into, self.file.path);
             }
             let called = known.unwrap_or(call.name);
+            if called == "getInstance" && gives_factory(call.kind) {
+                let class = into.java.program.number(&owner);
+                if asks(&owner, called, call.kind, call.arguments.len()).is_none()
+                    && into.keep(self.file.path.len())
+                {
+                    let path = self.file.path.to_owned();
+                    into.java.inherited.insert((class, path));
+                }
+            }
             if let Some(mut asked) = asks(&owner, called, call.kind, call.arguments.len()) {
                 if asked.on == UNTOLD {
                     match parameters.kinds.get(at) {
@@ -2178,8 +2199,14 @@ fn keys(
 /// Once all classes are known, see which names get to the calls that take one.
 pub(super) fn finish(into: &mut Cryptography) {
     source::follow(into);
+    let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
+    for (class, path) in std::mem::take(&mut into.java.inherited) {
+        if into.java.program.inherits(class, "getInstance", is_factory) {
+            chosen(into, &path);
+        }
+    }
     let later = std::mem::take(&mut into.java);
     let mut followed = later.program.follow();
     let mut open = later.open;

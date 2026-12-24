@@ -1272,6 +1272,31 @@ fn java_source_is_read_as_java_reads_it() {
     ] {
         assert_eq!(program(members), is("MD5"), "{members}");
     }
+    // The method is another class's, or nobody says whose it is.
+    let file = |text: &str| {
+        let answer = java_source(text);
+        (used(&answer), state(&answer).to_owned())
+    };
+    let own = "import java.security.*; abstract class M extends MessageDigest";
+    for text in [
+        r#"import static java.security.MessageDigest.getInstance;
+            class A { Object f() { return getInstance("MD5"); } }"#,
+        r#"import static java.security.MessageDigest.*;
+            class A { Object f() { return getInstance("MD5"); } }"#,
+        &format!(r#"{own} {{}} class A {{ Object f() {{ return M.getInstance("MD5"); }} }}"#),
+        &format!(r#"{own} {{ Object f() {{ return getInstance("MD5"); }} }}"#),
+        r#"import module java.base; class A { Object f() { return MessageDigest.getInstance("MD5"); } }"#,
+        r#"void main() { IO.println(MessageDigest.getInstance("MD5")); } int n; class B {}"#,
+    ] {
+        assert_eq!(file(text), is("MD5"), "{text}");
+    }
+    for text in [
+        r#"import java.security.*; class A { void f() { g(MessageDigest::getInstance); } }"#,
+        r#"class A { Object f() { return g().getInstance("MD5"); } }"#,
+        r#"import x.*; class A { Object f() { return MessageDigest.getInstance("MD5"); } }"#,
+    ] {
+        assert_eq!(file(text).1, "partial", "{text}");
+    }
     // None of these calls it.
     for members in [
         r#"// MessageDigest.getInstance("MD5")"#,
@@ -1309,7 +1334,6 @@ fn broken_java_source_is_not_said_to_be_read() {
         "class A { void f() { a b c; } }",
         "class A { } }",
         "\\u0063lass A { }",
-        "int main() { }",
     ] {
         let answer = java_source(text);
         assert_eq!(state(&answer), "not-covered", "{text}");

@@ -31,8 +31,12 @@ const ANYTHING: &str = "?";
 const MAX_LINE: usize = 100;
 /// How deep constants are made of others.
 const MAX_CONSTANTS: usize = 8;
-/// What a file may take once all are known, beside what its size allows.
-const WORK: u64 = 1 << 30;
+/// What all files may take once they are known, beside what their size allows.
+/// Each unit is a look into a table here, which takes far longer than a byte.
+const WORK: u64 = 1 << 27;
+const WORK_PER_BYTE: u64 = 4;
+/// The type of a method that takes one text.
+const TAKES: &str = "(Ljava/lang/String;)V";
 
 struct Source {
     path: String,
@@ -49,7 +53,9 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if into.java.program.is_full() {
         return Err(MORE_PLACES);
     }
-    let unit = parse::parse(text, file.budget, &mut into.java.program)?;
+    let name = file.name();
+    let name = name.strip_suffix(".java").unwrap_or(name);
+    let unit = parse::parse(text, name, file.budget, &mut into.java.program)?;
     if library(&unit.package).is_some() {
         into.missed(file.path, LIBRARY);
         return Ok(());
@@ -211,9 +217,13 @@ const LANGUAGE: &[&str] = &[
 const PLATFORM: &[&str] = &[
     "java/io/Closeable",
     "java/io/Serializable",
+    "java/security/AlgorithmParameterGenerator",
+    "java/security/AlgorithmParameters",
     "java/security/KeyFactory",
     "java/security/KeyPairGenerator",
+    "java/security/KeyStore",
     "java/security/MessageDigest",
+    "java/security/SecureRandom",
     "java/security/Signature",
     "java/security/spec/ECGenParameterSpec",
     "java/security/spec/NamedParameterSpec",
@@ -326,7 +336,8 @@ pub(super) fn follow(into: &mut Cryptography) {
         return;
     }
     let sizes = files.iter().map(|file| file.unit.size() as u64);
-    let work = sizes.sum::<u64>().saturating_mul(32).saturating_add(WORK);
+    let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
+    let work = work.saturating_add(WORK);
     let mut follower = Follower {
         all: Index::new(&files),
         known: Vec::new(),
@@ -383,7 +394,7 @@ impl<'a> Follower<'a> {
             .spend(32 + whole.len() + unit.imports.len() * 4)?;
         let (first, rest) = whole.split_once('.').unwrap_or((&whole, ""));
         let is_known = |program: &mut Program, path: &str| {
-            let path = program.number(path);
+            let path = program.find(path)?;
             self.all.classes.contains_key(&path).then_some(path)
         };
         let below = |program: &mut Program, base: Name| {
@@ -462,7 +473,10 @@ impl<'a> Follower<'a> {
         let mut at = 0;
         while let Some(above) = line.get(at).and_then(|class| self.all.above.get(class)) {
             for above in above {
-                if line.len() < MAX_LINE && !line.contains(above) {
+                if line.len() >= MAX_LINE || self.budget.spend(line.len() / 4 + 1).is_none() {
+                    break;
+                }
+                if !line.contains(above) {
                     line.push(*above);
                 }
             }
@@ -663,10 +677,10 @@ impl<'a> Follower<'a> {
                         return of_field(program, field);
                     }
                     let path = format!("{}${}", program.name(class), program.name(name));
-                    let path = program.number(&path);
-                    match self.all.classes.contains_key(&path) {
-                        true => Kind::Class(path),
-                        false => Kind::Unknown,
+                    self.budget.spend(path.len());
+                    match program.find(&path) {
+                        Some(path) if self.all.classes.contains_key(&path) => Kind::Class(path),
+                        _ => Kind::Unknown,
                     }
                 }
                 Kind::Package(package) => {
@@ -794,7 +808,14 @@ impl<'a> Follower<'a> {
             (self.own(path, init), path)
         } else if let Some(on) = about.on {
             match known.kinds[on as usize] {
-                Kind::Of(path, 0) | Kind::Class(path) => (self.methods(path, about.name), path),
+                Kind::Of(path, 0) | Kind::Class(path) => {
+                    let methods = self.methods(path, about.name);
+                    let given = match methods.is_empty() {
+                        true => self.factory(program, path, about.name),
+                        false => None,
+                    };
+                    (methods, given.unwrap_or(path))
+                }
                 Kind::Of(path, _) if program.name(path) == "java/lang/String" => {
                     (Vec::new(), program.number(TEXTS))
                 }
@@ -821,7 +842,11 @@ impl<'a> Follower<'a> {
                             Some(self.methods(class, about.name)).filter(|found| !found.is_empty())
                         })
                     });
-                    (found.unwrap_or_default(), nowhere)
+                    let owner = match found {
+                        Some(_) => None,
+                        None => self.outside(program, at, about.name),
+                    };
+                    (found.unwrap_or_default(), owner.unwrap_or(nowhere))
                 }
             }
         };
@@ -855,6 +880,26 @@ impl<'a> Follower<'a> {
         };
         let suiting: Vec<_> = fits.iter().filter(suits).copied().collect();
         Target::Methods(if suiting.is_empty() { fits } else { suiting })
+    }
+
+    /// The class outside of the checkout that a class has a method from that is
+    /// given the name of an algorithm.
+    fn factory(&self, program: &Program, class: Name, name: Name) -> Option<Name> {
+        let line = self.line(class);
+        self.budget.spend(8 * line.len())?;
+        let mut line = line.iter().copied();
+        line.find(|class| asks(program.name(*class), program.name(name), TAKES, 1).is_some())
+    }
+
+    /// The same for a method that is called without saying whose it is.
+    fn outside(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
+        let mut around = self.all.around(at);
+        let above = around.find_map(|class| self.factory(program, class.path, name));
+        above.or_else(|| {
+            let classes = self.imported(program, at.0, name).into_iter();
+            let mut outside = classes.filter(|class| !self.all.classes.contains_key(class));
+            outside.find_map(|class| self.factory(program, class, name))
+        })
     }
 
     /// Only what the class itself has.
@@ -958,7 +1003,7 @@ impl<'a> Follower<'a> {
         let mut waiting = vec![id];
         let mut seen = HashSet::new();
         while let Some(id) = waiting.pop() {
-            self.budget.spend(4)?;
+            self.budget.spend(16)?;
             if !seen.insert(id) {
                 continue;
             }
@@ -1380,10 +1425,18 @@ impl<'a> Follower<'a> {
             }
         }
         for handle in &unit.handles {
-            let methods = match self.known[file].kinds[handle.on as usize] {
-                Kind::Of(class, _) | Kind::Class(class) => self.methods(class, handle.name),
-                _ => Vec::new(),
+            let class = match self.known[file].kinds[handle.on as usize] {
+                Kind::Of(class, _) | Kind::Class(class) => Some(class),
+                _ => None,
             };
+            let methods = class.map(|class| self.methods(class, handle.name));
+            let methods = methods.unwrap_or_default();
+            if let (true, Some(class)) = (methods.is_empty(), class) {
+                let factory = self.factory(&into.java.program, class, handle.name);
+                if factory.is_some() {
+                    chosen(into, &self.all.files[file].path);
+                }
+            }
             for method in methods {
                 self.opens(&mut into.java.program, method);
             }
@@ -1478,7 +1531,7 @@ impl<'a> Follower<'a> {
                     1
                 };
                 let name = program.name(about.name);
-                if let Some(asked) = asks(path, name, "(Ljava/lang/String;)V", 1) {
+                if let Some(asked) = asks(path, name, TAKES, 1) {
                     for argument in arguments.iter().take(most) {
                         self.ask(into, &asked, (file, call), *argument, spot);
                     }
@@ -1514,6 +1567,12 @@ impl<'a> Follower<'a> {
                 }
             }
             Target::Anything => {
+                if arguments
+                    .first()
+                    .is_some_and(|name| self.is_choice(into, file, call, *name))
+                {
+                    chosen(into, &self.all.files[file].path);
+                }
                 spot.call = (arguments.len() > 1).then_some(call);
                 for (index, argument) in (1..).zip(arguments) {
                     let is_other = matches!(unit.node(*argument), Node::Number(_) | Node::Function);
@@ -1556,6 +1615,18 @@ impl<'a> Follower<'a> {
         let at = self.seen(&into.java.program, asked.symbol, spot);
         let places = from.places.into_iter().collect();
         ask(into, asked, (&texts, places, from.open), parameters, &at);
+    }
+
+    /// Whether something of an unknown type is asked for what has the name of an
+    /// algorithm: `factory().getInstance("MD5")`.
+    fn is_choice(&self, into: &Cryptography, file: usize, call: u32, name: Id) -> bool {
+        let program = &into.java.program;
+        let about = &self.unit(file).calls[call as usize];
+        program.name(about.name) == "getInstance"
+            && match self.constant(program, (file, name), MAX_CONSTANTS) {
+                Some(Constant::Text(name)) => !choice(&name).is_empty(),
+                _ => false,
+            }
     }
 
     /// `Class.forName(name).getMethod("getInstance", String.class)` asks for an
