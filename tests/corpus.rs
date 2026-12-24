@@ -76,7 +76,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Password, "Password and key derivation"),
     (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
-    (Kind::PrivateKey, "Private keys"),
+    (Kind::PrivateKey, "Private and secret keys"),
 ];
 
 #[derive(Deserialize)]

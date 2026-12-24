@@ -21,6 +21,19 @@ pub(super) fn is_nginx(text: &str) -> bool {
     })
 }
 
+/// They come with nginx, and set nothing here.
+const OWN_FILES: &[&str] = &[
+    "fastcgi.conf",
+    "fastcgi_params",
+    "koi-utf",
+    "koi-win",
+    "mime.types",
+    "proxy_params",
+    "scgi_params",
+    "uwsgi_params",
+    "win-utf",
+];
+
 /// Settings with texts for people, logs or other servers.
 const OTHERS: &[&str] = &[
     "access_log",
@@ -169,6 +182,12 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         });
     };
     match base {
+        "include" => {
+            let file = value.rsplit('/').next().unwrap_or(&value);
+            if !OWN_FILES.contains(&file) {
+                reader.includes(&value, line);
+            }
+        }
         "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
             if let Some((command, value)) = values.split_first() {

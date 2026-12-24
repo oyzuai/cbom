@@ -48,7 +48,7 @@ fn written(name: &str, text: &str) -> String {
 }
 
 /// Every language, by a name that it goes by.
-const FILES: [(&str, &str); 11] = [
+const FILES: [(&str, &str); 14] = [
     (
         "values.yaml",
         include_str!("corpus/src/settings/chart/values.yaml"),
@@ -89,6 +89,18 @@ const FILES: [(&str, &str); 11] = [
     (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
+    ),
+    (
+        "web.config",
+        include_str!("corpus/src/settings/dotnet/web.config"),
+    ),
+    (
+        "app.config",
+        include_str!("corpus/src/settings/dotnet/app.config"),
+    ),
+    (
+        "machine.config",
+        include_str!("corpus/src/settings/dotnet/machine.config"),
     ),
 ];
 
@@ -134,13 +146,36 @@ fn a_secret_is_never_repeated() {
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
         ("a.sql", "CREATE CERTIFICATE c ENCRYPTION BY PASSWORD = 'SECRET';\nSELECT md5('SECRET"),
+        ("web.config", "<a><machineKey validation='SECRET' validationKey='SECRET' decryption='SECRET' decryptionKey='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation='SHA1' validationKey='SECRET' decryption='Auto' decryptionKey='SECRET,IsolateApps'/></a>"),
+        ("web.config", "<a><machineKey validationKey='SECRET' compatibilityMode='SECRET'/><httpRuntime targetFramework='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation=\"SHA1\" validationKey=\"SECRET decryption=\"AES\"/></a>"),
+        ("web.config", "<a><machineKey validationKey='x'SECRET/></a>"),
+        ("web.config", "<a><machineKey SECRET/></a>"),
+        ("web.config", "<a><add key='TlsKey' value='SECRET'/><add key='Cipher' value='SECRET'/><SECRET"),
+        ("web.config", "<a><add name='a' connectionString='Server=a;Password=SECRET;Encrypt=SECRET;SslMode=SECRET;TlsVersion=SECRET'/></a>"),
+        ("web.config", "<a><add name='a' connectionString='Password=\"a;Encrypt=True;SECRET=SECRET\";SECRET'/></a>"),
+        ("web.config", "<a><setting name='TlsPassword'><value>SECRET</value></setting><tls>SECRET</tls></a>"),
+        ("web.config", "<a><EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#SECRET'/><CipherValue>SECRET</CipherValue></a>"),
+        ("web.config", "<a><security mode='SECRET'><transport sslProtocols='SECRET'/><message algorithmSuite='SECRET'/></security></a>"),
+        ("web.config", "<a><cryptoClass a='SECRET'/><membership hashAlgorithmType='SECRET'><add passwordFormat='SECRET'/></membership></a>"),
+        ("web.config", "<a><AppContextSwitchOverrides value='Switch.SECRET=true;SECRET'/><access sslFlags='SECRET'/></a>"),
+        ("web.config", "<a><user name='a' password='SECRET'/><credentials passwordFormat='SHA1'><user password='SECRET'/></credentials></a>"),
     ] {
         let said = written(name, &text.replace("SECRET", SECRET));
         assert!(!said.contains("7Hx9QzSecret"), "{name}: {text}\n{said}");
     }
     for (name, text) in FILES {
         let said = written(name, text);
-        for secret in ["hunter2", "cGxhbnRlZC1", "LS0tLS1CRUdJTiB", "MIGHAgEA"] {
+        for secret in [
+            "hunter2",
+            "01020304",
+            "41424344",
+            "cGxhbnRlZC1kYXRh",
+            "cGxhbnRlZC1",
+            "LS0tLS1CRUdJTiB",
+            "MIGHAgEA",
+        ] {
             assert!(!said.contains(secret), "{name}: {said}");
         }
     }
@@ -165,6 +200,11 @@ fn what_a_variable_or_a_template_chooses_is_not_guessed() {
         ("a.sh", "openssl enc \"-$cipher\" -in a\n"),
         ("a.sh", "openssl genpkey -algorithm \"$(cat kind)\"\n"),
         ("a.sh", "\"$TOOL\" --cipher \"$CIPHER\"\n"),
+        ("web.config", "<a><machineKey validation='#{Validation}'/></a>"),
+        ("web.config", "<a><machineKey validation='$(Kind)' decryption='__Kind__'/></a>"),
+        ("web.config", "<a><add key='JwtAlgorithm' value='%ALG%'/></a>"),
+        ("web.config", "<a><add connectionString='Server=a;Encrypt={{Encrypt}}'/></a>"),
+        ("web.config", "<a><message algorithmSuite='#{Suite}'/></a>"),
         ("a.sql", "SELECT digest(x, kind) FROM a;\n"),
         ("a.sql", "SELECT hmac(x, 'k', :'kind');\n"),
         ("a.sql", "SELECT encrypt(x, 'k', 'aes-' || mode);\n"),
@@ -199,6 +239,26 @@ fn what_is_turned_off_is_not_in_use() {
             "AES",
         ),
         ("sshd_config", "Port 22\nMACs -hmac-md5\n", "MD5"),
+        (
+            "web.config",
+            "<a><!-- <machineKey validation='MD5'/> --></a>",
+            "MD5",
+        ),
+        (
+            "web.release.config",
+            "<a><machineKey validation='MD5' xdt:Transform='Remove'/></a>",
+            "MD5",
+        ),
+        (
+            "web.config",
+            "<a><add connectionString='Server=a;Encrypt=False;SslMode=None'/></a>",
+            "TLS",
+        ),
+        (
+            "web.config",
+            "<a><access sslFlags='None'/><forms requireSSL='false'/></a>",
+            "TLS",
+        ),
         ("a.sh", "# md5sum a\necho md5\n", "MD5"),
         (
             "a.sql",
@@ -239,6 +299,12 @@ fn what_is_not_written_correctly_is_reported() {
         ("a.sh", "echo 'never ends\nmd5sum a\n"),
         ("a.sh", "cat <<EOF\nmd5sum a\n"),
         ("a.sql", "SELECT 'never ends;\nSELECT md5(a);\n"),
+        ("web.config", "<a><machineKey validation='SHA1'></a>"),
+        (
+            "web.config",
+            "<a b='never ends><machineKey validation='SHA1'/></a>",
+        ),
+        ("web.config", "<a><!-- never ends"),
     ] {
         let answer = scan(name, text);
         let said = unread(&answer);
@@ -415,6 +481,41 @@ fn a_text_cannot_take_long() {
     ] {
         texts.push(("a.sql", many(part)));
     }
+    for part in [
+        "<a>",
+        "<a/>",
+        "<a b='c'/>",
+        "<!--",
+        "<![CDATA[",
+        "<machineKey validation='SHA1'/>",
+        "<security mode='Transport'>",
+        "<wsHttpBinding>",
+        "<add key='tls' value='x;y=z;'/>",
+        "&#60;",
+        "& ",
+        "<x>__a</x>",
+        "\n<b\n c='1'\n",
+    ] {
+        texts.push(("web.config", format!("<a>{}", many(part))));
+    }
+    for part in [
+        "__a",
+        "%a",
+        "#{a",
+        "{{",
+        "Encrypt=True;",
+        "a=b,",
+        "&lt;",
+        "&",
+    ] {
+        let value = many(part);
+        texts.push((
+            "web.config",
+            format!("<a><add key='a' value='{value}'/></a>"),
+        ));
+    }
+    let many_attributes = many("a='1' ");
+    texts.push(("web.config", format!("<a {many_attributes}/>")));
     // One value alone.
     for (name, start, part) in [
         ("a.yaml", "ssl_ciphers: ", "RC4-SHA:"),
@@ -425,6 +526,7 @@ fn a_text_cannot_take_long() {
         ("sshd_config", "Ciphers ", "aes128-ctr,"),
         ("a.sh", "openssl ciphers ", "RC4-SHA:"),
         ("a.sh", "echo ", "md5 "),
+        ("web.config", "<a sslProtocols='", "Tls12,"),
     ] {
         texts.push((name, format!("{start}{}\n", long(part))));
     }
@@ -581,4 +683,141 @@ fn what_is_only_known_when_it_runs_is_said() {
     ] {
         assert_eq!(state(&scan("a.sh", text)), "covered", "{text}");
     }
+}
+
+/// The setting and line of each finding with this name.
+fn places(answer: &Value, name: &str) -> Vec<(String, u64)> {
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let places = findings
+        .iter()
+        .filter(|finding| finding["name"] == name)
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+    let place = |of: &Value| {
+        let setting = of["symbol"].as_str().unwrap().to_owned();
+        (setting, of["line"].as_u64().unwrap())
+    };
+    places.map(place).collect()
+}
+
+#[test]
+fn the_keys_of_asp_net_are_told_by_their_place_alone() {
+    let key = "0123456789abcdef".repeat(4);
+    let text = format!(
+        "<a>\n<machineKey validation='SHA1'\nvalidationKey='{key}'\ndecryption='AES'\ndecryptionKey='{key}'/></a>"
+    );
+    let answer = scan("web.config", &text);
+    let one = |name: &str, line| vec![(name.to_owned(), line)];
+    let key_of = |name: &str| places(&answer, name);
+    assert_eq!(key_of("HMAC-SHA-1 secret key"), one("validationKey", 3));
+    assert_eq!(key_of("AES-256 secret key"), one("decryptionKey", 5));
+    for value in ["AutoGenerate,IsolateApps", "#{Key}", ""] {
+        let text = format!("<a><machineKey validation='SHA1' validationKey='{value}'/></a>");
+        let answer = scan("web.config", &text);
+        assert_eq!(names(&answer), ["HMAC-SHA-1"], "{value}");
+    }
+}
+
+#[test]
+fn settings_of_the_classic_net_framework() {
+    for (text, found, missed) in [
+        ("<machineKey validation='AES' decryption='Auto'/>", "AES HMAC-SHA-1", ""),
+        ("<machineKey validation='3DES' decryption='DES'/>", "3DES DES HMAC-SHA-1", ""),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='#{Key}'/>", "HMAC-SHA-1", "a variable or template"),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='0123456789abcdef'/>", "DES DES secret key HMAC-SHA-1", ""),
+        ("<machineKey validation='alg:HMACSHA384'/>", "HMAC-SHA-384", ""),
+        ("<machineKey validation='alg:Own.Hash'/>", "", "not known"),
+        ("<machineKey/>", "", "its own default"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework20SP2'/>", "HMAC-SHA-256", "before version 4.5"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework45'/><httpRuntime targetFramework='4.0'/>", "HMAC-SHA-256", ""),
+        ("<httpRuntime targetFramework='4.0'/>", "", "before version 4.5"),
+        ("<httpRuntime targetFramework='4.5'/>", "", ""),
+        ("<httpRuntime targetFramework='4.7.2'/>", "", ""),
+        ("<membership><providers><add passwordFormat='Clear'/></providers></membership>", "", ""),
+        ("<membership><providers><add passwordFormat='Hashed'/></providers></membership>", "", "its own default"),
+        ("<membership hashAlgorithmType='SHA1'><providers><add passwordFormat='Hashed'/></providers></membership>", "SHA-1", ""),
+        ("<forms><credentials passwordFormat='MD5'/></forms>", "MD5", ""),
+        ("<basicHttpBinding><binding><security mode='Transport'/></binding></basicHttpBinding>", "TLS", ""),
+        ("<basicHttpBinding><binding><security mode='None'/></binding></basicHttpBinding>", "", ""),
+        ("<netTcpBinding><binding><security mode='Transport'/></binding></netTcpBinding>", "", "does not say with which"),
+        ("<wsHttpBinding><binding><security mode='Message'/></binding></wsHttpBinding>", "", "its own default"),
+        ("<wsHttpBinding><binding><security mode='Message'><message algorithmSuite='Basic128'/></security></binding></wsHttpBinding>", "AES-128 RSAES-OAEP SHA-1", ""),
+        ("<transport sslProtocols='None'/>", "TLS", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=true'/>", "", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=false'/>", "", ""),
+        ("<connectionStrings configProtectionProvider='DataProtectionConfigurationProvider'/>", "DPAPI", ""),
+        ("<SignatureMethod Algorithm='http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'/>", "RSASSA-PKCS1 SHA-256", ""),
+        ("<DigestMethod Algorithm='http://www.w3.org/2000/09/xmldsig#sha1'/>", "SHA-1", ""),
+        ("<Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>", "", ""),
+        ("<add key='StorageConnection' value='DefaultEndpointsProtocol=https;AccountName=a;AccountKey=b'/>", "TLS", ""),
+        ("<runtime><assemblyBinding><dependentAssembly><assemblyIdentity name='System.Security.Cryptography.Algorithms' publicKeyToken='b03f5f7f11d50a3a'/></dependentAssembly></assemblyBinding></runtime>", "", ""),
+        ("<compilation><assemblies><add assembly='BouncyCastle.Crypto, Version=1.8.0.0'/></assemblies></compilation>", "", ""),
+    ] {
+        let answer = scan("web.config", &format!("<configuration>{text}</configuration>"));
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named.join(" "), found, "{text}: {answer}");
+        let said = unread(&answer);
+        match missed {
+            "" => assert_eq!(state(&answer), "covered", "{text}: {said}"),
+            missed => assert!(said.contains(missed), "{text}: {said}"),
+        }
+    }
+    let answer = scan("a.config", "<a><transport sslProtocols='Tls|Tls11'/></a>");
+    let versions = answer["findings"].to_string();
+    assert!(
+        versions.contains("\"1.0\"") && versions.contains("\"1.1\""),
+        "{versions}"
+    );
+}
+
+/// Settings that are in a file which isn't there could be anything.
+#[test]
+fn settings_that_are_not_there_are_said() {
+    const GONE: &str = "includes settings that are not there";
+    let nginx = |of: &str| format!("server {{\n  listen 443 ssl;\n  include {of};\n}}\n");
+    let cases = [
+        ("nginx.conf", nginx("/etc/nginx/ssl.conf"), "ssl.conf"),
+        ("nginx.conf", nginx("conf.d/*.conf"), "conf.d/a.conf"),
+        ("nginx.conf", nginx("\"sites/$host.conf\""), ""),
+        (
+            "sshd_config",
+            "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n".to_owned(),
+            "sshd_config.d/50-a.conf",
+        ),
+        (
+            "openssl.cnf",
+            ".include /etc/ssl/other.cnf\n[req]\ndefault_md = sha256\n".to_owned(),
+            "other.cnf",
+        ),
+        (
+            "openssl.cnf",
+            ".include = conf.d\n[req]\ndefault_md = sha256\n".to_owned(),
+            "conf.d/a.cnf",
+        ),
+        (
+            "web.config",
+            "<configuration><system.web><machineKey configSource=\"Config\\Keys.config\"/></system.web></configuration>".to_owned(),
+            "Config/Keys.config",
+        ),
+    ];
+    for (index, (name, text, other)) in cases.into_iter().enumerate() {
+        let alone = scan(name, &text);
+        assert!(unread(&alone).contains(GONE), "{text}: {}", unread(&alone));
+        assert_ne!(state(&alone), "covered", "{text}");
+        if other.is_empty() {
+            continue;
+        }
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let _ = fs::remove_dir_all(&folder);
+        for (path, text) in [(name, &*text), (other, "# nothing\n")] {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
+    }
+    let said = unread(&scan("nginx.conf", &nginx("mime.types")));
+    assert!(!said.contains(GONE), "{said}");
 }
