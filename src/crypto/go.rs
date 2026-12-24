@@ -17,7 +17,7 @@ use std::{
     collections::{hash_map::Entry, BTreeSet, HashMap},
     sync::LazyLock,
 };
-use table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, REGISTERED, SSH, TLS};
+use table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, REGISTERED, SILENT, SSH, TLS};
 
 /// In every Go program, so without it the names were taken out.
 const NAMES: &str = "runtime.main";
@@ -116,7 +116,19 @@ impl Build {
             Some(23) if !off("tlskyber=0") => groups.push("X25519Kyber768Draft00"),
             _ => {}
         }
+        // Go 1.27.5 can leave out the weaker ones, whatever the program chooses.
+        let kept: &[&str] = match self.setting("tlskex") {
+            Some("no256ecc") => &["P-384", "P-521"],
+            Some("pq") => &[],
+            _ => return groups,
+        };
+        groups.retain(|group| group.contains("MLKEM") || kept.contains(group));
         groups
+    }
+
+    fn setting(&self, name: &str) -> Option<&str> {
+        let mut all = self.debug.split(',').filter_map(|set| set.split_once('='));
+        all.find(|(set, _)| *set == name).map(|(_, value)| value)
     }
 
     /// Whose code a function is.
@@ -590,10 +602,39 @@ fn may_bring_its_own(package: &str) -> bool {
         && !KNOWN.iter().any(|known| known.starts_with(package))
 }
 
+/// A function of the standard library that anyone can call, in a package with
+/// algorithms, and which the tables don't have: that of a newer Go.
+fn is_new(function: &str) -> bool {
+    static KNOWN: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+        let all = WANTED.iter().copied().chain(SILENT.iter().copied());
+        let all = all.filter(|name| name.starts_with("crypto/"));
+        all.flat_map(|name| [name, package(name)]).collect()
+    });
+    let package = package(function);
+    let name = function[package.len()..].strip_prefix('.');
+    // Those of a type can only be reached through others.
+    let is_public = name.is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_uppercase()) && !name.contains(['.', '['])
+    });
+    is_public
+        && !matches!(package, "crypto/tls" | "crypto/x509")
+        && KNOWN.contains(package)
+        && !KNOWN.contains(function)
+}
+
 fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Build) {
     let (mut found, mut unknown) = (BTreeSet::new(), BTreeSet::new());
     let mut last = "";
     for function in program.functions() {
+        if is_new(function) {
+            into.missed(
+                file.path,
+                format!(
+                    "has {}, a function of a newer Go that is not known",
+                    name(function)
+                ),
+            );
+        }
         let package = package(function);
         if package == last || sets_up(function) {
             continue;
@@ -660,6 +701,45 @@ mod tests {
         }
         for (_, name) in CIPHERS.iter().chain(PACKAGES) {
             assert!(named(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_build_can_leave_out_key_exchanges() {
+        let groups = |minor, debug: &str| {
+            let build = Build {
+                minor: Some(minor),
+                module: None,
+                debug: debug.to_owned(),
+            };
+            build.groups().len()
+        };
+        for (minor, debug, expected) in [
+            (22, "", 4),
+            (24, "tlsmlkem=0", 4),
+            (27, "", 7),
+            (27, "tlskex=all", 7),
+            (27, "gotestjsonbuildtext=1,tlskex=no256ecc", 5),
+            (27, "tlskex=pq", 3),
+        ] {
+            assert_eq!(groups(minor, debug), expected, "go1.{minor} {debug}");
+        }
+    }
+
+    #[test]
+    fn functions_of_a_newer_go_are_told() {
+        for (function, expected) in [
+            ("crypto/sha3.Sum512", false),
+            ("crypto/sha3.Sum1024", true),
+            ("crypto/hmac.Equal", false),
+            ("crypto/hmac.equal", false),
+            ("crypto/hmac.New.func1", false),
+            ("crypto/ecdh.(*PrivateKey).New", false),
+            ("crypto/tls.New", false),
+            ("crypto/rand.Read", false),
+            ("example.com/crypto/sha3.Sum1024", false),
+        ] {
+            assert_eq!(is_new(function), expected, "{function}");
         }
     }
 
