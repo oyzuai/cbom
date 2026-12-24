@@ -163,6 +163,29 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     of(&mut reader, &text, format);
 }
 
+/// A command in a program of another language, which has it in this line.
+pub(super) fn command(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
+    line: u32,
+    caller: Option<String>,
+) {
+    let mut reader = Reader {
+        into,
+        file,
+        before: line.saturating_sub(1),
+        flat: true,
+        caller,
+        depth: 1,
+        said: 0,
+    };
+    if file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    of(&mut reader, text, Format::Shell);
+}
+
 fn of(reader: &mut Reader, text: &str, format: Format) {
     // Windows ends its lines with two letters.
     let text = match text.contains('\r') {
