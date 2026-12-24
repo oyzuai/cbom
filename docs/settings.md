@@ -12,7 +12,7 @@ and the folder beside it.
 | YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, any other |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
-| nginx | By what is in the file, since its settings have no name of their own |
+| nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
 | Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
@@ -51,10 +51,14 @@ is the script's `own-call`.
   `"$TOOL" x` are reported as running a command that is only known when it runs, and
   `. ./other.sh` as running a script that is not there, unless a file with that name
   was read, wherever it is.
-- **It is in another file.** `include` in nginx, SSH, OpenSSL and MySQL and
+- **It is in another file.** `include` in nginx, Apache, SSH, OpenSSL and MySQL and
   `configSource` in .NET are reported when no such file was read. For `conf.d/*.conf`
   one has to be in a folder with that name. The files that nginx itself brings, such
   as `mime.types`, set nothing here and are left out.
+
+- **The program's own default decides.** Apache encrypts a session as soon as it has a
+  passphrase. Without a cipher in the same file that is reported as left to the
+  default, because another file can have it.
 
 `!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
 of a list is.

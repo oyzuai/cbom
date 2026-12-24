@@ -38,9 +38,11 @@ Everything that is compiled into the tool, with its licence. Made with
 | sha2 v0.11.3 | MIT OR Apache-2.0 |
 | simd-adler32 v0.3.10 | MIT |
 | syn v2.0.119 | MIT OR Apache-2.0 |
+| tinyvec v1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | typed-path v0.13.0 | MIT OR Apache-2.0 |
 | typenum v1.20.1 | MIT OR Apache-2.0 |
 | unicode-ident v1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| unicode-normalization v0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | zeroize v1.9.2 | Apache-2.0 OR MIT |
 | zeroize_derive v1.5.0 | Apache-2.0 OR MIT |
 | zip v9.10.1 | MIT |
