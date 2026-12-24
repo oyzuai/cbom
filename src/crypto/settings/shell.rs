@@ -1063,7 +1063,7 @@ fn run(reader: &mut Reader, command: &Command) {
     }
 }
 
-fn set(reader: &mut Reader, name: &str, value: &str, line: u32) {
+pub(super) fn set(reader: &mut Reader, name: &str, value: &str, line: u32) {
     if value.contains('\n') {
         return super::embedded(reader, name, value, line, false, None);
     }

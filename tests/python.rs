@@ -454,6 +454,151 @@ fn commands_that_cannot_be_told_are_said() {
 }
 
 #[test]
+fn a_connection_to_an_https_address_uses_tls() {
+    let import = "import requests, httpx, aiohttp, urllib.request, urllib3, http.client\n";
+    for program in [
+        "requests.get('https://a.b/c')",
+        "requests.post(url='https://a.b', data=x)",
+        "requests.request('GET', 'https://a.b')",
+        "requests.Session().get('https://a.b')",
+        "s = requests.Session()\ns.put('https://a.b')",
+        "with requests.Session() as s:\n  s.get('https://a.b')",
+        "class A:\n  def __init__(self): self.s = requests.Session()\n  def f(self): self.s.get('https://a.b')",
+        "def f(s: requests.Session): s.get('https://a.b')",
+        "from requests import get as g\ng('HTTPS://a.b')",
+        "requests.get(f'https://{x}/a')",
+        "requests.get('https://a.b/' + x)",
+        "requests.get('https://{}/a'.format(x))",
+        "BASE = 'https://a.b'\nrequests.get(f'{BASE}/{x}')",
+        "BASE = 'https://a.b'\nrequests.get(BASE + '/' + x)",
+        "for u in ['https://a', 'https://b']: requests.get(u)",
+        "def f(u): return requests.get(u)\nf('https://a.b')",
+        "httpx.get('https://a.b')",
+        "httpx.stream('GET', 'https://a.b')",
+        "httpx.Client(base_url='https://a.b').get('/c')",
+        "httpx.get(httpx.URL('https://a.b'))",
+        "async def f():\n  async with httpx.AsyncClient() as c:\n    await c.get('https://a.b')",
+        "async def f():\n  async with aiohttp.ClientSession() as c:\n    async with c.get('https://a.b') as r: pass",
+        "aiohttp.ClientSession('https://a.b')",
+        "urllib.request.urlopen('https://a.b').read()",
+        "r = urllib.request.Request('https://a.b')\nurllib.request.urlopen(r)",
+        "urllib.request.urlretrieve('https://a.b', x)",
+        "urllib.request.build_opener().open('https://a.b')",
+        "urllib3.PoolManager().request('GET', 'https://a.b')",
+        "urllib3.HTTPSConnectionPool('a.b')",
+        "http.client.HTTPSConnection('a.b')",
+        "import websockets\nwebsockets.connect('wss://a.b')",
+        "import xmlrpc.client\nxmlrpc.client.ServerProxy('https://a.b')",
+    ] {
+        is(&format!("{import}{program}"), &["TLS"]);
+    }
+    for program in [
+        "requests.get('http://a.b/c')",
+        "requests.get('http://a.b/' + x)",
+        "httpx.Client().get('/c')",
+        "aiohttp.ClientSession()",
+        "requests.get('http://a.b').headers.get('x')",
+        "requests.get('http://a.b').json()",
+        "urllib.parse.urljoin(x, y)",
+        "requests.Session()",
+        "{}.get('https://a.b')",
+        "import os\nos.environ.get('https://a.b')",
+    ] {
+        is(&format!("{import}{program}"), &[]);
+    }
+    for program in [
+        "requests.get(x)",
+        "requests.get(*x)",
+        "requests.get(x + '/a')",
+        "requests.get(f'{x}://a.b')",
+        "requests.request('GET', x)",
+        "requests.Session().get(x)",
+        "map(requests.get, x)",
+        "def f(u): requests.get(u)",
+        "import os\nrequests.get(os.environ['U'])",
+        "httpx.Client(base_url=x)",
+        "urllib.request.urlopen(x)",
+        "with aiohttp.ClientSession() as s: s.get(x)",
+        "urllib3.PoolManager().request('GET', x)",
+        "import treq\ntreq.get('https://a.b')",
+        "import httplib2\nhttplib2.Http().request('https://a.b')",
+        "def f(session): session.get('https://a.b')",
+        "def f(s): s.post('https://a.b', json=x)",
+    ] {
+        is_open(&format!("{import}{program}"), "TLS");
+    }
+    // The library can be in the artifact too, and has its own calls then.
+    let files = [
+        (
+            "app/main.py",
+            "import requests\nrequests.get('https://a.b')",
+        ),
+        (
+            "lib/python3.13/site-packages/requests/__init__.py",
+            "from .api import get",
+        ),
+        (
+            "lib/python3.13/site-packages/requests/api.py",
+            "def get(url): pass",
+        ),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let answer = scan("a.zip", &zip(&files));
+    let place = &findings(&answer)[0]["occurrences"][0];
+    assert_eq!(place["location"], "a.zip!/app/main.py", "{answer}");
+    assert_eq!(place["evidence"], "own-call", "{answer}");
+}
+
+#[test]
+fn settings_for_other_programs_are_read() {
+    let import = "import subprocess, os\n";
+    for program in [
+        "subprocess.run(['x'], env={'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "subprocess.run(['x'], env={**os.environ, 'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "subprocess.run('x', shell=True, env=dict(os.environ, SSL_CIPHER_SUITE='TLS_AES_256_GCM_SHA384'))",
+        "e = os.environ.copy()\ne['SSL_CIPHER_SUITE'] = 'TLS_AES_256_GCM_SHA384'\nsubprocess.run(['x'], env=e)",
+        "e = dict(os.environ)\ne.update(SSL_CIPHER_SUITE='TLS_AES_256_GCM_SHA384')\nsubprocess.run(['x'], env=e)",
+        "e = {}\ne['SSL_CIPHER_SUITE'] = 'TLS_AES_256_GCM_SHA384'\nsubprocess.run(['x'], env=e)",
+        "os.environ['SSL_CIPHER_SUITE'] = 'TLS_AES_256_GCM_SHA384'",
+        "os.environ.update({'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "os.environ.setdefault('SSL_CIPHER_SUITE', 'TLS_AES_256_GCM_SHA384')",
+        "os.putenv('SSL_CIPHER_SUITE', 'TLS_AES_256_GCM_SHA384')",
+        "os.execve('/bin/x', ['x'], {'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "os.execle('/bin/x', 'x', {'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "os.spawnve(os.P_WAIT, '/bin/x', ['x'], {'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+        "os.posix_spawn('/bin/x', ['x'], {'SSL_CIPHER_SUITE': 'TLS_AES_256_GCM_SHA384'})",
+    ] {
+        let answer = scan("a.py", format!("{import}{program}").as_bytes());
+        let used = used(&answer);
+        assert!(used.contains("AES-GCM-256"), "{program} {answer}");
+    }
+    for nothing in [
+        "subprocess.run(['x'], env=os.environ)",
+        "subprocess.run(['x'], env=None)",
+        "subprocess.run(['x'], env={'LANG': 'C', 'HOME': x})",
+        "subprocess.run(['x'], env=dict(os.environ, LANG='C'))",
+        "os.environ['LANG'] = 'C'",
+        "os.environ['A'] = x",
+    ] {
+        is(&format!("{import}{nothing}"), &[]);
+    }
+    for program in [
+        "subprocess.run(['x'], env=x)",
+        "subprocess.run(['x'], env={**x})",
+        "subprocess.run(['x'], env={x: 'a'})",
+        "subprocess.run(['x'], env=dict(x))",
+        "subprocess.run(['x'], env=os.environ | x)",
+        "e = os.environ.copy()\ne.update(x)\nsubprocess.run(['x'], env=e)",
+        "os.environ.update(x)",
+        "os.environ[x] = 'a'",
+        "os.execve('/bin/x', ['x'], x)",
+        "def f(env): subprocess.run(['x'], env=env)",
+    ] {
+        is_open(&format!("{import}{program}"), "settings to other programs");
+    }
+}
+
+#[test]
 fn python_itself_can_be_in_the_artifact() {
     let own = "def run(*a, **k): pass\ndef system(a): pass\ndef split(a): pass\nclass partial: pass\ndef import_module(a): pass\n";
     let names = [
