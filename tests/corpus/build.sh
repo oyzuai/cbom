@@ -35,6 +35,8 @@ go_program planted windows amd64 go-windows-amd64.exe &
 go_program planted darwin arm64 go-darwin-arm64 &
 go_program planted linux amd64 go-pie -buildmode=pie &
 go_program tls linux amd64 go-tls &
+go_program checks linux amd64 go-checks &
+go_program checks linux arm64 go-checks-arm64 &
 go_program clean linux amd64 go-clean &
 wait
 # These are also read as they were written.

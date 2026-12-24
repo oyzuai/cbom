@@ -11,7 +11,11 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 fn scan(name: &str, text: &str) -> Value {
-    let mut detector = Cryptography::new([]);
+    // These are only read as part of a checkout.
+    let mut detector = match name {
+        "a.go" | "a.java" => Cryptography::of_source([]),
+        _ => Cryptography::new([]),
+    };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
     walk::bytes(text.as_bytes(), name, all, Limits::default())
 }
@@ -328,6 +332,75 @@ fn lua() {
 }
 
 /// All of a finding is as bad as its worst place, which is always listed.
+/// Only what the reader of source finds; `corpus.rs` has a program too.
+#[test]
+fn go() {
+    let programs = [
+        ("c := tls.Config{InsecureSkipVerify: true}", "off"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, MinVersion: 3}",
+            "off",
+        ),
+        ("c := &tls.Config{\nInsecureSkipVerify: true,\n}", "off"),
+        (
+            "c := []*tls.Config{{ServerName: a}}; c[0].InsecureSkipVerify = true",
+            "off",
+        ),
+        ("c.InsecureSkipVerify = true", "off"),
+        ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
+        ("c.InsecureSkipVerify = false", "none"),
+        ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true && insecure}",
+            "maybe",
+        ),
+        ("c := &tls.Config{InsecureSkipVerify: !verify}", "maybe"),
+        ("c.InsecureSkipVerify = o.Insecure", "maybe"),
+        // Its own function checks, or can.
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, VerifyConnection: check}",
+            "maybe",
+        ),
+        (
+            "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "maybe",
+        ),
+        // Nothing is set.
+        ("if c.InsecureSkipVerify == true { f() }", "none"),
+        ("if c.InsecureSkipVerify { f() }", "none"),
+        ("x := other{InsecureSkipVerify: true}", "none"),
+        ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
+        ("// c.InsecureSkipVerify = true", "none"),
+    ];
+    for (body, expected) in programs {
+        let text = |import| format!("package a\nimport {import}\nfunc f() {{\n{body}\n}}\n");
+        check("a.go", &[(&text("\"crypto/tls\""), expected)]);
+    }
+    check(
+        "a.go",
+        &[
+            (
+                "package a\nimport t \"crypto/tls\"\nvar c = t.Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport . \"crypto/tls\"\nvar c = Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport \"a/tls\"\nvar c = tls.Config{InsecureSkipVerify: true}",
+                "none",
+            ),
+            (
+                "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "off",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn both_formats_say_it() {
     let many = "requests.get('https://a.b')\n".repeat(100);
@@ -383,6 +456,13 @@ fn many_settings_take_no_long_time() {
             "a={rejectUnauthorized: b, checkServerIdentity: () => {}};\n".repeat(50_000),
         ),
         ("b.js", "rejectUnauthorized = ".repeat(100_000)),
+        (
+            "a.go",
+            format!(
+                "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
+                "InsecureSkipVerify: x,\n".repeat(100_000)
+            ),
+        ),
         (
             "c.js",
             format!("a={}", "{checkServerIdentity: () => ".repeat(20_000)),

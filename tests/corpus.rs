@@ -485,6 +485,47 @@ fn a_part_of_a_protocol_says_so() {
     assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
 }
 
+/// In its source, each line that turns the check of certificates off ends with
+/// `check: off`, or with `check: maybe` where only the running program knows.
+#[test]
+fn connections_without_a_check_say_so() {
+    const MAYBE: &str = "may turn the check of certificates off";
+    let source = include_str!("corpus/src/go/checks/main.go");
+    let lines = |answer: &str| -> BTreeSet<usize> {
+        let all = source.lines().enumerate();
+        all.filter(|(_, line)| line.ends_with(&format!("// check: {answer}")))
+            .map(|(index, _)| index + 1)
+            .collect()
+    };
+    let off = |answer: &Value| -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        for finding in findings(answer) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                if place["certificate_check"] == "off" {
+                    let line = place["line"].as_u64().unwrap_or_else(|| {
+                        let source = text(&place["source"]);
+                        source.rsplit(':').next().unwrap().parse().unwrap()
+                    });
+                    found.insert(usize::try_from(line).unwrap());
+                }
+            }
+        }
+        found
+    };
+    for program in ["go-checks.zst", "go-checks-arm64.zst"] {
+        let answer = scan(program, false);
+        assert_eq!(off(&answer), lines("off"), "{program}");
+        let parts = answer["detectors"][0]["parts"].to_string();
+        let count = format!("{} times", lines("maybe").len());
+        assert!(parts.contains(MAYBE) && parts.contains(&count), "{parts}");
+    }
+    let mut detector = Cryptography::of_source([]);
+    let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+    let answer = walk::bytes(source.as_bytes(), "main.go", all, Limits::default());
+    assert_eq!(off(&answer), lines("off"));
+    assert!(answer["detectors"][0].to_string().contains(MAYBE));
+}
+
 #[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";
