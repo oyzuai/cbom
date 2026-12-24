@@ -173,6 +173,13 @@ the address, and the shell reader has `settings/web.rs` for `curl https://…` a
 programs. An address that isn't known, and one with `https:` that goes to something
 unknown, are reported as not read.
 
+Whether it also checks who answers is a word on each place (`crypto/checks.rs`): `off`,
+or `hostname-off` where the certificate can be that of anyone. It comes from what is
+written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
+as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
+reaches isn't told. A value that is only known when the program runs is reported as
+not read. No word means that nothing was seen, and never that the check is on.
+
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
 and functions, `scripts/program.rs` follows what a name stands for, and

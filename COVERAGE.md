@@ -234,6 +234,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,
+  Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like
+  have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and
+  Git, it isn't told yet. A library that leaves the check out by itself isn't
+  told either, nor what a Python function hands on with `**options`.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is

@@ -4,6 +4,7 @@
 //! `jwt.sign(…, {algorithm: "RS256"})`. Tools that make the code short change the
 //! names of its variables, and never those of functions in other modules.
 
+mod checks;
 mod connections;
 mod map;
 mod program;
@@ -13,6 +14,7 @@ mod tokens;
 use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
@@ -725,6 +727,10 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
 
 impl Found {
     fn report(self, into: &mut Cryptography, place: Occurrence) {
+        if self.checks != Checks::Unseen {
+            into.found_checked(self.checks, place);
+            return;
+        }
         let finding = into.found(self.algorithm, self.function, place);
         finding.paddings.extend(self.padding);
         finding.versions.extend(self.version);
@@ -740,6 +746,7 @@ struct Found {
     token: u32,
     /// Nothing shows that it is used.
     is_present: bool,
+    checks: Checks,
 }
 
 struct Reader<'a> {
@@ -792,10 +799,12 @@ impl Reader<'_> {
                     }
                     self.code(index);
                     self.key(index);
+                    self.checks(index);
                 }
                 Some(Kind::Text) => {
                     self.text(index, &mut numbers);
                     self.key(index);
+                    self.checks(index);
                 }
                 Some(Kind::Number) => self.number(index, &mut numbers),
                 _ => {}
@@ -836,7 +845,33 @@ impl Reader<'_> {
                 symbol,
                 token,
                 is_present: false,
+                checks: Checks::Unseen,
             });
+        }
+    }
+
+    /// TLS where a setting turns its check of certificates off.
+    fn checks(&mut self, index: u32) {
+        match self.program.checks(index) {
+            Some(None) => {
+                self.missed.insert(MAYBE.to_owned());
+            }
+            Some(Some(checks)) if checks != Checks::Unseen => {
+                let name = match self.program.kind(index) {
+                    Some(Kind::Text) => self.program.quoted(index),
+                    _ => self.program.text(index),
+                };
+                self.add(
+                    tls(),
+                    None,
+                    String::from_utf8_lossy(name).into_owned(),
+                    index,
+                );
+                if let Some(found) = self.found.last_mut() {
+                    found.checks = checks;
+                }
+            }
+            _ => {}
         }
     }
 

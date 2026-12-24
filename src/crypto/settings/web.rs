@@ -2,8 +2,11 @@
 //! they use TLS, and most of their options have other values.
 
 use super::{
-    super::address::{of, Address},
-    meaning::{OPEN, OPEN_NAMED},
+    super::{
+        address::{of, Address},
+        checks::{self, Checks},
+    },
+    meaning::{is_open, low, OPEN, OPEN_NAMED},
 };
 
 /// What the words of a command say of its connections.
@@ -15,6 +18,10 @@ pub(super) struct Web {
     pub open: bool,
     /// An unknown program is given an address with TLS.
     pub handed: bool,
+    /// What its options say of the check of certificates.
+    pub checks: Checks,
+    /// They may turn it off, with a value that isn't known before it runs.
+    pub maybe: bool,
 }
 
 impl Web {
@@ -24,6 +31,22 @@ impl Web {
             Address::Open => self.open = true,
             Address::Plain => {}
         }
+    }
+
+    /// An option or setting of any program, if it is about certificates.
+    fn sets(&mut self, name: &str, value: &str) {
+        let low = low(name);
+        if !checks::is_setting(&low) {
+            return;
+        }
+        if is_open(value) {
+            self.maybe = true;
+            return;
+        }
+        let checks = checks::setting(&low, value.trim_matches(['"', '\'']));
+        // Without TLS there would be nothing to turn off.
+        self.tls |= checks != Checks::Unseen;
+        self.checks = self.checks.max(checks);
     }
 }
 
@@ -154,6 +177,8 @@ pub(super) fn download(name: &str, words: &[String], is_fed: bool) -> Web {
             };
             match option {
                 "help" | "version" | "manual" => is_asking = true,
+                "insecure" | "no-check-certificate" => web.checks = Checks::Off,
+                "no-insecure" | "check-certificate" => web.checks = Checks::Unseen,
                 "ssl" | "ssl-reqd" | "ftp-ssl" | "ftp-ssl-reqd" => web.tls = true,
                 "proto-default" | "proto" => {
                     let value = value.or_else(|| words.next().map(String::as_str));
@@ -185,6 +210,9 @@ pub(super) fn download(name: &str, words: &[String], is_fed: bool) -> Web {
             // `-nv` of wget has no value.
             let is_none = name == "wget" && option.starts_with('n');
             let at = option.find(|letter| letters.contains(letter));
+            if name == "curl" && option[..at.unwrap_or(option.len())].contains('k') {
+                web.checks = Checks::Off;
+            }
             let Some(at) = at.filter(|_| !is_none) else {
                 continue;
             };
@@ -229,21 +257,71 @@ pub(super) fn other(name: &str, words: &[String]) -> Web {
         };
         said(value) == Address::Tls
     };
-    if !LOCAL.contains(&name) && words.iter().any(is_tls) {
+    if LOCAL.contains(&name) {
+        return web;
+    }
+    if words.iter().any(is_tls) {
         web.tls = CLIENTS.contains(&name);
         web.handed = !web.tls;
     }
+    unchecked(&mut web, name, words);
     // `https a.b` of HTTPie
     web.tls |= name == "https" && !words.is_empty();
     web
 }
 
+/// Options that turn the check of certificates off, or settings that do.
+fn unchecked(web: &mut Web, name: &str, words: &[String]) {
+    for (at, word) in words.iter().enumerate() {
+        let next = || words.get(at + 1).map_or("", String::as_str);
+        let option = word.strip_prefix("--");
+        let is_off = match (name, option) {
+            ("pip" | "pip3" | "uv", Some(option)) => {
+                let option = option.split('=').next();
+                matches!(option, Some("trusted-host" | "allow-insecure-host"))
+            }
+            ("aws", Some("no-verify-ssl")) | ("npm" | "yarn" | "pnpm", Some("no-strict-ssl")) => {
+                true
+            }
+            ("http" | "https" | "xh", Some("verify=no" | "verify=false")) => true,
+            ("http" | "https" | "xh", Some("verify")) => matches!(next(), "no" | "false"),
+            // `npm config set strict-ssl false`
+            ("npm" | "yarn" | "pnpm" | "git" | "pip" | "pip3", None) if words[0] == "config" => {
+                match word.split_once('=') {
+                    Some((name, value)) => web.sets(name, value),
+                    None => web.sets(word, next()),
+                }
+                false
+            }
+            (_, Some(option)) => {
+                match option.split_once('=') {
+                    Some((name, value)) => web.sets(name, value),
+                    // Whether the next word is its value isn't known.
+                    None => web.sets(option, "true"),
+                }
+                false
+            }
+            _ => false,
+        };
+        if is_off {
+            web.tls = true;
+            web.checks = Checks::Off;
+        }
+    }
+}
+
 fn git(web: &mut Web, words: &[String]) {
+    if words.first().is_some_and(|word| word == "config") {
+        return unchecked(web, "git", words);
+    }
     let mut words = words.iter();
     let verb = loop {
         match words.next().map(String::as_str) {
-            Some("-c" | "-C") => {
-                words.next();
+            Some(word @ ("-c" | "-C")) => {
+                let value = words.next().and_then(|value| value.split_once('='));
+                if let Some((name, value)) = value.filter(|_| word == "-c") {
+                    web.sets(name, value);
+                }
             }
             Some(word) if word.starts_with('-') => {}
             word => break word,

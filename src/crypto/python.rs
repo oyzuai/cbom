@@ -9,6 +9,7 @@
 
 mod ask;
 mod changes;
+mod checks;
 mod commands;
 mod connections;
 mod flow;
