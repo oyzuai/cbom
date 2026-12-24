@@ -386,6 +386,32 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Callers {
     Reader::new(into, file, file.bytes).read(into)
 }
 
+/// Reads what a module of WebAssembly that was made from Rust says of its crates.
+/// `known` is what its numbers and tables have shown, at the line of a script that
+/// it is packed into. Whether it is one of Rust at all.
+pub(super) fn module(
+    into: &mut Cryptography,
+    file: &File,
+    line: Option<u32>,
+    known: &BTreeSet<Algorithm>,
+) -> bool {
+    let mut reader = Reader::new(into, file, file.bytes);
+    if reader.sources.is_empty() {
+        return false;
+    }
+    reader.line = line;
+    for algorithm in known {
+        let place = reader.place(Evidence::Linked, "constants", None);
+        reader.found((*algorithm, None), place);
+    }
+    reader.files();
+    reader.only_there();
+    reader.unknown(into, &Whole::default(), false);
+    let crates = std::mem::take(&mut reader.crates);
+    reader.write(into, &crates);
+    true
+}
+
 /// What the rest of a program is read with: what was found, and whose code each
 /// function is.
 pub(super) struct Callers {
@@ -409,6 +435,7 @@ impl Callers {
 
 struct Reader<'a> {
     file: &'a File<'a>,
+    line: Option<u32>,
     bytes: &'a [u8],
     crates: Crates,
     sources: BTreeSet<Source<'a>>,
@@ -442,6 +469,7 @@ impl<'a> Reader<'a> {
         own.retain(|name| !others.contains(name));
         Self {
             file,
+            line: None,
             bytes,
             crates: Crates { own, others },
             sources,
@@ -464,7 +492,7 @@ impl<'a> Reader<'a> {
         Occurrence {
             evidence,
             location: self.file.path.to_owned(),
-            line: None,
+            line: self.line,
             symbol: super::name(symbol),
             caller,
             source: None,

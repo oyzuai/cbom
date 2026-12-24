@@ -2168,6 +2168,9 @@ fn csharp_source_is_read_as_csharp_reads_it() {
             &["RSA", "RSASSA-PSS", "SHA-256"]),
         ("X509Certificate2 c = null; c.GetRSAPrivateKey().Decrypt(d, RSAEncryptionPadding.Pkcs1);",
             &["RSA", "RSAES-PKCS1"]),
+        ("ECDsa.Create(ECCurve.CreateFromFriendlyName(\"nistP384\"));", &["ECDSA-P-384"]),
+        ("ECDsa.Create(ECCurve.CreateFromValue(\"1.2.840.10045.3.1.7\"));", &["ECDSA-P-256"]),
+        ("X25519DiffieHellman.GenerateKey();", &["X25519"]),
         ("unchecked { MD5.Create(); } goto end; end: SHA1.Create();", &["MD5", "SHA-1"]),
         ("HashAlgorithm.Create(\"SHA\" + 256);", &[]),
         ("HashAlgorithm.Create(\"SHA\" + \"256\");", &["SHA-256"]),
@@ -2208,6 +2211,7 @@ fn csharp_source_says_what_it_does_not_follow() {
         "class A { void F() { G().SignData(null); } }",
         "class A { void F(Other a) { a.ComputeHash(null); } }",
         "using System.Security.Cryptography; class A { void F(string a) { HashAlgorithm.Create(a); } }",
+        "using System.Security.Cryptography; class A { void F(string a) { ECCurve.CreateFromFriendlyName(a); } }",
         "using BCrypt.Net; class A { void F(string a) { BCrypt.HashPassword(a); } }",
         "using System.Runtime.InteropServices; class A { [DllImport(\"libcrypto\")] static extern int MD5(); }",
         "namespace Org.BouncyCastle.Crypto { class A { } }",
@@ -2228,6 +2232,29 @@ fn csharp_source_says_what_it_does_not_follow() {
         "{using} class A {{\n#if false\nit's {{ nothing\n#endif\nobject a = MD5.Create(); }}"
     );
     assert_eq!(used(&csharp_source(&never)), ["MD5"]);
+}
+
+#[test]
+fn projects_say_what_they_set_and_not_what_they_refer_to() {
+    let read = |line: &str| {
+        let text = format!("<Project>\n  <ItemGroup>\n    {line}\n  </ItemGroup>\n</Project>\n");
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+        let limits = Limits::default();
+        state(&walk::bytes(text.as_bytes(), "A.csproj", detectors, limits)).to_owned()
+    };
+    for line in [
+        r#"<Using Include="System.Security.Cryptography" />"#,
+        r#"<PackageReference Include="System.Security.Cryptography.Xml" Version="1.0.0" />"#,
+    ] {
+        assert_eq!(read(line), "covered", "{line}");
+    }
+    for line in [
+        r#"<Exec Command="openssl enc -aes-256-cbc" />"#,
+        r#"<Using Include="A" /><Exec Command="openssl enc -aes-256-cbc" />"#,
+    ] {
+        assert_ne!(read(line), "covered", "{line}");
+    }
 }
 
 #[test]
@@ -5332,6 +5359,29 @@ fn webassembly_that_leaves_cryptography_to_its_host_is_reported() {
     let bytes = [WASM_MODULE, &wasm_section(2, import)].concat();
     let missed = unread(&scan("a.wasm", &bytes, Limits::default()));
     assert!(missed.contains("asks what runs it"), "{missed}");
+}
+
+#[test]
+fn webassembly_made_from_rust_names_its_crates() {
+    let data = b"\x01\x01\x60/a/argon2-0.5.3/src/block.rs /a/aes-gcm-0.10.3/src/lib.rs \
+        /a/snow-0.9.6/src/lib.rs /a/bcrypt-rust-1.0.2/src/lib.rs";
+    let bytes = [WASM_MODULE, &wasm_section(11, data)].concat();
+    let answer = scan("a.wasm", &bytes, Limits::default());
+    let expected = ["AES-GCM", "Argon2", "bcrypt"];
+    assert_eq!(wasm_names(&answer), expected);
+    let missed = unread(&answer);
+    assert!(
+        missed.contains("cryptography of their own: snow"),
+        "{missed}"
+    );
+    // In a script each of them is at its line.
+    let code = format!("a\nb = '{}'", base64(&bytes));
+    let answer = scan("a.js", code.as_bytes(), Limits::default());
+    assert_eq!(wasm_names(&answer), expected);
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    for one in found {
+        assert_eq!(one["occurrences"][0]["line"], 2, "{one}");
+    }
 }
 
 #[test]

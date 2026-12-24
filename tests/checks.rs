@@ -47,6 +47,17 @@ fn check(name: &str, programs: &[(&str, &str)]) {
 }
 
 #[test]
+fn a_check_that_is_set_on_an_object_is_at_its_own_line() {
+    let program =
+        "import requests\ns = requests.Session()\n\n\ns.verify = False\ns.get('https://a.b')\n";
+    let answer = scan("a.py", program);
+    let places = answer["findings"]["cryptography"][0]["occurrences"].as_array();
+    let is_off = |place: &&Value| place["certificate_check"] == "off";
+    let off: Vec<_> = places.unwrap().iter().filter(is_off).collect();
+    assert_eq!(off[0]["line"], 5, "{off:?}");
+}
+
+#[test]
 fn shell_scripts() {
     check(
         "a.sh",

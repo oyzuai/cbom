@@ -1,0 +1,10 @@
+security.provider.1=SUN
+security.provider.2=SunJCE
+securerandom.source=file:/dev/random
+keystore.type=pkcs12
+keystore.pkcs12.macAlgorithm=HmacPBESHA256
+keystore.pkcs12.certProtectionAlgorithm=PBEWithHmacSHA256AndAES_256
+ssl.KeyManagerFactory.algorithm=SunX509
+jdk.certpath.disabledAlgorithms=MD2, MD5, RSA keySize < 1024, \
+    DSA keySize < 1024
+jdk.tls.disabledAlgorithms=SSLv3, TLSv1, RC4, DES, MD5withRSA

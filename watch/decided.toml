@@ -1,15 +1,6 @@
 # Names that need nothing from us, and why. Every line hides a silence from WATCHED.md,
-# so a person reads each new one. `*` stands for anything.
-
-[go.nothing]
-"*.Error" = "the text of an error"
-"*.Unwrap" = "the error in an error"
-"*.String" = "a name as text"
-"*.Size" = "a number"
-"*.BlockSize" = "a number"
-"crypto/subtle.ConstantTime*" = "compares and copies, and has no algorithm"
-"crypto/subtle.WithDataIndependentTiming" = "how code runs"
-"crypto/subtle.XORBytes" = "joins bytes, and has no algorithm"
+# so a person reads each new one. `*` stands for anything. Those of Go and
+# Java are in knowledge/, with what the program uses.
 
 [node.nothing]
 "crypto.getCiphers" = "lists names"

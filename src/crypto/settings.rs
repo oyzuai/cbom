@@ -10,6 +10,8 @@ mod bicep;
 mod docker;
 mod dotnet;
 mod haproxy;
+mod iis;
+mod java;
 mod lines;
 mod meaning;
 mod names;
@@ -20,6 +22,7 @@ mod sql;
 mod suites;
 mod template;
 mod terraform;
+mod tomcat;
 mod tree;
 mod web;
 mod xml;
@@ -56,6 +59,10 @@ pub(super) enum Format {
     Sql,
     /// A file that Ansible has encrypted.
     Vault,
+    /// `name=value` in lines, as Java has them.
+    Properties,
+    /// XML of Tomcat, and of applications for it.
+    Tomcat,
     /// XML for the classic .NET Framework.
     Dotnet,
 }
@@ -162,7 +169,12 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "reg" => Some(Format::Registry),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
         "htpasswd" => Some(Format::Passwords),
-        "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
+        "properties" => Some(Format::Properties),
+        "security" if java::is_security(name, bytes) => Some(Format::Properties),
+        // What the system allows, for Java.
+        "config" if path.contains("crypto-policies/") => Some(Format::Properties),
+        "xml" | "default" if tomcat::is_server(name, bytes) => Some(Format::Tomcat),
+        "cnf" | "ini" | "env" => Some(Format::Lines),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
         "conf" | "" | "vhost" | "nginx" | "inc" | "cfg" => {
@@ -403,6 +415,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             vault(reader, &text, 1);
             reader.missed("", 1, HIDDEN);
         }
+        Format::Properties => java::properties(reader, &text),
+        Format::Tomcat => tomcat::read(reader, &text),
         Format::Dotnet => dotnet::read(reader, &text),
     }
 }

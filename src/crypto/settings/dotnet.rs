@@ -7,6 +7,7 @@ use super::{
         algorithms::{named, size, Algorithm},
         dotnet, material, Evidence, Occurrence,
     },
+    iis,
     meaning::{
         alone, is_crypto, is_open, low, names_any, switch, Reader, Setting, BROKEN, CHOSEN,
         ENCRYPTS, KEYED, LEFT, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
@@ -44,6 +45,8 @@ const NAMES_OF_CODE: &[&str] = &[
     "namespace",
     "pattern",
     "publickeytoken",
+    // The key of a provider, which is encrypted itself.
+    "sessionkey",
     "type",
     "x509findtype",
 ];
@@ -63,6 +66,8 @@ struct Level {
     waits: Option<(&'static str, u32, &'static str)>,
     /// How passwords are hashed is written here.
     hashes: bool,
+    /// It is within the settings of a server for files.
+    is_ftp: bool,
 }
 
 /// What of ASP.NET is told in two places.
@@ -167,6 +172,7 @@ fn open(
         key: None,
         waits: None,
         hashes: above.is_some_and(|above| above.hashes),
+        is_ftp: above.is_some_and(|above| above.is_ftp) || name == "ftpserver",
         name,
     };
     if level.skipped {
@@ -190,6 +196,14 @@ fn open(
     }
     let key = get("key").or_else(|| get("name"));
     level.key = key.map(|key| cut(&key.value).into_owned());
+    let within = match above {
+        Some(above) if above.name == "onetoonemappings" => iis::Within::Mappings,
+        _ if level.is_ftp => iis::Within::Ftp,
+        _ => iis::Within::Other,
+    };
+    if iis::element(reader, &level.name, &get, within, line) {
+        return level;
+    }
     // Those that were read here, and mean nothing by their names alone.
     let mut told: &[&str] = &[];
     match &*level.name {
@@ -274,12 +288,8 @@ fn open(
             "algorithmsuite" | "defaultalgorithmsuite" => {
                 chosen(reader, "algorithmSuite", of, suite(&of.value));
             }
-            "sslflags" => {
-                let mut flags = of.value.split(',').map(str::trim);
-                if flags.any(|flag| matches!(flag, "Ssl" | "Ssl128" | "SslRequireCert")) {
-                    reader.tls("sslFlags", of.line);
-                }
-            }
+            // How a binding for `https` finds its certificate, which it says itself.
+            "sslflags" => {}
             "configprotectionprovider" if of.value == "DataProtectionConfigurationProvider" => {
                 reader.set(
                     &named("DPAPI").map_or(Vec::new(), |of| vec![of]),
@@ -346,6 +356,19 @@ fn provider<'a>(
                 reader.set(&algorithm, "RsaProtectedConfigurationProvider", line);
             }
         }
+        // Its own key is written beside it, encrypted with RSA.
+        "AesProtectedConfigurationProvider" => {
+            let is_oaep = get("useOAEP").and_then(|of| switch(of.value.trim()));
+            let sent = match is_oaep {
+                Some(true) => "RSAES-OAEP",
+                _ => "RSAES-PKCS1",
+            };
+            let both: Vec<_> = [named("AES"), named(sent)].into_iter().flatten().collect();
+            reader.set(&both, "AesProtectedConfigurationProvider", of.line);
+        }
+        "CngProtectedConfigurationProvider" => {
+            reader.missed("CngProtectedConfigurationProvider", of.line, KEYED);
+        }
         "DpapiProtectedConfigurationProvider" => {
             let dpapi: Vec<_> = named("DPAPI").into_iter().collect();
             reader.set(&dpapi, "DpapiProtectedConfigurationProvider", of.line);
@@ -365,6 +388,9 @@ fn value(reader: &mut Reader, name: &str, value: &str, line: u32, tls: bool, gro
         .is_none()
     {
         return reader.missed(name, line, TOO_MUCH);
+    }
+    if let Some(rest) = value.strip_prefix("[enc:") {
+        return iis::encrypted(reader, name, rest, line);
     }
     let value = variables(value);
     if let Some(uri) = uri(&value) {
@@ -727,7 +753,7 @@ fn uri(value: &str) -> Option<Uri> {
 
 /// With a mark for each place that a tool fills in when it is installed:
 /// `#{Name}`, `${Name}`, `$(Name)`, `{{Name}}`, `__Name__` and `%Name%`.
-fn variables(value: &str) -> String {
+pub(super) fn variables(value: &str) -> String {
     const MARKS: &[(&str, &str)] = &[
         ("#{", "}"),
         ("${", "}"),

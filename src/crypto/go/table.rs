@@ -1,388 +1,236 @@
-//! Go functions and the algorithm each one stands for. The names are those of
-//! the standard library, golang.org/x/crypto and a few packages that bring
-//! their own implementation.
+//! What is known about Go, from `knowledge/go.json`: the functions of the
+//! standard library, golang.org/x/crypto and a few packages that bring their
+//! own implementation, and what TLS offers when nobody chooses.
 
-/// Function, algorithm, and what calling it does.
-pub(super) const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
-    ("crypto/aes.NewCipher", "AES", None),
-    ("crypto/cipher.NewGCM", "AES-GCM", None),
-    ("crypto/cipher.NewGCMWithNonceSize", "AES-GCM", None),
-    ("crypto/cipher.NewGCMWithRandomNonce", "AES-GCM", None),
-    ("crypto/cipher.NewGCMWithTagSize", "AES-GCM", None),
-    ("crypto/des.NewCipher", "DES", None),
-    ("crypto/des.NewTripleDESCipher", "3DES", None),
-    ("crypto/rc4.NewCipher", "RC4", None),
-    ("crypto/rsa.GenerateKey", "RSA", Some("keygen")),
-    ("crypto/rsa.SignPSS", "RSASSA-PSS", Some("sign")),
-    ("crypto/rsa.VerifyPSS", "RSASSA-PSS", Some("verify")),
-    ("crypto/rsa.SignPKCS1v15", "RSASSA-PKCS1", Some("sign")),
-    ("crypto/rsa.VerifyPKCS1v15", "RSASSA-PKCS1", Some("verify")),
-    ("crypto/rsa.EncryptOAEP", "RSAES-OAEP", Some("encrypt")),
-    ("crypto/rsa.DecryptOAEP", "RSAES-OAEP", Some("decrypt")),
-    ("crypto/rsa.EncryptPKCS1v15", "RSAES-PKCS1", Some("encrypt")),
-    ("crypto/rsa.DecryptPKCS1v15", "RSAES-PKCS1", Some("decrypt")),
-    (
-        "crypto/rsa.DecryptPKCS1v15SessionKey",
-        "RSAES-PKCS1",
-        Some("decrypt"),
-    ),
-    ("crypto/dsa.GenerateKey", "DSA", Some("keygen")),
-    ("crypto/dsa.Sign", "DSA", Some("sign")),
-    ("crypto/dsa.Verify", "DSA", Some("verify")),
-    ("crypto/ecdsa.GenerateKey", "ECDSA", Some("keygen")),
-    ("crypto/ecdsa.Sign", "ECDSA", Some("sign")),
-    ("crypto/ecdsa.SignASN1", "ECDSA", Some("sign")),
-    ("crypto/ecdsa.Verify", "ECDSA", Some("verify")),
-    ("crypto/ecdsa.VerifyASN1", "ECDSA", Some("verify")),
-    ("crypto/ed25519.GenerateKey", "Ed25519", Some("keygen")),
-    ("crypto/ed25519.Sign", "Ed25519", Some("sign")),
-    ("crypto/ed25519.PrivateKey.Sign", "Ed25519", Some("sign")),
-    ("crypto/ed25519.Verify", "Ed25519", Some("verify")),
-    (
-        "crypto/ed25519.VerifyWithOptions",
-        "Ed25519",
-        Some("verify"),
-    ),
-    ("crypto/ecdh.(*PrivateKey).ECDH", "ECDH", Some("keyderive")),
-    ("crypto/mlkem.GenerateKey768", "ML-KEM-768", Some("keygen")),
-    (
-        "crypto/mlkem.GenerateKey1024",
-        "ML-KEM-1024",
-        Some("keygen"),
-    ),
-    (
-        "crypto/mlkem.(*EncapsulationKey768).Encapsulate",
-        "ML-KEM-768",
-        Some("encapsulate"),
-    ),
-    (
-        "crypto/mlkem.(*EncapsulationKey1024).Encapsulate",
-        "ML-KEM-1024",
-        Some("encapsulate"),
-    ),
-    (
-        "crypto/mlkem.(*DecapsulationKey768).Decapsulate",
-        "ML-KEM-768",
-        Some("decapsulate"),
-    ),
-    (
-        "crypto/mlkem.(*DecapsulationKey1024).Decapsulate",
-        "ML-KEM-1024",
-        Some("decapsulate"),
-    ),
-    ("crypto/mldsa.GenerateKey", "ML-DSA", Some("keygen")),
-    ("crypto/mldsa.(*PrivateKey).Sign", "ML-DSA", Some("sign")),
-    (
-        "crypto/mldsa.(*PrivateKey).SignDeterministic",
-        "ML-DSA",
-        Some("sign"),
-    ),
-    ("crypto/mldsa.Verify", "ML-DSA", Some("verify")),
-    ("crypto/rsa.(*PrivateKey).Sign", "RSA", Some("sign")),
-    ("crypto/rsa.(*PrivateKey).Decrypt", "RSA", Some("decrypt")),
-    ("crypto/rsa.GenerateMultiPrimeKey", "RSA", Some("keygen")),
-    (
-        "crypto/rsa.EncryptOAEPWithOptions",
-        "RSAES-OAEP",
-        Some("encrypt"),
-    ),
-    ("crypto/ecdsa.(*PrivateKey).Sign", "ECDSA", Some("sign")),
-    ("crypto/elliptic.GenerateKey", "EC", Some("keygen")),
-    ("crypto/ed25519.NewKeyFromSeed", "Ed25519", None),
-    ("crypto/mldsa.NewPrivateKey", "ML-DSA", None),
-    ("crypto/mldsa.NewPublicKey", "ML-DSA", None),
-    ("crypto/mlkem.NewDecapsulationKey768", "ML-KEM-768", None),
-    ("crypto/mlkem.NewDecapsulationKey1024", "ML-KEM-1024", None),
-    ("crypto/mlkem.NewEncapsulationKey768", "ML-KEM-768", None),
-    ("crypto/mlkem.NewEncapsulationKey1024", "ML-KEM-1024", None),
-    ("crypto/md5.New", "MD5", None),
-    ("crypto/md5.Sum", "MD5", None),
-    ("crypto/sha1.New", "SHA-1", None),
-    ("crypto/sha1.Sum", "SHA-1", None),
-    ("crypto/sha256.New", "SHA-256", None),
-    ("crypto/sha256.Sum256", "SHA-256", None),
-    ("crypto/sha256.New224", "SHA-224", None),
-    ("crypto/sha256.Sum224", "SHA-224", None),
-    ("crypto/sha512.New", "SHA-512", None),
-    ("crypto/sha512.Sum512", "SHA-512", None),
-    ("crypto/sha512.New384", "SHA-384", None),
-    ("crypto/sha512.Sum384", "SHA-384", None),
-    ("crypto/sha512.New512_224", "SHA-512/224", None),
-    ("crypto/sha512.New512_256", "SHA-512/256", None),
-    ("crypto/sha512.Sum512_224", "SHA-512/224", None),
-    ("crypto/sha512.Sum512_256", "SHA-512/256", None),
-    ("crypto/sha3.New256", "SHA3-256", None),
-    ("crypto/sha3.Sum256", "SHA3-256", None),
-    ("crypto/sha3.New224", "SHA3-224", None),
-    ("crypto/sha3.New384", "SHA3-384", None),
-    ("crypto/sha3.New512", "SHA3-512", None),
-    ("crypto/sha3.Sum224", "SHA3-224", None),
-    ("crypto/sha3.Sum384", "SHA3-384", None),
-    ("crypto/sha3.Sum512", "SHA3-512", None),
-    ("crypto/sha3.NewSHAKE128", "SHAKE128", None),
-    ("crypto/sha3.NewSHAKE256", "SHAKE256", None),
-    ("crypto/sha3.SumSHAKE128", "SHAKE128", None),
-    ("crypto/sha3.SumSHAKE256", "SHAKE256", None),
-    ("crypto/sha3.NewCSHAKE128", "cSHAKE128", None),
-    ("crypto/sha3.NewCSHAKE256", "cSHAKE256", None),
-    ("crypto/hmac.New", "HMAC", None),
-    ("crypto/hkdf.Key", "HKDF", None),
-    ("crypto/hkdf.Expand", "HKDF", None),
-    ("crypto/hkdf.Extract", "HKDF", None),
-    ("crypto/pbkdf2.Key", "PBKDF2", None),
-    ("crypto/hpke.Seal", "HPKE", Some("encrypt")),
-    ("crypto/hpke.Open", "HPKE", Some("decrypt")),
-    ("crypto/hpke.NewSender", "HPKE", Some("encrypt")),
-    ("crypto/hpke.NewRecipient", "HPKE", Some("decrypt")),
-    ("crypto/hpke.AES128GCM", "AES-GCM", None),
-    ("crypto/hpke.AES256GCM", "AES-GCM", None),
-    ("crypto/hpke.ChaCha20Poly1305", "ChaCha20-Poly1305", None),
-    ("crypto/hpke.HKDFSHA256", "HKDF", None),
-    ("crypto/hpke.HKDFSHA384", "HKDF", None),
-    ("crypto/hpke.HKDFSHA512", "HKDF", None),
-    ("crypto/hpke.SHAKE128", "SHAKE128", None),
-    ("crypto/hpke.SHAKE256", "SHAKE256", None),
-    ("crypto/hpke.MLKEM768", "ML-KEM-768", None),
-    ("crypto/hpke.MLKEM1024", "ML-KEM-1024", None),
-    // Each of these is made of two. The other one is in the program too.
-    ("crypto/hpke.MLKEM768X25519", "ML-KEM-768", None),
-    ("crypto/hpke.MLKEM768P256", "ML-KEM-768", None),
-    ("crypto/hpke.MLKEM1024P384", "ML-KEM-1024", None),
-    ("golang.org/x/crypto/argon2.Key", "Argon2", None),
-    ("golang.org/x/crypto/argon2.IDKey", "Argon2", None),
-    (
-        "golang.org/x/crypto/bcrypt.GenerateFromPassword",
-        "bcrypt",
-        None,
-    ),
-    (
-        "golang.org/x/crypto/bcrypt.CompareHashAndPassword",
-        "bcrypt",
-        None,
-    ),
-    ("golang.org/x/crypto/blake2b.New", "BLAKE2b", None),
-    ("golang.org/x/crypto/blake2b.New256", "BLAKE2b", None),
-    ("golang.org/x/crypto/blake2b.New512", "BLAKE2b", None),
-    ("golang.org/x/crypto/blake2b.Sum256", "BLAKE2b", None),
-    ("golang.org/x/crypto/blake2b.Sum512", "BLAKE2b", None),
-    ("golang.org/x/crypto/blake2s.New256", "BLAKE2s", None),
-    ("golang.org/x/crypto/blake2s.Sum256", "BLAKE2s", None),
-    ("golang.org/x/crypto/blowfish.NewCipher", "Blowfish", None),
-    ("golang.org/x/crypto/cast5.NewCipher", "CAST5", None),
-    (
-        "golang.org/x/crypto/chacha20.NewUnauthenticatedCipher",
-        "ChaCha20",
-        None,
-    ),
-    (
-        "golang.org/x/crypto/chacha20poly1305.New",
-        "ChaCha20-Poly1305",
-        None,
-    ),
-    (
-        "golang.org/x/crypto/chacha20poly1305.NewX",
-        "XChaCha20-Poly1305",
-        None,
-    ),
-    (
-        "golang.org/x/crypto/curve25519.X25519",
-        "X25519",
-        Some("keyderive"),
-    ),
-    ("golang.org/x/crypto/hkdf.New", "HKDF", None),
-    ("golang.org/x/crypto/hkdf.Expand", "HKDF", None),
-    ("golang.org/x/crypto/md4.New", "MD4", None),
-    ("golang.org/x/crypto/pbkdf2.Key", "PBKDF2", None),
-    ("golang.org/x/crypto/ripemd160.New", "RIPEMD-160", None),
-    ("golang.org/x/crypto/scrypt.Key", "scrypt", None),
-    ("golang.org/x/crypto/twofish.NewCipher", "Twofish", None),
-    (
-        "golang.org/x/crypto/nacl/box.Seal",
-        "X25519",
-        Some("keyderive"),
-    ),
-    (
-        "golang.org/x/crypto/nacl/box.Open",
-        "X25519",
-        Some("keyderive"),
-    ),
-    (
-        "golang.org/x/crypto/nacl/secretbox.Seal",
-        "XSalsa20-Poly1305",
-        Some("encrypt"),
-    ),
-    (
-        "golang.org/x/crypto/nacl/secretbox.Open",
-        "XSalsa20-Poly1305",
-        Some("decrypt"),
-    ),
-    ("golang.org/x/crypto/sha3.New256", "SHA3-256", None),
-    ("golang.org/x/crypto/sha3.New224", "SHA3-224", None),
-    ("golang.org/x/crypto/sha3.New384", "SHA3-384", None),
-    ("golang.org/x/crypto/sha3.New512", "SHA3-512", None),
-    (
-        "golang.org/x/crypto/sha3.NewLegacyKeccak256",
-        "Keccak-256",
-        None,
-    ),
-    ("golang.org/x/crypto/poly1305.Sum", "Poly1305", None),
-    (
-        "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa.Sign",
-        "ECDSA-secp256k1",
-        Some("sign"),
-    ),
-    (
-        "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa.SignCompact",
-        "ECDSA-secp256k1",
-        Some("sign"),
-    ),
-    ("github.com/zeebo/blake3.New", "BLAKE3", None),
-    ("github.com/zeebo/blake3.Sum256", "BLAKE3", None),
-    ("lukechampine.com/blake3.New", "BLAKE3", None),
-    ("lukechampine.com/blake3.Sum256", "BLAKE3", None),
-    ("github.com/minio/sha256-simd.New", "SHA-256", None),
-    ("github.com/minio/sha256-simd.Sum256", "SHA-256", None),
-    ("github.com/minio/md5-simd.NewServer", "MD5", None),
-];
+use crate::crypto::knowledge::{checked, list, parsed, text};
+use serde_json::Value;
+use std::sync::LazyLock;
+
+type Name = &'static str;
+type Pairs = LazyLock<Vec<(Name, Name)>>;
+/// Function, algorithm or mode, and what calling it does.
+type Rows = LazyLock<Vec<(Name, Name, Option<Name>)>>;
+type Names = LazyLock<Vec<Name>>;
+
+static KNOWLEDGE: LazyLock<Value> =
+    LazyLock::new(|| parsed(include_str!("../../../knowledge/go.json")));
+
+fn names(part: &str) -> Vec<Name> {
+    list(&KNOWLEDGE[part]).map(text).collect()
+}
+
+fn pairs(part: &str) -> Vec<(Name, Name)> {
+    let rows = list(&KNOWLEDGE[part]);
+    rows.map(|row| (text(&row[0]), text(&row[1]))).collect()
+}
+
+fn rows(part: &str) -> Vec<(Name, Name, Option<Name>)> {
+    let rows = list(&KNOWLEDGE[part]);
+    rows.map(|row| (text(&row[0]), text(&row[1]), row[2].as_str()))
+        .collect()
+}
+
+pub(super) static FUNCTIONS: Rows = LazyLock::new(|| rows("functions"));
+
+/// Go's own code brings these into most programs, so that they are there means
+/// nothing. Only a call from elsewhere does.
+pub(super) static ONLY_CALLED: Names = LazyLock::new(|| names("only_called"));
 
 /// Packages of hashes give these to `crypto.RegisterHash` when a program
 /// starts, whether it hashes anything or not.
-pub(super) const REGISTERED: &[&str] = &[
-    "crypto/md5.New",
-    "crypto/sha1.New",
-    "crypto/sha256.New",
-    "crypto/sha256.New224",
-    "crypto/sha512.New",
-    "crypto/sha512.New384",
-    "crypto/sha512.New512_224",
-    "crypto/sha512.New512_256",
-    "crypto/sha3.New224",
-    "crypto/sha3.New256",
-    "crypto/sha3.New384",
-    "crypto/sha3.New512",
-    "golang.org/x/crypto/blake2b.New256",
-    "golang.org/x/crypto/blake2b.New512",
-    "golang.org/x/crypto/blake2s.New256",
-    "golang.org/x/crypto/md4.New",
-    "golang.org/x/crypto/ripemd160.New",
-];
+pub(super) static REGISTERED: Names = LazyLock::new(|| names("registered"));
 
 /// These take any block cipher. Which one it is shows in the same function.
-pub(super) const MODES: &[(&str, &str, Option<&str>)] = &[
-    ("crypto/cipher.NewCBCEncrypter", "cbc", Some("encrypt")),
-    ("crypto/cipher.NewCBCDecrypter", "cbc", Some("decrypt")),
-    ("crypto/cipher.NewCFBEncrypter", "cfb", Some("encrypt")),
-    ("crypto/cipher.NewCFBDecrypter", "cfb", Some("decrypt")),
-    ("crypto/cipher.NewCTR", "ctr", None),
-    ("crypto/cipher.NewOFB", "ofb", None),
-];
-pub(super) const CIPHERS: &[(&str, &str)] = &[
-    ("crypto/aes.NewCipher", "AES"),
-    ("crypto/des.NewCipher", "DES"),
-    ("crypto/des.NewTripleDESCipher", "3DES"),
-    ("golang.org/x/crypto/blowfish.NewCipher", "Blowfish"),
-    ("golang.org/x/crypto/cast5.NewCipher", "CAST5"),
-    ("golang.org/x/crypto/twofish.NewCipher", "Twofish"),
-];
+pub(super) static MODES: Rows = LazyLock::new(|| rows("modes"));
+pub(super) static CIPHERS: Pairs = LazyLock::new(|| pairs("ciphers"));
 
 /// Curves are chosen by calling one of these.
-pub(super) const CURVES: &[(&str, &str)] = &[
-    ("crypto/elliptic.P224", "P-224"),
-    ("crypto/elliptic.P256", "P-256"),
-    ("crypto/elliptic.P384", "P-384"),
-    ("crypto/elliptic.P521", "P-521"),
-    ("crypto/ecdh.P256", "P-256"),
-    ("crypto/ecdh.P384", "P-384"),
-    ("crypto/ecdh.P521", "P-521"),
-    ("crypto/ecdh.X25519", "X25519"),
-];
+pub(super) static CURVES: Pairs = LazyLock::new(|| pairs("curves"));
 
 /// Who calls these uses TLS. The first is in every program that can.
-pub(super) const TLS: &[&str] = &[
-    "crypto/tls.(*Conn).HandshakeContext",
-    "crypto/tls.Client",
-    "crypto/tls.(*Dialer).Dial",
-    "crypto/tls.Dial",
-    "crypto/tls.DialWithDialer",
-    "crypto/tls.(*Dialer).DialContext",
-    "crypto/tls.Listen",
-    "crypto/tls.NewListener",
-    "crypto/tls.Server",
-    "net/http.ListenAndServeTLS",
-    "net/http.(*Server).ListenAndServeTLS",
-    "net/http.(*Server).ServeTLS",
-];
-pub(super) const SSH: &[&str] = &[
-    "golang.org/x/crypto/ssh.(*handshakeTransport).enterKeyExchange",
-    "golang.org/x/crypto/ssh.Dial",
-    "golang.org/x/crypto/ssh.NewClientConn",
-    "golang.org/x/crypto/ssh.NewServerConn",
-];
+pub(super) static TLS: Names = LazyLock::new(|| names("tls"));
+pub(super) static SSH: Names = LazyLock::new(|| names("ssh"));
 
 /// Packages that are one algorithm.
-pub(super) const PACKAGES: &[(&str, &str)] = &[
-    ("github.com/btcsuite/btcd/btcec/v2/ecdsa", "ECDSA-secp256k1"),
-    ("github.com/cloudflare/circl/dh/x25519", "X25519"),
-    ("github.com/cloudflare/circl/dh/x448", "X448"),
-    ("github.com/cloudflare/circl/hpke", "HPKE"),
-    ("github.com/cloudflare/circl/kem/kyber/kyber1024", "Kyber"),
-    ("github.com/cloudflare/circl/kem/kyber/kyber512", "Kyber"),
-    ("github.com/cloudflare/circl/kem/kyber/kyber768", "Kyber"),
-    (
-        "github.com/cloudflare/circl/kem/mlkem/mlkem1024",
-        "ML-KEM-1024",
-    ),
-    (
-        "github.com/cloudflare/circl/kem/mlkem/mlkem512",
-        "ML-KEM-512",
-    ),
-    (
-        "github.com/cloudflare/circl/kem/mlkem/mlkem768",
-        "ML-KEM-768",
-    ),
-    ("github.com/cloudflare/circl/kem/xwing", "X-Wing"),
-    ("github.com/cloudflare/circl/sign/ed25519", "Ed25519"),
-    ("github.com/cloudflare/circl/sign/ed448", "Ed448"),
-    (
-        "github.com/cloudflare/circl/sign/mldsa/mldsa44",
-        "ML-DSA-44",
-    ),
-    (
-        "github.com/cloudflare/circl/sign/mldsa/mldsa65",
-        "ML-DSA-65",
-    ),
-    (
-        "github.com/cloudflare/circl/sign/mldsa/mldsa87",
-        "ML-DSA-87",
-    ),
-    ("golang.org/x/crypto/openpgp/elgamal", "ElGamal"),
-    ("github.com/ProtonMail/go-crypto/openpgp/elgamal", "ElGamal"),
-    ("golang.org/x/crypto/salsa20/salsa", "Salsa20"),
-];
+pub(super) static PACKAGES: Pairs = LazyLock::new(|| pairs("packages"));
 
-/// Functions of the packages above that say nothing about an algorithm, or
-/// always stand beside one that does. A newer Go can have others.
-pub(super) const SILENT: &[&str] = &[
-    "crypto/dsa.GenerateParameters",
-    "crypto/ecdsa.ParseRawPrivateKey",
-    "crypto/ecdsa.ParseUncompressedPublicKey",
-    "crypto/elliptic.Marshal",
-    "crypto/elliptic.MarshalCompressed",
-    "crypto/elliptic.Unmarshal",
-    "crypto/elliptic.UnmarshalCompressed",
-    "crypto/hmac.Equal",
-    "crypto/hpke.DHKEM",
-    "crypto/hpke.ExportOnly",
-    "crypto/hpke.NewAEAD",
-    "crypto/hpke.NewDHKEMPrivateKey",
-    "crypto/hpke.NewDHKEMPublicKey",
-    "crypto/hpke.NewHybridPrivateKey",
-    "crypto/hpke.NewHybridPublicKey",
-    "crypto/hpke.NewKDF",
-    "crypto/hpke.NewKEM",
-    "crypto/hpke.NewMLKEMPrivateKey",
-    "crypto/hpke.NewMLKEMPublicKey",
-    "crypto/mldsa.MLDSA44",
-    "crypto/mldsa.MLDSA65",
-    "crypto/mldsa.MLDSA87",
-];
+/// What says nothing about an algorithm, or always stands beside something
+/// that does. The file has the reason for each. A newer Go can have others.
+pub(super) static NOTHING: Names = LazyLock::new(|| {
+    let all = KNOWLEDGE["nothing"].as_object().expect("this has reasons");
+    all.values().flat_map(list).map(text).collect()
+});
+
+/// A key exchange that TLS offers when the program doesn't choose.
+pub(super) struct Offer {
+    pub(super) group: Name,
+    /// The first and the last Go that does, such as 24 for Go 1.24.
+    from: Option<u64>,
+    until: Option<u64>,
+    /// Settings that leave it out, such as `tlsmlkem=0`.
+    unless: Vec<Name>,
+}
+
+impl Offer {
+    /// A program that doesn't say its version could be of any before those
+    /// that added something.
+    pub(super) fn is_made(&self, minor: Option<u32>, is_set: impl Fn(&str) -> bool) -> bool {
+        let minor = u64::from(minor.unwrap_or(0));
+        self.from.is_none_or(|from| minor >= from)
+            && self.until.is_none_or(|until| minor <= until)
+            && !self.unless.iter().any(|setting| is_set(setting))
+    }
+}
+
+pub(super) static OFFERS: LazyLock<Vec<Offer>> = LazyLock::new(|| {
+    let offers = list(&KNOWLEDGE["offers"]);
+    offers
+        .map(|offer| Offer {
+            group: text(&offer["group"]),
+            from: offer["from"].as_u64(),
+            until: offer["until"].as_u64(),
+            unless: list(&offer["unless"]).map(text).collect(),
+        })
+        .collect()
+});
+
+/// A release of Go 1, in the order they come out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Release {
+    pub(super) minor: u32,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Stage {
+    Beta(u32),
+    Candidate(u32),
+    Patch(u32),
+    /// Built from its source at some later time.
+    Development,
+}
+
+impl Release {
+    /// Reads `go1.27.5`, `go1.28rc1`, `go1.27.5 X:some-experiment` and
+    /// `devel go1.28-0a1b2c`.
+    pub(super) fn read(version: &str) -> Option<Self> {
+        let (before, rest) = version.split_once("go1.")?;
+        let number = |text: &str| {
+            let end = text.find(|c: char| !c.is_ascii_digit());
+            text[..end.unwrap_or(text.len())].parse::<u32>().ok()
+        };
+        let minor = number(rest)?;
+        let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let stage = if before.contains("devel") || after.starts_with("-devel") {
+            Stage::Development
+        } else if let Some(patch) = after.strip_prefix('.') {
+            Stage::Patch(number(patch)?)
+        } else if let Some(candidate) = after.strip_prefix("rc") {
+            Stage::Candidate(number(candidate)?)
+        } else if let Some(beta) = after.strip_prefix("beta") {
+            Stage::Beta(number(beta)?)
+        } else {
+            Stage::Patch(0)
+        };
+        Some(Self { minor, stage })
+    }
+
+    /// What nobody has checked yet about this one.
+    pub(super) fn unchecked(self) -> Option<Unchecked> {
+        static KNOWN: LazyLock<Vec<Release>> = LazyLock::new(|| {
+            let known = checked("go");
+            known
+                .map(|one| Release::read(&format!("go{one}")).expect("it is a release"))
+                .collect()
+        });
+        self.beyond(&KNOWN)
+    }
+
+    fn beyond(self, known: &[Self]) -> Option<Unchecked> {
+        let newest = known.iter().max()?;
+        match known.iter().find(|one| one.minor == self.minor) {
+            Some(same) if self <= *same => None,
+            // A candidate says little about what comes out in the end.
+            Some(same) if matches!(same.stage, Stage::Patch(_)) => Some(Unchecked::Patch(*same)),
+            None if self < *newest => None,
+            _ => Some(Unchecked::Line(*newest)),
+        }
+    }
+}
+
+impl std::fmt::Display for Release {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(out, "Go 1.{}", self.minor)?;
+        match self.stage {
+            Stage::Beta(number) => write!(out, "beta{number}"),
+            Stage::Candidate(number) => write!(out, "rc{number}"),
+            Stage::Patch(number) => write!(out, ".{number}"),
+            Stage::Development => write!(out, " from its source"),
+        }
+    }
+}
+
+/// Up to where something was checked, for a release that is newer.
+#[derive(PartialEq, Debug)]
+pub(super) enum Unchecked {
+    /// Only a later patch of a line that was.
+    Patch(Release),
+    /// The newest one of all.
+    Line(Release),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_is_held_against_what_was_checked() {
+        let release = |version| Release::read(version).unwrap();
+        let known = ["go1.26.12", "go1.27.5", "go1.28rc1"].map(release);
+        let (patch, line) = (Unchecked::Patch, Unchecked::Line);
+        for (version, expected) in [
+            ("go1.18", None),
+            ("go1.26.12", None),
+            ("go1.26.13", Some(patch(known[0]))),
+            ("go1.27rc2", None),
+            ("go1.27", None),
+            ("go1.27.5 X:nodwarf5", None),
+            ("go1.27.6-custom", Some(patch(known[1]))),
+            ("devel go1.27-0a1b2c Mon", Some(patch(known[1]))),
+            ("go1.28beta1", None),
+            ("go1.28rc2", Some(line(known[2]))),
+            ("go1.28.0", Some(line(known[2]))),
+            ("go1.28-devel_0a1b2c", Some(line(known[2]))),
+            ("go1.29.1", Some(line(known[2]))),
+        ] {
+            assert_eq!(release(version).beyond(&known), expected, "{version}");
+        }
+        for version in ["", "go1.", "go2.1", "go1.27.", "go1.99999999999", "unknown"] {
+            assert_eq!(Release::read(version), None, "{version}");
+        }
+    }
+
+    #[test]
+    fn the_knowledge_has_no_unknown_part() {
+        let parts = KNOWLEDGE.as_object().unwrap().keys();
+        let parts: Vec<_> = parts.map(String::as_str).collect();
+        let expected =
+            "ciphers curves functions modes nothing offers only_called packages registered ssh tls";
+        assert_eq!(parts.join(" "), expected);
+        for offer in list(&KNOWLEDGE["offers"]) {
+            for part in offer.as_object().unwrap().keys() {
+                assert!(
+                    ["group", "from", "until", "unless"].contains(&&**part),
+                    "{part}"
+                );
+            }
+        }
+        for part in ["functions", "modes", "ciphers", "curves", "packages"] {
+            let mut seen = std::collections::BTreeSet::new();
+            for (name, ..) in rows(part) {
+                assert!(seen.insert(name), "{name} is there twice");
+            }
+        }
+        assert!(checked("go").next().is_some());
+    }
+}

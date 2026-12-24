@@ -89,10 +89,10 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         row.symbol = symbol;
         set(row);
     };
-    for (symbol, name) in CIPHERS {
+    for (symbol, name) in CIPHERS.iter() {
         set(symbol, &|row| row.cipher = Some(name));
     }
-    for (symbol, name, function) in FUNCTIONS {
+    for (symbol, name, function) in FUNCTIONS.iter() {
         set(symbol, &|row| row.function = Some((name, *function)));
     }
     for (symbol, name) in HASHES {
@@ -101,16 +101,16 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
             row.is_number = true;
         });
     }
-    for (symbol, mode, function) in MODES {
+    for (symbol, mode, function) in MODES.iter() {
         set(symbol, &|row| row.mode = Some((mode, *function)));
     }
-    for (symbol, on) in CURVES {
+    for (symbol, on) in CURVES.iter() {
         set(symbol, &|row| row.curve = Some(on));
     }
-    for symbol in TLS {
+    for symbol in TLS.iter() {
         set(symbol, &|row| row.protocol = Some(tls));
     }
-    for symbol in SSH {
+    for symbol in SSH.iter() {
         set(symbol, &|row| row.protocol = Some(ssh));
     }
     table
