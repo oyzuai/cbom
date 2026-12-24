@@ -377,6 +377,121 @@
         "kind": "digest"
       }
     ],
+    "node": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "ML-DSA-65",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange"
+      },
+      {
+        "name": "DH-2048",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "node-library": [
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "web": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      }
+    ],
     "python": [
       {
         "name": "AES-GCM-256",
@@ -807,7 +922,11 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs"
-      ]
+      ],
+      "also": {
+        "AES": "A helper with a choice of classes gets the name",
+        "RSA": "A helper with a choice of classes gets the name"
+      }
     },
     {
       "artifact": "clean.jar",
@@ -859,6 +978,178 @@
       "artifact": "Clean.dll",
       "stack": ".NET",
       "shape": "Assembly without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "keys.tar.gz",
+      "stack": "Certificates and keys",
+      "shape": "PEM, DER, OpenSSH, PKCS#12 and JKS files",
+      "planted": [
+        "keys"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has a private key behind a password",
+        "has certificates or keys behind a password"
+      ],
+      "partly": {
+        "RSA-3072 private key in locked.key": [
+          "Encrypted private key",
+          "What is behind a password can't be told"
+        ]
+      },
+      "misses": {
+        "CN=ec.example in store.p12": "It is behind a password",
+        "EC-P-256 private key in store.p12": "It is behind a password"
+      },
+      "also": {
+        "RSASSA-PKCS1": "It signs a certificate",
+        "ECDSA": "It signs a certificate",
+        "Ed25519": "It signs a certificate",
+        "SHA-256": "Part of the signatures",
+        "EC-P-256": "The key of a certificate",
+        "RSA-3072": "The key of a certificate",
+        "PBES2": "It protects the private key"
+      }
+    },
+    {
+      "artifact": "image.tar.zst",
+      "stack": "Container image",
+      "shape": "Go program, jar and certificate in gzip and zstd layers",
+      "planted": [
+        "go@server",
+        "java@app.jar",
+        "image"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "is text that names cryptography",
+        "native code is not read yet"
+      ],
+      "partly": {
+        "ML-DSA-65 in server": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate",
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "PBKDF2": "scrypt uses it"
+      }
+    },
+    {
+      "artifact": "planted-1.0.0.tgz",
+      "stack": "Node.js",
+      "shape": "npm package",
+      "planted": [
+        "node"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      }
+    },
+    {
+      "artifact": "node-app.tar.gz",
+      "stack": "Node.js",
+      "shape": "Program with its `node_modules`",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      }
+    },
+    {
+      "artifact": "node-esbuild.mjs",
+      "stack": "Node.js",
+      "shape": "Bundle made by esbuild, minified",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      },
+      "partly": {
+        "SHA3-256": [
+          "SHA3-256",
+          "A library's call is taken for the program's own"
+        ]
+      }
+    },
+    {
+      "artifact": "node-webpack.js",
+      "stack": "Node.js",
+      "shape": "Bundle made by webpack, minified",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      },
+      "partly": {
+        "SHA3-256": [
+          "SHA3-256",
+          "A library's call is taken for the program's own"
+        ]
+      }
+    },
+    {
+      "artifact": "web.ts",
+      "stack": "Node.js",
+      "shape": "TypeScript for browsers",
+      "planted": [
+        "web"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "AES-GCM": "The call that encrypts, without the size",
+        "ECDSA": "The call that signs, without the curve"
+      }
+    },
+    {
+      "artifact": "web.min.js",
+      "stack": "Node.js",
+      "shape": "Bundle for browsers, minified",
+      "planted": [
+        "web"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "AES-GCM": "The call that encrypts, without the size",
+        "ECDSA": "The call that signs, without the curve"
+      }
+    },
+    {
+      "artifact": "page.html",
+      "stack": "Node.js",
+      "shape": "Web page with a script",
+      "planted": [
+        "sha256"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-1.0.0.tgz",
+      "stack": "Node.js",
+      "shape": "npm package without cryptography",
       "planted": [],
       "coverage": "covered"
     },
@@ -958,86 +1249,6 @@
       "shape": "Wheel without cryptography",
       "planted": [],
       "coverage": "covered"
-    },
-    {
-      "artifact": "keys.tar.gz",
-      "stack": "Certificates and keys",
-      "shape": "PEM, DER, OpenSSH, PKCS#12 and JKS files",
-      "planted": [
-        "keys"
-      ],
-      "coverage": "partial",
-      "unread": [
-        "has a private key behind a password",
-        "has certificates or keys behind a password"
-      ],
-      "partly": {
-        "RSA-3072 private key in locked.key": [
-          "Encrypted private key",
-          "What is behind a password can't be told"
-        ]
-      },
-      "misses": {
-        "CN=ec.example in store.p12": "It is behind a password",
-        "EC-P-256 private key in store.p12": "It is behind a password"
-      },
-      "also": {
-        "RSASSA-PKCS1": "It signs a certificate",
-        "ECDSA": "It signs a certificate",
-        "Ed25519": "It signs a certificate",
-        "SHA-256": "Part of the signatures",
-        "EC-P-256": "The key of a certificate",
-        "RSA-3072": "The key of a certificate",
-        "PBES2": "It protects the private key"
-      }
-    },
-    {
-      "artifact": "image.tar.zst",
-      "stack": "Container image",
-      "shape": "Go program, jar and certificate in gzip and zstd layers",
-      "planted": [
-        "go@server",
-        "java@app.jar",
-        "image"
-      ],
-      "coverage": "partial",
-      "unread": [
-        "an algorithm is chosen when it runs",
-        "is text that names cryptography",
-        "native code is not read yet"
-      ],
-      "partly": {
-        "ML-DSA-65 in server": [
-          "ML-DSA",
-          "The size is not told"
-        ]
-      },
-      "also": {
-        "AES": "Part of AES-GCM",
-        "3DES": "Part of 3DES-CBC",
-        "ECDH": "The call beside the choice of X25519",
-        "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it",
-        "RSASSA-PKCS1": "It signs the certificate",
-        "RSA-3072": "The key of the certificate",
-        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
-        "PBKDF2": "scrypt uses it"
-      }
-    },
-    {
-      "artifact": "planted-1.0.0.tgz",
-      "stack": "Node.js",
-      "shape": "npm package",
-      "planted": [
-        "md5"
-      ],
-      "coverage": "not-covered",
-      "unread": [
-        "JavaScript is not read yet"
-      ],
-      "misses": {
-        "MD5": "JavaScript is not read yet"
-      }
     },
     {
       "artifact": "rust-linux-amd64.zst",
