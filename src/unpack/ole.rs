@@ -3,8 +3,9 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Pieces},
-    Meter,
+    disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Pieces, Runs},
+    used::Used,
+    Meter, Out,
 };
 use std::{collections::HashSet, io, rc::Rc};
 
@@ -42,6 +43,10 @@ pub struct Ole<'a> {
     /// The name of each folder, and which it is in. The first is the top.
     folders: Vec<(Vec<u16>, usize)>,
     pub streams: Vec<Stream>,
+    /// Where the lists are that all of this is made of.
+    lists: Vec<(u64, u64)>,
+    /// All small streams together.
+    all_small: Stream,
 }
 
 impl<'a> Ole<'a> {
@@ -62,11 +67,19 @@ impl<'a> Ole<'a> {
             below: u32_at(&head, 56).into(),
             folders: vec![(Vec::new(), 0)],
             streams: Vec::new(),
+            lists: vec![(0, 1 << shift)],
+            all_small: Stream {
+                name: Vec::new(),
+                folder: 0,
+                size: u64::MAX,
+                start: LAST,
+            },
         };
         ole.next = Rc::new(ole.table(&head)?);
         let runs = ole.chain(u32_at(&head, 60))?;
         ole.next_small = numbers(&ole.content(&runs)?);
         let folder = ole.chain(u32_at(&head, 48))?;
+        ole.lists.extend(runs.into_iter().chain(folder.clone()));
         let folder = ole.content(&folder)?;
         let entries = folder.as_chunks::<128>().0;
         let root = entries.first().filter(|root| root[66] == 5);
@@ -77,13 +90,14 @@ impl<'a> Ole<'a> {
             at += size;
         }
         ole.together.push((at, disk.size()));
+        ole.all_small.start = u32_at(root, 116);
         ole.list(entries, u32_at(root, 76))?;
         Ok(ole)
     }
 
     /// Which sector comes after which. The sectors of this table are named in the
     /// header, and those for which that has no room in a chain.
-    fn table(&self, head: &[u8]) -> io::Result<Vec<u32>> {
+    fn table(&mut self, head: &[u8]) -> io::Result<Vec<u32>> {
         let sectors = self.disk.size() / self.sector;
         let mut places = numbers(&head[76..]);
         let mut more = u32_at(head, 68);
@@ -91,6 +105,7 @@ impl<'a> Ole<'a> {
         while more < LAST {
             left = left.checked_sub(1).ok_or_else(damaged)?;
             let mut names = numbers(&self.sector(more)?);
+            self.lists.push((self.at(more), self.sector));
             more = names.pop().ok_or_else(damaged)?;
             places.extend(names);
         }
@@ -101,6 +116,7 @@ impl<'a> Ole<'a> {
         let mut next = Vec::new();
         for place in places {
             next.extend(numbers(&self.sector(place)?));
+            self.lists.push((self.at(place), self.sector));
         }
         Ok(next)
     }
@@ -203,17 +219,40 @@ impl<'a> Ole<'a> {
         path
     }
 
-    /// Behind the last sector that is used for something.
-    pub fn end(&self) -> u64 {
-        let last = self.next.iter().rposition(|next| *next != NOTHING);
-        let end = (last.map_or(0, |last| last as u64 + 1) + 1) * self.sector;
-        end.min(self.disk.size())
+    /// Show what is in none of the streams: it was deleted, or somebody hid it.
+    pub fn rest(&self, out: &mut dyn Out) -> io::Result<()> {
+        let mut used = Used::new(self.disk.size(), self.sector, out)?;
+        let small = Spread::new(self, &self.all_small)?;
+        let mut used_small = Used::new(small.size(), self.small, out)?;
+        for (at, size) in &self.lists {
+            used.mark(*at, *size, &self.meter)?;
+        }
+        for (at, size) in self.chain(self.all_small.start)? {
+            used.mark(at, size, &self.meter)?;
+        }
+        for stream in &self.streams {
+            if stream.size >= self.below {
+                for (at, size) in self.chain(stream.start)? {
+                    used.mark(at, size, &self.meter)?;
+                }
+            } else if stream.size > 0 {
+                let at = |number| u64::from(number) * self.small;
+                for (at, size) in self.follow(stream.start, &self.next_small, self.small, at)? {
+                    used_small.mark(at, size, &self.meter)?;
+                }
+            }
+        }
+        used_small.rest(&small, out)?;
+        used.rest(self.disk, out)
     }
 
     pub fn open(&self, stream: &Stream) -> io::Result<Pieces<'a>> {
         let runs = self.runs(stream)?;
-        let runs = runs.into_iter().map(|(at, size)| (Some(at), size));
-        Ok(Pieces::new(self.disk, runs.collect(), stream.size))
+        let mut pieces = Runs::default();
+        for (at, size) in runs {
+            pieces.add(Some(at), size)?;
+        }
+        Ok(Pieces::new(self.disk, pieces, stream.size))
     }
 
     pub fn runs(&self, stream: &Stream) -> io::Result<Vec<(u64, u64)>> {
@@ -230,6 +269,54 @@ impl<'a> Ole<'a> {
             let (start, place) = self.together[run];
             place + at - start
         })
+    }
+}
+
+/// A stream, to be read here and there.
+pub struct Spread<'a> {
+    disk: &'a dyn Disk,
+    /// Where each run starts in the stream, and where it is.
+    runs: Vec<(u64, u64)>,
+    size: u64,
+}
+
+impl<'a> Spread<'a> {
+    pub fn new(ole: &Ole<'a>, stream: &Stream) -> io::Result<Self> {
+        let mut at = 0;
+        let mut runs = Vec::new();
+        for (place, size) in ole.runs(stream)? {
+            runs.push((at, place));
+            at += size;
+        }
+        Ok(Self {
+            disk: ole.disk,
+            runs,
+            size: stream.size.min(at),
+        })
+    }
+}
+
+impl Disk for Spread<'_> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, mut at: u64, mut into: &mut [u8]) -> io::Result<()> {
+        let end = at.checked_add(into.len() as u64);
+        if end.is_none_or(|end| end > self.size) {
+            return Err(damaged());
+        }
+        while !into.is_empty() {
+            let run = self.runs.partition_point(|(start, _)| *start <= at) - 1;
+            let (start, place) = self.runs[run];
+            let next = self.runs.get(run + 1).map_or(self.size, |next| next.0);
+            let count = (next - at).min(into.len() as u64);
+            let (now, rest) = into.split_at_mut(count as usize);
+            self.disk.read_at(place + at - start, now)?;
+            at += count;
+            into = rest;
+        }
+        Ok(())
     }
 }
 

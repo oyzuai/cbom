@@ -311,6 +311,7 @@ fn links_that_lead_out_are_named() {
                 ("in", "fd/0"),
                 ("cpu", "/proc/cpuinfo"),
             ],
+            &[("a", "/run/lock/b"), ("b", "/run/systemd/resolve/c")],
         ] {
             is_covered("a", &archive(inside));
         }
@@ -327,6 +328,9 @@ fn links_that_lead_out_are_named() {
             &[("a", "/proc/self/root/../etc/key.pem")],
             &[("a", "/proc/self"), ("b", "a/root/../../usr")],
             &[("a", "/proc/self/exe")],
+            // Where the keys of a container are.
+            &[("a", "/run/secrets/key.pem")],
+            &[("run", "usr"), ("a", "/run/systemd/key.pem")],
             &[("a", "/dev/fd/3")],
             // Nothing to be seen by going around in circles.
             &[("a", "a")],

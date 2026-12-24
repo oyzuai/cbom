@@ -4,6 +4,7 @@
 use super::{
     damaged,
     disk::{array, bytes, has, u16_at, u32_at, Disk},
+    used::outside,
     Meter, Out,
 };
 use lzxd::{Lzxd, WindowSize};
@@ -39,18 +40,21 @@ struct File {
     size: u64,
 }
 
-/// Those that have a name are taken out of the list of names. It returns where the
-/// cabinet ends.
-pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result<u64> {
+/// Those that have a name are taken out of the list of names.
+pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result<()> {
     let meter = out.meter();
     let head: [u8; 36] = array(disk, 0)?;
     let (folders, files) = (u16_at(&head, 26), u16_at(&head, 28));
     let flags = u16_at(&head, 30);
     let mut at = 36;
+    let (mut used, mut lists) = (Vec::new(), 0);
     let (mut kept_folder, mut kept_block) = (0, 0);
     if flags & 4 != 0 {
         let kept: [u8; 4] = array(disk, at)?;
+        // Something of whoever made it, which nobody else can read.
+        used.push((0, at + 4));
         at += 4 + u64::from(u16_at(&kept, 0));
+        lists = at;
         (kept_folder, kept_block) = (kept[2].into(), kept[3].into());
     }
     // The names of the cabinets before and after this one.
@@ -73,7 +77,9 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
             Vec::new(),
         ));
     }
+    used.push((lists, at));
     let mut at = u64::from(u32_at(&head, 16));
+    let files_from = at;
     for _ in 0..files {
         let entry: [u8; 16] = array(disk, at)?;
         let name = text(disk, at + 16, &meter)?;
@@ -95,10 +101,18 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
             None => return Err(damaged()),
         }
     }
+    used.push((files_from, at));
     for (folder, files) in all {
         content(disk, &folder, files, kept_block, out)?;
+        let mut at = folder.start;
+        for _ in 0..folder.blocks {
+            meter.pay(16)?;
+            let head: [u8; 8] = array(disk, at)?;
+            at += 8 + kept_block + u64::from(u16_at(&head, 4));
+        }
+        used.push((folder.start, at));
     }
-    Ok(u32_at(&head, 8).into())
+    outside(disk, used, "unused", out)
 }
 
 fn text(disk: &dyn Disk, at: u64, meter: &Meter) -> io::Result<Vec<u8>> {
@@ -163,10 +177,7 @@ fn content(
             continue;
         }
         if size > 0 {
-            let between = at - blocks.done;
-            if io::copy(&mut (&mut blocks).take(between), &mut io::sink())? != between {
-                return Err(damaged());
-            }
+            unnamed(&mut blocks, at, out)?;
         }
         match same {
             [file] => out.file(&file.name, &mut Exactly(&mut blocks, size)),
@@ -181,6 +192,24 @@ fn content(
                 }
             }
         }
+        // Whoever got it may have had enough.
+        let left = (at + size).saturating_sub(blocks.done);
+        io::copy(&mut Exactly(&mut blocks, left), &mut io::sink())?;
+    }
+    unnamed(&mut blocks, u64::MAX, out)
+}
+
+/// What is there up to this place, and in no file.
+fn unnamed(blocks: &mut Blocks, until: u64, out: &mut dyn Out) -> io::Result<()> {
+    if blocks.done >= until || !blocks.is_more()? {
+        return Ok(());
+    }
+    let from = blocks.done;
+    let mut rest = (&mut *blocks).take(until - from);
+    out.file(&format!("(unused at {from})"), &mut rest);
+    io::copy(&mut rest, &mut io::sink())?;
+    if until != u64::MAX && blocks.done != until {
+        return Err(damaged());
     }
     Ok(())
 }
@@ -225,6 +254,13 @@ struct Blocks<'a> {
 }
 
 impl Blocks<'_> {
+    fn is_more(&mut self) -> io::Result<bool> {
+        if self.given == self.end && self.left > 0 {
+            self.next()?;
+        }
+        Ok(self.given < self.end)
+    }
+
     fn next(&mut self) -> io::Result<()> {
         let head: [u8; 8] = array(self.disk, self.at)?;
         let (size, whole) = (u16_at(&head, 4), usize::from(u16_at(&head, 6)));

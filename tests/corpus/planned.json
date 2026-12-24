@@ -24,7 +24,7 @@
     {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
     {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
     {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
-    {"name": "PowerShell, batch files", "forms": "-", "artifact": null, "source": true},
+    {"name": "PowerShell, batch files", "forms": "Scripts, registry exports", "artifact": "Windows scripts", "source": "Windows scripts"},
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [
@@ -33,7 +33,7 @@
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
     {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": "Windows apps", "source": false},
     {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": null, "source": false},
-    {"name": "Android apps", "forms": "apk, aab, aar", "artifact": null, "source": false},
+    {"name": "Android apps", "forms": "apk, aab, aar", "artifact": "Android", "source": false},
     {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": null, "source": false},
     {"name": "Browser and editor extensions", "forms": "crx, xpi, vsix", "artifact": null, "source": false},
     {"name": "Serverless functions", "forms": "zip, layers", "artifact": null, "source": false},

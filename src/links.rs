@@ -22,7 +22,16 @@ const BYTE: usize = 2;
 /// As many as Linux follows.
 const MAX_STEPS: usize = 40;
 /// What is in these is made while the system runs, so there is no file to read.
-const MADE: [&str; 4] = ["dev", "proc", "run", "sys"];
+const MADE: [&[&str]; 6] = [
+    &["dev"],
+    &["proc"],
+    &["sys"],
+    // Most of what is in `/run` comes from whoever starts the system, such as the keys
+    // of a container. These never hold any.
+    &["run", "lock"],
+    &["run", "systemd", "resolve"],
+    &["run", "utmp"],
+];
 /// But not what these lead to: for each program that runs they are files and
 /// folders of the machine.
 const OUTSIDE: [&str; 4] = ["root", "cwd", "exe", "map_files"];
@@ -185,9 +194,10 @@ impl Links {
             }
             left.extend(steps(&link.to).rev());
         }
-        let is_made = |first: &u64| MADE.iter().any(|name| self.below(path[0], name) == *first);
-        path.len() == 1
-            || self.there.contains(&path[path.len() - 1])
-            || path.get(1).is_some_and(is_made)
+        let is_made = |made: &&[&str]| {
+            path.len() > made.len()
+                && (1..=made.len()).all(|at| path[at] == self.below(path[at - 1], made[at - 1]))
+        };
+        path.len() == 1 || self.there.contains(&path[path.len() - 1]) || MADE.iter().any(is_made)
     }
 }

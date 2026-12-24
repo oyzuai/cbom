@@ -1,6 +1,6 @@
 //! Goes through the folders of a file system, whatever kind it is.
 
-use super::Out;
+use super::{damaged, Out};
 use std::{
     collections::HashSet,
     io::{self, Read},
@@ -9,7 +9,12 @@ use std::{
 pub enum Node<F> {
     /// With a number that is its own.
     Folder(u64, F),
+    /// The same, but it is in another place than it says. It's read at the end, unless
+    /// something led to it before.
+    Moved(u64, F),
     File(F),
+    /// A file that is small enough to be here.
+    Bytes(Vec<u8>),
     /// With the path that it leads to.
     Link(Vec<u8>),
     /// Devices and the like: there is nothing in them to read.
@@ -32,6 +37,18 @@ const ENTRY: usize = 512;
 pub const LISTED: usize = 4 << 10;
 
 pub const BROKEN: &str = "is damaged, so it could not be read";
+/// Entries of one folder that are kept. An artifact can't have more files than this.
+const MAX_LISTED: usize = 1 << 20;
+
+/// Put an entry into the list of a folder.
+pub fn add<F>(entries: &mut Vec<(String, Node<F>)>, name: String, node: Node<F>) -> io::Result<()> {
+    if entries.len() >= MAX_LISTED {
+        return Err(damaged());
+    }
+    entries.push((name, node));
+    Ok(())
+}
+
 const LOOP: &str = "is a folder that is inside itself, or in two places";
 const LONG: &str = "is a folder whose path is longer than can be";
 
@@ -44,7 +61,17 @@ pub fn walk<T: Tree>(
 ) -> io::Result<()> {
     let mut seen = HashSet::from([root]);
     let mut waiting = vec![(String::new(), place)];
-    while let Some((path, folder)) = waiting.pop() {
+    let mut moved = Vec::new();
+    loop {
+        let Some((path, folder)) = waiting.pop() else {
+            let Some((number, name, place)) = moved.pop() else {
+                return Ok(());
+            };
+            if seen.insert(number) {
+                waiting.push((name, place));
+            }
+            continue;
+        };
         let entries = match tree.list(&folder) {
             Ok(entries) => entries,
             Err(error) => {
@@ -66,8 +93,16 @@ pub fn walk<T: Tree>(
             match node {
                 Node::Nothing => out.empty(&name),
                 Node::Link(to) => super::link(&name, &mut &to[..], out)?,
+                Node::Bytes(bytes) => out.file(&name, &mut &bytes[..]),
                 Node::Unread(reason) => out.missed(&name, reason),
-                Node::Folder(..) if name.len() > MAX_PATH => out.missed(&name, LONG),
+                Node::Folder(..) | Node::Moved(..) if name.len() > MAX_PATH => {
+                    out.missed(&name, LONG);
+                }
+                Node::Moved(number, place) => {
+                    out.empty(&name);
+                    out.hold(2 * name.len() as u64 + 128)?;
+                    moved.push((number, name, place));
+                }
                 Node::Folder(number, _) if !seen.insert(number) => out.missed(&name, LOOP),
                 Node::Folder(_, place) => {
                     out.empty(&name);
@@ -81,5 +116,4 @@ pub fn walk<T: Tree>(
             }
         }
     }
-    Ok(())
 }

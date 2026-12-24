@@ -150,18 +150,58 @@ pub fn u64_at(bytes: &[u8], at: usize) -> u64 {
     field.map_or(0, |b| u64::from_le_bytes(*b))
 }
 
-/// A file that lies in pieces on a disk, in their order. One without a place is a
-/// hole, which reads as zeros.
+/// Where the pieces of a file are, in their order, and how long each is. One without a
+/// place is a hole, which reads as zeros.
+#[derive(Clone, Default)]
+pub struct Runs(Vec<(Option<u64>, u64)>);
+
+impl Runs {
+    /// No file that anybody reads is in more pieces than this.
+    const MOST: usize = 1 << 20;
+    /// What one of these can take. Whoever makes them has to hold that much.
+    pub const MEMORY: u64 = 64 << 20;
+
+    pub fn add(&mut self, place: Option<u64>, size: u64) -> io::Result<()> {
+        if size == 0 {
+            return Ok(());
+        }
+        let goes_on = |from: Option<u64>, length: u64| match from {
+            Some(from) => place.is_some() && from.checked_add(length) == place,
+            None => place.is_none(),
+        };
+        let is_full = self.0.len() >= Self::MOST;
+        match self.0.last_mut() {
+            Some((from, length)) if goes_on(*from, *length) => {
+                *length = length.checked_add(size).ok_or_else(damaged)?;
+            }
+            _ if is_full => return Err(damaged()),
+            _ => self.0.push((place, size)),
+        }
+        Ok(())
+    }
+
+    pub fn one(at: u64, size: u64) -> Self {
+        Self(vec![(Some(at), size)])
+    }
+
+    pub fn size(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0, |sum, (_, size)| u64::saturating_add(sum, *size))
+    }
+}
+
+/// A file that lies in pieces on a disk.
 pub struct Pieces<'a> {
     disk: &'a dyn Disk,
-    pieces: Vec<(Option<u64>, u64)>,
+    pieces: Runs,
     next: usize,
     done: u64,
     left: u64,
 }
 
 impl<'a> Pieces<'a> {
-    pub fn new(disk: &'a dyn Disk, pieces: Vec<(Option<u64>, u64)>, size: u64) -> Self {
+    pub fn new(disk: &'a dyn Disk, pieces: Runs, size: u64) -> Self {
         Self {
             disk,
             pieces,
@@ -172,12 +212,12 @@ impl<'a> Pieces<'a> {
     }
 
     pub fn whole(disk: &'a dyn Disk) -> Self {
-        Self::new(disk, vec![(Some(0), disk.size())], disk.size())
+        Self::new(disk, Runs::one(0, disk.size()), disk.size())
     }
 
     pub fn from(disk: &'a dyn Disk, at: u64) -> Self {
         let size = disk.size().saturating_sub(at);
-        Self::new(disk, vec![(Some(at), size)], size)
+        Self::new(disk, Runs::one(at, size), size)
     }
 }
 
@@ -188,7 +228,7 @@ impl Read for Pieces<'_> {
         }
         // More is stated than there is.
         let (place, size) = loop {
-            let piece = *self.pieces.get(self.next).ok_or_else(damaged)?;
+            let piece = *self.pieces.0.get(self.next).ok_or_else(damaged)?;
             if self.done < piece.1 {
                 break piece;
             }

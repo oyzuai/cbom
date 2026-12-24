@@ -1,9 +1,9 @@
 # oyzu-cbom
 
 Finds the cryptography inside built software and its settings: which algorithms a program, jar,
-.NET assembly, Python package or container image asks for, with their modes, key sizes
-and curves, who asks for them, and which certificates and keys lie among the
-files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
+.NET assembly, Android app, Python package or container image asks for, with their
+modes, key sizes and curves, who asks for them, and which certificates and keys lie
+among the files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
 SARIF 2.1.0.
 
 ```
@@ -39,6 +39,13 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `linked` | The linker kept it, which it only does for code that can be reached. |
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
+
+In a container image, the layer follows: `own-call from main, in layer 2 of 5 (base
+image), replaced in layer 4`. Such a file is still in the image that ships, and
+nobody who runs it sees it. The artifact has one `oyzu-cbom:layer` property for each
+layer, with its digest, if the layer really has it, and the kind of instruction that
+made it. Of a command only the program is told, and nothing of what it was given, nor
+the files and addresses of a copy, since passwords end up there.
 
 A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
 its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they

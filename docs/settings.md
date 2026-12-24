@@ -17,6 +17,7 @@ and the folder beside it.
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
+| PowerShell, batch files | `.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd`, and `.reg` files, also in UTF-16 |
 | Templates | `nginx.conf.j2`, `sshd_config.erb` and `my.cnf.template` are read as what their name says before the end |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
 | XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
@@ -126,6 +127,29 @@ setting is then the module that does the work.
 
 A template of Puppet or Chef (`.erb`, `.epp`) is read as the settings around what Ruby
 puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an `if` are read, as in Helm.
+
+## Scripts of Windows
+
+- PowerShell calls .NET itself: `[System.Security.Cryptography.SHA256]::Create()`,
+  `New-Object`, and the mode or key size that is set on a cipher later. These are read
+  as calls. Commands that do cryptography are read with what they take when nothing is
+  said, where Microsoft documents it: `Get-FileHash` is SHA-256, and
+  `New-SelfSignedCertificate` makes RSA with 2048 bits. For others, such as
+  `signtool sign` without `/fd`, that it isn't said is reported.
+- What a variable holds isn't followed. `-Algorithm $kind` is chosen when it runs, and so
+  are options that come from a table (`@options`), though the table itself is read.
+- A command that only takes something away (`Disable-TlsCipherSuite`) is no use of it.
+- `iex`, `cmd /c`, `powershell -Command` and `-EncodedCommand` run a text, which is read
+  too if it is written there.
+- Windows keeps its versions and ciphers of TLS in the registry, under `SCHANNEL`.
+  `Enabled` with 1 is a finding, and with 0 it is none. It is read in the same way from
+  PowerShell, `reg add`, `.reg` files and Ansible.
+- Steps of a pipeline are read in the language they run in: `pwsh:` and `PowerShell@2` of
+  Azure, `shell:` and `defaults` of GitHub, whose machines with Windows take PowerShell
+  when nothing is said. So are Dockerfiles for Windows, `win_shell` and `win_command` of
+  Ansible, and `<powershell>` in the `UserData` of a machine at Amazon.
+- C# that a script compiles with `Add-Type` isn't read, and that is reported if it names
+  cryptography.
 
 ## Envoy
 

@@ -53,7 +53,7 @@ impl<'a> Reader<'a> {
 }
 
 pub(super) struct Class<'a> {
-    budget: &'a Budget,
+    pub budget: &'a Budget,
     pub constants: Vec<Constant<'a>>,
     pub name: &'a str,
     /// The class it extends, and the interfaces it has.
@@ -62,6 +62,21 @@ pub(super) struct Class<'a> {
     pub methods: Vec<Member<'a>>,
     /// What each way to bind a call is given, by the indexes of constants.
     bindings: Vec<Vec<u16>>,
+    pub named: Named<'a>,
+}
+
+/// What a class names. A class file has it among its constants, and an Android
+/// file, which has one list for all of its classes, in the code of each.
+#[derive(Default)]
+pub(super) struct Named<'a> {
+    pub texts: Vec<&'a str>,
+    pub classes: Vec<&'a str>,
+    /// Fields of other classes that name something, by class and name.
+    pub constants: Vec<(&'a str, &'a str)>,
+    /// Methods that are passed on as a value, by class, name and type.
+    pub handles: Vec<(&'a str, &'a str, &'a str)>,
+    /// The file of the source, where the class is one of many in its file.
+    pub source: Option<String>,
 }
 
 /// A field or method of the class itself.
@@ -89,7 +104,7 @@ pub(super) struct Code<'a> {
     pub locals: usize,
     pub handlers: Vec<Handler>,
     /// Where each line of the source starts in the code, in this order.
-    pub lines: Vec<(u16, u16)>,
+    pub lines: Vec<(u32, u32)>,
 }
 
 /// Where code goes when something fails between two places.
@@ -111,6 +126,7 @@ impl<'a> Class<'a> {
             fields: Vec::new(),
             methods: Vec::new(),
             bindings: Vec::new(),
+            named: Named::default(),
         };
         reader.take(2)?;
         class.name = class.class(reader.u2()?)?;
@@ -158,6 +174,20 @@ impl<'a> Class<'a> {
                 self.bindings.get(usize::from(binding)).map(Vec::as_slice)
             }
             _ => None,
+        }
+    }
+
+    /// No class, for what isn't in any.
+    pub(super) fn outside(budget: &'a Budget) -> Self {
+        Self {
+            budget,
+            constants: Vec::new(),
+            name: "",
+            above: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            bindings: Vec::new(),
+            named: Named::default(),
         }
     }
 
@@ -210,7 +240,7 @@ impl<'a> Class<'a> {
             let mut about = Reader::new(reader.take(length)?);
             if name == Some("LineNumberTable") {
                 for _ in 0..about.u2()? {
-                    lines.push((about.u2()?, about.u2()?));
+                    lines.push((about.u2()?.into(), about.u2()?.into()));
                 }
             }
         }
@@ -222,6 +252,50 @@ impl<'a> Class<'a> {
             handlers,
             lines,
         })
+    }
+
+    /// All texts that its code has.
+    pub(super) fn texts(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let constants = self.constants.iter();
+        let own = constants.filter_map(|constant| match constant {
+            Constant::String(text) => self.text(*text),
+            _ => None,
+        });
+        own.chain(self.named.texts.iter().copied())
+    }
+
+    /// All classes that it names.
+    pub(super) fn classes(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let constants = self.constants.iter();
+        let own = constants.filter_map(|constant| match constant {
+            Constant::Class(name) => self.text(*name),
+            _ => None,
+        });
+        own.chain(self.named.classes.iter().copied())
+    }
+
+    /// The class and name of each field that it uses.
+    pub(super) fn constants_used(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
+        let constants = self.constants.iter();
+        let own = constants.filter_map(|constant| match constant {
+            Constant::Member(owner, member) => {
+                let (name, kind) = self.name_and_type(*member)?;
+                let owner = self.class(*owner)?;
+                (!kind.starts_with('(')).then_some((owner, name))
+            }
+            _ => None,
+        });
+        own.chain(self.named.constants.iter().copied())
+    }
+
+    /// All methods that it passes on as a value.
+    pub(super) fn handles(&self) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> + '_ {
+        let constants = self.constants.iter();
+        let own = constants.filter_map(|constant| match constant {
+            Constant::Handle(member) => self.member(*member),
+            _ => None,
+        });
+        own.chain(self.named.handles.iter().copied())
     }
 
     pub(super) fn get(&self, index: u16) -> Constant<'a> {

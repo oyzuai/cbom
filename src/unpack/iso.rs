@@ -3,7 +3,7 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, has, u16_at, u32_at, Disk, Part, Pieces},
+    disk::{array, bytes, has, u16_at, u32_at, Disk, Part, Pieces, Runs},
     tree::{self, Node, Tree},
     Meter, Out,
 };
@@ -161,6 +161,7 @@ struct Ridge {
     /// A folder that was moved up because it was too deep.
     moved: Option<u32>,
     is_moved: bool,
+    has_attributes: bool,
     packed: bool,
     link: Vec<u8>,
 }
@@ -191,6 +192,7 @@ impl Iso<'_> {
                     b"CL" => ridge.moved = Some(u32_at(data, 0)),
                     b"RE" => ridge.is_moved = true,
                     b"SL" => leads(data.get(1..).unwrap_or_default(), &mut ridge.link),
+                    b"AL" => ridge.has_attributes = true,
                     b"ZF" => ridge.packed = true,
                     b"CE" if areas.len() < MAX_MORE => {
                         let at = u64::from(u32_at(data, 0)) * self.block;
@@ -280,13 +282,23 @@ impl Tree for Iso<'_> {
                         let name = name.split(';').next().unwrap_or_default();
                         name.trim_end_matches('.').to_owned()
                     };
-                    let node = if let Some(block) = ridge.moved {
+                    if ridge.has_attributes {
+                        let name = format!("{name} (attributes)");
+                        tree::add(&mut entries, name, Node::Unread(super::ATTRIBUTES))?;
+                    }
+                    if let Some(block) = ridge.moved {
                         let at = u64::from(block) * self.block;
                         let size = u32_at(&array::<14>(self.disk, at)?, 10);
-                        Node::Folder(block.into(), vec![(at, size.into())])
-                    } else if ridge.is_moved {
-                        // Shown where it was.
-                        Node::Nothing
+                        let node = Node::Folder(block.into(), vec![(at, size.into())]);
+                        tree::add(&mut entries, name.clone(), node)?;
+                        // It stands for a folder. One with contents is a file as well,
+                        // for everyone who doesn't know this.
+                        if flags & 2 == 0 && size == 0 {
+                            continue;
+                        }
+                    }
+                    let node = if flags & 2 != 0 && ridge.is_moved {
+                        Node::Moved(block, place)
                     } else if flags & 2 != 0 {
                         Node::Folder(block, place)
                     } else if ridge.packed {
@@ -307,7 +319,7 @@ impl Tree for Iso<'_> {
                         self.here.insert(place.clone());
                         Node::File(place)
                     };
-                    entries.push((name, node));
+                    tree::add(&mut entries, name, node)?;
                 }
             }
         }
@@ -315,8 +327,11 @@ impl Tree for Iso<'_> {
     }
 
     fn open<'a>(&'a mut self, file: &Extents) -> io::Result<Box<dyn Read + 'a>> {
-        let size = file.iter().map(|(_, size)| size).sum();
-        let pieces = file.iter().map(|(at, size)| (Some(*at), *size)).collect();
+        let mut pieces = Runs::default();
+        for (at, size) in file {
+            pieces.add(Some(*at), *size)?;
+        }
+        let size = pieces.size();
         Ok(Box::new(Pieces::new(self.disk, pieces, size)))
     }
 }

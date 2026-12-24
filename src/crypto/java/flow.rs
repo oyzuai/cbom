@@ -20,6 +20,8 @@ pub(super) enum Source<'a> {
     Nothing,
     Text(&'a str),
     Number(i32),
+    /// `Cipher.class`.
+    Class(&'a str),
     /// Counted from zero, and an object's own methods have it as the first.
     Parameter(u16),
     /// Its class, name and type.
@@ -39,7 +41,7 @@ pub(super) enum Value<'a> {
 const MAX_SOURCES: usize = 256;
 /// How many sources and places for values are kept of one method.
 const MAX_KEPT: usize = 4_000_000;
-const UNKNOWN: Value = Value::One(Source::Unknown);
+pub(super) const UNKNOWN: Value = Value::One(Source::Unknown);
 
 impl<'a> Value<'a> {
     pub(super) fn sources(&self) -> impl Iterator<Item = Source<'a>> + '_ {
@@ -59,7 +61,7 @@ impl<'a> Value<'a> {
     }
 
     /// Whether this one grew. `None` when there is no room for more.
-    fn merge(&mut self, other: &Self, room: &Room) -> Option<bool> {
+    pub(super) fn merge(&mut self, other: &Self, room: &Room) -> Option<bool> {
         match (&*self, other) {
             (Self::Many(mine), Self::Many(others)) if Rc::ptr_eq(mine, others) => {
                 return Some(false);
@@ -91,13 +93,20 @@ impl<'a> Value<'a> {
 }
 
 /// What following one method may still take.
-struct Room<'b> {
-    budget: &'b Budget,
+pub(super) struct Room<'b> {
+    pub budget: &'b Budget,
     left: Cell<usize>,
 }
 
-impl Room<'_> {
-    fn take(&self, count: usize) -> Option<()> {
+impl<'b> Room<'b> {
+    pub(super) fn new(budget: &'b Budget) -> Self {
+        Self {
+            budget,
+            left: Cell::new(MAX_KEPT),
+        }
+    }
+
+    pub(super) fn take(&self, count: usize) -> Option<()> {
         self.left.set(self.left.get().checked_sub(count)?);
         Some(())
     }
@@ -174,7 +183,87 @@ pub(super) struct Flow<'a> {
     pub returned: Option<Value<'a>>,
 }
 
-fn merge<'a, K: Ord>(
+impl<'a> Flow<'a> {
+    /// A value is put into an array.
+    fn put(&mut self, array: &Value<'a>, value: &Value<'a>, room: &Room) -> Option<()> {
+        room.budget.spend(array.count())?;
+        for array in array.sources() {
+            match array {
+                Source::Made(place) => {
+                    merge(&mut self.items, place, value, room)?;
+                }
+                Source::Parameter(_) | Source::Field(..) => {
+                    merge(&mut self.puts, array, value, room)?;
+                }
+                Source::Unknown => merge_one(&mut self.lost, value, room)?,
+                Source::Nothing | Source::Text(_) | Source::Number(_) | Source::Class(_) => {}
+            }
+        }
+        Some(())
+    }
+
+    /// One value is put into an array, and can be an array itself.
+    pub(super) fn store(
+        &mut self,
+        array: &Value<'a>,
+        value: &Value<'a>,
+        room: &Room,
+    ) -> Option<()> {
+        merge_one(&mut self.inside, value, room)?;
+        self.put(array, value, room)
+    }
+
+    /// The platform's methods that write into an array they are given.
+    fn puts_into(
+        &mut self,
+        owner: &str,
+        name: &str,
+        arguments: &[Value<'a>],
+        room: &Room,
+    ) -> Option<()> {
+        match (owner, name, arguments) {
+            ("java/lang/System", "arraycopy", [from, _, to, ..]) => self.put(to, from, room),
+            ("java/util/Arrays", "fill", [array, .., value])
+            | ("java/lang/reflect/Array", "set", [array, .., value]) => {
+                self.store(array, value, room)
+            }
+            ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
+                self.put(array, &UNKNOWN, room)
+            }
+            (_, "toArray" | "copyInto", [_, array]) if owner.starts_with("java/") => {
+                self.put(array, &UNKNOWN, room)
+            }
+            _ => Some(()),
+        }
+    }
+
+    /// A call at a place. It is there once, whatever ways lead to it.
+    pub(super) fn called(&mut self, place: u32, call: Call<'a>, room: &Room) -> Option<()> {
+        self.puts_into(call.owner, call.name, &call.arguments, room)?;
+        if call.owner.is_empty() {
+            // The code that is made has them, and does with them what it wants.
+            let (parameters, _) = types(call.kind)?;
+            for (kind, array) in parameters.iter().zip(&call.arguments) {
+                if kind.starts_with('[') {
+                    self.put(array, &UNKNOWN, room)?;
+                }
+            }
+        }
+        match self.calls.get_mut(&place) {
+            Some(known) => {
+                for (mine, other) in known.arguments.iter_mut().zip(&call.arguments) {
+                    mine.merge(other, room)?;
+                }
+            }
+            None => {
+                self.calls.insert(place, call);
+            }
+        }
+        Some(())
+    }
+}
+
+pub(super) fn merge<'a, K: Ord>(
     into: &mut BTreeMap<K, Value<'a>>,
     key: K,
     value: &Value<'a>,
@@ -191,7 +280,11 @@ fn merge<'a, K: Ord>(
     Some(())
 }
 
-fn merge_one<'a>(into: &mut Option<Value<'a>>, value: &Value<'a>, room: &Room) -> Option<()> {
+pub(super) fn merge_one<'a>(
+    into: &mut Option<Value<'a>>,
+    value: &Value<'a>,
+    room: &Room,
+) -> Option<()> {
     match into {
         Some(known) => {
             known.merge(value, room)?;
@@ -202,7 +295,7 @@ fn merge_one<'a>(into: &mut Option<Value<'a>>, value: &Value<'a>, room: &Room) -
 }
 
 /// How many places on the stack a type takes: two for the long numbers.
-fn slots(kind: &str) -> usize {
+pub(super) fn slots(kind: &str) -> usize {
     match kind.as_bytes().first() {
         Some(b'V') | None => 0,
         Some(b'J' | b'D') => 2,
@@ -261,10 +354,7 @@ pub(super) fn follow<'a>(
         at += slots(kind);
     }
     let mut run = Run {
-        room: Room {
-            budget,
-            left: Cell::new(MAX_KEPT),
-        },
+        room: Room::new(budget),
         class,
         code,
         arrivals: BTreeMap::new(),
@@ -461,6 +551,9 @@ impl<'a> Run<'a, '_> {
                         self.class.text(text).map_or(Source::Unknown, Source::Text)
                     }
                     Constant::Int(number) => Source::Number(number),
+                    Constant::Class(name) => {
+                        self.class.text(name).map_or(Source::Unknown, Source::Class)
+                    }
                     _ => Source::Unknown,
                 });
             }
@@ -484,8 +577,7 @@ impl<'a> Run<'a, '_> {
                 let value = state.stack.pop()?;
                 state.pops(1)?;
                 let array = state.stack.pop()?;
-                merge_one(&mut self.flow.inside, &value, &self.room)?;
-                self.put(&array, &value)?;
+                self.flow.store(&array, &value, &self.room)?;
             }
             0x4f..=0x56 => state.pops(if matches!(opcode, 0x50 | 0x52) { 4 } else { 3 })?,
             0x57 => state.pops(1)?,
@@ -634,43 +726,6 @@ impl<'a> Run<'a, '_> {
         }
     }
 
-    /// A value is put into an array.
-    fn put(&mut self, array: &Value<'a>, value: &Value<'a>) -> Option<()> {
-        self.room.budget.spend(array.count())?;
-        for array in array.sources() {
-            match array {
-                Source::Made(place) => {
-                    merge(&mut self.flow.items, place, value, &self.room)?;
-                }
-                Source::Parameter(_) | Source::Field(..) => {
-                    merge(&mut self.flow.puts, array, value, &self.room)?;
-                }
-                Source::Unknown => merge_one(&mut self.flow.lost, value, &self.room)?,
-                Source::Nothing | Source::Text(_) | Source::Number(_) => {}
-            }
-        }
-        Some(())
-    }
-
-    /// The platform's methods that write into an array they are given.
-    fn puts_into(&mut self, owner: &str, name: &str, arguments: &[Value<'a>]) -> Option<()> {
-        match (owner, name, arguments) {
-            ("java/lang/System", "arraycopy", [from, _, to, ..]) => self.put(to, from),
-            ("java/util/Arrays", "fill", [array, .., value])
-            | ("java/lang/reflect/Array", "set", [array, .., value]) => {
-                merge_one(&mut self.flow.inside, value, &self.room)?;
-                self.put(array, value)
-            }
-            ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
-                self.put(array, &UNKNOWN)
-            }
-            (_, "toArray" | "copyInto", [_, array]) if owner.starts_with("java/") => {
-                self.put(array, &UNKNOWN)
-            }
-            _ => Some(()),
-        }
-    }
-
     fn call(&mut self, at: usize, opcode: u8, index: u16, state: &mut State<'a>) -> Option<()> {
         let dynamic = opcode == 0xba;
         let (owner, name, kind) = if dynamic {
@@ -689,38 +744,19 @@ impl<'a> Run<'a, '_> {
             arguments.push(state.stack.pop()?);
         }
         arguments.reverse();
-        self.puts_into(owner, name, &arguments)?;
-        if dynamic {
-            // The code that is made has them, and does with them what it wants.
-            for (kind, array) in parameters.iter().zip(&arguments) {
-                if kind.starts_with('[') {
-                    self.put(array, &UNKNOWN)?;
-                }
-            }
-        }
         let place = u32::try_from(at).ok()?;
         match slots(back) {
             1 => state.push(Source::Made(place)),
             more => state.pushes(more),
         }
-        match self.flow.calls.get_mut(&place) {
-            Some(known) => {
-                for (mine, other) in known.arguments.iter_mut().zip(&arguments) {
-                    mine.merge(other, &self.room)?;
-                }
-            }
-            None => {
-                let call = Call {
-                    owner,
-                    name,
-                    kind,
-                    index,
-                    arguments,
-                };
-                self.flow.calls.insert(place, call);
-            }
-        }
-        Some(())
+        let call = Call {
+            owner,
+            name,
+            kind,
+            index,
+            arguments,
+        };
+        self.flow.called(place, call, &self.room)
     }
 }
 
