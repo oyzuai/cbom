@@ -10,6 +10,27 @@ that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
 Reaching one is reported as something that wasn't read.
 
+**What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
+reader for each format. It gives the files in a package back to the walk, so every
+limit holds for them too, and pays for each step it takes, so that millions of empty
+entries have an end. Scripts that run when a package is installed, and its signature,
+are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files are
+opened by libraries, which get no more memory than the header asks for, and nothing
+at all if that is too much.
+
+Whatever stands behind the end of something is a file too, called `(behind the end)`.
+No decoder decides that the rest doesn't matter: each reads one stream, and the walk
+goes on with what is left. A member of an `ar` archive that calls itself a table of
+names is only passed over if it is one.
+
+**Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
+link to something that is in it says nothing new. One that leads out of it is reported,
+since nobody has seen what is there. The layers of an image count as one here, and so
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
+because the system makes what is in those.
+
+![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
 reports the file. So a picture has to begin like one, text has to be text to its end,
@@ -20,7 +41,8 @@ it is only made when nothing is left over.
 It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
-digest of an artifact.
+digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
+source and `Cargo.lock`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -50,10 +72,9 @@ it is, and has a reader for each:
   the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
-- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
+- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL
-  and the classic .NET Framework
-  each have a reader, and one table says what a setting means.
+  and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
 
@@ -158,6 +179,9 @@ at nothing in the artifact is open, as in Java.
 - A name is compared as Python does it, in its plain letters. A module or function
   that is asked for by a text (`globals()["name"]`, `sys.modules["name"]`) is
   followed, and one asked for by anything else is reported.
+- A program that Python starts (`subprocess`, `os.system`) is put together word by
+  word (`commands.rs`), with a mark for what can't be told, and read by the reader
+  for shell scripts.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
 - A checkout and a wheel give the same finds: callers are spelled by the name a
@@ -244,7 +268,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER and Go tables are written here.
+- The parsers for class files, .NET metadata, DER, Go tables and packages are
+  written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

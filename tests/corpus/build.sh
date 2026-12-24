@@ -188,6 +188,7 @@ cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
 cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \
@@ -215,4 +216,5 @@ printf '\177ELF not Go' > "$work/root/usr/bin/native"
 cp "$out/planted.jar" "$work/root/lib/app.jar"
 python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
+bash "$here/packages.sh" "$out"
 du -sh "$out"; ls -la "$out"

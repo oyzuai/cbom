@@ -20,9 +20,11 @@ pub mod crypto;
 pub mod cyclonedx;
 mod image;
 pub mod join;
+mod links;
 mod packed;
 mod phar;
 pub mod sarif;
+mod unpack;
 pub mod walk;
 
 use serde_json::Value;
@@ -30,9 +32,10 @@ use std::{borrow::Cow, cell::Cell};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
-/// Changes when the walk reaches more files. Together with each detector's
-/// version and context it decides whether an earlier answer still holds.
-pub const WALKER: &str = "8";
+/// Changes with every line of this library, because `build.rs` makes it of them.
+/// Together with each detector's version and context it decides whether an
+/// earlier answer still holds.
+pub const WALKER: &str = env!("READER");
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
@@ -68,6 +71,14 @@ impl Budget {
         }
     }
 
+    /// For what is read after all files, and belongs to none of them.
+    fn of(work: usize) -> Self {
+        Self {
+            file: Cell::new(work as u64),
+            scan: Cell::new(work as u64),
+        }
+    }
+
     fn begin(&self, bytes: usize) {
         let more = (bytes as u64).saturating_mul(WORK_PER_BYTE);
         self.file.set(more.saturating_add(WORK_PER_FILE));
@@ -89,6 +100,18 @@ impl Budget {
             left.set(rest);
         }
         (!self.is_spent()).then_some(())
+    }
+
+    /// The same for what is done before there is a file to show, which counts for
+    /// the scan alone.
+    pub(crate) fn unpack(&self, work: usize) -> Option<()> {
+        let rest = self.scan.get().checked_sub(work as u64);
+        self.scan.set(rest.unwrap_or(0));
+        rest.filter(|rest| *rest > 0).map(|_| ())
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.scan.get() == 0
     }
 
     pub fn is_spent(&self) -> bool {
