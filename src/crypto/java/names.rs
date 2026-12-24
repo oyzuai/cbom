@@ -71,7 +71,9 @@ pub(super) fn asked_of(name: &str) -> Option<&'static str> {
 /// `"HmacSHA" + size` and `"SHA" + size + "withRSA"`.
 pub(super) fn says_enough(part: &str) -> bool {
     part == "HmacSHA"
-        || (part.starts_with("PBKDF2With") || part.starts_with("with")) && !choice(part).is_empty()
+        || part.len() < 64
+            && (part.starts_with("PBKDF2With") || part.starts_with("with"))
+            && !choice(part).is_empty()
 }
 
 /// What a name means to the class that is asked for it. A signature names two.
