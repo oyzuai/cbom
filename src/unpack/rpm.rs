@@ -163,7 +163,8 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
     let mut files: Box<dyn Read> = match compress::kind(&head) {
         None => Box::new(whole),
         Some(kind) => {
-            let Some(files) = compress::open(kind, &head, whole, out.memory())? else {
+            let Some(files) = compress::open(kind, &head, whole, out.memory(), &out.meter())?
+            else {
                 out.missed("(files)", compress::TOO_MUCH);
                 return Ok(());
             };

@@ -5,6 +5,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -42,6 +43,18 @@ pub fn is_reported(name: &str, bytes: &[u8], reason: &str) {
 pub fn built(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     fs::read(folder.join(name)).unwrap()
+}
+
+/// The jar has the digest that its own build gave it.
+pub fn knows_what_is_inside(answer: &Value) {
+    let digest = Sha256::digest(built("planted.jar"));
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut inside = answer["containers"].as_array().unwrap().iter();
+    assert!(
+        inside.any(|one| one["sha256"] == digest.as_str()
+            && one["path"].as_str().unwrap().ends_with("/app.jar")),
+        "{answer}"
+    );
 }
 
 /// Numbers that look random and are the same in each run.

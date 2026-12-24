@@ -212,12 +212,13 @@ fn all_of_an_rpm_package_is_shown() {
     is_covered("a.rpm", &rpm(&none, &none, &xz(&plain)));
     let signed = header(&[(268, 7, 64, &[7; 64])]);
     is_reported("a.rpm", &rpm(&signed, &none, &plain), "(signature)/rsa");
-    let script = b"openssl rand 16\0";
+    let script = b"openssl dgst -md5 a\0";
     let scripts = header(&[(1024, 6, 1, script)]);
-    is_reported(
-        "a.rpm",
-        &rpm(&none, &scripts, &plain),
-        "(scripts)/postin.sh",
+    let answer = packs::scan("a.rpm", &rpm(&none, &scripts, &plain));
+    let found = answer["findings"].to_string();
+    assert!(
+        found.contains("MD5") && found.contains("(scripts)/postin.sh"),
+        "{answer}"
     );
     let two = header(&[
         (1065, 8, 2, b"true\0openssl rand 16\0"),
@@ -278,6 +279,8 @@ fn small_files_cannot_ask_for_much() {
     // Files with nothing in them, each of which takes its time to begin.
     let empty = bzip2(b"").repeat(200_000);
     is_cheap("empty.bz2", &empty);
+    let small = bzip2(&[0; 512]).repeat(100_000);
+    assert!(is_cheap("small.bz2", &small).contains("too much work"));
     let blocks = [lz4(&vec![&b""[..]; 200_000]), lz4(&[]).repeat(200_000)].concat();
     is_cheap("empty.lz4", &blocks);
     is_cheap("empty.xz", &xz(b"").repeat(50_000));
@@ -295,4 +298,19 @@ fn small_packages_cannot_ask_for_much() {
     let mut large = rpm(&header(&[]), &header(&[]), b"");
     large[104..112].copy_from_slice(&[0, 0, 0xff, 0xff, 3, 0xff, 0xff, 0xff]);
     assert!(is_cheap("large.rpm", &large).contains("damaged"));
+}
+
+/// The same jar has the same digest in every package, which is how its own bill is
+/// found.
+#[test]
+fn what_is_in_a_package_has_its_digest() {
+    for name in [
+        "planted.deb",
+        "planted.rpm",
+        "planted.apk",
+        "planted.pkg.tar.zst",
+        "initrd.img",
+    ] {
+        packs::knows_what_is_inside(&packs::scan(name, &built(name)));
+    }
 }

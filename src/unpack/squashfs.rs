@@ -157,7 +157,7 @@ impl Squash<'_> {
                     Packing::Xz => compress::Kind::Xz,
                     _ => compress::Kind::Zstandard,
                 };
-                let opened = compress::open(kind, packed, packed, 64 << 20)?;
+                let opened = compress::open(kind, packed, packed, 64 << 20, &self.meter)?;
                 read(&mut opened.ok_or_else(damaged)?)
             }
             Packing::Lzo => lzo::unpack(packed, most).ok_or_else(damaged),

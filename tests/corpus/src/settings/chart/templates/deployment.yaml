@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-web
+spec:
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+    spec:
+      containers:
+        - name: web
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          args:
+            - --listen=:8443
+            - --tls-curve-preferences=X25519MLKEM768,CurveP256
+          env:
+            - name: PASSWORD_HASH
+              value: argon2id
+            {{- if .Values.jwt }}
+            - name: JWT_ALGORITHM
+              value: {{ .Values.jwt.algorithm | quote }}
+            {{- end }}

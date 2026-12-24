@@ -13,7 +13,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -27,6 +27,19 @@ use std::{
 struct Corpus {
     planted: BTreeMap<String, Vec<Planted>>,
     cases: Vec<Case>,
+    joined: Vec<Joined>,
+}
+
+/// A program that is there both as it was written and as it was built. In its
+/// source, each line that uses something ends with `ships: ` and the answer that
+/// the join has to give for all that is found in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Joined {
+    stack: String,
+    /// The folder in `src/joined`.
+    source: String,
+    artifact: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -61,7 +74,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Signature, "Signatures and their keys"),
     (Kind::KeyExchange, "Key exchange"),
     (Kind::Password, "Password and key derivation"),
-    (Kind::Protocol, "TLS"),
+    (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
     (Kind::PrivateKey, "Private keys"),
 ];
@@ -102,8 +115,16 @@ struct Planned {
     forms: String,
     /// The stack of the cases above that show that the artifact is read.
     artifact: Option<String>,
+    source: Source,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Source {
     /// Whether it has source that is worth reading.
-    source: bool,
+    Meant(bool),
+    /// The stack of the cases that show that it is read.
+    Read(String),
 }
 
 /// By group.
@@ -268,10 +289,81 @@ fn what_was_planted_is_what_is_found() {
 
 #[test]
 fn every_artifact_has_a_case() {
-    let cases: BTreeSet<_> = CORPUS.cases.iter().map(|case| &*case.artifact).collect();
+    let joined = CORPUS.joined.iter().map(|joined| &*joined.artifact);
+    let cases = CORPUS.cases.iter().map(|case| &*case.artifact);
+    let cases: BTreeSet<_> = cases.chain(joined).collect();
     for file in fs::read_dir(folder().join("corpus/built")).unwrap() {
         let name = file.unwrap().file_name().into_string().unwrap();
         assert!(cases.contains(&*name), "{name} is in no case");
+    }
+}
+
+/// The answers for a checkout and what was built from it, joined.
+fn join(joined: &Joined) -> (Value, Value) {
+    let read = |path: PathBuf, name: &str, detector: Cryptography| {
+        let mut detector = detector.naming_all();
+        walk::artifact(&path, name, &mut [&mut detector], Limits::default())
+    };
+    let corpus = folder().join("corpus");
+    let (source, artifact) = (&joined.source, &joined.artifact);
+    let checkout = corpus.join("src/joined").join(source);
+    let mut source = read(checkout, source, Cryptography::of_source([]));
+    let built = corpus.join("built").join(artifact);
+    let mut built = read(built, artifact, Cryptography::new([]));
+    oyzu_cbom::join::join(&mut source, &mut [(artifact.clone(), &mut built)]);
+    (source, built)
+}
+
+fn all_files(folder: &Path, into: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all_files(&path, into);
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+#[test]
+fn source_says_what_ships() {
+    for joined in &CORPUS.joined {
+        let (source, built) = join(joined);
+        // By file and line.
+        let mut expected = BTreeMap::new();
+        let corpus = folder().join("corpus/src/joined");
+        let mut files = Vec::new();
+        all_files(&corpus.join(&joined.source), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            let name = file.strip_prefix(&corpus).unwrap().to_str().unwrap();
+            for (index, line) in text.lines().enumerate() {
+                if let Some((_, answer)) = line.split_once("ships: ") {
+                    let answer = answer.split_whitespace().next().unwrap();
+                    expected.insert(format!("{name}:{}", index + 1), answer.to_owned());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        for finding in findings(&source) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                let at = format!("{}:{}", text(&place["location"]), place["line"]);
+                let answer = text(&place["ships"]).to_owned();
+                let before = found.insert(at.clone(), answer.clone());
+                assert!(before.is_none_or(|before| before == answer), "{at}");
+            }
+        }
+        assert_eq!(found, expected, "{}", joined.stack);
+        for words in ["yes", "not-found"] {
+            assert!(expected.values().any(|answer| answer == words), "{words}");
+        }
+        for finding in findings(&built) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                if place["evidence"] == "own-call" {
+                    assert_eq!(place["ships"], "yes", "{}: {place}", finding["name"]);
+                }
+            }
+        }
     }
 }
 
@@ -314,6 +406,21 @@ fn a_find_names_its_line() {
     }
 }
 
+/// What only the code of a protocol uses says so, and what the program uses as
+/// well doesn't.
+#[test]
+fn a_part_of_a_protocol_says_so() {
+    let part_of = |artifact: &str, name: &str| {
+        let answer = scan(artifact);
+        let findings = findings(&answer).iter();
+        let mut found = findings.filter(|finding| text(&finding["name"]) == name);
+        found.next().unwrap()["part_of"].clone()
+    };
+    assert_eq!(part_of("go-tls.zst", "RC4"), json!(["TLS"]));
+    assert_eq!(part_of("go-tls.zst", "X25519"), json!(["HPKE", "TLS"]));
+    assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
+}
+
 #[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
@@ -353,6 +460,7 @@ fn both_formats_follow_their_official_schemas() {
         .map(|(case, answer)| Artifact {
             name: &case.artifact,
             sha256: None,
+            is_source: false,
             answer,
         })
         .collect();
@@ -366,6 +474,26 @@ fn both_formats_follow_their_official_schemas() {
         let references: Vec<_> = components.map(|part| text(&part["bom-ref"])).collect();
         let unique: BTreeSet<_> = references.iter().collect();
         assert_eq!(unique.len(), references.len(), "{}", of[0].name);
+    }
+    for joined in &CORPUS.joined {
+        let (source, built) = join(joined);
+        let artifacts = [
+            (&joined.source, &source, true),
+            (&joined.artifact, &built, false),
+        ];
+        let artifacts = artifacts.map(|(name, answer, is_source)| Artifact {
+            name,
+            sha256: None,
+            is_source,
+            answer,
+        });
+        let bill = cyclonedx::bill(&artifacts);
+        assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", joined.stack);
+        assert_eq!(invalid(&sarif, &sarif::log(&artifacts)), [""; 0]);
+        // What doesn't ship is marked in CycloneDX's own words too.
+        let excluded = |component: &&Value| component["scope"] == "excluded";
+        let components = bill["components"].as_array().unwrap();
+        assert!(components.iter().any(|component| excluded(&component)));
     }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
@@ -399,7 +527,8 @@ fn planned(out: &mut String) {
     out.push_str(
         "\n## What is still to come\n\n\
          Everything that this tool is meant to read. *Started* means that a row in the\n\
-         table at the top shows some of it. What isn't there yet is reported as not\n\
+         table at the top shows some of it, and for source, that a program was planted\n\
+         both as written and as built. What isn't there yet is reported as not\n\
          read. How source is joined to what ships is in [docs/source.md](docs/source.md).\n",
     );
     let mut started = BTreeSet::new();
@@ -411,20 +540,31 @@ fn planned(out: &mut String) {
         .unwrap();
         out.push_str("| --- | --- | --- | --- |\n");
         for planned in all {
-            let mut cases = CORPUS.cases.iter();
+            let is_read = |of: &str| {
+                CORPUS.cases.iter().any(|case| {
+                    case.stack == of && case.coverage != "not-covered" && !case.planted.is_empty()
+                })
+            };
             let of = planned.artifact.as_deref();
-            let is_read = cases.any(|case| {
-                Some(&*case.stack) == of
-                    && case.coverage != "not-covered"
-                    && !case.planted.is_empty()
-            });
             started.extend(of);
-            let artifact = match (is_read, &*planned.forms) {
+            let artifact = match (of.is_some_and(is_read), &*planned.forms) {
                 (_, "-") => "–",
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let source = if planned.source { "Not yet" } else { "–" };
+            let mut joined = CORPUS.joined.iter();
+            let source = match &planned.source {
+                Source::Read(of) => {
+                    started.insert(of);
+                    is_read(of)
+                }
+                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+            };
+            let source = match (source, &planned.source) {
+                (true, _) => "**Started**",
+                (false, Source::Meant(false)) => "–",
+                (false, _) => "Not yet",
+            };
             let (name, forms) = (
                 &planned.name,
                 if planned.forms == "-" {
@@ -538,8 +678,15 @@ the lists under the table say what is known to go wrong.
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
          \x20 artifact, are not looked for.\n\
+         - JavaScript is followed inside each file. A name that one file hands to\n\
+         \x20 another is reported as chosen when the program runs, and an address that\n\
+         \x20 begins with `https:` is not reported as a use of TLS.\n\
+         - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
+         \x20 not read.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is not recognised.\n\
+         - A name that Java code puts into a field by reflection, by the field's name,\n\
+         \x20 is not seen.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
@@ -552,6 +699,23 @@ the lists under the table say what is known to go wrong.
          \x20 looked at.\n",
     );
     out
+}
+
+/// An image names each layer by its digest, which is not made here.
+#[test]
+fn a_layer_has_the_digest_that_its_image_names_it_by() {
+    let answer = scan("image.tar.zst");
+    let containers = answer["containers"].as_array().unwrap();
+    let mut layers = 0;
+    for container in containers {
+        let name = text(&container["path"]).split_once("blobs/sha256/");
+        if let Some((_, name)) = name.filter(|(_, name)| !name.contains("!/")) {
+            assert_eq!(container["sha256"], name);
+            assert!(container["unpacked_sha256"].is_string());
+            layers += 1;
+        }
+    }
+    assert_eq!(layers, 2);
 }
 
 #[test]

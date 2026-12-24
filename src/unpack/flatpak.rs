@@ -242,7 +242,7 @@ fn unpacked(packed: &Value, held: &mut u64, out: &mut dyn Out) -> io::Result<Vec
     );
     let room = out.memory() + *held;
     let needs = compress::needs(Kind::Xz, &head);
-    let input = compress::open(Kind::Xz, &head, input, room)?;
+    let input = compress::open(Kind::Xz, &head, input, room, &out.meter())?;
     let input = input.ok_or_else(|| io::Error::other(compress::TOO_MUCH))?;
     let most = room.saturating_sub(needs);
     let mut input = input.take(most);
