@@ -220,8 +220,14 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
 - JavaScript is followed inside each file. A name that one file hands to
-  another is reported as chosen when the program runs, and an address that
-  begins with `https:` is not reported as a use of TLS.
+  another is reported as chosen when the program runs.
+- An address without its beginning, such as `/a` in the script of a page, is not
+  reported. It goes to where the page came from.
+- Connections go by lists of libraries. One that isn't in them is only reported
+  if it is given an address with `https:` in a usual way.
+- `curl https://…` in a shell script is not reported as a use of TLS.
+- PHP's functions for files, such as `file_get_contents`, also open addresses. One
+  that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
   not read.
 - An algorithm that a program has its own code for, instead of asking a known

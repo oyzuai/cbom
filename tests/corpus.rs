@@ -753,8 +753,14 @@ the lists under the table say what is known to go wrong.
          - Libraries that a program loads when it runs, and that are not in the\n\
          \x20 artifact, are not looked for.\n\
          - JavaScript is followed inside each file. A name that one file hands to\n\
-         \x20 another is reported as chosen when the program runs, and an address that\n\
-         \x20 begins with `https:` is not reported as a use of TLS.\n\
+         \x20 another is reported as chosen when the program runs.\n\
+         - An address without its beginning, such as `/a` in the script of a page, is not\n\
+         \x20 reported. It goes to where the page came from.\n\
+         - Connections go by lists of libraries. One that isn't in them is only reported\n\
+         \x20 if it is given an address with `https:` in a usual way.\n\
+         - `curl https://…` in a shell script is not reported as a use of TLS.\n\
+         - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
+         \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
          \x20 not read.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\

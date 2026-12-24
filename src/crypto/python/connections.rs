@@ -6,16 +6,10 @@ use super::{
     module::{At, Node},
     parser::Pass,
 };
-use crate::crypto::settings::{OPEN, OPEN_NAMED};
-
-/// What the address of a connection says of TLS.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(super) enum Address {
-    Plain,
-    Tls,
-    /// It isn't known before the program runs.
-    Open,
-}
+use crate::crypto::{
+    address::{self, Address},
+    settings::{OPEN, OPEN_NAMED},
+};
 
 /// Which argument is the address, by its place and names.
 pub(super) type Place = (usize, &'static [&'static str]);
@@ -153,23 +147,9 @@ pub(super) fn is_of(path: &str) -> bool {
     path.split(['.', '(']).next().is_some_and(is_word)
 }
 
-/// What an address says, as far as it is known.
-pub(super) fn of(text: &str) -> Address {
-    let text = text.trim_start();
-    let starts = |start: &str| {
-        text.get(..start.len())
-            .is_some_and(|begin| begin.eq_ignore_ascii_case(start))
-    };
-    if starts("https:") || starts("wss:") || starts("ftps:") {
-        return Address::Tls;
-    }
-    // Nothing before the first mark tells how it begins.
-    let known = text.split([OPEN, OPEN_NAMED]).next().unwrap_or(text);
-    let is_cut = known.len() < text.len();
-    match is_cut && !known.contains(':') && !known.starts_with('/') {
-        true => Address::Open,
-        false => Address::Plain,
-    }
+/// What an address says that has the marks of commands in it.
+fn of(text: &str) -> Address {
+    address::of(text, &[OPEN, OPEN_NAMED])
 }
 
 impl Program<'_> {
