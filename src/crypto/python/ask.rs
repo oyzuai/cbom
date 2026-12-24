@@ -3,18 +3,23 @@
 use super::{
     super::{
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
-        settings, shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
+        settings::{self, Place},
+        shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
+    commands::{self, Takes},
     flow::{is_table, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node},
     parser::Pass,
 };
+use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
-const COMMANDS: &str = "runs other programs, and what they are asked for is not read yet";
+const COMMANDS: &str = "runs other programs, and which ones can't be told";
+/// How much work the commands of all files may be.
+const MAX_COMMANDS: usize = 64 << 20;
 const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
 struct Asker<'a, 'p> {
@@ -37,6 +42,8 @@ struct Asker<'a, 'p> {
     said: HashSet<(u32, String)>,
     /// The file is one of a library that is reported as a whole.
     in_library: bool,
+    /// For the commands that are read.
+    budget: Budget,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +73,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         partly: HashSet::new(),
         said: HashSet::new(),
         in_library: false,
+        budget: Budget::of(MAX_COMMANDS),
     };
     for (number, module) in modules.iter().enumerate() {
         asker.module = number as u32;
@@ -93,37 +101,6 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             ),
         };
         asker.into.missed(&path, reason);
-    }
-}
-
-/// Whether this starts another program, or a shell that does.
-fn starts_another(path: &str) -> bool {
-    let Some((library, name)) = path.split_once('.') else {
-        return false;
-    };
-    match library {
-        "subprocess" | "commands" => matches!(
-            name,
-            "run"
-                | "call"
-                | "check_call"
-                | "check_output"
-                | "Popen"
-                | "getoutput"
-                | "getstatusoutput"
-        ),
-        "os" | "posix" | "nt" => {
-            matches!(name, "system" | "startfile")
-                || ["popen", "exec", "spawn", "posix_spawn"]
-                    .iter()
-                    .any(|start| name.starts_with(start))
-        }
-        "asyncio" => {
-            let name = name.trim_start_matches("subprocess.");
-            matches!(name, "create_subprocess_exec" | "create_subprocess_shell")
-        }
-        "pty" => name == "spawn",
-        _ => false,
     }
 }
 
@@ -159,7 +136,7 @@ impl Asker<'_, '_> {
                         if path.ends_with("padding.PKCS1v15") {
                             paddings.push((here, call.line, call.scope));
                         }
-                        self.called(&path, from.unwrap_or(here), call);
+                        self.called(&path, from.unwrap_or(here), number as u32, call);
                     }
                     Term::Open => self.on_unknown(call),
                     _ => {}
@@ -394,15 +371,17 @@ impl Asker<'_, '_> {
 
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
-    fn called(&mut self, path: &str, from: (u32, u32), call: &Asks) {
+    fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
         if path == "functools.partial" {
             return self.partly(from, call);
         }
         match path {
             "importlib.import_module" | "builtins.__import__" => return self.imports(call),
             "builtins.exec" | "builtins.eval" => return self.runs(call),
-            _ if starts_another(path) => return self.missed(COMMANDS),
             _ => {}
+        }
+        if let Some(takes) = commands::starts(path) {
+            return self.starts(takes, number, call);
         }
         let (name, rest) = libraries::split(path);
         if rest.is_empty() || libraries::look_up(path).is_some_and(|(_, known)| known == path.len())
@@ -458,6 +437,33 @@ impl Asker<'_, '_> {
         }
     }
 
+    /// Another program is started, which is read as in a script for the shell.
+    fn starts(&mut self, takes: Takes, number: u32, call: &Asks) {
+        // What it reads can be a script.
+        let is_fed = call.args.iter().any(|(pass, _)| {
+            matches!(pass, Pass::Name(name)
+                if matches!(self.program.names.text(*name), "stdin" | "input"))
+        });
+        let commands = self.program.commands((self.module, number), takes);
+        let caller = self.caller();
+        for command in commands {
+            let Some(command) = command else {
+                self.missed(COMMANDS);
+                continue;
+            };
+            let modules = self.program.modules;
+            let here = &modules[self.module as usize];
+            let place = Place {
+                path: &here.path,
+                line: self.line,
+                caller: &caller,
+                installed: here.installed,
+                is_fed,
+            };
+            settings::started(self.into, &self.budget, &place, command);
+        }
+    }
+
     /// The text that is run would have to be read as a program too.
     fn runs(&mut self, call: &Asks) {
         let Some((_, code)) = call.args.first() else {
@@ -491,7 +497,7 @@ impl Asker<'_, '_> {
         if matches!(path, "builtins.exec" | "builtins.eval") && !renamed {
             return self.missed(RUNS);
         }
-        if starts_another(path) && !renamed {
+        if commands::starts(path).is_some() && !renamed {
             return self.missed(COMMANDS);
         }
         self.asks(path, None, None, !renamed);
