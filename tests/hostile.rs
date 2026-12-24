@@ -1649,6 +1649,68 @@ fn java_source_says_what_it_does_not_follow() {
     }
 }
 
+/// Nothing in these names TLS but the address.
+#[test]
+fn addresses_that_java_source_opens_say_whether_by_tls() {
+    let program = |body: &str| {
+        let answer = java_source(&format!(
+            "package a;
+             import java.net.*;
+             import java.net.http.*;
+             import okhttp3.Request;
+             import org.springframework.web.client.RestTemplate;
+             import com.android.volley.toolbox.StringRequest;
+             import org.apache.commons.io.IOUtils;
+             class A {{
+               static final String BASE = \"https://example.com\"; String set; RestTemplate rest;
+               void set(String to) {{ set = to; }}
+               Object f(String host, java.io.File file, java.io.InputStream in) {{ {body} }}
+             }}"
+        ));
+        let is_open = answer.to_string().contains("connects to an address");
+        assert_eq!(state(&answer) == "partial", is_open, "{body}");
+        (!used(&answer).is_empty(), is_open)
+    };
+    for body in [
+        r#"return new URL("https://example.com").openStream();"#,
+        r#"URL u = new URL(BASE + "/" + host); print(u); return u.openConnection();"#,
+        r#"return new URL("https", host, "/").openStream();"#,
+        r#"return new URL(new URL(BASE), "x").getContent();"#,
+        r#"return URI.create("https://" + host).toURL().openStream();"#,
+        r#"return HttpRequest.newBuilder().header("a", "b").uri(new URI(BASE)).build();"#,
+        r#"return new Request.Builder().url(String.format("https://%s/", host)).build();"#,
+        r#"return rest.getForObject(BASE + "/{id}", String.class, 1);"#,
+        r#"return new StringRequest(1, BASE, null, null);"#,
+        r#"return IOUtils.toString(new URL(BASE), "UTF-8");"#,
+        r#"return new Request.Builder().url(okhttp3.HttpUrl.parse(BASE).newBuilder().build()).build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("https").host(host).build()).build();"#,
+    ] {
+        assert_eq!(program(body), (true, false), "{body}");
+    }
+    for body in [
+        r#"return new URL("http://" + host + "?to=https://example.com").openStream();"#,
+        r#"return new Request.Builder().url("http://example.com").build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("http").host(host).build()).build();"#,
+        r#"return URI.create("https://example.com/only-a-name");"#,
+        r#"return A.class.getResource("a").openStream();"#,
+        r#"return file.toURI().toURL().openStream();"#,
+        r#"return IOUtils.toString(in, "UTF-8");"#,
+    ] {
+        assert_eq!(program(body), (false, false), "{body}");
+    }
+    for body in [
+        "return new URL(host).openStream();",
+        "return new URL(set).openStream();",
+        r#"return new Request.Builder().url(host + "/a").build();"#,
+        r#"return rest.getForObject("/a", String.class);"#,
+        r#"return new URL(host == null ? "http://example.com" : host).openStream();"#,
+    ] {
+        assert_eq!(program(body), (false, true), "{body}");
+    }
+}
+
 #[test]
 fn broken_java_source_is_not_said_to_be_read() {
     for text in [

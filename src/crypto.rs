@@ -27,6 +27,7 @@ mod scripts;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
 use serde_json::{json, Value};
