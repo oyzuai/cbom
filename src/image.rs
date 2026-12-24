@@ -6,7 +6,10 @@
 //! `docker save`. They can come before the layers or after them, so the walk
 //! gives everything to [`Images`] and asks at the end.
 
-use crate::{printable, shortened};
+use crate::{
+    contents::{self, Contents},
+    shortened,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -39,6 +42,8 @@ const TOO_LARGE: &str = "describes images in more than is read, so not every lay
 const TOO_MANY: &str =
     "has so many files in its layers that what later ones hide of the others isn't told";
 const UNCLEAR: &str = "describes an image in a way that could not be read";
+const NO_SETTINGS: &str =
+    "is named as the settings of an image, and nothing with such a name was read as that";
 const CHANGED: &str = "is a part of an image whose digest is not the one that the image gives";
 const UNCHECKED: &str = "is a part of an image whose digest could not be checked";
 const DISAGREE: &str =
@@ -108,12 +113,17 @@ impl Place {
     }
 }
 
-/// What a part of an image is.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Blob {
-    pub digest: String,
-    /// Whether it is compressed.
-    pub packed: bool,
+/// The digest of a part of an image, and that of what is in it, which is another
+/// one if it is compressed.
+struct Blob {
+    itself: String,
+    unpacked: String,
+}
+
+#[derive(Clone, Copy)]
+enum Of {
+    Itself,
+    Unpacked,
 }
 
 /// Everything about images that one artifact has shown.
@@ -126,9 +136,13 @@ pub(crate) struct Images {
     paths: usize,
     /// Files that aren't archives, and could have been meant as layers.
     others: BTreeSet<String>,
-    /// What each part of an image is. `None` if it wasn't read to its end, or is
-    /// there more than once and not the same.
-    blobs: BTreeMap<String, Option<Blob>>,
+    /// The digests of parts that aren't archives, once they are unpacked.
+    whole: BTreeMap<String, String>,
+    /// The parts that are there, and those that are there more than once.
+    parts: BTreeSet<String>,
+    twice: BTreeSet<String>,
+    /// The digests of all parts, when everything was read.
+    blobs: BTreeMap<String, Blob>,
     /// Documents that are too large to be kept.
     large: BTreeSet<String>,
     /// How much was parsed.
@@ -155,6 +169,18 @@ pub(crate) fn is_blob(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     let is_hex = |text: &str| text.len() >= 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
     let name = parts.next().unwrap_or_default();
+    // Some name the settings by the whole digest.
+    let name =
+        name.strip_prefix("sha256:").map_or(
+            name,
+            |digest| {
+                if is_hex(digest) {
+                    "layer.tar"
+                } else {
+                    name
+                }
+            },
+        );
     let folder = parts.next().unwrap_or_default();
     let above = parts.next().unwrap_or_default().trim_end_matches('!');
     let above = above.rsplit('!').next().unwrap_or(above);
@@ -204,6 +230,9 @@ impl Images {
     pub(crate) fn file(&mut self, path: &str, bytes: &[u8]) {
         let name = path.rsplit('/').next().unwrap_or(path);
         let blob = is_blob(path);
+        if blob {
+            self.whole.insert(path.to_owned(), contents::sha256(bytes));
+        }
         if !blob && !matches!(name, "index.json" | "manifest.json") {
             return;
         }
@@ -228,11 +257,52 @@ impl Images {
         self.documents.insert(path.to_owned(), bytes.to_vec());
     }
 
-    /// A part of an image, once it was read.
-    pub(crate) fn blob(&mut self, path: &str, blob: Option<Blob>) {
-        // Each is a file, of which there are only so many.
-        let same = self.blobs.get(path).is_none_or(|known| *known == blob);
-        self.blobs.insert(path.to_owned(), blob.filter(|_| same));
+    /// A tar with nothing in it.
+    pub(crate) fn empty(&mut self, path: &str, bytes: &[u8]) {
+        if is_blob(path) {
+            self.archive(path);
+            self.whole.insert(path.to_owned(), contents::sha256(bytes));
+        }
+    }
+
+    /// A part of an image is about to be read.
+    pub(crate) fn part(&mut self, path: &str) {
+        if !self.parts.insert(path.to_owned()) {
+            self.twice.insert(path.to_owned());
+        }
+    }
+
+    /// Put the digests together that were made while everything was read.
+    fn digests(&mut self, contents: &Contents) {
+        let mut whole = std::mem::take(&mut self.whole);
+        let archives = self.layers.keys().cloned();
+        let all: BTreeSet<String> = archives.chain(whole.keys().cloned()).collect();
+        for path in all {
+            if self.twice.contains(&path) {
+                continue;
+            }
+            let whole = whole.remove(&path);
+            let blob = match (contents.digests(&path), whole) {
+                (Some((itself, unpacked)), whole) => Blob {
+                    itself: itself.to_owned(),
+                    unpacked: whole.unwrap_or_else(|| unpacked.unwrap_or(itself).to_owned()),
+                },
+                (None, Some(whole)) => Blob {
+                    itself: whole.clone(),
+                    unpacked: whole,
+                },
+                (None, None) => continue,
+            };
+            self.blobs.insert(path, blob);
+        }
+    }
+
+    /// Whether this was read, whatever it is.
+    fn is_there(&self, path: &str) -> bool {
+        self.layers.contains_key(path)
+            || self.others.contains(path)
+            || self.documents.contains_key(path)
+            || self.blobs.contains_key(path)
     }
 
     fn missed(&mut self, path: impl Into<String>, reason: &'static str) {
@@ -241,15 +311,19 @@ impl Images {
 
     /// Whether this is what the image says it is, by a digest in hexadecimal
     /// digits. If not, it is reported.
-    fn is_right(&mut self, path: &str, digest: Option<&str>) -> bool {
-        let (Some(blob), Some(digest)) = (self.blobs.get(path), digest) else {
-            // What isn't there is reported as that.
+    fn is_right(&mut self, path: &str, of: Of, digest: Option<&str>) -> bool {
+        if !self.is_there(path) {
+            // That is reported by itself.
             return false;
-        };
-        let reason = match blob {
-            Some(blob) if blob.digest.eq_ignore_ascii_case(digest) => return true,
-            Some(_) => CHANGED,
-            None => UNCHECKED,
+        }
+        let blob = self.blobs.get(path).map(|blob| match of {
+            Of::Itself => &blob.itself,
+            Of::Unpacked => &blob.unpacked,
+        });
+        let reason = match (blob, digest) {
+            (Some(blob), Some(digest)) if blob.eq_ignore_ascii_case(digest) => return true,
+            (Some(_), Some(_)) => CHANGED,
+            _ => UNCHECKED,
         };
         self.missed(path, reason);
         false
@@ -266,7 +340,8 @@ impl Images {
     }
 
     /// Put together what the documents say. Returns what of it wasn't read.
-    pub(crate) fn resolve(&mut self) -> Vec<(String, Cow<'static, str>)> {
+    pub(crate) fn resolve(&mut self, contents: &Contents) -> Vec<(String, Cow<'static, str>)> {
+        self.digests(contents);
         let mut images: Vec<(String, Described)> = Vec::new();
         let indexes: Vec<_> = self
             .documents
@@ -353,10 +428,9 @@ impl Images {
     /// Whether there are parts of images in this folder.
     fn has_parts(&self, root: &str) -> bool {
         let start = format!("{root}blobs/");
-        let mut parts = self.blobs.range(start.clone()..);
-        parts
-            .next()
-            .is_some_and(|(path, _)| path.starts_with(&start))
+        let first = self.parts.range(start.clone()..).next();
+        let first = first.or_else(|| Some(self.blobs.range(start.clone()..).next()?.0));
+        first.is_some_and(|path| path.starts_with(&start))
     }
 
     /// Whether one more image with so many layers is read. They count.
@@ -421,13 +495,7 @@ impl Images {
                 _ => platform.clone(),
             };
             // An image for one processor can name the others, and not have them.
-            match by_name(&path) {
-                Some(digest) => {
-                    self.is_right(&path, Some(digest));
-                }
-                None if self.documents.contains_key(&path) => self.missed(&*path, UNCHECKED),
-                None => {}
-            }
+            self.is_right(&path, Of::Itself, by_name(&path));
             match self.document(&path) {
                 Some(next) => self.index(root, &next, platform, depth + 1, found),
                 None if platform.as_deref() == Some("unknown/unknown") => {}
@@ -442,8 +510,11 @@ impl Images {
         let path = root.trim_end_matches('/').trim_end_matches('!');
         // Another history than its own says nothing about an image.
         let config = image.config.filter(|path| {
-            let digest = by_name(path);
-            digest.is_none() || !self.blobs.contains_key(path) || self.is_right(path, digest)
+            if !self.documents.contains_key(path) {
+                self.missed(&**path, NO_SETTINGS);
+                return false;
+            }
+            self.is_right(path, Of::Itself, by_name(path))
         });
         let config = config.and_then(|path| self.document(&path));
         let config = config.unwrap_or_default();
@@ -457,20 +528,17 @@ impl Images {
             }
             // The digest of a layer in the settings is that of its files, before
             // it was compressed.
-            let is_packed = matches!(self.blobs.get(location), Some(Some(blob)) if blob.packed);
             let of_files = config["rootfs"]["diff_ids"][index].as_str();
             let of_files = of_files.and_then(|digest| digest.strip_prefix("sha256:"));
-            let digest = match by_name(location) {
-                Some(digest) => Some(digest),
-                None if is_packed => None,
-                None => of_files,
+            let (of, digest) = match by_name(location) {
+                Some(digest) => (Of::Itself, Some(digest)),
+                None => (Of::Unpacked, of_files),
             };
-            let is_right = self.is_right(location, digest);
             let mut layer = json!({"location": location, "number": index + 1, "of": count});
-            if let Some(digest) = digest.filter(|_| is_right) {
-                layer["digest"] = json!(format!("sha256:{}", digest.to_ascii_lowercase()));
-            } else if image.by_digest && self.blobs.contains_key(location) && digest.is_none() {
-                self.missed(&**location, UNCHECKED);
+            // `docker save` can have layers that nothing says a digest of.
+            if (image.by_digest || digest.is_some()) && self.is_right(location, of, digest) {
+                let digest = digest.unwrap_or_default().to_ascii_lowercase();
+                layer["digest"] = json!(format!("sha256:{digest}"));
             }
             if let Some((by, base)) = made.get(index) {
                 if let Some(by) = by {
@@ -560,6 +628,9 @@ fn by_name(path: &str) -> Option<&str> {
     let mut parts = path.rsplit('/');
     let name = parts.next()?;
     let is_digest = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(digest) = name.strip_prefix("sha256:").filter(|name| is_digest(name)) {
+        return Some(digest);
+    }
     if is_digest(name) {
         return (parts.next() == Some("sha256")).then_some(name);
     }
@@ -631,14 +702,8 @@ fn instruction(by: &str) -> Option<String> {
     }
     let rest = rest.trim_end_matches("# buildkit").trim();
     if word != "RUN" {
-        let is_address = |part: &str| part.contains("://");
-        let plain = |part: &&str| {
-            is_address(part) || !part.contains(['@', '=', '?']) && !part.starts_with("--")
-        };
-        let told = |part| if is_address(part) { "a download" } else { part };
-        let parts = rest.split_whitespace().filter(plain).take(8).map(told);
-        let whole = format!("{word} {}", parts.collect::<Vec<_>>().join(" "));
-        return Some(printable(&shortened(&whole, 160)));
+        // Names of files, too: a key can be a part of one.
+        return Some(format!("{word} (cut)"));
     }
     // `|1 NAME=value /bin/sh -c command`: the arguments of the build come first.
     let command = match rest.strip_prefix('|') {
@@ -801,18 +866,15 @@ mod tests {
                 "RUN a command",
             ),
             ("RUN |1 TOKEN=secret npm ci", "RUN a command"),
-            (
-                "/bin/sh -c #(nop) ADD file:0a1b in / ",
-                "ADD file:0a1b in /",
-            ),
-            ("COPY --chown=me . /app # buildkit", "COPY . /app"),
+            ("/bin/sh -c #(nop) ADD file:0a1b in / ", "ADD (cut)"),
+            ("COPY --chown=me . /app # buildkit", "COPY (cut)"),
             (
                 "ADD https://me:secret@host/file /file # buildkit",
-                "ADD a download /file",
+                "ADD (cut)",
             ),
             (
                 "ADD https://host/ghp_secret/file.tgz /x # buildkit",
-                "ADD a download /x",
+                "ADD (cut)",
             ),
             (
                 "RUN /bin/sh -c echo correcthorse | login admin # buildkit",
@@ -821,10 +883,7 @@ mod tests {
             ("/bin/sh -c set -eux; apk add curl", "RUN apk (cut)"),
             ("/bin/sh -c set -x && adduser me", "RUN adduser (cut)"),
             ("/bin/sh -c set correcthorse; apk add", "RUN set (cut)"),
-            (
-                "COPY [x](https://evil.example/) a\u{202e}b /x",
-                "COPY a download a\\u{202e}b /x",
-            ),
+            ("COPY /tok_SECRET_IN_PATH /x # buildkit", "COPY (cut)"),
         ] {
             assert_eq!(instruction(by).as_deref(), Some(expected), "{by}");
         }

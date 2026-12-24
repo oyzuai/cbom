@@ -18,9 +18,10 @@ use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
 use names::{function, implementation, spelled, windows, By, Known, Meaning, LATER};
 use object::{
-    elf,
+    elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
-    Object, ObjectKind, ObjectSection, ObjectSymbol, SectionFlags, SectionKind, SymbolKind,
+    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
+    SegmentFlags, SymbolKind,
 };
 use std::{
     borrow::Cow,
@@ -28,7 +29,6 @@ use std::{
 };
 
 const BROKEN: &str = "is not a program that can be read";
-const DAMAGED: &str = "has a damaged list of its functions";
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
 const EMPTY: &str = "has code that is not in the file, as a packed program has";
@@ -83,7 +83,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Ok(());
     }
     let names = Names::read(&object, file)?;
-    into.needs(&object, file);
+    into.needs(&object, file, &names);
     found(into, file, &object, &names);
     match code {
         Contents::Missing => into.missed(file.path, EMPTY),
@@ -177,6 +177,18 @@ impl Contents {
     }
 }
 
+/// Whether the one who loads this file gets code from it, whatever its sections say.
+fn loads_code(object: &object::File) -> bool {
+    object.segments().any(|part| {
+        let runs = match part.flags() {
+            SegmentFlags::Elf { p_flags, .. } => p_flags.contains(elf::PF_X),
+            SegmentFlags::MachO { initprot, .. } => initprot.contains(macho::VM_PROT_EXECUTE),
+            _ => true,
+        };
+        runs && !part.data().is_ok_and(<[u8]>::is_empty)
+    })
+}
+
 /// Whether this is only what a debugger needs to know about a program elsewhere.
 fn is_for_debuggers(object: &object::File) -> bool {
     let takes_nothing = match object.format() {
@@ -187,7 +199,7 @@ fn is_for_debuggers(object: &object::File) -> bool {
         }
         _ => false,
     };
-    takes_nothing && object.has_debug_symbols()
+    takes_nothing && object.has_debug_symbols() && !loads_code(object)
 }
 
 /// The functions that a file names.
@@ -202,6 +214,9 @@ struct Names {
     by_number: BTreeSet<String>,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
+    /// The libraries it needs, and how it calls itself.
+    needs: Vec<String>,
+    itself: Option<String>,
 }
 
 impl Names {
@@ -212,6 +227,8 @@ impl Names {
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
             is_unclear: false,
+            needs: Vec::new(),
+            itself: None,
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -251,33 +268,48 @@ impl Names {
                 }
             }
         }
-        for symbol in object.exports().map_err(|_| DAMAGED)? {
-            let symbol = symbol.map_err(|_| DAMAGED)?;
+        let exports = object.exports();
+        names.is_unclear |= exports.is_err();
+        for symbol in exports.into_iter().flatten() {
+            let Ok(symbol) = symbol else {
+                names.is_unclear = true;
+                break;
+            };
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
             names.offers.insert(plain(&name));
         }
         if object.format() == object::BinaryFormat::Pe {
-            for import in object.imports().map_err(|_| DAMAGED)? {
-                let import = import.map_err(|_| DAMAGED)?;
-                let name = import.name();
-                let library = String::from_utf8_lossy(import.library());
-                names.windows(name.name(), &library, file)?;
-            }
-            let late = calls::late_imports(file.bytes, file.budget);
-            for (library, name) in late.ok_or(DAMAGED)? {
+            let all = calls::imports(file.bytes, file.budget).ok_or(WORK)?;
+            for (library, name) in all.functions {
                 names.windows(name, &String::from_utf8_lossy(library), file)?;
             }
-        }
-        if let Some(loaded) = loaded::read(object, file.budget) {
-            names.is_unclear = loaded.is_unclear;
+            let libraries: BTreeSet<_> = all.libraries.into_iter().collect();
+            let libraries = libraries.into_iter().map(String::from_utf8_lossy);
+            names.needs = libraries.map(Cow::into_owned).collect();
+            names.is_unclear |= all.is_unclear;
+        } else if let Some(loaded) = loaded::read(object, file.budget) {
+            names.is_unclear |= loaded.is_unclear;
             names
                 .calls
                 .extend(loaded.calls.iter().map(|name| plain(name)));
             names
                 .offers
                 .extend(loaded.offers.iter().map(|name| plain(name)));
+            names.needs = loaded.needs;
+            names.itself = loaded.own;
+        } else if apple {
+            let all = object.imports();
+            names.is_unclear |= all.is_err();
+            let all: BTreeSet<_> = all
+                .into_iter()
+                .flatten()
+                .take(MAX_SYMBOLS)
+                .flatten()
+                .map(|one| String::from_utf8_lossy(one.library()).into_owned())
+                .collect();
+            names.needs = all.into_iter().filter(|name| !name.is_empty()).collect();
         }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
@@ -505,8 +537,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         reasons.insert(super::LIBRARY);
     }
     // Its headers put the version into programs that only use the library, too.
-    let linked = linked(object, file.budget).0;
-    let uses_one = linked.iter().any(|name| is_known(name));
+    let uses_one = names.needs.iter().any(|name| is_known(name));
     if !any_named && !uses_one {
         if let Some(library) = built_in(file.bytes) {
             into.missed(
@@ -529,7 +560,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         );
     }
     if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names, &linked);
+        by_text(into, file, object, names);
     }
 }
 
@@ -548,13 +579,7 @@ const LOADS: &[&str] = &[
 
 /// The libraries and functions with cryptography that a program can load, by the
 /// texts in it.
-fn by_text(
-    into: &mut Cryptography,
-    file: &File,
-    object: &object::File,
-    names: &Names,
-    linked: &[String],
-) {
+fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
     // One that offers cryptography has such texts for many reasons.
     if names.offers.iter().any(|name| function(name).is_some()) {
         return;
@@ -576,7 +601,11 @@ fn by_text(
         }
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
-            if !linked.iter().any(|name| name.eq_ignore_ascii_case(library)) {
+            if !names
+                .needs
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(library))
+            {
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
@@ -831,15 +860,19 @@ fn is_library(object: &object::File, file: &File) -> bool {
 
 impl Cryptography {
     /// The libraries that a file needs, and the one it is.
-    fn needs(&mut self, object: &object::File, file: &File) {
-        let (needs, calls_itself) = linked(object, file.budget);
-        for name in calls_itself.into_iter().chain([file.name().to_owned()]) {
+    fn needs(&mut self, object: &object::File, file: &File, names: &Names) {
+        for name in names
+            .itself
+            .clone()
+            .into_iter()
+            .chain([file.name().to_owned()])
+        {
             if is_library(object, file) && self.keep(name.len()) {
                 self.native.has.insert(name.to_ascii_lowercase());
             }
         }
-        for name in needs.into_iter().take(MAX_NEEDS) {
-            let name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_owned();
+        for name in names.needs.iter().take(MAX_NEEDS) {
+            let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned();
             let known = self.native.needs.contains_key(&name) || is_plain(&name) || is_known(&name);
             if !known && self.keep(name.len() + file.path.len()) {
                 self.native.needs.insert(name, file.path.to_owned());
@@ -868,44 +901,6 @@ pub(super) fn finish(into: &mut Cryptography) {
         first,
         format!("uses libraries that are not in the artifact and may bring cryptography: {names}"),
     );
-}
-
-fn linked(object: &object::File, budget: &crate::Budget) -> (Vec<String>, Option<String>) {
-    use object::read::elf::{Dyn, ElfFile, FileHeader};
-    fn of_elf<Elf: FileHeader<Endian = object::Endianness>>(
-        file: &ElfFile<Elf>,
-    ) -> Option<(Vec<String>, Option<String>)> {
-        let endian = file.endian();
-        let sections = file.elf_section_table();
-        let (rows, strings) = sections.dynamic(endian, file.data()).ok()??;
-        let strings = sections.strings(endian, file.data(), strings).ok()?;
-        let texts = |tag: elf::DynamicTag| {
-            let rows = rows.iter().filter(move |row| row.tag(endian) == tag);
-            rows.filter_map(move |row| {
-                let text = row.string(endian, strings).ok()?;
-                (text.len() < 4_096).then(|| String::from_utf8_lossy(text).into_owned())
-            })
-        };
-        let needs = texts(elf::DT_NEEDED).take(MAX_NEEDS).collect();
-        let own = texts(elf::DT_SONAME).next();
-        Some((needs, own))
-    }
-    let named = || {
-        let all = object.imports().into_iter().flatten().flatten();
-        let all: BTreeSet<_> = all
-            .take(MAX_SYMBOLS)
-            .map(|one| String::from_utf8_lossy(one.library()).into_owned())
-            .collect();
-        all.into_iter().filter(|name| !name.is_empty()).collect()
-    };
-    if let Some(loaded) = loaded::read(object, budget) {
-        return (loaded.needs, loaded.own);
-    }
-    match object {
-        object::File::Elf64(file) => of_elf(file).unwrap_or_default(),
-        object::File::Elf32(file) => of_elf(file).unwrap_or_default(),
-        _ => (named(), None),
-    }
 }
 
 /// Libraries that are known by the names of their functions.

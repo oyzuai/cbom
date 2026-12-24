@@ -15,9 +15,11 @@
 
 mod archive;
 mod bundle;
+mod contents;
 pub mod crypto;
 pub mod cyclonedx;
 mod image;
+pub mod join;
 pub mod sarif;
 pub mod walk;
 

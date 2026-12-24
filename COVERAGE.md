@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -23,15 +23,27 @@ the lists under the table say what is known to go wrong.
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | War | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
+| Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
+| Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
+| .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – |
+| .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
+| .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
-| Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
@@ -42,6 +54,16 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
+| Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
+| Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
+| Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – |
+| Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
+| SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
 
 ## Not found
 
@@ -49,8 +71,6 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. JavaScript is not read yet.
-  In: Node.js (npm package).
 - MD5. Python is not read yet.
   In: Python (Wheel).
 - SHA-256. Only that it is there is told, and not who uses it.
@@ -70,6 +90,8 @@ the lists under the table say what is known to go wrong.
   In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
 - PBKDF2-SHA-256 is reported as PBKDF2. The digest that a call takes from another one is told by itself.
   In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
+- SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
+  In: Node.js (Bundle made by esbuild, minified); Node.js (Bundle made by webpack, minified).
 
 ## False alarms
 
@@ -80,19 +102,21 @@ not counted as used.
 ## What is still to come
 
 Everything that this tool is meant to read. *Started* means that a row in the
-table at the top shows some of it. What isn't there yet is reported as not
+table at the top shows some of it, and for source, that a program was planted
+both as written and as built. What isn't there yet is reported as not
 read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 
 ### Languages
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | Not yet |
+| Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
 | Rust | Programs, libraries, crates | **Started** | Not yet |
 | C, C++ | Programs, libraries, archives | **Started** | Not yet |
@@ -107,8 +131,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
-| Shell, PowerShell | – | – | Not yet |
-| SQL | – | – | Not yet |
+| Shell | – | – | **Started** |
+| PowerShell, batch files | – | – | Not yet |
+| SQL | – | – | **Started** |
 
 ### Packages and apps
 
@@ -131,11 +156,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
-| Helm charts, Kubernetes | Charts, manifests | Not yet | Not yet |
-| Terraform, OpenTofu, Pulumi, CloudFormation, Bicep | Plans, modules | Not yet | Not yet |
+| Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
+| Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
+| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
 | Ansible, Chef, Puppet | – | – | Not yet |
-| Dockerfiles, build and CI files | – | – | Not yet |
-| Server settings | nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java | Not yet | Not yet |
+| Dockerfiles | – | – | **Started** |
+| Build and CI files | – | – | Not yet |
+| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
@@ -147,11 +175,18 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
+- JavaScript is followed inside each file. A name that one file hands to
+  another is reported as chosen when the program runs, and an address that
+  begins with `https:` is not reported as a use of TLS.
+- JavaScript that a page or program puts into a `Blob` to run it as a worker is
+  not read.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
+- A name that Java code puts into a field by reflection, by the field's name,
+  is not seen.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.

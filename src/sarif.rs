@@ -4,7 +4,7 @@
 //! what it didn't do.
 
 use crate::{
-    cyclonedx::{findings, record, Artifact},
+    cyclonedx::{findings, record, shipping, shown, Artifact},
     image::Layers,
     TOOL,
 };
@@ -20,7 +20,7 @@ pub fn log(artifacts: &[Artifact]) -> Value {
             let name = finding["name"].as_str().unwrap_or("?");
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
             let id = format!("{kind}/{name}");
-            for place in finding["occurrences"].as_array().into_iter().flatten() {
+            for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
                 let symbol = place["symbol"].as_str().unwrap_or_default();
                 let evidence = place["evidence"].as_str().unwrap_or_default();
                 let mut by = match place["caller"].as_str() {
@@ -34,16 +34,25 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                 if let Some(layer) = layer {
                     by = format!("{by}, {layer}");
                 }
+                if let Some(answer) = shipping(place) {
+                    by = format!("{by}; {answer}");
+                }
                 let mut at = location(place["location"].as_str().unwrap_or_default());
                 // SARIF counts lines from one, and compilers write zero for none.
                 if let Some(line) = place["line"].as_u64().filter(|line| *line > 0) {
                     at["physicalLocation"]["region"] = json!({"startLine": line});
                 }
+                let mut properties = json!({"evidence": evidence});
+                for key in ["ships", "matched_by", "counterpart"] {
+                    if let Some(value) = place[key].as_str() {
+                        properties[key] = json!(value);
+                    }
+                }
                 results.push(
                     json!({"ruleId": id, "kind": "informational", "level": "none",
                     "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},
                     "locations": [at],
-                    "properties": {"evidence": evidence}}),
+                    "properties": properties}),
                 );
             }
             rules.entry(id.clone()).or_insert_with(|| {

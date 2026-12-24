@@ -1,10 +1,10 @@
 //! What a program for Linux takes from libraries, as the one who loads it sees
-//! it. A list of sections isn't needed to run a program, and can be taken out.
+//! it. Sections aren't needed to run a program, and can be taken out or be wrong.
 
 use crate::Budget;
 use object::{
     elf, pod,
-    read::elf::{Dyn, ElfFile, FileHeader, ProgramHeader, Sym},
+    read::elf::{Dyn, ElfFile, FileHeader, GnuHashTable, ProgramHeader, Sym},
     Endianness, Object, ObjectSegment, ReadRef,
 };
 
@@ -22,7 +22,7 @@ pub(super) struct Loaded {
     pub is_unclear: bool,
 }
 
-/// `None` for a program that has a list of sections, which says the same.
+/// `None` for a file that doesn't load anything.
 pub(super) fn read(object: &object::File, budget: &Budget) -> Option<Loaded> {
     match object {
         object::File::Elf64(file) => of(file, budget),
@@ -35,16 +35,14 @@ fn of<Elf: FileHeader<Endian = Endianness>>(
     file: &ElfFile<Elf>,
     budget: &Budget,
 ) -> Option<Loaded> {
-    if file.sections().next().is_some() {
-        return None;
-    }
     let endian = file.endian();
-    let headers = file.elf_program_headers().iter();
-    let mut rows = headers.filter_map(|part| part.dynamic(endian, file.data()).transpose());
+    let mut headers = file.elf_program_headers().iter();
+    // The last one counts, and where it is in memory, not where it says it is in
+    // the file.
+    let table = headers.rfind(|part| part.p_type(endian) == elf::PT_DYNAMIC)?;
     let mut found = Loaded::default();
-    match rows.next()? {
-        Ok(rows) if fill(&mut found, file, rows, budget).is_some() => {}
-        _ => found.is_unclear = true,
+    if fill(&mut found, file, table.p_vaddr(endian).into(), budget).is_none() {
+        found.is_unclear = true;
     }
     Some(found)
 }
@@ -52,7 +50,7 @@ fn of<Elf: FileHeader<Endian = Endianness>>(
 fn fill<Elf: FileHeader<Endian = Endianness>>(
     found: &mut Loaded,
     file: &ElfFile<Elf>,
-    rows: &[Elf::Dyn],
+    table: u64,
     budget: &Budget,
 ) -> Option<()> {
     let endian = file.endian();
@@ -65,9 +63,16 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
                 .filter(|rest| !rest.is_empty())
         })
     };
+    let rows = at(table)?;
+    let count = (rows.len() / size_of::<Elf::Dyn>()).min(MAX_ROWS);
+    let (rows, _) = pod::slice_from_bytes::<Elf::Dyn>(rows, count).ok()?;
+    let end = rows
+        .iter()
+        .position(|row| row.tag(endian) == elf::DT_NULL)?;
+    let rows = &rows[..end];
     let all = |tag: elf::DynamicTag| {
-        let rows = rows.iter().take(MAX_ROWS);
-        rows.filter(move |row| row.tag(endian) == tag)
+        rows.iter()
+            .filter(move |row| row.tag(endian) == tag)
             .map(|row| row.val(endian))
     };
     let one = |tag: elf::DynamicTag| all(tag).next();
@@ -80,17 +85,46 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
         Some(String::from_utf8_lossy(&rest[..end]).into_owned())
     };
     for name in all(elf::DT_NEEDED) {
-        found.needs.push(text(name)?);
+        let name = text(name)?;
+        // Nothing has no name.
+        found.is_unclear |= name.is_empty();
+        found
+            .needs
+            .extend(Some(name).filter(|name| !name.is_empty()));
     }
     found.own = one(elf::DT_SONAME).and_then(text);
+    if one(elf::DT_SYMTAB).is_none() {
+        return Some(());
+    }
     let start = one(elf::DT_SYMTAB)?;
     let symbols = at(start)?;
     let size = size_of::<Elf::Sym>();
-    // Only one of the two forms of a table for searching says how many there are.
-    // Linkers put the names right behind the list.
-    let count = match one(elf::DT_HASH) {
-        Some(table) => at(table)?.read_at::<object::U32<_>>(4).ok()?.get(endian) as usize,
-        None => usize::try_from(one(elf::DT_STRTAB)?.checked_sub(start)?).ok()? / size,
+    // How many there are is only told by the tables to search in them, and not by
+    // one of these if nothing is offered. Then the list goes on to the next table.
+    let behind = [
+        elf::DT_STRTAB,
+        elf::DT_GNU_HASH,
+        elf::DT_VERSYM,
+        elf::DT_VERNEED,
+        elf::DT_VERDEF,
+        elf::DT_RELA,
+        elf::DT_REL,
+        elf::DT_JMPREL,
+    ];
+    let behind = behind.into_iter().filter_map(one);
+    let behind = behind.filter_map(|table| table.checked_sub(start)).min();
+    let count = if let Some(table) = one(elf::DT_HASH) {
+        at(table)?.read_at::<object::U32<_>>(4).ok()?.get(endian) as usize
+    } else if let Some(count) = one(elf::DT_GNU_HASH).and_then(|table| {
+        let table = at(table)?;
+        budget.spend(table.len())?;
+        GnuHashTable::<Elf>::parse(endian, table)
+            .ok()?
+            .symbol_table_length(endian)
+    }) {
+        count as usize
+    } else {
+        usize::try_from(behind?).ok()? / size
     };
     budget.spend(count.checked_mul(size)?)?;
     let (symbols, _) = pod::slice_from_bytes::<Elf::Sym>(symbols, count).ok()?;
