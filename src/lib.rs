@@ -17,6 +17,7 @@ mod archive;
 mod bundle;
 pub mod crypto;
 pub mod cyclonedx;
+pub mod join;
 pub mod sarif;
 mod unpack;
 pub mod walk;

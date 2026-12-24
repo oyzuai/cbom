@@ -59,12 +59,32 @@ impl Place {
 /// A text, and the number of where it is written.
 pub(super) type Written = (Name, u32);
 
+/// A text that is put together when the program runs: `cipher + "/" + mode`.
+struct Join {
+    to: Place,
+    pieces: Vec<Piece>,
+    /// What its parts say by themselves, for when the whole can't be told.
+    otherwise: Vec<Written>,
+}
+
+pub(super) enum Piece {
+    Text(Box<str>),
+    /// Any of these texts, or what is in any of these places.
+    Any(Vec<Written>, Vec<Place>),
+}
+
 /// More than this can't be told from anything.
 const MAX_TEXTS: usize = 256;
 /// What is kept of one program, in bytes.
 const MAX_KEPT: usize = 512 << 20;
 /// How much is done to put it all together.
 const MAX_WORK: usize = 200_000_000;
+/// The longest text that is put together. Names of algorithms are shorter.
+pub(super) const MAX_LENGTH: usize = 128;
+/// Real programs put a few hundred together.
+const MAX_MADE: usize = 100_000;
+/// How often texts are put together out of others that were.
+const MAX_ROUNDS: usize = 16;
 
 /// What a class can be without anyone calling its methods with a text.
 const WITHOUT_TEXTS: &[&str] = &[
@@ -105,6 +125,7 @@ pub(super) struct Program {
     open: BTreeSet<Place>,
     /// Interfaces and their methods for which code is made when it runs.
     made_later: BTreeSet<(Name, Name)>,
+    joins: BTreeMap<Place, Join>,
     kept: usize,
 }
 
@@ -167,6 +188,25 @@ impl Program {
         self.kept += 16 * usize::from(self.made_later.insert((class, name)));
     }
 
+    pub(super) fn joins(&mut self, to: Place, pieces: Vec<Piece>, otherwise: Vec<Written>) {
+        // It is declared, so that others can lead to it.
+        self.declare(to.class, to.name, to.kind, false);
+        let sizes = pieces.iter().map(|piece| match piece {
+            Piece::Text(text) => text.len(),
+            Piece::Any(texts, places) => {
+                size_of_val(texts.as_slice()) + size_of_val(places.as_slice())
+            }
+        });
+        self.kept += sizes.sum::<usize>() + pieces.len() * size_of::<Piece>();
+        self.kept += size_of::<Join>() + size_of_val(otherwise.as_slice());
+        let join = Join {
+            to,
+            pieces,
+            otherwise,
+        };
+        self.joins.insert(to, join);
+    }
+
     /// Follow everything to where it can get, once all classes are known.
     pub(super) fn follow(&self) -> Followed<'_> {
         let mut followed = Followed {
@@ -175,6 +215,8 @@ impl Program {
             same: HashMap::new(),
             nodes: HashMap::new(),
             texts: Vec::new(),
+            made: Vec::new(),
+            made_numbers: HashMap::new(),
             is_known: false,
         };
         followed.is_known = !self.is_full() && followed.run().is_some();
@@ -191,6 +233,9 @@ pub(super) struct Followed<'a> {
     same: HashMap<(Name, Name, Name), (Name, Name, Name)>,
     nodes: HashMap<Place, usize>,
     texts: Vec<Texts>,
+    /// Texts that were put together. Their numbers follow those of the program.
+    made: Vec<String>,
+    made_numbers: HashMap<String, Name>,
     /// Otherwise everything can be anything.
     is_known: bool,
 }
@@ -348,6 +393,28 @@ impl Followed<'_> {
                 }
             }
         }
+        let mut joins = Vec::new();
+        for join in program.joins.values() {
+            let Some(to) = self.declared(join.to)? else {
+                continue;
+            };
+            let to = self.node(to);
+            let mut pieces = Vec::new();
+            for piece in &join.pieces {
+                let mut nodes = Vec::new();
+                let mut is_open = false;
+                if let Piece::Any(_, places) = piece {
+                    for place in places {
+                        match self.declared(*place)? {
+                            Some(place) => nodes.push(self.node(place)),
+                            None => is_open = true,
+                        }
+                    }
+                }
+                pieces.push((nodes, is_open));
+            }
+            joins.push((to, join, pieces));
+        }
         leads.resize(self.texts.len(), Vec::new());
         // What nothing is known to get into is filled from outside. An array that
         // nobody is known to put something into stays as it is.
@@ -358,26 +425,167 @@ impl Followed<'_> {
         for to in leads.iter().flatten() {
             is_filled[*to] = true;
         }
+        for (to, ..) in &joins {
+            is_filled[*to] = true;
+        }
         for (texts, is_filled) in self.texts.iter_mut().zip(is_filled) {
             texts.open |= !is_filled && texts.written.is_empty();
             cap(texts);
         }
         let mut waiting: BTreeSet<usize> = (0..self.texts.len()).collect();
+        for round in 0..=MAX_ROUNDS {
+            self.spread(&leads, &mut waiting)?;
+            for (to, join, pieces) in &joins {
+                let mut whole = self.put_together(join, pieces)?;
+                // It goes on and on, as in a loop.
+                whole.open |= round == MAX_ROUNDS;
+                if self.adds(*to, &whole)? {
+                    waiting.insert(*to);
+                }
+            }
+            if waiting.is_empty() {
+                break;
+            }
+        }
+        self.spread(&leads, &mut waiting)
+    }
+
+    /// Bring what is in these places to all that they lead to.
+    fn spread(&mut self, leads: &[Vec<usize>], waiting: &mut BTreeSet<usize>) -> Option<()> {
         while let Some(from) = waiting.pop_first() {
             let texts = self.texts[from].clone();
             for to in &leads[from] {
-                self.spend(texts.written.len())?;
-                let known = &mut self.texts[*to];
-                let before = (known.written.len(), known.open);
-                known.open |= texts.open;
-                known.written.extend(&texts.written);
-                cap(known);
-                if before != (known.written.len(), known.open) {
+                if self.adds(*to, &texts)? {
                     waiting.insert(*to);
                 }
             }
         }
         Some(())
+    }
+
+    /// Whether there is more in the place now.
+    fn adds(&mut self, to: usize, texts: &Texts) -> Option<bool> {
+        self.spend(texts.written.len())?;
+        let known = &mut self.texts[to];
+        let before = (known.written.len(), known.open);
+        known.open |= texts.open;
+        known.written.extend(&texts.written);
+        cap(known);
+        Some(before != (known.written.len(), known.open))
+    }
+
+    /// Every whole text that the pieces make. Where several of them can be more
+    /// than one thing, those that are written in the same place belong together,
+    /// as in `new Factory("AES", "CTR")`.
+    fn put_together(&mut self, join: &Join, places: &[(Vec<usize>, bool)]) -> Option<Texts> {
+        let mut whole = Texts::default();
+        let mut options: Vec<BTreeSet<Written>> = Vec::new();
+        for (piece, (nodes, is_open)) in join.pieces.iter().zip(places) {
+            let mut any = BTreeSet::new();
+            whole.open |= is_open;
+            if let Piece::Any(texts, _) = piece {
+                any.extend(texts);
+                for node in nodes {
+                    let texts = &self.texts[*node];
+                    whole.open |= texts.open;
+                    any.extend(&texts.written);
+                }
+                if any.is_empty() && !whole.open {
+                    // Nothing has come here yet.
+                    return Some(Texts::default());
+                }
+            }
+            self.spend(any.len())?;
+            options.push(any);
+        }
+        let is_one = |any: &BTreeSet<Written>| {
+            let mut names = any.iter().map(|(name, _)| name);
+            let first = names.next();
+            names.all(|name| Some(name) == first)
+        };
+        let many: Vec<_> = (0..options.len())
+            .filter(|index| !is_one(&options[*index]))
+            .collect();
+        let choices: Vec<Vec<Written>> = match many[..] {
+            _ if whole.open => Vec::new(),
+            [] => vec![Vec::new()],
+            [one] => options[one].iter().map(|written| vec![*written]).collect(),
+            _ => {
+                let mut by_origin: BTreeMap<u32, Vec<Written>> = BTreeMap::new();
+                for index in &many {
+                    for written in &options[*index] {
+                        by_origin.entry(written.1).or_default().push(*written);
+                    }
+                }
+                // Each place has to have written one of each, in this order.
+                let all = by_origin.into_values().filter(|together| {
+                    let is_whole = together.len() == many.len()
+                        && many
+                            .iter()
+                            .zip(together)
+                            .all(|(index, written)| options[*index].contains(written));
+                    whole.open |= !is_whole;
+                    is_whole
+                });
+                all.collect()
+            }
+        };
+        for choice in choices {
+            let mut text = String::new();
+            let mut chosen = choice.iter();
+            let mut origin = choice.first().map(|(_, origin)| *origin);
+            for (index, piece) in join.pieces.iter().enumerate() {
+                match piece {
+                    Piece::Text(part) => text.push_str(part),
+                    Piece::Any(..) => {
+                        let written = match many.contains(&index) {
+                            true => chosen.next(),
+                            false => options[index].first(),
+                        };
+                        let (name, from) = *written?;
+                        text.push_str(self.name(name));
+                        origin = origin.or(Some(from));
+                    }
+                }
+                if text.len() > MAX_LENGTH {
+                    break;
+                }
+            }
+            self.spend(text.len())?;
+            match origin {
+                Some(origin) if text.len() <= MAX_LENGTH && self.made.len() < MAX_MADE => {
+                    let name = self.number(text);
+                    whole.written.insert((name, origin));
+                }
+                _ => whole.open = true,
+            }
+        }
+        if whole.open {
+            whole.written.extend(&join.otherwise);
+        }
+        Some(whole)
+    }
+
+    fn number(&mut self, text: String) -> Name {
+        if let Some(number) = self.program.numbers.get(&*text) {
+            return *number;
+        }
+        if let Some(number) = self.made_numbers.get(&text) {
+            return *number;
+        }
+        let number = self.program.names.len() + self.made.len();
+        let number = Name::try_from(number).expect("fewer names than fit in memory");
+        self.made.push(text.clone());
+        self.made_numbers.insert(text, number);
+        number
+    }
+
+    /// The text of a number, also of one that was put together.
+    pub(super) fn name(&self, number: Name) -> &str {
+        match (number as usize).checked_sub(self.program.names.len()) {
+            Some(made) => &self.made[made],
+            None => self.program.name(number),
+        }
     }
 
     fn is_open(&mut self, class: Name, name: Name, kind: Name, part: Part) -> Option<()> {

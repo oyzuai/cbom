@@ -65,12 +65,25 @@ arrives. A name that reaches a call is used there. What can't be told is open, a
 is all that it reaches: the names that are known are still listed, and the class is
 reported as one where an algorithm is chosen when it runs. A call on an object can
 mean the method of any class below it, so more names can be listed than one run uses.
-A helper that asks any of Java's classes for the name it is given would mix them up,
-so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
-`Mac`, not of `Cipher`.
+A helper that asks any of Java's classes for the name it is given would mix them up.
+There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`, not
+of `Cipher`. One that means something to several of them, as `RSA` does, is listed
+with all its meanings, and the class is reported as one where it is chosen.
+
+![Two calls each give a cipher and a mode to the same two fields. The pieces that one call wrote are put together, and pieces of different calls are not](java-pieces.svg)
+
+A name can be put together when the program runs, as in `cipher + "/" + mode`. Each
+such text is a place of its own that is filled again whenever a piece of it gets
+something new. Where several pieces can be more than one thing, those that were
+written for the same call belong together, and nothing else is combined: a list of all
+combinations would name ciphers that nobody uses. If the pieces don't match up in this
+way, the text is open.
+
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
-method. A method that the platform can call has open parameters.
+method. One that is in another array, or that goes to a method of the platform that
+isn't known to only read it, can get anything. A method that the platform can call has
+open parameters.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 

@@ -9,6 +9,7 @@ SARIF 2.1.0.
 ```
 oyzu-cbom scan app.jar > cbom.json
 oyzu-cbom scan --format sarif --output crypto.sarif ./server image.tar
+oyzu-cbom scan --source ./checkout ./server > cbom.json
 ```
 
 It needs no account, network, source code or build tool. It only reads what it
@@ -38,6 +39,10 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
 
+A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
+its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
+offer it. The entry of the protocol lists what it offers.
+
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
 
@@ -53,7 +58,7 @@ cargo test
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
 [docs/design.md](docs/design.md) describes how it works, and
-[docs/source.md](docs/source.md) how source will be joined to what ships.
+[docs/source.md](docs/source.md) how source is joined to what ships.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.
