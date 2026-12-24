@@ -16,7 +16,7 @@ use crate::SPENT;
 use class::{Class, Code, Constant, Member};
 use flow::{follow, types, Call, Flow, Source, Value};
 use names::{asked_of, choice, meaning, padding, says_enough};
-use program::{Name, Part, Piece, Place, Program, Written};
+use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet},
@@ -693,6 +693,10 @@ impl<'a> Reading<'a, '_> {
         let mut pieces = Vec::new();
         let mut text = String::new();
         for c in recipe.chars() {
+            // No name is as long, and few constants can make a very long text.
+            if text.len() > MAX_LENGTH || pieces.len() > MAX_PIECES {
+                return None;
+            }
             match c {
                 '\u{1}' => {
                     if !text.is_empty() {
@@ -749,13 +753,23 @@ impl<'a> Reading<'a, '_> {
             });
             on = only(earlier.arguments.first()?)?;
         }
+        // The text itself is anyone's.
+        let is_own = |made| made != at && chain.contains(&made);
+        // Others can find it in a field or an array.
+        let shared = flow.fields.values().chain(&flow.inside);
+        for value in shared.chain(&flow.returned).chain(&flow.lost) {
+            self.file.budget.spend(value.sources().count())?;
+            let mut sources = value.sources();
+            if sources.any(|source| matches!(source, Source::Made(made) if is_own(made))) {
+                return None;
+            }
+        }
         // Whatever else has it could change it, except for what makes it.
         for (place, other) in &flow.calls {
             for (index, value) in other.arguments.iter().enumerate() {
                 self.file.budget.spend(1)?;
                 let has = value.sources().any(|source| match source {
-                    // The text itself is anyone's.
-                    Source::Made(made) => made != at && chain.contains(&made),
+                    Source::Made(made) => is_own(made),
                     _ => false,
                 });
                 if !has || chain.contains(place) {
@@ -1191,11 +1205,8 @@ impl<'a> Reading<'a, '_> {
         line: Option<u32>,
     ) {
         for text in &from.texts {
-            // Real names are short, and longer ones are only named as not known.
-            if text.len() > 200 || meaning(asked.on, text).is_empty() {
-                let name = shortened(text, 200);
-                let reason = format!("asks for {name:?}, which is not a known algorithm");
-                into.missed(self.file.path, reason);
+            if is_unknown(asked.on, text) {
+                into.missed(self.file.path, not_known(text));
                 continue;
             }
             let at = self.seen(asked.symbol, line);
@@ -1291,6 +1302,16 @@ impl<'a> Reading<'a, '_> {
             }
         }
     }
+}
+
+/// Real names are short, and longer ones are only named as not known.
+fn is_unknown(on: &str, name: &str) -> bool {
+    name.len() > 200 || meaning(on, name).is_empty()
+}
+
+fn not_known(name: &str) -> String {
+    let name = shortened(name, 200);
+    format!("asks for {name:?}, which is not a known algorithm")
 }
 
 fn is_text(kind: &str) -> bool {
@@ -1486,11 +1507,21 @@ pub(super) fn finish(into: &mut Cryptography) {
                 };
                 let name = followed.name(text).to_owned();
                 let name = &*name;
+                if followed.spend(name.len()).is_none() {
+                    is_open = true;
+                    break;
+                }
                 match asked.get(&written) {
+                    None if is_unknown(ask.on, name) => into.missed(file, not_known(name)),
                     None => uses(into, ask.on, name, &ask.parameters, &at),
                     Some(classes) => {
                         let likely = asked_of(name).unwrap_or(ask.on);
-                        if likely == ask.on || !classes.contains(likely) {
+                        let is_told = likely != ask.on && classes.contains(likely);
+                        if !is_told && is_unknown(likely, name) {
+                            into.missed(file, not_known(name));
+                            continue;
+                        }
+                        if !is_told {
                             uses(into, likely, name, &BTreeSet::new(), &at);
                         }
                         // It means something else to this class: `RSA` is a key

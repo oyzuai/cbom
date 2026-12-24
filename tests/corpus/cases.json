@@ -712,7 +712,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "which is not a known algorithm"
       ],
       "also": {
         "AES": "A helper with a choice of classes gets the name",
