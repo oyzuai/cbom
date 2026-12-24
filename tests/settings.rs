@@ -153,6 +153,12 @@ fn a_secret_is_never_repeated() {
         ("a.yaml", "Resources:\n  A:\n    Type: AWS::RDS::DBInstance\n    Properties:\n      MasterUserPassword: SECRET\n      TlsKey: !Sub \"${A}SECRET\"\n      KeySpec: !Join [SECRET, [SECRET, !Ref SECRET]]\n"),
         ("a.yaml", "Resources:\n  A:\n    Type: AWS::EC2::Instance\n    UserData: !Base64 |\n      #!/bin/sh\n      openssl enc -aes-256-cbc -k SECRET\n      export TLS=SECRET\n"),
         ("a.json", "{\"Resources\": {\"A\": {\"Type\": \"A::B\", \"Cipher\": {\"Fn::Sub\": [\"SECRET${B}\", {\"B\": \"SECRET\"}]}, \"Tls\": {\"Fn::Tls\": \"SECRET\"}}}}"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - community.crypto.openssl_privatekey: {path: a, passphrase: SECRET, type: SECRET, size: SECRET}\n  - openssl_dhparam: size=SECRET\n  - luks_device: {cipher: SECRET, hash: SECRET, passphrase: SECRET, SECRET: SECRET}\n"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - user: {password: \"{{ 'SECRET' | password_hash('SECRET', 'SECRET') }}\"}\n  - htpasswd: {password: SECRET, hash_scheme: SECRET}\n  - shell: openssl enc -aes-256-cbc -k SECRET\n  - debug: \"{{ lookup('password', 'SECRET encrypt=SECRET') }}\"\n"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - lineinfile: {path: /etc/ssh/sshd_config, line: Ciphers SECRET, regexp: tls SECRET}\n  - copy: {dest: a.env, content: \"TLS_KEY=SECRET\"}\n  - uri: {url: \"https://a:SECRET@b\", password: SECRET}\n  - get_url: {url: \"https://SECRET\", checksum: \"SECRET:SECRET\"}\n"),
+        ("vault.yml", "$ANSIBLE_VAULT;1.2;SECRET;SECRET\nSECRET\n"),
+        ("nginx.conf.j2", "{# tls SECRET #}\nssl_ciphers {{ \"SECRET\" | hash(\"SECRET\") }};\nssl_password SECRET;\n"),
+        ("sshd_config.erb", "Ciphers <%= \"SECRET\" %>\n<% tls = \"SECRET\" %>\nMACs SECRET\n"),
         ("a.cnf", "default_md = SECRET\ninput_password = SECRET\nCipherString = SECRET\nSECRET\nSECRET md5 aes\n"),
         (".env", "TLS_KEY=SECRET\nTLS_TEXT=\"one\nSECRET\"\nCIPHER=SECRET\n"),
         ("sshd_config", "Ciphers SECRET\nMACs SECRET\nKexAlgorithms SECRET,SECRET\nFingerprintHash SECRET\n"),
@@ -551,6 +557,36 @@ fn a_text_cannot_take_long() {
         "a.yaml",
         format!("Resources:\n A:\n  Type: A::B\n  Tls: {}a\n", many("!Sub ")),
     ));
+    // Tasks of Ansible, and what is filled in.
+    let task = "- hosts: a\n  tasks:\n";
+    for part in [
+        "  - openssl_csr: {path: a}\n",
+        "  - shell: md5sum a\n",
+        "  - lineinfile: {path: sshd_config, line: MACs hmac-sha1}\n",
+        "  - a: \"{{ b | hash('md5') }}\"\n",
+        "  - a: {{ '\n",
+        "  - a: {{ b' }}\n",
+    ] {
+        texts.push(("a.yml", format!("{task}{}", many(part))));
+    }
+    let path = "x/".repeat(1 << 19);
+    let lines = many("  - lineinfile: {line: MACs hmac-sha1}\n");
+    texts.push((
+        "a.yml",
+        format!("{task}  - copy: {{dest: {path}a.conf, content: a}}\n{lines}"),
+    ));
+    texts.push((
+        "a.yml",
+        format!("{task}  - openssl_csr: {}\n", many("a=b ")),
+    ));
+    texts.push(("a.yml", format!("a: \"{{{{ b {} }}}}\"\n", many("| md5 "))));
+    for part in ["{# ", "{# #}", "{{ ", "{{ ' }}", "{% ' %}", "{"] {
+        texts.push(("sshd_config.j2", many(part)));
+        texts.push(("a.conf.j2", many(part)));
+    }
+    for part in ["<%", "<%=%>", "<% %>", "<"] {
+        texts.push(("a.conf.erb", many(part)));
+    }
     texts.push(("a.cfg", many("acme a\n keytype RSA\n bits 2048\n")));
     texts.push(("a.conf", format!("<If \"{}\">\n", many("md5( "))));
     let many_attributes = many("a='1' ");
@@ -921,6 +957,12 @@ fn what_apache_and_haproxy_have_of_their_own() {
     const KEYED: &str = "its own default decides which";
     for (name, text, expected, reason) in [
         (
+            "apache2/LICENSE",
+            "You may\ninclude the text of TLS\n",
+            vec![],
+            "",
+        ),
+        (
             "httpd.conf",
             "SSLEngine off\nSSLProxyEngine off\n",
             vec![],
@@ -1269,6 +1311,63 @@ fn what_envoy_and_cloudformation_have_of_their_own() {
             vec!["SHA-512"],
             "",
         ),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(
+            state(&answer) == "covered",
+            reason.is_empty(),
+            "{text}: {said}"
+        );
+    }
+}
+
+#[test]
+fn what_ansible_does_is_read_as_its_modules_have_it() {
+    for (name, text, expected, reason) in [
+        (
+            "nginx.conf.epp",
+            "server {\n  listen 443 ssl;\n  <%= $name %>_ssl_x a;\n}\n",
+            vec!["TLS"],
+            "(?_ssl_x)",
+        ),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_privatekey: {path: a}\n", vec!["RSA-4096"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - community.crypto.openssl_privatekey: {path: a, type: Ed25519}\n", vec!["Ed25519"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_privatekey: {path: a, size: \"{{ bits }}\"}\n", vec!["RSA"], "a variable or template"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_privatekey: path=/a size=2048\n", vec!["RSA-2048"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_privatekey: {path: a, state: absent}\n", vec![], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssh_keypair: {path: a, type: ecdsa, size: 384}\n", vec!["EC-P-384"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_csr: {path: a}\n", vec!["SHA-256"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - openssl_dhparam: {path: a}\n", vec!["DH-4096"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - x509_certificate: {path: a, provider: acme}\n", vec![], "its own default decides which"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - x509_certificate: {path: a, provider: ownca, ownca_digest: sha1}\n", vec!["SHA-1"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - luks_device: {device: a, cipher: aes-xts-plain64, keysize: 512, pbkdf: {algorithm: argon2id}}\n", vec!["AES-XTS-256", "Argon2"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - luks_device: {device: a}\n", vec![], "its own default decides which"),
+        ("a.yml", "- hosts: a\n  tasks:\n  - community.general.htpasswd: {path: a, name: b}\n", vec!["MD5"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - htpasswd: {path: a, hash_scheme: bcrypt}\n", vec!["bcrypt"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - get_url: {url: \"https://a.example/b\", checksum: \"sha512:ab\"}\n", vec!["SHA-512", "TLS"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - uri: {url: \"http://a.example/b\"}\n", vec![], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - command: openssl genrsa -out a 2048\n", vec!["RSA-2048"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - ansible.builtin.command:\n      argv: [openssl, dgst, -md5, a]\n", vec!["MD5"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - ansible.builtin.command:\n      cmd: ssh-keygen -t ed25519 -f a\n", vec!["Ed25519"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - lineinfile: {path: /etc/ssh/sshd_config, line: MACs hmac-sha1}\n", vec!["HMAC-SHA-1", "SSH"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - lineinfile: {path: /etc/ssh/sshd_config, line: MACs hmac-sha1, state: absent}\n", vec![], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - lineinfile: {path: /etc/ssh/sshd_config, regexp: ^MACs, line: \"MACs {{ macs }}\"}\n", vec!["SSH"], "a variable or template"),
+        ("a.yml", "a: \"{{ b | password_hash('sha512') }}\"\nc: \"{{ d | hash('md5') }}\"\n", vec!["MD5", "SHA-512"], ""),
+        ("a.yml", "a: \"{{ b | password_hash }}\"\nc: \"{{ d | password_hash(kind) }}\"\n", vec!["SHA-512"], "a variable or template"),
+        ("a.yml", "a: \"{{ lookup('password', '/dev/null encrypt=bcrypt') }}\"\n", vec!["bcrypt"], ""),
+        ("a.yml", "a: \"{{ '{{ sha1 | md5 }}' }}\"\n", vec![], "a variable or template"),
+        ("a.yml", "a: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  3132\n", vec!["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"], ""),
+        ("a.yml", "a:\n  ciphers:\n    \"TLS_AES_128_GCM_SHA256\"\n", vec!["AES-GCM-128", "SHA-256", "TLS"], ""),
+        ("vault", "$ANSIBLE_VAULT;1.1;AES256\n3132\n", vec!["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"], "is encrypted"),
+        ("nginx.conf.j2", "{# ssl_protocols SSLv3; #}\nserver {\n{% if a %}\n  listen 443 ssl;\n{% endif %}\n  ssl_protocols {{ b }};\n}\n", vec!["TLS"], "a variable or template"),
+        ("nginx.conf.template", "server {\n  listen 443 ssl;\n}\n", vec!["TLS"], ""),
+        ("sshd_config.erb", "<% if @a %>\nMACs hmac-sha1\n<% end %>\nCiphers <%= @ciphers %>\n", vec!["HMAC-SHA-1", "SSH"], "a variable or template"),
+        ("keys.sh.j2", "openssl genrsa {{ bits }}\n", vec!["RSA"], "a variable or template"),
     ] {
         let answer = scan(name, text);
         let mut named = names(&answer);
