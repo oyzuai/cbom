@@ -23,13 +23,26 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Disks, file systems and Flatpak apps are read here and there instead of from one end
+to the other, so they can be larger than memory. Each is a `Disk` that gives the
+bytes at a place: a file on the disk of this machine, one in memory, a part of
+another, or the image of a virtual machine, which unpacks its pieces as they are
+asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
+say so if one is inside itself. What stands before the first and behind the last
+block of an image is shown as a file too, because a jar put there still opens. So is
+whatever stands between the partitions of a disk, what no table of a virtual disk
+leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
+where Linux keeps signatures. An image that changes while it is read is reported, and
+gets no digest.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
-do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
-because the system makes what is in those.
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left
+out, because what is in those is made while the system runs. `/run` is too, but a
+container gets its keys there, so only a few places in it are left out.
 
-![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
@@ -42,7 +55,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
+source, `knowledge/`, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -63,6 +76,8 @@ it is, and has a reader for each:
   made the cipher.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+- *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
+  into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
@@ -80,7 +95,7 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Java, Tomcat, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
@@ -290,6 +305,24 @@ of what is said above:
   isn't understood yet, and is reported as not read. So is a connection for which the
   system chooses.
 
+![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
+
+WebAssembly has no libraries of a system to ask, so most modules bring their own
+cryptography. Of a module, `native/wasm.rs` reads the functions it takes from others
+and those it offers or has a name for, and looks these up in the same lists. Tools
+that make a module small leave no names. Then the numbers and tables remain: some lie
+in the data as in any program, others in the code, in groups of seven bits. So every
+place in the code that could be a number is taken for one, and no list of instructions
+is needed that would have to grow with each version of WebAssembly. One made from Rust
+also names source files of its crates in the messages of a panic, and `crypto/rust.rs`
+reads those as it does in a program (see below). A module with code
+is always reported as read in part.
+
+Many packages for JavaScript have the module inside a script: in base64, hex, a list
+of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
+a find names the script and its line. A script that runs a module and says nothing of
+where it comes from is reported.
+
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each
 layer, as digests, and the marks that delete files of the layers below. So each find
@@ -356,8 +389,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, Android's files, .NET metadata, DER, Go tables and
-  packages are written here.
+- The parsers for class files, Android's files, .NET metadata, DER, Go tables,
+  packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust. Programs are taken apart with `object`, and the names of Rust
   with `rustc-demangle`, which are what the compiler's own tools use.

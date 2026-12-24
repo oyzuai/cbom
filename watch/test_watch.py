@@ -119,6 +119,36 @@ class Gaps(unittest.TestCase):
         result = self.result(names={"x.Sign": "silent", "x.Error": "silent"})
         self.assertEqual(watch.gaps(result, None, {"nothing": {"*.Error": "a text"}}), ["silent about x.Sign"])
 
+    def test_the_program_has_the_decisions_about_go(self):
+        self.assertIn("crypto/hmac.Equal", watch.decisions()["go"]["nothing"])
+        self.assertIn("node", watch.decisions())
+
+    def test_only_what_has_nothing_open_is_checked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for name in ("watch", "knowledge"):
+                shutil.copytree(watch.HERE.parent / name, folder / name, ignore=shutil.ignore_patterns("__pycache__"))
+            path = folder / "watch/measured/go-1.27.json"
+            good = json.loads(path.read_text())
+
+            def checked(**changed):
+                path.write_text(json.dumps({**good, **changed}))
+                subprocess.run([sys.executable, folder / "watch/watch.py", "report"], check=True)
+                return good["version"] in json.loads((folder / "knowledge/checked.json").read_text()).get("go", [])
+
+            self.assertTrue(checked())
+            # It is looked at anew, whatever the file says about itself.
+            self.assertFalse(checked(names={**good["names"], "crypto/new.Sign": "silent"}, gaps=[]))
+            self.assertFalse(checked(untried={"crypto/new": "why"}, gaps=[]))
+            self.assertFalse(checked(gaps=["crypto/old.Sign was there in 1.27.4"]))
+            self.assertTrue(checked(gaps=["silent about crypto/hmac.Equal"]))
+
+    def test_what_is_written_follows_from_the_results(self):
+        checked = json.loads((watch.KNOWLEDGE / "checked.json").read_text())
+        for library, versions in checked.items():
+            measured = [json.loads(path.read_text())["version"] for path in watch.MEASURED.glob(f"{library}-*.json")]
+            self.assertLessEqual(set(versions), set(measured))
+
     def test_wrong_groups(self):
         offers = {"tlskex=pq": {"groups": ["X"], "reader": ["X", "Y"]}, "nothing": {"groups": ["0x1234"], "reader": None}}
         gaps = watch.gaps(self.result(offers=offers), None, {})
@@ -207,6 +237,7 @@ class PullRequest(unittest.TestCase):
         (self.folder / "github").write_text("a-key")
         ours = self.folder / "ours"
         shutil.copytree(watch.HERE, ours / "watch", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(watch.KNOWLEDGE, ours / "knowledge")
         self.git("init", "--quiet", "-b", "main", at=ours)
         self.git("add", ".", at=ours)
         self.git("commit", "--quiet", "-m", "a", at=ours)
@@ -243,7 +274,7 @@ class PullRequest(unittest.TestCase):
         branch = self.opened[0]["head"]
         self.assertEqual(self.git("rev-list", "--count", f"main..{branch}", at=self.origin), "2")
         changed = self.git("diff", "--name-only", "main", branch, at=self.origin).split()
-        self.assertEqual(changed, ["WATCHED.md", "watch/measured/go-1.27.json"])
+        self.assertEqual(changed, ["WATCHED.md", "knowledge/checked.json", "watch/measured/go-1.27.json"])
         self.assertIn("| Go | 1.27.7 |", self.git("show", f"{branch}:WATCHED.md", at=self.origin))
         self.assertEqual(self.git("rev-parse", "main", at=self.origin), before)
         publish.source(self.state, self.source)
