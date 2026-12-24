@@ -682,6 +682,23 @@ the lists under the table say what is known to go wrong.
     out
 }
 
+/// An image names each layer by its digest, which is not made here.
+#[test]
+fn a_layer_has_the_digest_that_its_image_names_it_by() {
+    let answer = scan("image.tar.zst");
+    let containers = answer["containers"].as_array().unwrap();
+    let mut layers = 0;
+    for container in containers {
+        let name = text(&container["path"]).split_once("blobs/sha256/");
+        if let Some((_, name)) = name.filter(|(_, name)| !name.contains("!/")) {
+            assert_eq!(container["sha256"], name);
+            assert!(container["unpacked_sha256"].is_string());
+            layers += 1;
+        }
+    }
+    assert_eq!(layers, 2);
+}
+
 #[test]
 fn the_checklist_says_what_these_tests_show() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("COVERAGE.md");

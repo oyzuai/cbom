@@ -4,9 +4,13 @@
 //! list is, in `compositions`: `complete`, `incomplete`, or `unknown` when
 //! nothing could be read. What has no field of its own is a property.
 
-use crate::{crypto::MAX_OCCURRENCES, TOOL};
+use crate::{
+    contents::{around, sha256},
+    crypto::MAX_OCCURRENCES,
+    TOOL,
+};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One artifact with the answer of [`crate::walk::artifact`] for it.
 pub struct Artifact<'a> {
@@ -39,9 +43,14 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         if let Some(digest) = artifact.sha256 {
             component["hashes"] = json!([{"alg": "SHA-256", "content": digest}]);
         }
+        let contents = Inside::of(index + 1, artifact);
+        let inner = contents.components("");
+        if !inner.is_empty() {
+            component["components"] = json!(inner);
+        }
         components.push(component);
         compositions.push(json!({"aggregate": aggregate(record), "dependencies": [reference]}));
-        let (mut uses, mut has) = (BTreeSet::new(), BTreeSet::new());
+        let (mut uses, mut has) = (contents.references(""), BTreeSet::new());
         for finding in findings(artifact.answer) {
             let asset = reference_of(finding);
             // What is only there is provided, not used.
@@ -57,6 +66,7 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             dependency["provides"] = json!(has);
         }
         dependencies.push(dependency);
+        dependencies.extend(contents.dependencies());
     }
     let known: BTreeSet<&str> = merged.keys().map(String::as_str).collect();
     components.extend(merged.iter().map(|(id, uses)| asset(id, uses, &known)));
@@ -64,11 +74,130 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
     if artifacts.iter().any(|artifact| artifact.is_source) {
         phases.insert(0, json!({"phase": "pre-build"}));
     }
-    json!({"$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+    let mut bill = json!({"$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1,
         "metadata": {"tools": {"components": [{"type": "application", "name": TOOL,
             "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
-        "components": components, "dependencies": dependencies, "compositions": compositions})
+        "components": components, "dependencies": dependencies, "compositions": compositions});
+    bill["serialNumber"] = json!(serial(&bill));
+    bill
+}
+
+/// Other bills refer to this one by its number, so the same bill has the same.
+fn serial(bill: &Value) -> String {
+    let digest = sha256(bill.to_string().as_bytes());
+    // The marks of a UUID whose bits are made in a way of one's own.
+    format!(
+        "urn:uuid:{}-{}-8{}-a{}-{}",
+        &digest[..8],
+        &digest[8..12],
+        &digest[13..16],
+        &digest[17..20],
+        &digest[20..32]
+    )
+}
+
+/// The archives and programs in an artifact that findings are in.
+struct Inside<'a> {
+    /// Each below the path of the one it is in, or below nothing.
+    known: BTreeMap<&'a str, Vec<&'a Value>>,
+    /// The assets that are found in each and in no other inside of it, and
+    /// whether any is more than the name of a library.
+    assets: BTreeMap<&'a str, BTreeMap<String, bool>>,
+    index: usize,
+}
+
+impl<'a> Inside<'a> {
+    fn of(index: usize, artifact: &'a Artifact) -> Self {
+        let all = artifact.answer["containers"].as_array();
+        let all = all.into_iter().flatten();
+        let all: Vec<_> = all
+            .filter_map(|one| Some((one["path"].as_str()?, one)))
+            .collect();
+        let paths: HashSet<&str> = all.iter().map(|(path, _)| *path).collect();
+        let mut known: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (path, one) in &all {
+            let mut outer = around(path).rev().skip(1);
+            let outer = outer.find(|outer| paths.contains(outer));
+            known.entry(outer.unwrap_or("")).or_default().push(*one);
+        }
+        let mut assets: BTreeMap<_, BTreeMap<_, bool>> = BTreeMap::new();
+        for finding in findings(artifact.answer) {
+            let places = finding["occurrences"].as_array().into_iter().flatten();
+            for place in places {
+                let location = place["location"].as_str().unwrap_or_default();
+                let mut inner = around(location).rev();
+                if let Some(path) = inner.find(|path| paths.contains(path)) {
+                    let assets = assets.entry(path).or_default();
+                    let is_used = assets.entry(reference_of(finding)).or_default();
+                    *is_used |= place["evidence"] != "library-name";
+                }
+            }
+        }
+        Self {
+            known,
+            assets,
+            index,
+        }
+    }
+
+    fn below(&self, path: &str) -> impl Iterator<Item = (&'a str, &'a Value)> + '_ {
+        let all = self.known.get(path).into_iter().flatten();
+        all.map(|one| (one["path"].as_str().unwrap_or_default(), *one))
+    }
+
+    fn reference(&self, path: &str) -> String {
+        format!("artifact:{}:{path}", self.index)
+    }
+
+    fn references(&self, path: &str) -> BTreeSet<String> {
+        let below = self.below(path);
+        below.map(|(path, _)| self.reference(path)).collect()
+    }
+
+    fn components(&self, path: &str) -> Vec<Value> {
+        let below = self.below(path);
+        let component = |(path, one): (&str, &Value)| {
+            // The path in the archive it is in, which its bill can have too.
+            let name = path.rsplit("!/").next().unwrap_or(path);
+            let mut properties = vec![property("location", path)];
+            for (key, name) in [("kind", "kind"), ("unpacked_sha256", "unpacked-sha256")] {
+                properties.extend(one[key].as_str().map(|text| property(name, text)));
+            }
+            let mut out = json!({"type": "file", "bom-ref": self.reference(path), "name": name,
+                "properties": properties});
+            if let Some(digest) = one["sha256"].as_str() {
+                out["hashes"] = json!([{"alg": "SHA-256", "content": digest}]);
+            }
+            let inner = self.components(path);
+            if !inner.is_empty() {
+                out["components"] = json!(inner);
+            }
+            out
+        };
+        below.map(component).collect()
+    }
+
+    fn dependencies(&self) -> Vec<Value> {
+        let all = self.known.values().flatten();
+        let paths = all.filter_map(|one| one["path"].as_str());
+        paths
+            .map(|path| {
+                let (mut uses, mut has) = (self.references(path), BTreeSet::new());
+                for (asset, is_used) in self.assets.get(path).into_iter().flatten() {
+                    match is_used {
+                        true => uses.insert(asset.clone()),
+                        false => has.insert(asset.clone()),
+                    };
+                }
+                let mut out = json!({"ref": self.reference(path), "dependsOn": uses});
+                if !has.is_empty() {
+                    out["provides"] = json!(has);
+                }
+                out
+            })
+            .collect()
+    }
 }
 
 /// What the `cryptography` detector could see of an artifact.
