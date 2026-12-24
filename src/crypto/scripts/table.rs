@@ -51,8 +51,6 @@ pub(super) enum Ask {
     KeyOptions(Given),
     Tls,
     Ssh,
-    /// An address, which is TLS if it says so.
-    Address(Given),
     /// The name of a function that is called.
     Call(Given),
     /// Something else decides: the settings, or the key.
@@ -192,13 +190,6 @@ pub(super) const PHP: &[Row] = &[
     ("", "mcrypt_module_open", Bare(At(0), Some(At(2))), None),
     ("", "mcrypt_cbc", In(At(0), "cbc"), None),
     ("", "mcrypt_ecb", In(At(0), "ecb"), None),
-    ("", "curl_init", Address(At(0)), None),
-    ("", "file_get_contents", Address(At(0)), None),
-    ("", "fopen", Address(At(0)), None),
-    ("", "fsockopen", Address(At(0)), None),
-    ("", "pfsockopen", Address(At(0)), None),
-    ("", "stream_socket_client", Address(At(0)), None),
-    ("", "stream_socket_server", Address(At(0)), None),
     ("", "stream_socket_enable_crypto", Tls, None),
     ("", "ssh2_connect", Ssh, None),
     ("", "ftp_ssl_connect", Tls, None),
@@ -249,7 +240,6 @@ pub(super) const PHP: &[Row] = &[
     ("", "openssl_spki_*", Nothing, None),
     ("", "openssl_x509_*", Nothing, None),
     ("", "sodium_crypto_*", Sodium, None),
-    ("SoapClient", "new", Address(At(0)), None),
     // phpseclib, of which version 1 has no namespaces and 2 has another.
     (
         "phpseclib3\\Crypt\\AES",
@@ -895,7 +885,6 @@ pub(super) const RUBY: &[Row] = &[
     ("Net::SSH", "start", Ssh, None),
     ("Net::SFTP", "start", Ssh, None),
     ("Net::SCP", "", Ssh, None),
-    ("URI", "open", Address(At(0)), None),
     ("Digest::UUID", "uuid_v5", Is("SHA-1"), None),
     ("Digest::UUID", "uuid_v3", Is("MD5"), None),
     ("Digest::UUID", "", Nothing, None),

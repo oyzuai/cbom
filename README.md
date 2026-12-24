@@ -40,6 +40,13 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
 
+In a container image, the layer follows: `own-call from main, in layer 2 of 5 (base
+image), replaced in layer 4`. Such a file is still in the image that ships, and
+nobody who runs it sees it. The artifact has one `oyzu-cbom:layer` property for each
+layer, with its digest, if the layer really has it, and the kind of instruction that
+made it. Of a command only the program is told, and nothing of what it was given, nor
+the files and addresses of a copy, since passwords end up there.
+
 A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
 its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
 offer it. The entry of the protocol lists what it offers.

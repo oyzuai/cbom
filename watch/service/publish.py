@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Gets the source for the watch, and opens a pull request with what it measured. It has
-the key for GitHub, so it never runs a release or anything that one made. What the watch
+the keys for GitHub, so it never runs a release or anything that one made. What the watch
 hands over is read as data, and checked first.
+
+There are two keys, so that not even both together can change `main`: `push` can only
+push, which the rules of the repository forbid for `main`, and `github` can only open
+pull requests. Merging needs a right that neither has.
 
     publish.py source STATE SOURCE      the newest source
     publish.py results STATE RESULTS    a pull request, if anything is new
@@ -21,7 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPOSITORY = "oyzuai/cbom"
-ADDRESS = f"https://github.com/{REPOSITORY}.git"
+ADDRESS = f"git@github.com:{REPOSITORY}.git"
+HOSTS = Path(__file__).parent / "known_hosts"
 START = "watch/results-"
 MOST = 2 << 20
 SHAPE = {
@@ -32,15 +37,14 @@ VERSION = r"\d[\w.+-]{0,40}"
 BOT = {"NAME": "release watch", "EMAIL": "release-watch@users.noreply.github.com"}
 
 
-def key():
-    return (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "github").read_text().strip()
+def credential(name):
+    return Path(os.environ["CREDENTIALS_DIRECTORY"]) / name
 
 
 def git(*arguments, at):
-    # In the environment, because everyone on the machine can read the arguments.
-    helper = '!f() { echo username=x-access-token; echo "password=$WATCH_KEY"; }; f'
-    env = {"PATH": os.environ["PATH"], "HOME": str(at), "GIT_TERMINAL_PROMPT": "0", "WATCH_KEY": key()}
-    env |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.https://github.com.helper", "GIT_CONFIG_VALUE_0": helper}
+    ssh = f"ssh -F none -i '{credential('push')}' -o IdentitiesOnly=yes -o BatchMode=yes"
+    ssh += f" -o StrictHostKeyChecking=yes -o UserKnownHostsFile='{HOSTS}'"
+    env = {"PATH": os.environ["PATH"], "HOME": str(at), "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": ssh}
     env |= {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in BOT.items()}
     done = subprocess.run(["git", *arguments], cwd=at, env=env, check=True, stdout=subprocess.PIPE, text=True, timeout=600)
     return done.stdout.strip()
@@ -49,7 +53,7 @@ def git(*arguments, at):
 def github(path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(f"https://api.github.com/repos/{REPOSITORY}/{path}", data)
-    request.add_header("Authorization", f"Bearer {key()}")
+    request.add_header("Authorization", f"Bearer {credential('github').read_text().strip()}")
     request.add_header("Accept", "application/vnd.github+json")
     with urllib.request.urlopen(request, timeout=60) as answer:
         return json.load(answer)
@@ -131,7 +135,7 @@ def check(name, one, library):
 
 
 def page(copy):
-    """Writes WATCHED.md, only with programs from main: this user has the key, and a
+    """Writes WATCHED.md, only with programs from main: this user has the keys, and a
     branch can be changed without a review."""
     with tempfile.TemporaryDirectory() as folder:
         packed = f"{folder}/watch.tar"

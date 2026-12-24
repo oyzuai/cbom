@@ -7,6 +7,7 @@
 
 use super::{
     changes::{owner, On, Whole},
+    connections,
     folders::Folders,
     libraries,
     module::{Asks, At, How, Module, Node, ScopeKind},
@@ -68,6 +69,9 @@ const MAX_HELD: usize = 256 << 20;
 /// What callers give to each parameter: its module, function and name.
 type Given = HashMap<(u32, u32, Sym), Vec<(u32, At)>>;
 
+/// What a library gives: its name, and the call that gave it.
+type Gift = (Sym, Option<(u32, u32)>);
+
 pub(super) struct Program<'p> {
     pub modules: &'p [Module],
     pub names: &'p mut Names,
@@ -107,6 +111,9 @@ pub(super) struct Program<'p> {
     pub(super) unnamed: HashMap<(u32, u32), Vec<(u32, At)>>,
     /// What else is put into a list or dictionary after it is made.
     pub(super) more: HashMap<(u32, At), Vec<(u32, At)>>,
+    /// What is put into what a library gives, by the call that gave it, or into
+    /// what it has, such as `os.environ`.
+    pub(super) added: HashMap<Gift, Vec<(u32, At)>>,
     pub(super) wholes: HashMap<(u32, At), Rc<Whole>>,
     /// Lists and dictionaries that code which isn't known can change.
     pub(super) changed: HashSet<(u32, At)>,
@@ -164,6 +171,7 @@ impl<'p> Program<'p> {
             set_known: HashMap::new(),
             unnamed: HashMap::new(),
             more: HashMap::new(),
+            added: HashMap::new(),
             wholes: HashMap::new(),
             changed: HashSet::new(),
             made: BTreeSet::new(),
@@ -664,7 +672,8 @@ impl<'p> Program<'p> {
                     match term {
                         Term::Class(module, class) => out.push(Term::Made(*module, *class)),
                         Term::Library { path, from: None }
-                            if libraries::is_known(self.names.text(*path)) =>
+                            if libraries::is_known(self.names.text(*path))
+                                || connections::is_of(self.names.text(*path)) =>
                         {
                             let path = format!("{}()", self.names.text(*path));
                             let path = self.names.of(&path);

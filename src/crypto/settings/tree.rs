@@ -289,10 +289,22 @@ impl Tree {
         let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
         for leaf in &self.leaves {
             let low = low(&leaf.name);
-            if BESIDE.iter().any(|names| names.contains(&&*low)) || FILES.contains(&&*low) {
+            if BESIDE.iter().any(|names| names.contains(&&*low))
+                || FILES.contains(&&*low)
+                || RUNS_IN.contains(&&*low)
+            {
                 beside
                     .entry((leaf.level, low))
                     .or_insert_with(|| cut(&leaf.value));
+            }
+        }
+        // `defaults: {run: {shell: pwsh}}` counts for what `defaults` is in.
+        for (at, level) in self.levels.iter().enumerate() {
+            let up = &self.levels[level.up];
+            if &*level.name == "run" && &*up.name == "defaults" {
+                if let Some(shell) = beside.get(&(at, "shell".to_owned())).cloned() {
+                    beside.insert((up.up, DEFAULT.to_owned()), shell);
+                }
             }
         }
         let mut said = vec![false; self.things.len()];
@@ -350,7 +362,12 @@ impl Tree {
                         kind: &thing.kind,
                         beside: &find,
                     };
-                    self.one(reader, &setting, leaf);
+                    let within = |level, name: &str| {
+                        let value = beside.get(&(level, name.to_owned()));
+                        value.map(|value| &**value)
+                    };
+                    let script = self.script(leaf, &within);
+                    self.one(reader, &setting, leaf, script);
                 }
             }
             said[level.thing] |= reader.said != before;
@@ -368,7 +385,63 @@ impl Tree {
         }
     }
 
-    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf) {
+    /// The language of a step in a pipeline, if that is what a setting is.
+    fn script<'a>(
+        &self,
+        leaf: &Leaf,
+        beside: &dyn Fn(usize, &str) -> Option<&'a str>,
+    ) -> Option<Format> {
+        let of = |shell: &str| {
+            let shell = shell.to_ascii_lowercase();
+            let program = shell.split_whitespace().next().unwrap_or_default();
+            match program {
+                "pwsh" | "powershell" => Format::Powershell,
+                "cmd" => Format::Batch,
+                _ => Format::Shell,
+            }
+        };
+        let level = &self.levels[leaf.level];
+        match &*low(&leaf.name) {
+            "pwsh" | "powershell" => Some(Format::Powershell),
+            // `task: PowerShell@2`, with its script in `inputs`.
+            "script" | "inline" if &*level.name == "inputs" => {
+                let task = beside(level.up, "task")?.to_ascii_lowercase();
+                match task.split('@').next().unwrap_or_default() {
+                    "powershell" | "azurepowershell" => Some(Format::Powershell),
+                    "azurecli" => match beside(leaf.level, "scripttype") {
+                        Some("ps" | "pscore") => Some(Format::Powershell),
+                        Some("batch") => Some(Format::Batch),
+                        _ => Some(Format::Shell),
+                    },
+                    _ => Some(Format::Shell),
+                }
+            }
+            "run" => {
+                if let Some(shell) = beside(leaf.level, "shell") {
+                    return Some(of(shell));
+                }
+                // The job or the whole workflow says it for all steps.
+                let mut at = leaf.level;
+                while at != 0 {
+                    at = self.levels[at].up;
+                    if let Some(shell) = beside(at, DEFAULT) {
+                        return Some(of(shell));
+                    }
+                    let machine = beside(at, "runson").unwrap_or_default();
+                    if machine.to_ascii_lowercase().starts_with("windows") {
+                        return Some(Format::Powershell);
+                    }
+                }
+                Some(Format::Shell)
+            }
+            // `actions/github-script` has JavaScript there.
+            "script" if &*level.name == "with" => None,
+            "script" | "beforescript" | "afterscript" => Some(Format::Shell),
+            _ => None,
+        }
+    }
+
+    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf, script: Option<Format>) {
         let Setting {
             name, value, line, ..
         } = *setting;
@@ -408,10 +481,8 @@ impl Tree {
         let file = (setting.beside)(&FILES[..4]).unwrap_or(&level.name);
         let is_file = low == "content" && file.contains(['.', '/']);
         let name = if is_file { file } else { name };
-        let is_script = matches!(&*low, "run" | "script" | "beforescript" | "afterscript");
-        if is_script || value.trim_end().contains('\n') {
-            let format = is_script.then_some(Format::Shell);
-            return super::embedded(reader, name, value, line, leaf.flat, format);
+        if script.is_some() || value.trim_end().contains('\n') {
+            return super::embedded(reader, name, value, line, leaf.flat, script);
         }
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
@@ -451,6 +522,10 @@ impl Tree {
 
 const REMOTE: &str = "takes settings from another program when it runs";
 /// Where the content beside one of these goes.
+/// What says which language the scripts of a pipeline are in.
+const RUNS_IN: &[&str] = &["runson", "scripttype", "shell", "task"];
+const DEFAULT: &str = "defaults.run.shell";
+
 const FILES: &[&str] = &["path", "dest", "destfile", "filename", "state"];
 
 fn is_flag(name: &str) -> bool {
