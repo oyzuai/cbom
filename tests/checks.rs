@@ -11,7 +11,11 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 fn scan(name: &str, text: &str) -> Value {
-    let mut detector = Cryptography::new([]);
+    // These are only read as part of a checkout.
+    let mut detector = match name {
+        "a.go" | "a.java" => Cryptography::of_source([]),
+        _ => Cryptography::new([]),
+    };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
     walk::bytes(text.as_bytes(), name, all, Limits::default())
 }
@@ -328,6 +332,211 @@ fn lua() {
 }
 
 /// All of a finding is as bad as its worst place, which is always listed.
+/// Only what the reader of source finds; `corpus.rs` has a program too.
+#[test]
+fn go() {
+    let programs = [
+        ("c := tls.Config{InsecureSkipVerify: true}", "off"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, MinVersion: 3}",
+            "off",
+        ),
+        ("c := &tls.Config{\nInsecureSkipVerify: true,\n}", "off"),
+        (
+            "c := []*tls.Config{{ServerName: a}}; c[0].InsecureSkipVerify = true",
+            "off",
+        ),
+        ("c.InsecureSkipVerify = true", "off"),
+        ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
+        ("c.InsecureSkipVerify = false", "none"),
+        ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true && insecure}",
+            "maybe",
+        ),
+        ("c := &tls.Config{InsecureSkipVerify: !verify}", "maybe"),
+        ("c.InsecureSkipVerify = o.Insecure", "maybe"),
+        // Its own function checks, or can.
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, VerifyConnection: check}",
+            "maybe",
+        ),
+        (
+            "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "maybe",
+        ),
+        // Nothing is set.
+        ("if c.InsecureSkipVerify == true { f() }", "none"),
+        ("if c.InsecureSkipVerify { f() }", "none"),
+        ("x := other{InsecureSkipVerify: true}", "none"),
+        ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
+        ("// c.InsecureSkipVerify = true", "none"),
+    ];
+    for (body, expected) in programs {
+        let text = |import| format!("package a\nimport {import}\nfunc f() {{\n{body}\n}}\n");
+        check("a.go", &[(&text("\"crypto/tls\""), expected)]);
+    }
+    check(
+        "a.go",
+        &[
+            (
+                "package a\nimport t \"crypto/tls\"\nvar c = t.Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport . \"crypto/tls\"\nvar c = Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport \"a/tls\"\nvar c = tls.Config{InsecureSkipVerify: true}",
+                "none",
+            ),
+            (
+                "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "off",
+            ),
+        ],
+    );
+}
+
+/// The same for Java, which has it in the code of a method.
+#[test]
+fn java() {
+    let manager = "public void checkServerTrusted(X509Certificate[] chain, String type)";
+    let verifier = "public boolean verify(String host, SSLSession session)";
+    let programs = [
+        (manager, "", "off"),
+        (manager, "log.info(\"all\");", "off"),
+        (manager, "for (X509Certificate one : chain) { one.checkValidity(); }", "off"),
+        (manager, "return;", "off"),
+        (manager, "try { System.out.println(chain[0]); } catch (Exception e) { }", "off"),
+        (manager, "next.checkServerTrusted(chain, type);", "none"),
+        (manager, "throw new CertificateException();", "none"),
+        (manager, "if (bad(chain)) throw new CertificateException();", "none"),
+        (manager, "if (all) return; next.checkServerTrusted(chain, type);", "maybe"),
+        (manager, "if (!all) { next.checkServerTrusted(chain, type); }", "maybe"),
+        (
+            manager,
+            "if (all) { return; } else { next.checkServerTrusted(chain, type); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "if (a) next.checkServerTrusted(chain, type); else if (b) last.check(chain); else throw x;",
+            "none",
+        ),
+        (
+            manager,
+            "try { next.checkServerTrusted(chain, type); } catch (Exception e) { log.warn(e); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "try { next.checkServerTrusted(chain, type); } catch (Exception e) { throw e; } finally { log.info(1); }",
+            "none",
+        ),
+        (
+            manager,
+            "try (var a = b()) { next.checkServerTrusted(chain, type); }",
+            "none",
+        ),
+        (
+            manager,
+            "do { next.checkServerTrusted(chain, type); } while (more());",
+            "none",
+        ),
+        (
+            manager,
+            "switch (a) { case 1: return; default: next.checkServerTrusted(chain, type); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "synchronized (this) { next.checkServerTrusted(chain, type); }",
+            "none",
+        ),
+        (verifier, "return true;", "hostname-off"),
+        (verifier, "log.info(host); return true;", "hostname-off"),
+        (verifier, "return false;", "none"),
+        (verifier, "return next.verify(host, session);", "none"),
+        (verifier, "return all || next.verify(host, session);", "maybe"),
+        (verifier, "if (all) return true; return next.verify(host, session);", "maybe"),
+        (verifier, "return all;", "maybe"),
+        (
+            verifier,
+            "try { check(host, session); return true; } catch (Exception e) { return false; }",
+            "none",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "handler.proceed();",
+            "off",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "if (all) handler.proceed(); else handler.cancel();",
+            "maybe",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "handler.cancel();",
+            "none",
+        ),
+        // Others by these names.
+        ("public void checkServerTrusted(String chain)", "", "none"),
+        ("public void checkClientTrusted(X509Certificate[] chain, String type)", "", "none"),
+        ("public boolean verify(String text, String signature)", "return true;", "none"),
+        ("abstract void f(); Object g()", "return true;", "none"),
+        // A function without a name, by who gets it.
+        ("void f()", "a.setHostnameVerifier((host, session) -> true);", "hostname-off"),
+        (
+            "void f()",
+            "a.setHostnameVerifier((host, session) -> { return true; });",
+            "hostname-off",
+        ),
+        ("void f()", "HostnameVerifier all = (host, session) -> true;", "hostname-off"),
+        ("HostnameVerifier f()", "return (host, session) -> true;", "hostname-off"),
+        ("void f()", "a.loadTrustMaterial(null, (chain, type) -> true);", "off"),
+        ("void f()", "a.loadTrustMaterial(f(1, 2), (chain, type) -> all);", "maybe"),
+        ("void f()", "a.setHostnameVerifier((host, session) -> false);", "none"),
+        ("void f()", "a.filter((host, session) -> true);", "none"),
+        // Settings of libraries.
+        ("void f()", "new NetClientOptions().setTrustAll(true);", "off"),
+        ("void f()", "new NetClientOptions().setTrustAll(false);", "none"),
+        ("void f()", "boolean all = true; new NetClientOptions().setTrustAll(all);", "off"),
+        ("void f(boolean all)", "new NetClientOptions().setTrustAll(all);", "maybe"),
+        ("void f()", "new NetClientOptions().setVerifyHost(false);", "hostname-off"),
+        ("void f()", "a.b(NoopHostnameVerifier.INSTANCE);", "hostname-off"),
+        ("void f()", "a.b(new TrustAllStrategy());", "off"),
+        (
+            "void f()",
+            "a.b(all ? NoopHostnameVerifier.INSTANCE : other);",
+            "maybe",
+        ),
+        (
+            "void f()",
+            "System.setProperty(\"jdk.internal.httpclient.disableHostnameVerification\", \"true\");",
+            "hostname-off",
+        ),
+        (
+            "void f()",
+            "System.setProperty(\"jdk.internal.httpclient.disableHostnameVerification\", \"false\");",
+            "none",
+        ),
+    ];
+    for (method, body, expected) in programs {
+        let text = format!(
+            "package a;\nimport io.vertx.core.net.NetClientOptions;\nimport org.apache.hc.client5.http.ssl.*;\n\
+             import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;\n\
+             import org.apache.hc.client5.http.ssl.TrustAllStrategy;\n\
+             class A {{ {method} {{ {body} }} }}\n"
+        );
+        check("a.java", &[(&text, expected)]);
+    }
+}
+
 #[test]
 fn both_formats_say_it() {
     let many = "requests.get('https://a.b')\n".repeat(100);
@@ -383,6 +592,35 @@ fn many_settings_take_no_long_time() {
             "a={rejectUnauthorized: b, checkServerIdentity: () => {}};\n".repeat(50_000),
         ),
         ("b.js", "rejectUnauthorized = ".repeat(100_000)),
+        (
+            "a.java",
+            format!(
+                "class A {{ void checkServerTrusted(X509Certificate[] a, String b) {{ {} }} }}",
+                "if (a) b.c(); else ".repeat(20_000) + ";"
+            ),
+        ),
+        (
+            "a.java",
+            format!(
+                "class A {{ {} {} }}",
+                "void checkServerTrusted(X509Certificate[] a, String b) { new B() {".repeat(40),
+                "}; }".repeat(40)
+            ),
+        ),
+        (
+            "a.java",
+            format!(
+                "class A {{ void f() {{ {} }} }}",
+                "a.setHostnameVerifier((a, b) -> true, (a, b) -> true);".repeat(20_000)
+            ),
+        ),
+        (
+            "a.go",
+            format!(
+                "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
+                "InsecureSkipVerify: x,\n".repeat(100_000)
+            ),
+        ),
         (
             "c.js",
             format!("a={}", "{checkServerIdentity: () => ".repeat(20_000)),

@@ -463,6 +463,12 @@
         "kind": "protocol"
       }
     ],
+    "java-checks": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "image": [
       {
         "name": "CN=rsa.example",
@@ -2701,11 +2707,47 @@
       "coverage": "covered"
     },
     {
+      "artifact": "go-checks.zst",
+      "stack": "Go",
+      "shape": "TLS client",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "go-checks-arm64.zst",
+      "stack": "Go",
+      "shape": "TLS client for Linux on ARM",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
       "artifact": "go-clean.zst",
       "stack": "Go",
       "shape": "Program without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "checks.jar",
+      "stack": "Java",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "planted.jar",
@@ -3963,6 +4005,18 @@
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
       }
+    },
+    {
+      "artifact": "checks.dex",
+      "stack": "Android",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "android-debug.apk",

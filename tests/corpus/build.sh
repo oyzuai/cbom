@@ -35,6 +35,8 @@ go_program planted windows amd64 go-windows-amd64.exe &
 go_program planted darwin arm64 go-darwin-arm64 &
 go_program planted linux amd64 go-pie -buildmode=pie &
 go_program tls linux amd64 go-tls &
+go_program checks linux amd64 go-checks &
+go_program checks linux arm64 go-checks-arm64 &
 go_program clean linux amd64 go-clean &
 wait
 # These are also read as they were written.
@@ -48,6 +50,10 @@ jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 javac -g:source,lines --release 17 -d "$work/java/joined" \
   "$here"/src/joined/java/src/main/java/com/example/shop/*.java
 jar_of "$out/joined.jar" -C "$work/java/joined" .
+# What these are called is all that matters of the libraries.
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"
+jar_of "$out/checks.jar" -C "$work/java/checks" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .

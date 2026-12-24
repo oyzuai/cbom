@@ -8,8 +8,8 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, choice, chosen, curve, is_inside, is_key_builder, is_name,
-    is_piece, is_text, library, names, opened, parse,
+    archive, ask, asks, by_class, checks, choice, chosen, curve, is_inside, is_key_builder,
+    is_name, is_piece, is_text, library, names, opened, parse,
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -17,7 +17,11 @@ use super::{
     MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
-    crypto::{algorithms::tls, Cryptography, Evidence, Occurrence, MORE_PLACES},
+    crypto::{
+        algorithms::tls,
+        checks::{Checks, MAYBE},
+        Cryptography, Evidence, Occurrence, MORE_PLACES,
+    },
     Budget, File, SPENT,
 };
 use std::{
@@ -842,7 +846,9 @@ impl<'a> Follower<'a> {
             (kind, Some(field))
         };
         let kind = match node {
-            Node::Nothing | Node::Unknown | Node::Function | Node::Number(_) => Kind::Unknown,
+            Node::Nothing | Node::Unknown | Node::Function | Node::Number(_) | Node::Truth(_) => {
+                Kind::Unknown
+            }
             Node::Text(_) | Node::Join(_) => Kind::Of(program.number("java/lang/String"), 0),
             Node::This => Kind::Of(unit.classes[at.1 as usize].path, 0),
             Node::Any(all) => {
@@ -1094,7 +1100,7 @@ impl<'a> Follower<'a> {
             self.budget.spend(arguments.len());
             both.all(|(is_text, argument)| match unit.node(*argument) {
                 Node::Text(_) | Node::Join(_) => *is_text,
-                Node::Number(_) | Node::Function => !is_text,
+                Node::Number(_) | Node::Truth(_) | Node::Function => !is_text,
                 _ => true,
             })
         };
@@ -1255,6 +1261,7 @@ impl<'a> Follower<'a> {
                 Node::Unknown
                 | Node::Function
                 | Node::Number(_)
+                | Node::Truth(_)
                 | Node::This
                 | Node::Name(_)
                 | Node::Field(..) => from.open = true,
@@ -1625,11 +1632,16 @@ impl<'a> Follower<'a> {
             }
             self.call(into, file, call, &mut libraries);
         }
+        for (method, line, asked, is_certain) in &unit.unchecked {
+            let spot = spot(*method, Some(*line), None);
+            self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
+        }
         for field in &unit.fields {
             let Some(value) = field.value else { continue };
             let at = (file, field.class);
             let kind = self.resolve(&mut into.java.program, at, field.kind.name);
             self.made(into, file, value, kind);
+            self.takes_open(into, value, spot(field.method, Some(field.line), None));
             if self.is_text(&mut into.java.program, at, field.kind) {
                 let to = Place {
                     class: unit.classes[field.class as usize].path,
@@ -1641,6 +1653,7 @@ impl<'a> Follower<'a> {
             }
         }
         for set in &unit.sets {
+            self.takes_open(into, set.value, spot(set.method, Some(set.line), None));
             let Some(field) = self.known[file].fields[set.to as usize] else {
                 continue;
             };
@@ -1670,6 +1683,7 @@ impl<'a> Follower<'a> {
             let kind = self.resolve(&mut into.java.program, at, method.returns.name);
             for (value, line) in &method.returned {
                 self.made(into, file, *value, kind);
+                self.takes_open(into, *value, spot(number, Some(*line), None));
                 if self.signatures[file][number as usize].gives_text {
                     let to = self.place((file, number), Part::Returned);
                     self.flows(into, *value, to, spot(number, Some(*line), None));
@@ -1758,6 +1772,7 @@ impl<'a> Follower<'a> {
             call: None,
             is_class: false,
         };
+        self.turns_off(into, call, &target, spot);
         if !matches!(target, Target::Methods(_)) {
             self.reflects(into, file, call);
         }
@@ -1843,7 +1858,10 @@ impl<'a> Follower<'a> {
                 }
                 spot.call = (arguments.len() > 1).then_some(call);
                 for (index, argument) in (1..).zip(arguments) {
-                    let is_other = matches!(unit.node(*argument), Node::Number(_) | Node::Function);
+                    let is_other = matches!(
+                        unit.node(*argument),
+                        Node::Number(_) | Node::Truth(_) | Node::Function
+                    );
                     if index > 255 || is_other {
                         continue;
                     }
@@ -1853,6 +1871,153 @@ impl<'a> Follower<'a> {
                     self.flows(into, *argument, to, spot);
                 }
             }
+        }
+    }
+
+    /// The check of certificates is turned off somewhere, or may be.
+    fn tells(
+        &self,
+        into: &mut Cryptography,
+        checks: Checks,
+        symbol: &str,
+        spot: Spot,
+        is_certain: bool,
+    ) {
+        if is_certain {
+            let place = self.seen(&into.java.program, symbol, spot);
+            into.found_checked(checks, place);
+        } else {
+            into.missed(&self.all.files[spot.file].path, MAYBE);
+        }
+    }
+
+    /// What a variable is set to, if that is one thing.
+    fn only(&self, file: usize, value: Id) -> Id {
+        let unit = self.unit(file);
+        if let Node::Local(variable) = unit.node(value) {
+            let variable = &unit.variables[variable as usize];
+            if let ([value], None) = (&variable.values[..], variable.parameter) {
+                return *value;
+            }
+        }
+        value
+    }
+
+    /// Whether a value is `true`, if it always is what is written here.
+    fn truth(&self, file: usize, value: Id) -> Option<bool> {
+        let unit = self.unit(file);
+        let value = self.only(file, value);
+        let node = match self.known[file].fields[value as usize] {
+            Some(field) => {
+                let about = self.all.field(field);
+                let value = about.value.filter(|_| about.is_constant)?;
+                self.unit(field.0).node(value)
+            }
+            None => unit.node(value),
+        };
+        match node {
+            Node::Truth(truth) => Some(truth),
+            _ => None,
+        }
+    }
+
+    /// Settings of libraries that turn the check of certificates off.
+    fn turns_off(&self, into: &mut Cryptography, call: u32, target: &Target, spot: Spot) {
+        let unit = self.unit(spot.file);
+        let about = &unit.calls[call as usize];
+        let arguments = unit.list(about.arguments);
+        for argument in arguments {
+            self.takes_open(into, *argument, spot);
+        }
+        let program = &mut into.java.program;
+        let owner = match target {
+            Target::Methods(_) => return,
+            Target::Outside(owner) => Some(program.name(*owner)).filter(|owner| !owner.is_empty()),
+            Target::Anything => None,
+        };
+        let name = program.name(about.name);
+        if let (Some(owner), "<init>") = (owner, name) {
+            if let Some((symbol, checks)) = checks::open_class(owner, None) {
+                self.tells(into, checks, symbol, spot, true);
+            }
+            return;
+        }
+        if let (Some("java/lang/System"), "setProperty", [name, value]) = (owner, name, arguments) {
+            let text = |id| {
+                let id = self.only(spot.file, id);
+                match self.constant(program, (spot.file, id), MAX_CONSTANTS) {
+                    Some(Constant::Text(text)) => Some(text),
+                    _ => None,
+                }
+            };
+            if text(*name).as_deref() == Some(checks::PROPERTY) {
+                let value = text(*value);
+                let is_off = value.as_deref().map(|value| matches!(value, "" | "true"));
+                if is_off != Some(false) {
+                    let is_off = is_off.is_some();
+                    self.tells(
+                        into,
+                        Checks::HostnameOff,
+                        "System.setProperty",
+                        spot,
+                        is_off,
+                    );
+                }
+            }
+            return;
+        }
+        let Some((symbol, when, checks)) = checks::setting(owner, name, arguments.len()) else {
+            return;
+        };
+        let is_off = match (when, arguments) {
+            (checks::When::Always, []) => Some(true),
+            (checks::When::Always, [value]) => {
+                // With a context of its own it isn't known what that trusts.
+                match unit.node(*value) {
+                    Node::Text(_) => Some(true),
+                    _ => return,
+                }
+            }
+            (checks::When::True, [value]) => self.truth(spot.file, *value),
+            (checks::When::False, [value]) => self.truth(spot.file, *value).map(|truth| !truth),
+            _ => return,
+        };
+        if is_off != Some(false) {
+            self.tells(into, checks, symbol, spot, is_off.is_some());
+        }
+    }
+
+    /// See whether a value is a constant of a class that lets everything through.
+    fn takes_open(&self, into: &mut Cryptography, value: Id, spot: Spot) {
+        const MOST: usize = 16;
+        let unit = self.unit(spot.file);
+        let mut values = vec![value];
+        if let Node::Local(variable) = unit.node(value) {
+            let variable = &unit.variables[variable as usize];
+            values = variable.values.iter().take(MOST).copied().collect();
+        }
+        let mut found = Vec::new();
+        let mut count = 0;
+        for value in values {
+            let all = match unit.node(value) {
+                Node::Any(all) => unit.list(all),
+                _ => &[value],
+            };
+            for value in all.iter().take(MOST) {
+                self.budget.spend(1);
+                count += 1;
+                let Node::Field(on, field) = unit.node(*value) else {
+                    continue;
+                };
+                if let Kind::Class(class) = self.known[spot.file].kinds[on as usize] {
+                    let program = &into.java.program;
+                    let names = (program.name(class), Some(program.name(field)));
+                    found.extend(checks::open_class(names.0, names.1));
+                }
+            }
+        }
+        for (symbol, checks) in found {
+            self.tells(into, checks, symbol, spot, count == 1);
         }
     }
 
