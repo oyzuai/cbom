@@ -381,7 +381,7 @@ const BUILT_IN: &str = "has no names for functions that were built into others, 
 const OWN_CODE: &str =
     "has code of its own, of which only what known names and fixed numbers show is told";
 const MORE_SLICES: &str = "has parts for more processors that are not read";
-const LONG_NAMES: &str = "has names that are too long to be read";
+const LOST_NAMES: &str = "has names that are broken or too long to be read";
 const C_CODE: &str = "the C code linked into it is not read yet";
 const C_LIBRARY: &str = "the cryptography library in C that it uses is not read yet";
 
@@ -426,7 +426,7 @@ impl<'a> Reader<'a> {
     fn new(into: &Cryptography, file: &'a File<'a>, bytes: &'a [u8]) -> Self {
         let sources = sources(bytes, file.budget);
         let plain = |name: &str| name.replace('-', "_");
-        let listed = packages::listed(bytes);
+        let listed = packages::listed(bytes, file.budget);
         let mut others: BTreeSet<_> = into.packages.iter().map(|name| plain(name)).collect();
         let versions = sources.iter().filter(|(_, version, _)| *version);
         others.extend(versions.map(|(name, ..)| plain(name)));
@@ -486,8 +486,8 @@ impl<'a> Reader<'a> {
         let mut has_names = None;
         let mut things: BTreeMap<u64, Thing> = BTreeMap::new();
         if let Some(program) = &program {
-            if program.long_names {
-                into.missed(self.file.path, LONG_NAMES);
+            if program.lost_names {
+                into.missed(self.file.path, LOST_NAMES);
             }
             has_names = self.names(program, &mut whole, &mut things, into);
             for mark in &marks {
@@ -544,7 +544,7 @@ impl<'a> Reader<'a> {
         into: &mut Cryptography,
     ) -> Option<bool> {
         let mut any = false;
-        let mut all = !program.long_names;
+        let mut all = !program.lost_names;
         let mut telling: Vec<(u64, String, BTreeSet<Says>)> = Vec::new();
         let mut name = String::new();
         let mut last = "";

@@ -1,8 +1,9 @@
 //! The list of everything a program was built from, which `cargo auditable`
 //! writes into it. Some distributions do that for all they ship.
 
+use crate::Budget;
 use flate2::read::ZlibDecoder;
-use object::{Object, ObjectSection};
+use object::ObjectSection;
 use serde_json::Value;
 use std::io::Read;
 
@@ -16,10 +17,9 @@ pub(super) struct Package {
 }
 
 /// `None` if there is no list, or one that can't be read.
-pub(super) fn listed(bytes: &[u8]) -> Option<Vec<Package>> {
+pub(super) fn listed(bytes: &[u8], budget: &Budget) -> Option<Vec<Package>> {
     let object = object::File::parse(bytes).ok()?;
-    let mut sections = object.sections().take(1 << 16);
-    let section = sections.find(|section| section.name() == Ok(".dep-v0"))?;
+    let section = super::program::section(&object, &[b".dep-v0"], bytes, budget)?;
     let mut text = Vec::new();
     let mut list = ZlibDecoder::new(section.data().ok()?).take(MAX_LIST);
     list.read_to_end(&mut text).ok()?;
@@ -30,7 +30,7 @@ pub(super) fn listed(bytes: &[u8]) -> Option<Vec<Package>> {
         .filter(|package| package["kind"] != "build")
         .map(|package| {
             Some(Package {
-                name: crate::crypto::name(&crate::printable(package["name"].as_str()?)),
+                name: crate::printable(&crate::crypto::name(package["name"].as_str()?)),
                 local: package["source"] == "local",
             })
         })

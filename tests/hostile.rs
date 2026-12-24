@@ -1237,6 +1237,55 @@ fn many_symbols_with_one_long_name_end_somewhere() {
     }
 }
 
+#[test]
+fn many_symbols_with_a_name_that_has_no_end_end_somewhere() {
+    const COUNT: usize = 300_000;
+    let long = "x".repeat(4 << 20);
+    let mut symbols = vec![(0, "_RNvC7planted4main")];
+    symbols.resize(COUNT, (1, &*long));
+    let mut program = made::rust(&[0xc3; 16], &symbols);
+    // The zero behind it, which is the last of all names.
+    let end = program.windows(9).rposition(|text| text == b"xxxxxxxx\0");
+    program[end.unwrap() + 8] = b'x';
+    for padding in [0, 50 << 20] {
+        program.resize(program.len() + padding, 0);
+        let start = Instant::now();
+        let answer = scan("planted", &program, Limits::default());
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(unread(&answer).contains("too much work"), "{answer}");
+    }
+}
+
+#[test]
+fn many_sections_with_one_long_name_end_somewhere() {
+    const COUNT: usize = 65_000;
+    let mut program = made::rust(&[0xc3; 16], &[(0, "_RNvC7planted4main")]);
+    let number = |at: usize| u64::from_le_bytes(program[at..at + 8].try_into().unwrap());
+    let old = number(40) as usize;
+    let mut headers = program[old..].to_vec();
+    // The last section has the names of all of them.
+    let names = headers.len() - 64;
+    let place = program.len() as u64;
+    program.resize(program.len() + (8 << 20), b'x');
+    program.push(0);
+    let size = program.len() as u64 - place;
+    headers[names + 24..names + 32].copy_from_slice(&place.to_le_bytes());
+    headers[names + 32..names + 40].copy_from_slice(&size.to_le_bytes());
+    for _ in 0..COUNT {
+        headers.extend([0; 64]);
+    }
+    let start = program.len() as u64;
+    program.extend(&headers);
+    program[40..48].copy_from_slice(&start.to_le_bytes());
+    program[60..62].copy_from_slice(&((headers.len() / 64) as u16).to_le_bytes());
+    let start = Instant::now();
+    let answer = scan("planted", &program, Limits::default());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
 fn zlib(text: &str) -> Vec<u8> {
     let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     out.write_all(text.as_bytes()).unwrap();

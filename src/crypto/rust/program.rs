@@ -50,8 +50,8 @@ pub(super) struct Program<'a> {
     code: Vec<Part<'a>>,
     /// By address. Several can have the same one.
     symbols: Vec<Symbol<'a>>,
-    /// Whether some names were too long to be read.
-    pub(super) long_names: bool,
+    /// Whether some names were broken or too long to be read.
+    pub(super) lost_names: bool,
     /// Addresses that the code reads from a table before it goes there: where
     /// in the table, and which.
     table: Vec<(u64, u64)>,
@@ -125,10 +125,10 @@ impl<'a> Program<'a> {
             loaded: apart(loaded.collect()),
             code: apart(code.collect()),
             symbols: Vec::new(),
-            long_names: false,
+            lost_names: false,
             table: Vec::new(),
         };
-        program.table = table(&object, budget)?;
+        program.table = table(&object, bytes, budget)?;
         let mut symbols = Vec::new();
         for symbol in object.symbols().take(MAX_SYMBOLS) {
             budget.spend(32)?;
@@ -137,15 +137,17 @@ impl<'a> Program<'a> {
                     symbol.kind(),
                     SymbolKind::File | SymbolKind::Section | SymbolKind::Tls
                 );
-            if let (true, Ok(name)) = (kept, symbol.name()) {
-                // Many symbols can share one long name.
-                budget.spend(name.len())?;
-                if name.len() > MAX_RAW {
-                    program.long_names = true;
-                    continue;
-                }
+            if !kept {
+                continue;
+            }
+            let name = paid(symbol.name_bytes(), bytes, budget)?;
+            let name = name.filter(|name| name.len() <= MAX_RAW);
+            let name = name.and_then(|name| std::str::from_utf8(name).ok());
+            if let Some(name) = name {
                 let address = symbol.address();
                 symbols.push(Symbol { address, name });
+            } else {
+                program.lost_names = true;
             }
         }
         // By where the name is, since comparing what they say can take long.
@@ -290,14 +292,39 @@ impl<'a> Program<'a> {
     }
 }
 
+/// A name that was read, which many symbols or sections can share. One that has
+/// no end was looked for in all of the file, or in most of it. `None` once there
+/// is nothing left to pay with.
+fn paid<'a>(
+    name: object::Result<&'a [u8]>,
+    bytes: &[u8],
+    budget: &Budget,
+) -> Option<Option<&'a [u8]>> {
+    let name = name.ok();
+    budget.spend(name.map_or(bytes.len(), <[u8]>::len))?;
+    Some(name)
+}
+
+/// The first section with one of these names.
+pub(super) fn section<'a, 'file>(
+    object: &'file object::File<'a>,
+    names: &[&[u8]],
+    bytes: &[u8],
+    budget: &Budget,
+) -> Option<object::Section<'a, 'file>> {
+    for section in object.sections().take(1 << 16) {
+        let name = paid(section.name_bytes(), bytes, budget)?;
+        if name.is_some_and(|name| names.contains(&name)) {
+            return Some(section);
+        }
+    }
+    None
+}
+
 /// The global offset table: what is in it, or what the loader writes there.
-fn table(object: &object::File, budget: &Budget) -> Option<Vec<(u64, u64)>> {
+fn table(object: &object::File, bytes: &[u8], budget: &Budget) -> Option<Vec<(u64, u64)>> {
     let mut out = Vec::new();
-    let Some(section) = object
-        .sections()
-        .take(1 << 16)
-        .find(|section| matches!(section.name(), Ok(".got" | "__got")))
-    else {
+    let Some(section) = section(object, &[b".got", b"__got"], bytes, budget) else {
         return Some(out);
     };
     let start = section.address();
