@@ -11,6 +11,9 @@ if ! cmp -s "$source/.commit" "$state/source/.commit"; then
   cp -r "$source" "$state/source"
 fi
 cd "$state/source"
+# Its own copy of Rust, in its home. It is there already after the first time.
+version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+oyzu --quiet install -g "rust@${version:?}"
 CARGO_TARGET_DIR="$state/target" oyzu exec -- cargo build --release --locked --quiet
 
 status=0
