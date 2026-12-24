@@ -1709,10 +1709,32 @@ fn source_maps_that_ask_for_much_work_end_soon() {
 }
 
 #[test]
+fn long_names_around_many_uses_are_cheap() {
+    let uses = "c.createHash('md5');".repeat(100_000);
+    let around: String = ('a'..='h')
+        .map(|letter| format!("function {}(){{", letter.to_string().repeat(1 << 20)))
+        .collect();
+    for (before, after) in [
+        (format!("function {}(){{", "x".repeat(5 << 20)), "}"),
+        (around, "}}}}}}}}"),
+    ] {
+        let code = format!("const c=require('crypto');{before}{uses}{after}");
+        is_cheap("a.js", code.as_bytes());
+        is_cheap_source("a.js", code.as_bytes());
+        let map = br#"{"sources":["a.ts"],"mappings":"AAAA"}"#;
+        let files = [("a.js", b'0', code.as_bytes()), ("a.js.map", b'0', map)];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
 fn components_have_scripts_and_code_around_them() {
     let code = "<script setup lang=\"ts\">const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)</script>";
     for name in ["a.vue", "a.svelte"] {
         let (found, missed) = script(name, &format!("<p>{{{{ b }}}}</p>\n{code}"));
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let bare = code.replace("\"ts\"", "ts");
+        let (found, missed) = script(name, &bare);
         assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
         let (_, missed) = script(name, &format!("{code}<p @click=\"sha256(b)\"></p>"));
         assert!(missed.contains("names cryptography"), "{missed}");

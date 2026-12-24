@@ -316,6 +316,11 @@ impl Cryptography {
         self.kept <= MAX_KEPT
     }
 
+    /// The same without taking it.
+    fn has_room(&self, size: usize) -> bool {
+        self.kept + size <= MAX_KEPT
+    }
+
     fn is_empty(&self) -> bool {
         self.findings.is_empty() && self.certificates.is_empty() && self.keys.is_empty()
     }

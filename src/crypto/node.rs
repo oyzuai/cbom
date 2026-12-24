@@ -18,8 +18,10 @@ use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
 use program::{is_asking, Marks, Program, Use, Value, Values, HOLE};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::LazyLock,
 };
 use table::{
@@ -67,7 +69,15 @@ struct Waiting {
     place: Occurrence,
     at: map::Place,
     /// The names of the functions around it.
-    callers: Vec<(String, map::Place)>,
+    callers: Vec<(Rc<str>, map::Place)>,
+}
+
+impl Waiting {
+    /// For a script that has no map.
+    fn report(mut self, into: &mut Cryptography) {
+        self.place.caller = named_well(self.callers.into_iter().map(|(name, _)| name));
+        self.found.report(into, self.place);
+    }
 }
 
 /// What all maps that wait can take.
@@ -212,7 +222,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
         }
         let names = one.callers.into_iter().map(|(name, place)| {
             let known = origin(&place).and_then(|origin| origin.name);
-            known.unwrap_or(name)
+            known.map_or(name, Rc::from)
         });
         one.place.caller = named_well(names);
         one.found.report(into, one.place);
@@ -229,8 +239,9 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
 }
 
 /// The first name that says something. Short ones are made by tools.
-fn named_well(mut names: impl Iterator<Item = String>) -> Option<String> {
-    names.find(|name| name.len() > 2)
+fn named_well(mut names: impl Iterator<Item = Rc<str>>) -> Option<String> {
+    let name = names.find(|name| name.len() > 2);
+    name.map(|name| name.to_string())
 }
 
 /// The line and column of places in a text, for places in rising order.
@@ -380,8 +391,10 @@ impl Page<'_, '_> {
         }
         let code = code.strip_prefix(b"<![CDATA[").unwrap_or(code);
         let is_in = |language: &str| {
-            let ways = ['"', '\''].map(|quote| format!("lang={quote}{language}{quote}"));
-            ways.iter().any(|way| head.contains(way))
+            head.split("lang=").skip(1).any(|rest| {
+                let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+                rest.split(|letter: char| !letter.is_alphanumeric()).next() == Some(language)
+            })
         };
         let dialect = match () {
             () if is_in("tsx") => Dialect::TypedMarkup,
@@ -542,13 +555,24 @@ fn code(
             _ => from.evidence,
         }
     };
-    let name = |token: u32| String::from_utf8_lossy(program.text(token)).into_owned();
+    // Shortened before they are copied, and shared, since many finds can be in one
+    // function.
+    let names: RefCell<HashMap<u32, Rc<str>>> = RefCell::default();
+    let name = |token: u32| {
+        let mut names = names.borrow_mut();
+        let name = names.entry(token).or_insert_with(|| {
+            let text = String::from_utf8_lossy(program.text(token));
+            super::name(&text).into()
+        });
+        name.clone()
+    };
+    let caller = |token: u32| named_well(program.callers(token).into_iter().map(&name));
     let place = |token: u32, symbol: String| Occurrence {
         evidence: evidence(token),
         location: file.path.to_owned(),
         line: line(token),
         symbol,
-        caller: named_well(program.callers(token).into_iter().map(name)),
+        caller: None,
         source: None,
     };
     if found.len() >= MAX_FOUND {
@@ -556,7 +580,7 @@ fn code(
     }
     // Only a whole file has a map.
     let is_whole = bytes.len() == file.bytes.len() && from.nested == 0;
-    let mut waiting = Vec::new();
+    let (mut waiting, mut size) = (Vec::new(), 0);
     let callers: Vec<_> = found
         .iter()
         .map(|found| program.callers(found.token))
@@ -582,10 +606,17 @@ fn code(
         if found.is_present {
             place.evidence = Evidence::LibraryName;
         }
-        let Some(start) = at(found.token) else {
+        let one = size_of::<Waiting>()
+            + place.location.len()
+            + place.symbol.len()
+            + callers.len() * size_of::<(Rc<str>, map::Place)>();
+        let start = at(found.token).filter(|_| into.has_room(size + one));
+        let Some(start) = start else {
+            place.caller = named_well(callers.into_iter().map(&name));
             found.report(into, place);
             continue;
         };
+        size += one;
         let callers = callers.into_iter();
         let callers = callers.filter_map(|token| Some((name(token), at(token)?)));
         waiting.push(Waiting {
@@ -596,7 +627,9 @@ fn code(
         });
     }
     if is_whole {
-        wait(into, file, waiting);
+        let names = names.borrow();
+        let names = names.values().map(|name| name.len());
+        wait(into, file, waiting, size + names.sum::<usize>());
     }
     for reason in missed {
         into.missed(file.path, reason);
@@ -614,6 +647,7 @@ fn code(
         }
         let choice = Occurrence {
             evidence: Evidence::LibraryName,
+            caller: caller(token),
             ..place(token, format!("\"{name}\""))
         };
         let choices = into.node.choices.entry(package.to_owned()).or_default();
@@ -639,7 +673,7 @@ fn code(
 pub(super) fn finish(into: &mut Cryptography) {
     let mut later = std::mem::take(&mut into.node);
     for one in later.waiting.into_values().flatten() {
-        one.found.report(into, one.place);
+        one.report(into);
     }
     for package in later.open {
         for (algorithm, place) in later.choices.remove(&package).into_iter().flatten() {
@@ -648,8 +682,9 @@ pub(super) fn finish(into: &mut Cryptography) {
     }
 }
 
-/// Asks the source map of a script, now or when it comes.
-fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>) {
+/// Asks the source map of a script, now or when it comes. `size` is what all that
+/// waits takes.
+fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize) {
     let path = match mapped(file) {
         Mapped::Inside(map) => return resolved(into, file, waiting, Some(&map)),
         Mapped::At(path) => path,
@@ -662,15 +697,11 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>) {
     if waiting.is_empty() {
         return;
     }
-    let size = waiting.iter().map(|one| {
-        let names = one.callers.iter().map(|(name, _)| name.len() + 32);
-        size_of::<Waiting>() + one.place.location.len() + names.sum::<usize>()
-    });
-    if into.keep(size.sum::<usize>() + path.len()) {
+    if into.keep(size + path.len()) {
         into.node.waiting.entry(path).or_default().extend(waiting);
     } else {
         for one in waiting {
-            one.found.report(into, one.place);
+            one.report(into);
         }
     }
 }
@@ -1087,7 +1118,7 @@ impl Reader<'_> {
     }
 
     /// Something of a module that may be one for cryptography.
-    fn module(&mut self, module: &str, path: &[std::rc::Rc<str>], asked: &mut Asked) {
+    fn module(&mut self, module: &str, path: &[Rc<str>], asked: &mut Asked) {
         let (module, part) = canonical(module);
         let mut path: Vec<&str> = part
             .as_deref()
