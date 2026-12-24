@@ -74,6 +74,28 @@ pub(super) fn command(reader: &mut Reader, words: Vec<String>, line: u32) {
     );
 }
 
+/// A command as a list of words that other code starts.
+pub(super) fn started(reader: &mut Reader, words: Vec<String>, is_all: bool, is_fed: bool) {
+    let work = words.iter().map(|word| 16 * (word.len() + 1)).sum();
+    if reader.file.budget.spend(work).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let name = words.first().map_or("", String::as_str);
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let is_told = !name.is_empty() && !is_open(name);
+    if !is_told || !is_all && !PLAIN.contains(&name) {
+        reader.missed(&shown(name, &[]), 1, RUNS);
+    }
+    let command = Command {
+        is_list: !is_told,
+        words,
+        line: 1,
+        is_fed,
+        ..Command::default()
+    };
+    run(reader, &command);
+}
+
 #[derive(Default)]
 struct Command {
     words: Vec<String>,

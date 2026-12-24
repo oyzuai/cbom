@@ -759,7 +759,6 @@ the lists under the table say what is known to go wrong.
          - Java and Python that open a TLS connection without saying so, such as Java's\n\
          \x20 `HttpClient` and Python's `requests` do for an `https` address, are not\n\
          \x20 listed as using TLS.\n\
-         - What Python asks other programs for, as with `subprocess`, is reported and not read.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

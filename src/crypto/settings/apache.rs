@@ -58,10 +58,14 @@ pub(super) fn is_apache(text: &str, is_named: bool) -> bool {
     text.lines().any(|line| {
         let mut words = line.split_ascii_whitespace();
         let word = words.next().unwrap_or_default();
+        let value = words.next();
+        // An include alone is also what a sentence can begin with.
+        let is_path = value.is_some_and(|value| value.contains(['/', '*', '.', '$']));
         // All have a value behind them.
-        words.next().is_some()
+        value.is_some()
             && (STARTS.iter().any(|start| word.eq_ignore_ascii_case(start))
                 || is_named
+                    && is_path
                     && ["include", "includeoptional"]
                         .iter()
                         .any(|start| word.eq_ignore_ascii_case(start)))
