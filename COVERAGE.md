@@ -28,6 +28,9 @@ the lists under the table say what is known to go wrong.
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
+| .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – |
+| .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
+| .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
@@ -82,7 +85,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | Not yet | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |

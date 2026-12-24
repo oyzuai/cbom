@@ -84,6 +84,8 @@ type Row = (
 
 const ALGORITHMS: &[Row] = &[
     ("3DES", "block-cipher", Some("3DES"), None),
+    // What .NET calls MACTripleDES.
+    ("3DES-MAC", "mac", Some("3DES"), None),
     ("AES", "block-cipher", Some("AES"), None),
     ("AES-CBC", "block-cipher", Some("AES"), None),
     ("AES-CCM", "ae", Some("AES"), None),
@@ -148,6 +150,7 @@ const ALGORITHMS: &[Row] = &[
     ("ML-KEM-768", "kem", Some("ML-KEM"), Some("768")),
     ("PBES1", "other", Some("PBES1"), None),
     ("PBES2", "other", Some("PBES2"), None),
+    ("PBKDF1", "kdf", Some("PBKDF1"), None),
     ("PBKDF2", "kdf", Some("PBKDF2"), None),
     ("Poly1305", "mac", Some("Poly1305"), None),
     ("RC2", "block-cipher", Some("RC2"), None),
