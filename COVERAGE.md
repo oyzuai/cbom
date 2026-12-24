@@ -286,6 +286,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, and the extended attributes that a tar
   has of its files, are not looked at.
+- Bytes that stand behind the end of a compressed stream, but inside of the size
+  that a 7z archive or an installer says it has, are only looked at in some of
+  them.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.

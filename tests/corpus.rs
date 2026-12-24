@@ -848,6 +848,9 @@ the lists under the table say what is known to go wrong.
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, and the extended attributes that a tar\n\
          \x20 has of its files, are not looked at.\n\
+         - Bytes that stand behind the end of a compressed stream, but inside of the size\n\
+         \x20 that a 7z archive or an installer says it has, are only looked at in some of\n\
+         \x20 them.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
