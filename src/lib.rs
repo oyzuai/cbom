@@ -18,6 +18,7 @@ mod bundle;
 mod contents;
 pub mod crypto;
 pub mod cyclonedx;
+mod image;
 pub mod join;
 mod links;
 mod packed;

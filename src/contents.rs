@@ -43,6 +43,12 @@ impl Contents {
         Some(content)
     }
 
+    /// The digest of an archive, and of what was in it if it was compressed.
+    pub fn digests(&self, path: &str) -> Option<(&str, Option<&str>)> {
+        let content = self.known.get(path)?;
+        Some((content.sha256.as_deref()?, content.unpacked.as_deref()))
+    }
+
     pub fn add(&mut self, path: &str, content: Content) {
         if self.kept + size(path) <= MAX_KEPT && !self.known.contains_key(path) {
             self.kept += size(path);

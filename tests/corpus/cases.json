@@ -1110,6 +1110,150 @@
         "kind": "digest"
       }
     ],
+    "c": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "c-below": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "dependency-call"
+      }
+    ],
+    "c-own": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "c-small": [
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      }
+    ],
+    "windows": [
+      {
+        "name": "AES",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      }
+    ],
+    "apple": [
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      }
+    ],
     "node-app": [
       {
         "name": "AES-GCM-256",
@@ -2046,7 +2190,7 @@
         "evidence": "config"
       }
     ],
-    "windows": [
+    "windows-scripts": [
       {
         "name": "AES-GCM",
         "kind": "cipher",
@@ -2601,7 +2745,7 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "native code is not read yet"
+        "is not a program that can be read"
       ],
       "partly": {
         "ML-DSA-65 in server": [
@@ -2619,6 +2763,32 @@
         "RSA-3072": "The key of the certificate",
         "HMAC-SHA-256": "PBKDF2 uses it in the jar",
         "PBKDF2": "scrypt uses it"
+      }
+    },
+    {
+      "artifact": "image-layers.tar.zst",
+      "stack": "Container image",
+      "shape": "C programs in a base image and in a layer on it",
+      "planted": [
+        "c-below",
+        "c-small"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ],
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "The digest that a call takes from another one is told by itself"
+        ],
+        "PBKDF2-SHA-256": [
+          "PBKDF2",
+          "The digest that a call takes from another one is told by itself"
+        ]
+      },
+      "also": {
+        "RSA": "The call beside the size of the key"
       }
     },
     {
@@ -2890,7 +3060,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "native code"
+        "is not a program that can be read"
       ]
     },
     {
@@ -2906,7 +3076,7 @@
         "MD5": "Deno keeps the source of a module of which only a type is used"
       },
       "unread": [
-        "native code"
+        "is not a program that can be read"
       ]
     },
     {
@@ -2919,7 +3089,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "native code"
+        "is not a program that can be read"
       ]
     },
     {
@@ -3033,28 +3203,146 @@
       "planted": [
         "sha256"
       ],
-      "coverage": "not-covered",
+      "coverage": "partial",
       "unread": [
-        "native code is not read yet"
+        "has code of its own"
       ],
       "misses": {
-        "SHA-256": "Native code is not read yet"
+        "SHA-256": "Only that it is there is told, and not who uses it"
       }
     },
     {
-      "artifact": "native-openssl.zst",
+      "artifact": "c-linux-amd64.zst",
       "stack": "C and C++",
-      "shape": "Program for Linux that uses OpenSSL",
+      "shape": "Program for Linux on x86-64, with OpenSSL",
       "planted": [
-        "md5"
+        "c"
       ],
-      "coverage": "not-covered",
+      "coverage": "partial",
       "unread": [
-        "native code is not read yet"
+        "has code of its own"
       ],
-      "misses": {
-        "MD5": "Native code is not read yet"
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "The digest that a call takes from another one is told by itself"
+        ],
+        "PBKDF2-SHA-256": [
+          "PBKDF2",
+          "The digest that a call takes from another one is told by itself"
+        ]
+      },
+      "also": {
+        "RSA": "The call beside the size of the key"
       }
+    },
+    {
+      "artifact": "c-linux-names.zst",
+      "stack": "C and C++",
+      "shape": "The same, not optimized and with its names",
+      "planted": [
+        "c"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ],
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "The digest that a call takes from another one is told by itself"
+        ],
+        "PBKDF2-SHA-256": [
+          "PBKDF2",
+          "The digest that a call takes from another one is told by itself"
+        ]
+      },
+      "also": {
+        "RSA": "The call beside the size of the key"
+      }
+    },
+    {
+      "artifact": "c-linux-arm64.zst",
+      "stack": "C and C++",
+      "shape": "Program for Linux on ARM, with OpenSSL",
+      "planted": [
+        "c"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ],
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "The digest that a call takes from another one is told by itself"
+        ],
+        "PBKDF2-SHA-256": [
+          "PBKDF2",
+          "The digest that a call takes from another one is told by itself"
+        ]
+      },
+      "also": {
+        "RSA": "The call beside the size of the key"
+      }
+    },
+    {
+      "artifact": "c-windows-amd64.exe.zst",
+      "stack": "C and C++",
+      "shape": "Program for Windows, with its own interfaces",
+      "planted": [
+        "windows"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "c-darwin-arm64.zst",
+      "stack": "C and C++",
+      "shape": "Program for macOS, with CommonCrypto",
+      "planted": [
+        "apple"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "c-own.zst",
+      "stack": "C and C++",
+      "shape": "Program with its own SHA-256 and no names",
+      "planted": [
+        "c-own"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "libown.a",
+      "stack": "C and C++",
+      "shape": "Static library with its own SHA-256",
+      "planted": [
+        "c-own"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "c-clean.zst",
+      "stack": "C and C++",
+      "shape": "Program without cryptography",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     },
     {
       "artifact": "chart.tgz",
@@ -3405,7 +3693,7 @@
       "stack": "Windows scripts",
       "shape": "PowerShell, batch file and registry",
       "planted": [
-        "windows"
+        "windows-scripts"
       ],
       "coverage": "partial",
       "unread": [

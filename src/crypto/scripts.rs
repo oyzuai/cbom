@@ -6,6 +6,7 @@
 //! is reported as not known.
 
 mod code;
+mod connections;
 mod lua;
 mod names;
 mod perl;
@@ -16,6 +17,7 @@ mod shape;
 mod table;
 
 use super::{
+    address::{Address, ADDRESS, HANDED},
     algorithms::{size, ssh, tls, Algorithm},
     material::Marks,
     node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
@@ -860,6 +862,7 @@ impl Reader<'_, '_> {
         if let Some(found) = self.sent(found) {
             return self.used(&found);
         }
+        self.connects(found);
         let Some((class, row)) = self.row(found) else {
             // `kong.md5(a)`
             let is_shared = self.program.language == Language::Lua
@@ -906,6 +909,52 @@ impl Reader<'_, '_> {
             return;
         }
         told(self.into, by_name, name, row.3, place);
+    }
+
+    /// Something that opens a connection to an address, or that isn't known.
+    fn connects(&mut self, found: &Use) {
+        let (language, name) = (self.program.language, &*found.name);
+        let class = found.class.as_deref();
+        // `get("https://…")`, which Perl takes from its module.
+        let class = match (class, language) {
+            (Some(""), Language::Perl) => {
+                let modules = self.program.shape.modules.iter().take(200);
+                let mut modules = modules.map(|(_, module)| &**module);
+                let module = modules.find(|of| {
+                    connections::has_functions(of)
+                        && connections::opens(language, of, name).is_some()
+                });
+                module.or(class)
+            }
+            _ => class,
+        };
+        if let Some(class) = class {
+            if self.is_own(class, name, found.token) {
+                return;
+            }
+            if let Some(how) = connections::opens(language, class, name) {
+                for address in self.program.addresses(how, found) {
+                    match address {
+                        Address::Plain => {}
+                        Address::Tls => {
+                            let place = self.place(found.last, self.symbol(class, name));
+                            self.into.found(tls(), None, place);
+                        }
+                        Address::Open => self.into.missed(self.path, ADDRESS),
+                    }
+                }
+                return;
+            }
+        }
+        // A function of the file, or a class that does something else.
+        let is_unknown =
+            class.is_none_or(|class| !class.is_empty() && !table::is_library(language, class));
+        if is_unknown && connections::is_asking(name) && !found.arguments.is_empty() {
+            let addresses = self.program.addresses(connections::How::First, found);
+            if addresses.contains(&Address::Tls) {
+                self.into.missed(self.path, HANDED);
+            }
+        }
     }
 
     /// What `a.send(:b, c)` and `a.method(:b)` of Ruby call.
@@ -1133,20 +1182,6 @@ impl Reader<'_, '_> {
             }
             Ask::Ssh => {
                 self.into.found(ssh(), None, place);
-            }
-            Ask::Address(given) => {
-                let Some((from, to)) = self.argument(given, found, skip) else {
-                    return;
-                };
-                let values = self.program.value_of(from, to);
-                let is_safe = values.known.iter().any(|value| {
-                    let starts = ["https:", "ssl:", "tls:", "ftps:", "wss:"];
-                    matches!(value, Value::Text(text)
-                        if starts.iter().any(|start| text.starts_with(start)))
-                });
-                if is_safe {
-                    self.into.found(tls(), None, place);
-                }
             }
             Ask::Call(given) => self.call(given, found, skip, place),
             Ask::Sodium => {
