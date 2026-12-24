@@ -1,11 +1,18 @@
 //! .NET assemblies. Each one has a table of the members it uses from others
 //! (ECMA-335, partition II), and .NET has one type for each algorithm.
 
+mod api;
+mod declare;
+mod source;
+mod tokens;
+
+pub(super) use source::{follow as finish, project, read as source, Files};
+
 use super::{
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
-use crate::{Budget, SPENT};
+use crate::{join::within, Budget, SPENT};
 use std::{collections::BTreeMap, rc::Rc};
 
 /// The table of members, as the first byte of a reference to one.
@@ -34,6 +41,20 @@ const NATIVE_STARTS: &[&str] = &[
 ];
 /// Only in the small program that starts an assembly beside it.
 const LAUNCHER: &[u8] = b"hostfxr_main_startupinfo";
+
+/// Whether a library that isn't .NET's is one for cryptography.
+fn is_native(name: &str) -> bool {
+    // Without the ending, types are called so too, but not in small letters.
+    NATIVE.contains(&name)
+        || name.contains('.') && NATIVE.contains(&&*name.to_ascii_lowercase())
+        || NATIVE_STARTS.iter().any(|start| name.starts_with(start))
+}
+
+fn calls_native(names: &str) -> String {
+    format!(
+        "names native libraries for cryptography, and what it asks them for is not read: {names}"
+    )
+}
 
 pub(super) fn is_assembly(bytes: &[u8]) -> bool {
     Image::read(bytes).is_some()
@@ -116,23 +137,18 @@ impl<'a> Image<'a> {
 }
 
 /// A member of a type in another assembly.
-struct Member<'a> {
+struct Member {
     // Code can use one member everywhere, so long names are shortened here.
     namespace: String,
     kind: String,
     name: String,
-    /// What it takes and returns.
-    signature: &'a [u8],
+    /// How many arguments it takes.
+    arguments: Option<usize>,
+    /// The last of these says yes or no.
+    ends_with_choice: bool,
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
-}
-
-impl Member<'_> {
-    /// How many arguments it takes.
-    fn arguments(&self) -> Option<usize> {
-        Some(compressed(self.signature.get(1..)?)?.1)
-    }
 }
 
 /// A type of the assembly itself.
@@ -148,8 +164,8 @@ struct Kind {
 struct Method<'a> {
     /// The number that code has for it.
     token: u32,
-    /// It returns a cipher.
-    gives_cipher: bool,
+    /// It returns a cipher, of this kind if the type says that.
+    gives: Option<Option<Algorithm>>,
     kind: Rc<Kind>,
     name: String,
     code: &'a [u8],
@@ -169,7 +185,7 @@ struct Assembly<'a> {
     /// The native libraries for cryptography that it calls.
     native: Vec<&'a str>,
     /// What it uses from others, by the number its code has for each.
-    members: BTreeMap<u32, Member<'a>>,
+    members: BTreeMap<u32, Member>,
     /// The highest of these numbers.
     last: u32,
     methods: Vec<Method<'a>>,
@@ -190,6 +206,12 @@ impl Assembly<'_> {
         char::decode_utf16(units).collect::<Result<_, _>>().ok()
     }
 }
+
+/// The tables whose rows can have attributes.
+const HAS_ATTRIBUTES: &[usize] = &[
+    0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x00, 0x0e, 0x17, 0x14, 0x11, 0x1a, 0x1b, 0x20, 0x23,
+    0x26, 0x27, 0x28, 0x2a, 0x2c, 0x2b,
+];
 
 fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     let metadata = image.metadata;
@@ -249,6 +271,37 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         to(0, &[0x08]),
         4 + string,
         to(0, &[0x02]) + type_or_ref,
+        parent + string + blob,
+        2 + to(2, &[0x04, 0x08, 0x17]) + blob,
+        to(5, HAS_ATTRIBUTES) + to(3, &[0x06, 0x0a]) + blob,
+        to(1, &[0x04, 0x08]) + blob,
+        2 + to(2, &[0x02, 0x06, 0x20]) + blob,
+        6 + to(0, &[0x02]),
+        4 + to(0, &[0x04]),
+        blob,
+        to(0, &[0x02]) + to(0, &[0x14]),
+        to(0, &[0x14]),
+        2 + string + type_or_ref,
+        to(0, &[0x02]) + to(0, &[0x17]),
+        to(0, &[0x17]),
+        2 + string + blob,
+        2 + to(0, &[0x06]) + to(1, &[0x14, 0x17]),
+        to(0, &[0x02]) + 2 * to(1, &[0x06, 0x0a]),
+        string,
+        blob,
+        2 + to(1, &[0x04, 0x06]) + string + to(0, &[0x1a]),
+        4 + to(0, &[0x04]),
+        8,
+        4,
+        16 + blob + 2 * string,
+        4,
+        12,
+        12 + 2 * blob + 2 * string,
+        4 + to(0, &[0x23]),
+        12 + to(0, &[0x23]),
+        4 + string + blob,
+        8 + 2 * string + to(2, &[0x26, 0x23, 0x27]),
+        8 + string + to(2, &[0x26, 0x23, 0x27]),
     ];
     let start = |table: usize| -> usize {
         at + (0..table)
@@ -274,7 +327,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let (from, length) = compressed(signature)?;
         signature.get(from..from.checked_add(length)?)
     };
-    // Whether the signature says that the method returns a cipher.
+    // Whether the signature says that the method returns a cipher, and which.
     let gives_cipher = |at: usize| {
         let signature = signature(at)?;
         let signature = signature.get(1..)?;
@@ -287,14 +340,13 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         }
         let class = start(0x01) + (index - 1) * widths[0x01] + scope;
         let (kind, space) = (text(class)?, text(class + string)?);
-        Some(space == CRYPTOGRAPHY && (kind == "SymmetricAlgorithm" || cipher(kind).is_some()))
+        let cipher = cipher(kind);
+        (space == CRYPTOGRAPHY && (kind == "SymmetricAlgorithm" || cipher.is_some()))
+            .then_some(cipher)
     };
     let native = strings.split(|byte| *byte == 0).filter_map(|name| {
         let name = std::str::from_utf8(name).ok()?;
-        // Without the ending, types are called so too, but not in small letters.
-        let is = NATIVE.contains(&name)
-            || name.contains('.') && NATIVE.contains(&&*name.to_ascii_lowercase());
-        (is || NATIVE_STARTS.iter().any(|start| name.starts_with(start))).then_some(name)
+        is_native(name).then_some(name)
     });
     let native: Vec<_> = native.take(8).collect();
     let mut broken = Broken::default();
@@ -319,7 +371,10 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                 namespace: short(text(owner + string)?),
                 kind: short(text(owner)?),
                 name: short(text(member + parent)?),
-                signature,
+                arguments: signature
+                    .get(1..)
+                    .and_then(|rest| Some(compressed(rest)?.1)),
+                ends_with_choice: signature.ends_with(&[0x02]),
                 takes_value_type: signature.contains(&0x11),
             },
         );
@@ -330,23 +385,40 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let width = to(0, &[0x06]);
         read(row + widths[0x02] - width, width)
     };
+    // The types that are declared in another.
+    let mut outer = BTreeMap::new();
+    for row in 0..rows[0x29] {
+        let width = to(0, &[0x02]);
+        let row = start(0x29) + row * 2 * width;
+        let pair = read(row, width).zip(read(row + width, width));
+        let Some((inner, around)) = pair else { break };
+        budget.spend(4)?;
+        outer.insert(inner, around);
+    }
+    let mut kinds: Vec<Rc<Kind>> = Vec::new();
     let mut methods = Vec::new();
     for kind in 0..rows[0x02] {
         let row = start(0x02) + kind * widths[0x02];
         let (space, name) = (text(row + 4 + string)?, text(row + 4)?);
+        let around = outer
+            .get(&(kind + 1))
+            .and_then(|at| kinds.get(at.checked_sub(1)?));
+        let space = around.map_or(space, |around| &around.space);
         let algorithm = match space.starts_with(BOUNCY_CASTLE) {
             true => None,
             false => implements(name),
         };
         let (space, name) = (short(space), short(name));
         let owner = Rc::new(Kind {
-            symbol: match &*space {
-                "" => name,
+            symbol: match (around, &*space) {
+                (Some(around), _) => short(&format!("{}+{name}", around.symbol)),
+                (_, "") => name,
                 _ => format!("{space}.{name}"),
             },
             space,
             algorithm,
         });
+        kinds.push(owner.clone());
         let end = if kind + 1 < rows[0x02] {
             first(kind + 1)?
         } else {
@@ -370,7 +442,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             match image.code(address) {
                 Some(code) => methods.push(Method {
                     token: METHOD | u32::try_from(method).ok()?,
-                    gives_cipher: gives_cipher(row + 8 + string).unwrap_or(false),
+                    gives: gives_cipher(row + 8 + string),
                     kind: owner.clone(),
                     name: short(text(row + 8)?),
                     code,
@@ -498,7 +570,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     if !assembly.native.is_empty() {
         let names = assembly.native.join(", ");
-        into.missed(file.path, format!("names native libraries for cryptography, and what it asks them for is not read: {names}"));
+        into.missed(file.path, calls_native(&names));
     }
     if into.keep(file.path.len()) {
         into.assemblies.insert(without_end(file.path).to_owned());
@@ -515,7 +587,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let (mut library, mut broken) = (false, false);
     // The methods of its own that make a cipher of one kind and return it.
     let mut made = BTreeMap::new();
-    for method in assembly.methods.iter().filter(|method| method.gives_cipher) {
+    for method in &assembly.methods {
+        let Some(gives) = method.gives else { continue };
         file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
         let mut ciphers = steps(method.code).filter_map(|step| match step {
             Step::Member(token) => {
@@ -525,10 +598,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
             _ => None,
         });
-        if let Some(cipher) = ciphers.next() {
-            if ciphers.all(|other| other == cipher) {
-                made.insert(method.token, cipher);
-            }
+        let first = ciphers.next();
+        let only = first.filter(|first| ciphers.all(|other| other == *first));
+        if let Some(cipher) = only.or(gives) {
+            made.insert(method.token, cipher);
         }
     }
     // The types of its own that are an algorithm by their name.
@@ -540,10 +613,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         .collect();
     let types: BTreeMap<_, _> = own.values().map(|(own, symbol)| (*symbol, *own)).collect();
     if !types.is_empty() {
-        into.missed(
-            file.path,
-            "has cryptography of its own, which is only told by the names of its types",
-        );
+        into.missed(file.path, OWN);
     }
     for (symbol, algorithm) in &types {
         let place = Occurrence {
@@ -567,7 +637,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget
             .spend(4 * method.code.len() + kind.symbol.len() + method.name.len())
             .ok_or(SPENT)?;
-        let caller = short(&format!("{}.{}", kind.symbol, method.name));
+        let caller = short(&format!("{}.{}", kind.symbol, within(&method.name)));
         let mut reader = Reader {
             into,
             place: Occurrence {
@@ -610,14 +680,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     reader.into.found(*algorithm, None, place);
                 }
             }
-            text = match step {
-                Step::Text(token) => assembly.text(token),
-                _ => None,
-            };
-            if let Some(algorithm) = text.as_deref().and_then(of_xml) {
-                let mut place = reader.place.clone();
-                place.symbol = text.clone().unwrap_or_default();
-                reader.into.found(algorithm, None, place);
+            match step {
+                Step::Text(token) => {
+                    text = assembly.text(token);
+                    if let Some(text) = &text {
+                        reader.says(text);
+                    }
+                }
+                // `rsa.VerifyData(data, "SHA1", signature)`
+                Step::Member(_) | Step::Store(_) => text = None,
+                _ => {}
             }
             if let (Step::Store(variable), Some(number)) = (&step, number) {
                 *variables.entry(*variable).or_insert(0) |= number;
@@ -645,6 +717,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     Ok(())
 }
 
+const OWN: &str = "has cryptography of its own, which is only told by the names of its types";
 const BY_NAME: &str = "an algorithm is chosen by its name when it runs";
 
 /// These take the name of an algorithm, or make whichever is the default.
@@ -725,9 +798,18 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// A text can be an address that stands for an algorithm.
+    fn says(&mut self, text: &str) {
+        if let Some(algorithm) = of_xml(text) {
+            let mut place = self.place.clone();
+            place.symbol = text.to_owned();
+            self.into.found(algorithm, None, place);
+        }
+    }
+
     /// `number` is the one that was written right before the call, and `bits`
     /// those that can be set in it, also when it is in a variable.
-    /// `text` is one that was written there too.
+    /// `text` is the last one that was written for it.
     fn member(&mut self, member: &Member, number: Option<i32>, bits: i32, text: Option<&str>) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
         let tail = name.strip_prefix("get_").unwrap_or(name);
@@ -852,7 +934,7 @@ fn versions(bits: i32) -> impl Iterator<Item = &'static str> {
 
 /// What one of [`CHOOSES`] is asked for, or has when it isn't asked.
 fn chosen(member: &Member, text: Option<&str>) -> Option<Algorithm> {
-    if member.arguments() == Some(0) {
+    if member.arguments == Some(0) {
         return named(match &*member.kind {
             "HashAlgorithm" => "SHA-1",
             "HMAC" | "KeyedHashAlgorithm" => "HMAC-SHA-1",
@@ -898,7 +980,7 @@ fn older_rsa(member: &Member, number: Option<i32>) -> &'static str {
     match &*member.name {
         _ if signs && is_older => "RSASSA-PKCS1",
         // The last argument says whether to use OAEP.
-        "Encrypt" | "Decrypt" if member.signature.ends_with(&[0x02]) => match number {
+        "Encrypt" | "Decrypt" if member.ends_with_choice => match number {
             Some(0) => "RSAES-PKCS1",
             Some(1) => "RSAES-OAEP",
             _ => "RSA",
@@ -1003,8 +1085,17 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "ECDiffieHellman" => "ECDH",
         "ECDsa" => "ECDSA",
         "HKDF" => "HKDF",
-        "MLDsa" => "ML-DSA",
-        "MLKem" => "ML-KEM",
+        "Kmac128" | "KmacXof128" => "KMAC128",
+        "Kmac256" | "KmacXof256" => "KMAC256",
+        // `CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pss` has an older one too.
+        "MLDsaAlgorithm" | "CompositeMLDsaAlgorithm" if mode("MLDsa44") => "ML-DSA-44",
+        "MLDsaAlgorithm" | "CompositeMLDsaAlgorithm" if mode("MLDsa65") => "ML-DSA-65",
+        "MLDsaAlgorithm" | "CompositeMLDsaAlgorithm" if mode("MLDsa87") => "ML-DSA-87",
+        "MLDsa" | "MLDsaAlgorithm" | "CompositeMLDsa" | "CompositeMLDsaAlgorithm" => "ML-DSA",
+        "MLKemAlgorithm" | "CompositeMLKemAlgorithm" if mode("MLKem512") => "ML-KEM-512",
+        "MLKemAlgorithm" | "CompositeMLKemAlgorithm" if mode("MLKem768") => "ML-KEM-768",
+        "MLKemAlgorithm" | "CompositeMLKemAlgorithm" if mode("MLKem1024") => "ML-KEM-1024",
+        "MLKem" | "MLKemAlgorithm" | "CompositeMLKem" | "CompositeMLKemAlgorithm" => "ML-KEM",
         "MACTripleDES" => "3DES-MAC",
         "PasswordDeriveBytes" => "PBKDF1",
         "RC2" => "RC2",
@@ -1018,7 +1109,8 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "RSASignaturePadding" if mode("Pkcs1") => "RSASSA-PKCS1",
         "ProtectedData" | "ProtectedMemory" => "DPAPI",
         "Rfc2898DeriveBytes" => "PBKDF2",
-        "SlhDsa" => "SLH-DSA",
+        "SP800108HmacCounterKdf" => "SP800-108",
+        "SlhDsa" | "SlhDsaAlgorithm" => "SLH-DSA",
         "TripleDES" => "3DES",
         other => return hash(other),
     })
@@ -1108,15 +1200,14 @@ mod tests {
 
     #[test]
     fn what_is_asked_for_by_name() {
-        // An instance method with this many arguments that returns something.
-        let member = |kind: &str, signature| Member {
+        let member = |kind: &str, arguments| Member {
             namespace: CRYPTOGRAPHY.to_owned(),
             kind: kind.to_owned(),
             name: "Create".to_owned(),
-            signature,
+            arguments: Some(arguments),
+            ends_with_choice: false,
             takes_value_type: false,
         };
-        let one: &[u8] = &[0, 1, 0x1c, 0x0e];
         for (text, expected) in [
             ("SHA1", Some("SHA-1")),
             (
@@ -1127,12 +1218,11 @@ mod tests {
             ("Rijndael", Some("AES")),
             ("Mine", None),
         ] {
-            let found = chosen(&member("CryptoConfig", one), Some(text));
+            let found = chosen(&member("CryptoConfig", 1), Some(text));
             assert_eq!(found.map(|found| found.name), expected, "{text}");
         }
-        assert!(chosen(&member("HashAlgorithm", one), None).is_none());
-        let none: &[u8] = &[0, 0, 0x1c];
-        let default = chosen(&member("HashAlgorithm", none), None);
+        assert!(chosen(&member("HashAlgorithm", 1), None).is_none());
+        let default = chosen(&member("HashAlgorithm", 0), None);
         assert_eq!(default.map(|found| found.name), Some("SHA-1"));
     }
 
