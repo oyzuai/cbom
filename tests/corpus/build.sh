@@ -3,7 +3,7 @@
 # in the repository so that the tests need none of these compilers. After
 # running it, update cases.json for whatever was planted.
 #
-# It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
+# It needs go 1.27, a JDK, dotnet 11, openssl and its headers,
 # gcc, clang with wasm-ld, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
@@ -239,6 +239,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

@@ -123,6 +123,23 @@ const FILES: &[(&str, &str)] = &[
         include_str!("corpus/src/settings/pulumi/Pulumi.prod.yaml"),
     ),
     (
+        "application.properties",
+        include_str!("corpus/src/settings/java/application.properties"),
+    ),
+    (
+        "messages_en.properties",
+        include_str!("corpus/src/settings/java/messages_en.properties"),
+    ),
+    (
+        "java.security",
+        include_str!("corpus/src/settings/java/java.security"),
+    ),
+    (
+        "server.xml",
+        include_str!("corpus/src/settings/java/server.xml"),
+    ),
+    ("web.xml", include_str!("corpus/src/settings/java/web.xml")),
+    (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
     ),
@@ -220,6 +237,15 @@ fn a_secret_is_never_repeated() {
         ("a.json", "{\"$schema\": \"https://a/deploymentParameters.json#\", \"parameters\": {\"tlsPassword\": {\"value\": \"SECRET\"}, \"algorithm\": {\"value\": [\"SECRET\"]}}}"),
         ("Pulumi.yaml", "runtime: yaml\nresources:\n  a:\n    type: tls:SECRET\n    properties:\n      tls: {fn::secret: SECRET}\n      cipher: ${SECRET}SECRET\n      algorithm: SECRET\n"),
         ("Pulumi.a.yaml", "encryptionsalt: v1:SECRET\nsecretsprovider: awskms://SECRET\nencryptedkey: SECRET\nconfig:\n  a:tls: {secure: SECRET}\n  a:cipher: SECRET\n"),
+        ("a.properties", "server.ssl.key-store-password=SECRET\nserver.ssl.ciphers=SECRET\nserver.ssl.protocol=SECRET\na.cipher=ENC(SECRET)\na.tls={cipher}SECRET\n"),
+        ("a.properties", "a.url=jdbc:mysql://a:SECRET@b/c?useSSL=true&password=SECRET&sslMode=SECRET\na.redis=rediss://:SECRET@b\nsasl.mechanism=SECRET\nsasl.jaas.config=a password=\"SECRET\";\n"),
+        ("a.properties", "spring.security.user.password={bcrypt}SECRET\na.password={SECRET}SECRET\ntls.text=the word is SECRET\njdk.tls.namedGroups=SECRET\njdk.tls.ephemeralDHKeySize=SECRET\n"),
+        ("a.properties", "securerandom.drbg.config=SECRET\nssl.secure.random.implementation=SECRET\nlistener.security.protocol.map=SECRET:SECRET\ntls.a=\\\nSECRET\n"),
+        ("a.sh", "java -Djavax.net.ssl.keyStorePassword=SECRET -Dhttps.protocols=SECRET -Da.tls=SECRET -jar a.jar\nexport JAVA_OPTS='-Da.cipher=SECRET -Dtls.key=SECRET'\n"),
+        ("server.xml", "<Server><Connector SSLEnabled='true' keystorePass='SECRET' ciphers='SECRET' sslProtocol='SECRET'><SSLHostConfig protocols='SECRET'><Certificate type='SECRET' certificateKeyPassword='SECRET'/></SSLHostConfig></Connector></Server>"),
+        ("server.xml", "<Server><Interceptor className='a.EncryptInterceptor' encryptionAlgorithm='SECRET' encryptionKey='SECRET'/><CredentialHandler className='a.MessageDigestCredentialHandler' algorithm='SECRET'/><Realm digest='SECRET'/><Resource tlsPassword='SECRET' url='jdbc:a://b?sslmode=SECRET'/></Server>"),
+        ("context.xml", "<Context><Environment name='tls.key' value='SECRET'/><Parameter name='SECRET' value='SECRET'/><Resource className='SECRET'/></Context>"),
+        ("web.xml", "<web-app><auth-method>SECRET</auth-method><context-param><param-name>tls.key</param-name><param-value>SECRET</param-value></context-param><transport-guarantee>SECRET</transport-guarantee>SECRET"),
         ("a.sql", "CREATE USER a IDENTIFIED WITH SECRET BY 'SECRET';\nCREATE USER b PASSWORD 'SECRET';\n"),
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
@@ -283,6 +309,12 @@ fn what_a_variable_or_a_template_chooses_is_not_guessed() {
         ("web.config", "<a><add key='JwtAlgorithm' value='%ALG%'/></a>"),
         ("web.config", "<a><add connectionString='Server=a;Encrypt={{Encrypt}}'/></a>"),
         ("web.config", "<a><message algorithmSuite='#{Suite}'/></a>"),
+        ("a.properties", "server.ssl.enabled-protocols=${PROTOCOLS:TLSv1.2}\n"),
+        ("a.properties", "jwt.algorithm=@alg@\n"),
+        ("a.properties", "jwt.algorithm=#{systemProperties['alg']}\n"),
+        ("a.sh", "java -Djdk.tls.namedGroups=$GROUPS -jar a.jar\n"),
+        ("server.xml", "<Server><Connector SSLEnabled='${tls}'/></Server>"),
+        ("server.xml", "<Server><Realm digest='${digest}'/></Server>"),
         ("a.sql", "SELECT digest(x, kind) FROM a;\n"),
         ("a.sql", "SELECT hmac(x, 'k', :'kind');\n"),
         ("a.sql", "SELECT encrypt(x, 'k', 'aes-' || mode);\n"),
@@ -338,6 +370,31 @@ fn what_is_turned_off_is_not_in_use() {
             "TLS",
         ),
         ("a.sh", "# md5sum a\necho md5\n", "MD5"),
+        (
+            "a.properties",
+            "server.ssl.enabled=false\nserver.ssl.ciphers=TLS_AES_128_GCM_SHA256\n",
+            "TLS",
+        ),
+        (
+            "a.properties",
+            "jdk.tls.disabledAlgorithms=RC4, MD5\n#a.digest=MD5\n! a.digest=MD5\n",
+            "MD5",
+        ),
+        (
+            "server.xml",
+            "<Server><Connector SSLEnabled='false'><SSLHostConfig protocols='TLSv1.2'/></Connector></Server>",
+            "TLS",
+        ),
+        (
+            "server.xml",
+            "<Server><!-- <Connector SSLEnabled='true'/> --><Connector scheme='https' secure='true'/></Server>",
+            "TLS",
+        ),
+        (
+            "a.yaml",
+            "ssl:\n  enabled: false\n  a: {key-store: a.p12, protocol: TLSv1.2}\n",
+            "TLS",
+        ),
         (
             "a.sql",
             "-- md5('a')\n/* sha1('a') */ SELECT 'md5(1)';\n",
@@ -785,6 +842,30 @@ fn a_text_cannot_take_long() {
     texts.push(("a.conf", format!("<If \"{}\">\n", many("md5( "))));
     let many_attributes = many("a='1' ");
     texts.push(("web.config", format!("<a {many_attributes}/>")));
+    for part in [
+        "\\\n",
+        "a\\\n",
+        "a.ssl.enabled=false\n",
+        "a.cipher=RC4\n",
+        "a=the {0} md5\n",
+        "=",
+        "\\u0041",
+    ] {
+        texts.push(("a.properties", many(part)));
+    }
+    texts.push((
+        "a.properties",
+        format!("a.ssl.enabled=false\n{}=1\n", many("a.")),
+    ));
+    for part in [
+        "<Connector SSLEnabled='true'>",
+        "<Connector SSLEnabled='true' ciphers='RC4-SHA'/>",
+        "<OpenSSLConfCmd name='Groups' value='X25519'/>",
+        "<param-name>md5</param-name>",
+        "&a;",
+    ] {
+        texts.push(("server.xml", format!("<Server>{}", many(part))));
+    }
     // One value alone.
     for (name, start, part) in [
         ("a.yaml", "ssl_ciphers: ", "RC4-SHA:"),
@@ -795,6 +876,23 @@ fn a_text_cannot_take_long() {
         ("sshd_config", "Ciphers ", "aes128-ctr,"),
         ("a.sh", "openssl ciphers ", "RC4-SHA:"),
         ("a.sh", "echo ", "md5 "),
+        ("a.sh", "java ", "-Da.md5=md5 "),
+        ("a.sh", "export JAVA_OPTS='", "-Da.md5=md5 "),
+        ("a.properties", "a=", "${"),
+        ("a.properties", "a=", "${a}"),
+        ("a.properties", "a=", "@a"),
+        ("a.properties", "a=", "ssl://a,"),
+        ("a.properties", "a=b://c?", "sslmode=require&"),
+        ("a.properties", "server.ssl.enabled-protocols=", "TLSv1.2,"),
+        ("a.properties", "jdk.tls.namedGroups=", "x25519,"),
+        ("a.properties", "sasl.enabled.mechanisms=", "SCRAM-SHA-256,"),
+        ("a.properties", "listener.security.protocol.map=", "A:SSL,"),
+        ("a.properties", "securerandom.drbg.config=", "sha-512,"),
+        (
+            "server.xml",
+            "<Server><Connector SSLEnabled='true' sslEnabledProtocols='",
+            "all-TLSv1+",
+        ),
         ("web.config", "<a sslProtocols='", "Tls12,"),
     ] {
         texts.push((name, format!("{start}{}\n", long(part))));
@@ -1744,5 +1842,100 @@ fn what_templates_of_azure_and_pulumi_have_is_read() {
         assert_eq!(named, expected, "{text}: {said}");
         assert!(said.contains(reason), "{text}: {said}");
         assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
+    }
+}
+
+#[test]
+fn what_java_and_its_servers_have_is_read() {
+    let line = |line: &str| format!("a=b\n{line}\n");
+    let tomcat = |inner: &str| format!("<?xml version='1.0'?>\n<Server>{inner}</Server>\n");
+    let web = |inner: &str| format!("<web-app>{inner}</web-app>\n");
+    for (name, text, expected, reason) in [
+        ("a.properties", line("server.ssl.enabled=true"), vec!["TLS"], ""),
+        ("a.properties", line("server.ssl.protocol=TLS"), vec!["TLS"], "as a group"),
+        ("a.properties", line("server.tomcat.accesslog.enabled=true"), vec![], ""),
+        ("a.properties", line("a.useContextClassLoader=true"), vec![], ""),
+        ("a.properties", line("management.health.ssl.enabled=true"), vec![], ""),
+        ("a.properties", line("a : jwt\\\n  .b\njwt.\\\n  algorithm : HS\\\n  256"), vec!["HMAC-SHA-256"], ""),
+        ("a.properties", line("jwt.algorithm=\\u0048S256"), vec!["HMAC-SHA-256"], ""),
+        ("a.properties", line("ssl.protocols[0]=TLSv1.2"), vec!["TLS"], ""),
+        ("a.properties", line("error.ssl=The handshake has failed"), vec![], "names cryptography"),
+        ("LocalStrings.properties", line("error.ssl=The handshake has failed"), vec![], ""),
+        ("a_fr.properties", line("a.sslCert=Certificat {0} chargé"), vec![], ""),
+        ("a.properties", line("a.password=ENC(AAAA)"), vec![], "is encrypted"),
+        ("a.properties", line("a.password={cipher}AAAA"), vec![], "is encrypted"),
+        ("a.properties", line("a.url=jdbc:postgresql://b/c?sslmode=verify-full"), vec!["TLS"], ""),
+        ("a.properties", line("a.url=jdbc:postgresql://b/c?sslmode=disable"), vec![], ""),
+        ("a.properties", line("a.url=jdbc:sqlserver://b;encrypt=true;user=c"), vec!["TLS"], ""),
+        ("a.properties", line("a.url=rediss://b"), vec!["TLS"], ""),
+        ("a.properties", line("a.page=https://b"), vec![], ""),
+        ("a.properties", line("a.sslMode=REQUIRED"), vec!["TLS"], ""),
+        ("a.properties", line("sasl.mechanism=SCRAM-SHA-256"), vec!["HMAC-SHA-256", "PBKDF2-SHA-256"], ""),
+        ("a.properties", line("sasl.enabled.mechanisms=PLAIN"), vec![], ""),
+        ("a.properties", line("listener.security.protocol.map=A:SASL_SSL,B:PLAINTEXT"), vec!["TLS"], ""),
+        ("a.properties", line("ssl.keymanager.algorithm=SunX509"), vec![], ""),
+        ("a.properties", line("ssl.client.auth=required"), vec![], ""),
+        ("a.properties", line("logging.level.javax.net.ssl=DEBUG"), vec![], ""),
+        ("a.properties", line("jasypt.encryptor.algorithm=PBEWithMD5AndDES"), vec!["DES-CBC", "MD5", "PBES1"], ""),
+        ("a.properties", line("java.security.properties=/etc/b.security"), vec![], "that are not there"),
+        ("java.security", line("keystore.pkcs12.macAlgorithm=HmacPBESHA256"), vec!["HMAC-SHA-256"], ""),
+        ("java.security", line("security.provider.3=SunJSSE"), vec![], ""),
+        ("java.security", line("jdk.tls.ephemeralDHKeySize=2048"), vec!["DH-2048"], ""),
+        ("java.security", line("securerandom.drbg.config=Hash_DRBG,SHA-512,256,pr_and_reseed"), vec!["DRBG", "SHA-512"], ""),
+        ("java.security", line("securerandom.source=file:/dev/urandom"), vec![], ""),
+        ("a.sh", "java -Dhttps.protocols=TLSv1.1 -jar a.jar\n".into(), vec!["TLS"], ""),
+        ("a.sh", "export JAVA_OPTS='-Xmx1g -Dhttps.protocols=TLSv1.1'\n".into(), vec!["TLS"], ""),
+        ("a.yaml", "env:\n- {name: JAVA_TOOL_OPTIONS, value: '-Xmx1g -Dhttps.protocols=TLSv1.1'}\n".into(), vec!["TLS"], ""),
+        ("a.yaml", "server:\n  ssl:\n    bundle: a\n".into(), vec!["TLS"], ""),
+        ("server.xml", tomcat("<Connector scheme='https' secure='true'/>"), vec![], ""),
+        ("server.xml", tomcat("<Connector SSLEnabled='true' sslProtocol='TLS'/>"), vec!["TLS"], ""),
+        ("server.xml", tomcat("<Connector SSLEnabled='true'><SSLHostConfig ciphers='HIGH'/></Connector>"), vec!["TLS"], "as a group"),
+        ("server.xml", tomcat("<Connector SSLEnabled='true'><SSLHostConfig><Certificate type='RSA'/></SSLHostConfig></Connector>"), vec!["RSA", "TLS"], ""),
+        ("server.xml", tomcat("<Realm digest='SHA-256'/>"), vec!["SHA-256"], ""),
+        ("server.xml", tomcat("<CredentialHandler className='a.SecretKeyCredentialHandler'/>"), vec!["PBKDF2-SHA-1"], ""),
+        ("server.xml", tomcat("<Interceptor className='a.EncryptInterceptor'/>"), vec![], "its own default"),
+        ("server.xml", tomcat("<Valve className='a.SSLValve'/>"), vec![], ""),
+        ("server.xml", tomcat("&more;"), vec![], "that are not there"),
+        ("server.xml", "<Server><Realm digest='MD5'/><a".into(), vec!["MD5"], "could not be read to its end"),
+        ("context.xml", "<Context><Parameter name='jwt.algorithm' value='HS256'/></Context>".into(), vec!["HMAC-SHA-256"], ""),
+        ("web.xml", web("<transport-guarantee>CONFIDENTIAL</transport-guarantee>"), vec!["TLS"], ""),
+        ("web.xml", web("<transport-guarantee>NONE</transport-guarantee>"), vec![], ""),
+        ("web.xml", web("<auth-method>DIGEST</auth-method>"), vec![], "its own default"),
+        ("web.xml", web("<param-name>a.digest</param-name><param-value>MD5</param-value>"), vec!["MD5"], ""),
+        ("other.xml", "<beans><Realm digest='MD5'/></beans>".into(), vec![], "is not read yet"),
+    ] {
+        let answer = scan(name, &text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        let said = unread(&answer);
+        assert_eq!(named, expected, "{text}: {said}");
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
+    }
+}
+
+#[test]
+fn what_java_does_not_check_is_said() {
+    for (text, expected) in [
+        (
+            "ssl.endpoint.identification.algorithm=\n",
+            Some("hostname-off"),
+        ),
+        ("ssl.endpoint.identification.algorithm=HTTPS\n", None),
+        ("quarkus.tls.trust-all=true\n", Some("off")),
+        ("quarkus.tls.trust-all=false\n", None),
+        (
+            "a.url=jdbc:sqlserver://b;encrypt=true;trustServerCertificate=true\n",
+            Some("off"),
+        ),
+    ] {
+        let findings = scan("a.properties", text)["findings"].to_string();
+        match expected {
+            Some(checks) => assert!(
+                findings.contains(&format!("\"{checks}\"")),
+                "{text}: {findings}"
+            ),
+            None => assert!(!findings.contains("off\""), "{text}: {findings}"),
+        }
     }
 }

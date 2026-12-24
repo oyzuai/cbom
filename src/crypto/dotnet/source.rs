@@ -14,8 +14,8 @@ use super::{
 };
 use crate::{
     crypto::{
-        algorithms::Algorithm, name as short, Cryptography, Evidence, File, Occurrence, LIBRARY,
-        MORE_PLACES,
+        algorithms::Algorithm, name as short, settings, Cryptography, Evidence, File, Occurrence,
+        LIBRARY, MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -139,9 +139,10 @@ fn folder(path: &str) -> &str {
 }
 
 /// A project says which files belong together, and can have usings for all.
-pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) {
+/// Whether nothing else in it has to do with cryptography.
+pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     let Ok(text) = std::str::from_utf8(file.bytes) else {
-        return;
+        return false;
     };
     let folder = folder(file.path);
     if file.name().ends_with(".csproj") && into.keep(folder.len()) {
@@ -178,6 +179,18 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) {
         };
         into.dotnet.globals.push((folder.to_owned(), using));
     }
+    // What it only refers to is said by the code that uses it.
+    const REFERS: &[&str] = &[
+        "<PackageReference ",
+        "<PackageVersion ",
+        "<Reference ",
+        "<Using ",
+    ];
+    !text.contains("-----BEGIN")
+        && text.lines().map(str::trim_start).all(|line| {
+            let refers = REFERS.iter().any(|start| line.starts_with(start));
+            refers && line.matches('<').count() == 1 || settings::word(line.as_bytes()).is_none()
+        })
 }
 
 /// A namespace or type, by its number.
