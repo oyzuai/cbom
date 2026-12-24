@@ -5,7 +5,11 @@
 //! the same artifact always gives the same answer, and reaching one is reported
 //! as something that wasn't read.
 
-use crate::{archive, bundle, shortened, Budget, Detector, File, State, SPENT};
+use crate::{
+    archive, bundle, shortened,
+    unpack::{self, compress, cpio, rpm},
+    Budget, Detector, File, State, SPENT,
+};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -150,6 +154,63 @@ impl<R: Read> Read for Metered<'_, R> {
     }
 }
 
+type Unpack = fn(&mut dyn Read, &mut dyn unpack::Out) -> io::Result<()>;
+/// What it costs to begin with a compressed file, or with one of a package.
+const COMPRESSED: usize = 4 << 10;
+const PACKED: usize = 256;
+
+fn over() -> io::Error {
+    io::Error::other(SPENT)
+}
+
+/// Takes what comes out of a package.
+struct Files<'w, 'a, 'b> {
+    walk: &'w mut Walk<'a, 'b>,
+    path: &'w str,
+    depth: usize,
+}
+
+impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
+    fn new(walk: &'w mut Walk<'a, 'b>, path: &'w str, depth: usize) -> Self {
+        Self { walk, path, depth }
+    }
+}
+
+impl unpack::Out for Files<'_, '_, '_> {
+    fn file(&mut self, name: &str, content: &mut dyn Read) {
+        // Once this is spent, the reader is told so by the next thing it does.
+        let work = PACKED + self.path.len() + name.len();
+        if self.walk.budget.unpack(work).is_some() {
+            self.walk.inner(self.path, name, None, content, self.depth);
+        }
+    }
+
+    fn missed(&mut self, name: &str, reason: &str) {
+        let none = &mut io::empty();
+        self.walk
+            .inner(self.path, name, Some(reason), none, self.depth);
+    }
+
+    fn same(&mut self, content: &mut dyn Read) -> io::Result<()> {
+        self.walk.stream(self.path, content, self.depth + 1)
+    }
+
+    fn pay(&mut self, work: usize) -> io::Result<()> {
+        self.walk.budget.unpack(work).ok_or_else(over)
+    }
+
+    fn hold(&mut self, bytes: u64) -> io::Result<()> {
+        let held = self.walk.held.checked_add(bytes);
+        let held = held.filter(|held| *held <= self.walk.limits.held);
+        self.walk.held = held.ok_or_else(|| io::Error::other(compress::TOO_MUCH))?;
+        Ok(())
+    }
+
+    fn memory(&self) -> u64 {
+        self.walk.limits.held.saturating_sub(self.walk.held)
+    }
+}
+
 impl Walk<'_, '_> {
     /// More of the artifact is opened, so more may be done, up to the limits.
     fn allow(&mut self, size: u64) {
@@ -199,6 +260,8 @@ impl Walk<'_, '_> {
     fn why(&self, otherwise: &'static str) -> &'static str {
         if self.left.get() == 0 {
             PAST_LIMIT
+        } else if self.budget.is_over() {
+            SPENT
         } else {
             otherwise
         }
@@ -262,13 +325,30 @@ impl Walk<'_, '_> {
             .take(archive::BLOCK as u64)
             .read_to_end(&mut head)?;
         let mut whole = Cursor::new(head.clone()).chain(input);
-        if head.starts_with(&[0x1f, 0x8b]) {
-            let mut inner = flate2::read::MultiGzDecoder::new(whole);
-            return self.stream(path, &mut inner, depth + 1);
+        if let Some(kind) = compress::kind(&head) {
+            let memory = self.limits.held.saturating_sub(self.held);
+            let Some(mut inner) = compress::open(kind, &head, whole, memory)? else {
+                self.unread(path, compress::TOO_MUCH);
+                return Ok(());
+            };
+            let needs = compress::needs(kind, &head);
+            self.held += needs;
+            self.budget.unpack(COMPRESSED).ok_or_else(over)?;
+            let read = self.stream(path, &mut inner, depth + 1);
+            self.held -= needs;
+            return read;
         }
-        if archive::is_zstandard(&head) {
-            let mut inner = archive::Frames::new(whole);
-            return self.stream(path, &mut inner, depth + 1);
+        if let Some(reason) = unpack::unknown(&head) {
+            self.unread(path, reason);
+            return Ok(());
+        }
+        let reads = [
+            (rpm::is_rpm(&head), rpm::read as Unpack),
+            (cpio::is_cpio(&head), cpio::read),
+        ];
+        if let Some((_, read)) = reads.iter().find(|(is, _)| *is) {
+            self.files += 1;
+            return read(&mut whole, &mut Files::new(self, path, depth));
         }
         if archive::is_tar(&head) {
             self.files += 1;

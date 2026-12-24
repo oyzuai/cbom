@@ -10,6 +10,16 @@ that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
 Reaching one is reported as something that wasn't read.
 
+**What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
+reader for each format. It gives the files in a package back to the walk, so every
+limit holds for them too, and pays for each step it takes, so that millions of empty
+entries have an end. Scripts that run when a package is installed, and its signature,
+are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files are
+opened by libraries, which get no more memory than the header asks for, and nothing
+at all if that is too much.
+
+![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
 reports the file. So a picture has to begin like one, text has to be text to its end,
@@ -74,7 +84,8 @@ front, which is the extension both standards provide.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER and Go tables are written here.
+- The parsers for class files, .NET metadata, DER, Go tables and packages are
+  written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

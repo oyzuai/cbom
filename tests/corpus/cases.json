@@ -376,6 +376,12 @@
         "name": "SHA-256",
         "kind": "digest"
       }
+    ],
+    "package": [
+      {
+        "name": "CN=rsa.example",
+        "kind": "certificate"
+      }
     ]
   },
   "cases": [
@@ -707,6 +713,138 @@
         "RSA-3072": "The key of the certificate",
         "HMAC-SHA-256": "PBKDF2 uses it in the jar",
         "PBKDF2": "scrypt uses it"
+      }
+    },
+    {
+      "artifact": "planted.deb",
+      "stack": "Linux packages",
+      "shape": "deb",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "scripts are not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.rpm",
+      "stack": "Linux packages",
+      "shape": "rpm",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "scripts are not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted-bzip2.rpm",
+      "stack": "Linux packages",
+      "shape": "rpm compressed with bzip2",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "scripts are not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.apk",
+      "stack": "Linux packages",
+      "shape": "apk",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "scripts are not read yet",
+        "its format is not known"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.pkg.tar.zst",
+      "stack": "Linux packages",
+      "shape": "Arch package",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "is text that names cryptography"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "initrd.img",
+      "stack": "Disk images and firmware",
+      "shape": "What Linux starts from (initramfs)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
       }
     },
     {
