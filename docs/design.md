@@ -18,7 +18,15 @@ are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files 
 opened by libraries, which get no more memory than the header asks for, and nothing
 at all if that is too much.
 
-![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+Disks, file systems and Flatpak apps are read here and there instead of from one end
+to the other, so they can be larger than memory. Each is a `Disk` that gives the
+bytes at a place: a file on the disk of this machine, one in memory, a part of
+another, or the image of a virtual machine, which unpacks its pieces as they are
+asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
+say so if one is inside itself. What stands before the first and behind the last
+block of an image is shown as a file too, because a jar put there still opens.
+
+![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
@@ -84,8 +92,8 @@ front, which is the extension both standards provide.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER, Go tables and packages are
-  written here.
+- The parsers for class files, .NET metadata, DER, Go tables, packages, disks
+  and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

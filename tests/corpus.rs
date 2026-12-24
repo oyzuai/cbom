@@ -546,7 +546,10 @@ the lists under the table say what is known to go wrong.
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
          - The sums in LZ4 files and in the headers of packages are not checked, so a\n\
-         \x20 change there isn't noticed. What is in them is read as it is.\n",
+         \x20 change there isn't noticed. What is in them is read as it is.\n\
+         - What was deleted from a file system, what stands between the parts of a disk,\n\
+         \x20 and what a file system keeps beside a file (extended attributes) is not\n\
+         \x20 looked at.\n",
     );
     out
 }

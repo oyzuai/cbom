@@ -827,9 +827,136 @@
       }
     },
     {
+      "artifact": "planted.AppImage",
+      "stack": "Linux apps",
+      "shape": "AppImage",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "native code is not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.snap",
+      "stack": "Linux apps",
+      "shape": "Snap",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.flatpak",
+      "stack": "Linux apps",
+      "shape": "Flatpak in one file",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
       "artifact": "initrd.img",
       "stack": "Disk images and firmware",
       "shape": "What Linux starts from (initramfs)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.iso",
+      "stack": "Disk images and firmware",
+      "shape": "CD image (iso)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.qcow2",
+      "stack": "Disk images and firmware",
+      "shape": "Disk of a virtual machine (qcow2), with FAT and ext4",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.vmdk",
+      "stack": "Disk images and firmware",
+      "shape": "Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS",
       "planted": [
         "java@app.jar",
         "dotnet@Planted.dll",

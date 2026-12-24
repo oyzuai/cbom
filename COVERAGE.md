@@ -35,7 +35,13 @@ the lists under the table say what is known to go wrong.
 | Linux packages | rpm compressed with bzip2 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | apk | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | Arch package | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | AppImage | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | Snap | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux apps | Flatpak in one file | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
@@ -112,14 +118,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | --- | --- | --- | --- |
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
-| Linux apps | AppImage, Snap, Flatpak | Not yet | – |
+| Linux apps | AppImage, Snap, Flatpak | **Started** | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
 | Android apps | apk, aab, aar | Not yet | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
-| Disk images and firmware | iso, squashfs, qcow2, UEFI | **Started** | – |
+| Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
 ### Settings and keys
@@ -152,3 +158,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Whether its own native code was changed is not looked at.
 - The sums in LZ4 files and in the headers of packages are not checked, so a
   change there isn't noticed. What is in them is read as it is.
+- What was deleted from a file system, what stands between the parts of a disk,
+  and what a file system keeps beside a file (extended attributes) is not
+  looked at.

@@ -7,15 +7,20 @@
 
 use crate::{
     archive, bundle, shortened,
-    unpack::{self, compress, cpio, rpm},
+    unpack::{
+        self, compress, cpio,
+        disk::{Disk, OnDisk, Pieces},
+        program, rpm, Meter,
+    },
     Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
+    rc::Rc,
 };
 
 /// How much of one artifact is read.
@@ -113,7 +118,7 @@ fn run(
         left: &left,
         held: 0,
         files: 0,
-        budget: Budget::new(limits.work.min(FIRST_WORK)),
+        budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
     };
     for detector in walk.detectors.iter_mut() {
@@ -130,7 +135,7 @@ struct Walk<'a, 'b> {
     left: &'a Cell<u64>,
     held: u64,
     files: usize,
-    budget: Budget,
+    budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
     size: u64,
 }
@@ -158,6 +163,23 @@ type Unpack = fn(&mut dyn Read, &mut dyn unpack::Out) -> io::Result<()>;
 /// What it costs to begin with a compressed file, or with one of a package.
 const COMPRESSED: usize = 4 << 10;
 const PACKED: usize = 256;
+/// What it costs to tell what a disk or a part of one is. No real one has many.
+const DISK: usize = 16 << 10;
+/// How much of a file tells what it is, if that is read as it comes.
+const HEAD: u64 = archive::BLOCK as u64;
+
+fn is_stream(head: &[u8]) -> bool {
+    compress::kind(head).is_some()
+        || archive::is_tar(head)
+        || head.starts_with(archive::AR)
+        || rpm::is_rpm(head)
+        || cpio::is_cpio(head)
+}
+
+fn within(archive: &str, name: &str) -> String {
+    let path = format!("{archive}!/{}", name.trim_end_matches('/'));
+    shortened(&path, MAX_PATH).into_owned()
+}
 
 fn over() -> io::Error {
     io::Error::other(SPENT)
@@ -195,8 +217,23 @@ impl unpack::Out for Files<'_, '_, '_> {
         self.walk.stream(self.path, content, self.depth + 1)
     }
 
-    fn pay(&mut self, work: usize) -> io::Result<()> {
-        self.walk.budget.unpack(work).ok_or_else(over)
+    fn disk(&mut self, name: &str, disk: &dyn Disk) {
+        let path = match name {
+            "" => self.path.to_owned(),
+            _ => within(self.path, name),
+        };
+        let depth = self.depth + 1;
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            match walk.image(&path, disk, depth)? {
+                true => Ok(()),
+                false => walk.stream(&path, &mut Pieces::whole(disk), depth),
+            }
+        });
+    }
+
+    fn meter(&self) -> Meter {
+        Meter::new(&self.walk.budget)
     }
 
     fn hold(&mut self, bytes: u64) -> io::Result<()> {
@@ -298,7 +335,16 @@ impl Walk<'_, '_> {
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
             self.allow(file.metadata()?.len());
-            self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
+            self.guarded(name, DAMAGED, |walk| {
+                let mut head = Vec::new();
+                (&mut file).take(HEAD).read_to_end(&mut head)?;
+                // The image of a disk can be larger than memory.
+                if !is_stream(&head) && walk.image(name, &OnDisk::new(file.try_clone()?)?, 0)? {
+                    return Ok(());
+                }
+                file.seek(io::SeekFrom::Start(0))?;
+                walk.stream(name, &mut file, 0)
+            });
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -307,6 +353,20 @@ impl Walk<'_, '_> {
             self.unread(name, "is not a file or folder");
         }
         Ok(())
+    }
+
+    /// If this is a disk or a file system, what is on it. `false` if it isn't.
+    fn image(&mut self, path: &str, disk: &dyn Disk, depth: usize) -> io::Result<bool> {
+        let Some(read) = unpack::image(disk) else {
+            return Ok(false);
+        };
+        if self.files >= self.limits.files || depth > self.limits.depth {
+            self.unread(path, PAST_LIMIT);
+            return Ok(true);
+        }
+        self.files += 1;
+        read(disk, &mut Files::new(self, path, depth))?;
+        Ok(true)
     }
 
     /// Tars and compressed files are read as they come, since an image can be
@@ -374,7 +434,9 @@ impl Walk<'_, '_> {
             return Ok(());
         }
         self.held += bytes.len() as u64;
-        self.whole(path, &bytes, depth);
+        if !self.image(path, &&bytes[..], depth)? {
+            self.whole(path, &bytes, depth);
+        }
         self.held -= bytes.len() as u64;
         Ok(())
     }
@@ -410,7 +472,13 @@ impl Walk<'_, '_> {
         if let Some(wrong) = wrong {
             self.unread(path, wrong);
         }
-        self.show(path, bytes);
+        // An AppImage has its files behind the program that starts it.
+        let end = program::with_image(bytes).unwrap_or(bytes.len());
+        self.show(path, &bytes[..end]);
+        if end < bytes.len() {
+            let mut files = Files::new(self, path, depth);
+            unpack::Out::disk(&mut files, "", &&bytes[end..]);
+        }
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
@@ -506,8 +574,7 @@ impl Walk<'_, '_> {
         depth: usize,
     ) {
         // Whoever reads it could take it for a file even if it's called a folder.
-        let path = format!("{archive}!/{}", name.trim_end_matches('/'));
-        let path = shortened(&path, MAX_PATH);
+        let path = within(archive, name);
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
