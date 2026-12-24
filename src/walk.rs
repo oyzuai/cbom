@@ -8,7 +8,7 @@
 use crate::{
     archive, bundle,
     contents::{self, Content, Contents, Hashed},
-    shortened, Budget, Detector, File, State, SPENT,
+    phar, shortened, Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
 use std::{
@@ -351,17 +351,17 @@ impl Walk<'_, '_> {
             self.unread(path, "has an archive in it that was not opened");
         }
         // The program that starts it is a file by itself, so it is shown too.
-        let (packed, wrong) = bundle::files(bytes);
-        for file in packed {
-            if file.compressed {
-                let mut content = flate2::read::DeflateDecoder::new(file.bytes);
-                self.inner(path, &file.name, None, &mut content, depth);
-            } else {
-                self.inner(path, &file.name, None, &mut Cursor::new(file.bytes), depth);
+        for (packed, wrong) in [bundle::files(bytes), phar::files(bytes)] {
+            for file in packed {
+                let mut content: Box<dyn Read> = match file.compressed {
+                    true => Box::new(flate2::read::DeflateDecoder::new(file.bytes)),
+                    false => Box::new(Cursor::new(file.bytes)),
+                };
+                self.inner(path, &file.name, file.skipped, &mut *content, depth);
             }
-        }
-        if let Some(wrong) = wrong {
-            self.unread(path, wrong);
+            if let Some(wrong) = wrong {
+                self.unread(path, wrong);
+            }
         }
         self.show(path, bytes);
     }

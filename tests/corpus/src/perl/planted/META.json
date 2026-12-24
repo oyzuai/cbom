@@ -1,0 +1,6 @@
+{
+   "abstract" : "Uses encryption on purpose",
+   "name" : "Example-Planted",
+   "version" : "1.0.0",
+   "prereqs" : { "runtime" : { "requires" : { "Crypt::CBC" : "0", "Digest::SHA" : "0" } } }
+}

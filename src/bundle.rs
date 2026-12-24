@@ -17,6 +17,8 @@ pub struct Packed<'a> {
     pub name: String,
     pub bytes: &'a [u8],
     pub compressed: bool,
+    /// Why it can't be unpacked.
+    pub skipped: Option<&'static str>,
 }
 
 /// Where the lists of files are, one for each mark: zero if nothing is packed.
@@ -81,6 +83,7 @@ fn list(bytes: &[u8], at: u64) -> Option<Vec<Packed<'_>>> {
             name,
             bytes: bytes.get(start..start.checked_add(length)?)?,
             compressed: packed != 0,
+            skipped: None,
         });
     }
     Some(files)

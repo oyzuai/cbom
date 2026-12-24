@@ -18,6 +18,7 @@ mod java;
 mod material;
 mod node;
 mod python;
+mod scripts;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
@@ -240,6 +241,8 @@ pub struct Cryptography {
     names_all: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// What PHP, Ruby, Perl and Lua leave for the end.
+    shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -270,6 +273,8 @@ enum Kind {
     Launcher {
         packed: bool,
     },
+    /// PHP, Ruby, Perl or Lua.
+    Shared(scripts::Language, scripts::Form),
     /// Text that might be, or hold, keys or settings.
     Text,
     /// Settings or a script in a language that is known.
@@ -444,7 +449,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "15"
+        "16"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -453,6 +458,10 @@ impl Detector for Cryptography {
             "java",
             "dotnet",
             "node",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
             "python",
             "settings",
             "shell",
@@ -515,6 +524,7 @@ impl Detector for Cryptography {
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
+            Kind::Shared(language, form) => scripts::read(self, file, &marks, language, form)?,
             Kind::Python => python::read(self, file)?,
             Kind::PythonCompiled => python::compiled(self, file)?,
             Kind::Notebook => python::notebook(self, file)?,
@@ -539,7 +549,11 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Text => {
-                settings::read(self, file, &marks);
+                let name = file.name().to_ascii_lowercase();
+                let name = name.strip_suffix(".gz").unwrap_or(&name);
+                if !scripts::package(self, file, name) {
+                    settings::read(self, file, &marks);
+                }
                 return Ok(());
             }
             Kind::Map => {
@@ -566,6 +580,7 @@ impl Detector for Cryptography {
         java::finish(self);
         go::finish(self);
         node::finish(self);
+        scripts::finish(self);
         python::finish(self);
         self.look_for_needed();
         for launcher in std::mem::take(&mut self.launchers) {
@@ -737,12 +752,10 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
         "pyx" | "pxd" | "pxi" => "Cython is not read yet",
         "rs" => "Rust source is not read yet",
-        "rb" => "Ruby is not read yet",
-        "php" | "phtml" => "PHP is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
-        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
-        | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
-        | "cshtml" | "razor" | "astro" => "source code is not read yet",
+        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
+        | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
+        | "astro" => "source code is not read yet",
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -792,6 +805,12 @@ fn kind(file: &File) -> Kind {
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }
+    if let Some(what) = scripts::compiled(bytes) {
+        return Kind::Other(what);
+    }
+    if let Some((language, form)) = scripts::language(bytes, name, extension) {
+        return Kind::Shared(language, form);
+    }
     let is_text = settings::is_text(bytes);
     // Some of it says that it is for a shell, which then starts Python.
     match extension {
@@ -804,6 +823,7 @@ fn kind(file: &File) -> Kind {
     // is told about one has a reader of its own.
     let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
+    let is_package = is_package || scripts::is_about(file.path, name);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
     }

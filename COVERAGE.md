@@ -69,6 +69,18 @@ the lists under the table say what is known to go wrong.
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | App with its dependencies and a page | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Ruby | Gem | In part, and it says so | 5 of 5 | 5 of 5 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | App with its gems | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | Gem without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Perl | CPAN package | In part, and it says so | 4 of 4 | 5 of 5 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
+| Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
 
 ## Not found
 
@@ -125,12 +137,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
-| PHP | Composer packages, phar | Not yet | Not yet |
-| Ruby | Gems | Not yet | Not yet |
+| PHP | Composer packages, phar, apps | **Started** | **Started** |
+| Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
-| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
+| Perl | CPAN packages | **Started** | Not yet |
+| Lua | Rocks, OpenResty apps | **Started** | Not yet |
+| R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
