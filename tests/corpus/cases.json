@@ -201,6 +201,14 @@
         "kind": "cipher"
       },
       {
+        "name": "AES-ECB",
+        "kind": "cipher"
+      },
+      {
+        "name": "DPAPI",
+        "kind": "cipher"
+      },
+      {
         "name": "3DES",
         "kind": "cipher"
       },
@@ -245,11 +253,11 @@
         "kind": "key exchange"
       },
       {
-        "name": "PBKDF2",
+        "name": "PBKDF2-SHA-256",
         "kind": "password"
       },
       {
-        "name": "HKDF",
+        "name": "HKDF-SHA-256",
         "kind": "password"
       },
       {

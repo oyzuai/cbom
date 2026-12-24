@@ -44,6 +44,7 @@ done
 jar_of "$out/spring-boot.jar" --no-compress -C "$work/boot" .
 jar_of "$out/planted.war" -C "$work/war" .
 
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
 for project in planted clean; do
   cp -r "$here/src/dotnet/$project" "$work/dotnet-$project"
 done

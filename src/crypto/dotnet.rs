@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
+const METHOD: u32 = 0x0600_0000;
+const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
 const BOUNCY_CASTLE: &str = "Org.BouncyCastle.";
 const DAMAGED: &str = "is not an assembly that can be read";
 /// What Windows allows, and compilers make under ten.
@@ -122,6 +124,10 @@ struct Member<'a> {
 
 /// A method of the assembly itself.
 struct Method<'a> {
+    /// The number that code has for it.
+    token: u32,
+    /// It returns a cipher.
+    gives_cipher: bool,
     kind: (&'a str, &'a str),
     name: &'a str,
     code: &'a [u8],
@@ -150,7 +156,7 @@ struct Assembly<'a> {
 fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     let metadata = image.metadata;
     let mut at = 16 + u32_at(metadata, 12)?;
-    let (mut tables, mut strings) = (None, None);
+    let (mut tables, mut strings, mut blobs) = (None, None, None);
     let streams = u16_at(metadata, at + 2)?;
     at += 4;
     for _ in 0..streams {
@@ -160,6 +166,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         match &name[..length] {
             b"#~" => tables = Some(content),
             b"#Strings" => strings = Some(content),
+            b"#Blob" => blobs = Some(content),
             _ => {}
         }
         at += 8 + (length + 4) / 4 * 4;
@@ -221,6 +228,22 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         // Any number of rows can lead to the same long text.
         budget.spend(length + 1)?;
         std::str::from_utf8(&text[..length]).ok()
+    };
+    // Whether the signature says that the method returns a cipher.
+    let gives_cipher = |at: usize| {
+        let signature = blobs?.get(read(at, blob)?..)?;
+        let signature = signature.get(compressed(signature)?.0..)?;
+        let signature = signature.get(1..)?;
+        // How many arguments there are, then the type, where 0x12 is a class.
+        let returns = signature.get(compressed(signature)?.0..)?;
+        let class = compressed(returns.strip_prefix(&[0x12])?)?.1;
+        let (tag, index) = (class & 3, class >> 2);
+        if tag != 1 || index == 0 || index > rows[0x01] {
+            return None;
+        }
+        let class = start(0x01) + (index - 1) * widths[0x01] + scope;
+        let (kind, space) = (text(class)?, text(class + string)?);
+        Some(space == CRYPTOGRAPHY && (kind == "SymmetricAlgorithm" || cipher(kind).is_some()))
     };
     let native = strings.split(|byte| *byte == 0).filter_map(|name| {
         let name = std::str::from_utf8(name).ok()?;
@@ -285,6 +308,8 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             }
             match image.code(address) {
                 Some(code) => methods.push(Method {
+                    token: METHOD | u32::try_from(method).ok()?,
+                    gives_cipher: gives_cipher(row + 8 + string).unwrap_or(false),
                     kind: owner,
                     name: text(row + 8)?,
                     code,
@@ -302,12 +327,28 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     })
 }
 
+/// A number in a signature: how many bytes it takes, and what it is.
+fn compressed(bytes: &[u8]) -> Option<(usize, usize)> {
+    let at = |index: usize| bytes.get(index).map(|byte| usize::from(*byte));
+    Some(match at(0)? {
+        first @ 0..0x80 => (1, first),
+        first @ 0x80..0xc0 => (2, (first & 0x3f) << 8 | at(1)?),
+        first => (
+            4,
+            (first & 0x1f) << 24 | at(1)? << 16 | at(2)? << 8 | at(3)?,
+        ),
+    })
+}
+
 /// What of a method's code is of interest here.
 #[derive(Debug, PartialEq)]
 enum Step {
     Number(i32),
     /// Another method is called, or passed on.
     Member(u32),
+    /// A variable of the method is read, or set.
+    Load(usize),
+    Store(usize),
     Other,
     /// What stands here is no instruction, or only half of one.
     Broken,
@@ -337,7 +378,11 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
         0x1f => (1, Step::Number((*code.get(operand)? as i8).into())),
         0x20 => (4, Step::Number(u32_at(code, operand)? as u32 as i32)),
         0x28 | 0x6f | 0x73 => (4, Step::Member(u32_at(code, operand)? as u32)),
-        0x0e..=0x13 | 0x2b..=0x37 | 0xde => (1, Step::Other),
+        0x06..=0x09 => (0, Step::Load(usize::from(opcode) - 0x06)),
+        0x0a..=0x0d => (0, Step::Store(usize::from(opcode) - 0x0a)),
+        0x11 => (1, Step::Load((*code.get(operand)?).into())),
+        0x13 => (1, Step::Store((*code.get(operand)?).into())),
+        0x0e..=0x10 | 0x12 | 0x2b..=0x37 | 0xde => (1, Step::Other),
         0x22 | 0x27 | 0x29 | 0x38..=0x44 | 0x70..=0x72 | 0x74 | 0x75 | 0x79 => (4, Step::Other),
         0x7b..=0x81 | 0x8c | 0x8d | 0x8f | 0xa3..=0xa5 | 0xc2 | 0xc6 | 0xd0 | 0xdd => {
             (4, Step::Other)
@@ -349,7 +394,9 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
         ),
         0xfe => match *code.get(operand)? {
             0x06 | 0x07 => (5, Step::Member(u32_at(code, operand + 1)? as u32)),
-            0x09..=0x0e => (3, Step::Other),
+            0x0c => (3, Step::Load(u16_at(code, operand + 1)?)),
+            0x0e => (3, Step::Store(u16_at(code, operand + 1)?)),
+            0x09..=0x0b | 0x0d => (3, Step::Other),
             0x12 | 0x19 => (2, Step::Other),
             0x15 | 0x16 | 0x1c => (5, Step::Other),
             0x00..=0x05 | 0x0f | 0x11 | 0x13 | 0x14 | 0x17 | 0x18 | 0x1a | 0x1d | 0x1e => {
@@ -402,6 +449,24 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         Evidence::OwnCall
     };
     let (mut library, mut broken) = (false, false);
+    // The methods of its own that make a cipher of one kind and return it.
+    let mut made = BTreeMap::new();
+    for method in assembly.methods.iter().filter(|method| method.gives_cipher) {
+        file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
+        let mut ciphers = steps(method.code).filter_map(|step| match step {
+            Step::Member(token) => {
+                let member = assembly.members.get(&token)?;
+                let makes = matches!(member.name, "Create" | ".ctor");
+                (makes && member.namespace == CRYPTOGRAPHY).then(|| cipher(member.kind))?
+            }
+            _ => None,
+        });
+        if let Some(cipher) = ciphers.next() {
+            if ciphers.all(|other| other == cipher) {
+                made.insert(method.token, cipher);
+            }
+        }
+    }
     for method in &assembly.methods {
         let ((space, kind), name) = (method.kind, method.name);
         // It contains every algorithm it offers, which says nothing about use.
@@ -428,17 +493,33 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 source: None,
             },
             curve: None,
+            digest: None,
             cipher: None,
         };
         let mut number = None;
+        // The numbers that each variable was set to, where each bit has a
+        // meaning, and what the last instruction read of them.
+        let mut variables = BTreeMap::new();
+        let mut bits = 0;
         for step in steps(method.code) {
             broken |= step == Step::Broken;
             if let Step::Member(token) = step {
+                if let Some(cipher) = made.get(&token) {
+                    reader.cipher = Some(*cipher);
+                }
                 match assembly.members.get(&token) {
-                    Some(member) => reader.member(member, number),
+                    Some(member) => reader.member(member, number, bits),
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
             }
+            if let (Step::Store(variable), Some(number)) = (&step, number) {
+                *variables.entry(*variable).or_insert(0) |= number;
+            }
+            bits = match step {
+                Step::Number(number) => number,
+                Step::Load(variable) => variables.get(&variable).copied().unwrap_or(0),
+                _ => 0,
+            };
             number = match step {
                 Step::Number(number) => Some(number),
                 _ => None,
@@ -514,13 +595,16 @@ struct Reader<'a> {
     place: Occurrence,
     /// A curve is named before the key that uses it.
     curve: Option<&'static str>,
+    /// So is the digest that a key is derived with.
+    digest: Option<&'static str>,
     /// The mode is set on a cipher that was made before.
     cipher: Option<Algorithm>,
 }
 
 impl Reader<'_> {
-    /// `number` is the one that was written right before the call.
-    fn member(&mut self, member: &Member, number: Option<i32>) {
+    /// `number` is the one that was written right before the call, and `bits`
+    /// those that can be set in it, also when it is in a variable.
+    fn member(&mut self, member: &Member, number: Option<i32>, bits: i32) {
         let Member {
             namespace,
             kind,
@@ -532,8 +616,12 @@ impl Reader<'_> {
                 self.curve = super::algorithms::curve(tail);
                 return;
             }
-            ("System.Security.Cryptography", "HashAlgorithmName") => hash(tail),
-            ("System.Security.Cryptography", _) if name == "set_Mode" => {
+            (CRYPTOGRAPHY, "HashAlgorithmName") => {
+                let digest = hash(tail);
+                self.digest = digest.map(|digest| digest.name);
+                digest
+            }
+            (CRYPTOGRAPHY, _) if name == "set_Mode" => {
                 let mode = match number {
                     Some(1) => Some("cbc"),
                     Some(2) => Some("ecb"),
@@ -544,16 +632,17 @@ impl Reader<'_> {
                 let cipher = self.cipher;
                 mode.and_then(|mode| Some(cipher?.in_mode(mode)))
             }
-            ("System.Security.Cryptography", _) => algorithm(kind, name),
+            (CRYPTOGRAPHY, _) => algorithm(kind, name),
             ("System.Net.Security", "SslStream") => Some(tls()),
             ("System.Net.Security", _) if name == "set_EnabledSslProtocols" => Some(tls()),
+            ("System.Net", "ServicePointManager") if name == "set_SecurityProtocol" => Some(tls()),
             (space, _) if space.starts_with(BOUNCY_CASTLE) => {
                 bouncy_castle(kind).map(|(algorithm, _)| algorithm)
             }
             _ => None,
         };
         let Some(algorithm) = known else {
-            if namespace == "System.Security.Cryptography" {
+            if namespace == CRYPTOGRAPHY {
                 let path = &self.place.location;
                 if CHOOSES.contains(&(kind, name)) {
                     let reason = "an algorithm is chosen by its name when it runs";
@@ -566,7 +655,12 @@ impl Reader<'_> {
             return;
         };
         let makes = matches!(name, "Create" | ".ctor");
+        let digest = match (kind, name) {
+            ("HashAlgorithmName", _) => None,
+            _ => self.digest.take(),
+        };
         let parameter = match algorithm.name {
+            "HKDF" | "PBKDF2" => digest,
             "ECDSA" | "ECDH" => self.curve.take(),
             "RSA" | "DSA" if makes => number.and_then(size),
             _ => None,
@@ -579,8 +673,8 @@ impl Reader<'_> {
         let finding = self
             .into
             .found(algorithm.with(parameter), function(name), place);
-        if name == "set_EnabledSslProtocols" {
-            finding.versions.extend(versions(number.unwrap_or(0)));
+        if matches!(name, "set_EnabledSslProtocols" | "set_SecurityProtocol") {
+            finding.versions.extend(versions(bits));
         }
     }
 }
@@ -630,11 +724,17 @@ fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "RSAEncryptionPadding" if mode("Pkcs1") => "RSAES-PKCS1",
         "RSASignaturePadding" if mode("Pss") => "RSASSA-PSS",
         "RSASignaturePadding" if mode("Pkcs1") => "RSASSA-PKCS1",
+        "ProtectedData" | "ProtectedMemory" => "DPAPI",
         "Rfc2898DeriveBytes" => "PBKDF2",
         "SlhDsa" => "SLH-DSA",
         "TripleDES" => "3DES",
         other => return hash(other),
     })
+}
+
+/// The block cipher that a type of .NET is.
+fn cipher(kind: &str) -> Option<Algorithm> {
+    algorithm(kind, "").filter(|algorithm| algorithm.primitive == Some("block-cipher"))
 }
 
 /// What a member does, where its name says so.
@@ -648,6 +748,8 @@ fn function(member: &str) -> Option<&'static str> {
         ("Decrypt", "decrypt"),
         ("TryDecrypt", "decrypt"),
         ("Encapsulate", "encapsulate"),
+        ("Protect", "encrypt"),
+        ("Unprotect", "decrypt"),
         ("Decapsulate", "decapsulate"),
         ("DeriveKey", "keyderive"),
         ("DeriveRawSecret", "keyderive"),
