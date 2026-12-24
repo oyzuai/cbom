@@ -2638,6 +2638,19 @@ fn deep_and_wide_rust_source_ends_somewhere() {
         format!("r{}\"{}", "#".repeat(MANY), "#".repeat(MANY)),
         "impl A<B> for C { fn f() { md5::compute(1); } }".repeat(MANY / 10),
         "/*".repeat(MANY),
+        format!("use ring::{}::*;{}", "a".repeat(100_000), "b;".repeat(MANY)),
+        format!("use ring::{}::*;{}", "a".repeat(1_000), "b;".repeat(MANY)),
+        "mod a{".repeat(MANY) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(100) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(60_000) + &"impl a{".repeat(60_000),
+        format!("mod {}{{{}", "a".repeat(1 << 20), "impl b{".repeat(100_000)),
+        format!("mod {}{{{}", "a".repeat(1_000), "impl b{}".repeat(MANY)),
+        "type a ".repeat((2 << 20) - 1),
+        "const a ".repeat((2 << 20) - 1),
+        "a<".repeat(1 << 20),
+        ";".repeat(60 << 20),
+        format!("use {}{{{}", "a::".repeat(30), "ring::*,".repeat(MANY)),
+        "a::from_name;".repeat(MANY),
     ];
     for source in sources {
         is_cheap("lib.rs", source.as_bytes());
@@ -2656,6 +2669,20 @@ fn rust_source_that_cannot_be_read_says_so() {
     is_reported("lib.rs", b"use ring as r; \xff", "could not be taken apart");
     is_reported("lib.rs", b"pub use ring as mine;", "hands on");
     is_reported("lib.rs", b"use my_crypto::seal;", "my_crypto");
+    for macros in [
+        "macro_rules! h { ($t:ident) => { sha1::$t::new() } }",
+        "macro_rules! h { ($t:ident) => { use sha1::$t; } }",
+        "use sha2 as s; macro_rules! h { ($t:ident) => { s::$t::new() } }",
+    ] {
+        is_reported("lib.rs", macros.as_bytes(), "by what it is given");
+    }
+    for call in [
+        "fn f() { openssl::hash::MessageDigest::from_name(\"md5\"); }",
+        "use openssl::symm::Cipher; fn f(n: Nid) { Cipher::from_nid(n); }",
+    ] {
+        is_reported("lib.rs", call.as_bytes(), "by its name or number");
+    }
+    is_reported("lib.rs", b"include!(\"other.inc\");", "another file");
     let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
     is_reported("Cargo.toml", manifest, "another name");
 }

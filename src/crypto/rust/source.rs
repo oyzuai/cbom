@@ -22,6 +22,10 @@ const MAX_DEPTH: usize = 32;
 /// parentheses, and in the first line of an `impl`.
 const MAX_PATH: usize = 32;
 const MAX_INSIDE: usize = 256;
+/// How deep code goes into braces.
+const MAX_SCOPES: usize = 256;
+/// What each takes is many times its length in the file.
+const MAX_TOKENS: usize = 4 << 20;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind<'a> {
@@ -44,20 +48,34 @@ struct Tokens<'a> {
     constants: Vec<u8>,
     /// The line of what starts at each of these places in the constants.
     lines: Vec<(usize, u32)>,
+    /// It has another file put into it that is not read as Rust by itself.
+    includes: bool,
 }
 
 /// The words, numbers and signs, without comments, texts and lifetimes. `None`
-/// if it is too much, or a comment or text has no end.
+/// if it is too much, a name is longer than any that people or tools write, or
+/// a comment or text has no end.
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
     budget.spend(source.len().checked_mul(8)?)?;
     let bytes = source.as_bytes();
     let (mut all, mut constants, mut lines) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut at, mut line) = (0, 1);
+    let (mut at, mut line, mut includes) = (0, 1, false);
+    if source.starts_with('\u{feff}') {
+        at = '\u{feff}'.len_utf8();
+    }
+    // The program that runs it as a script, and not what is said of the crate.
+    let first = source[at..].strip_prefix("#!");
+    if first.is_some_and(|rest| !rest.trim_start().starts_with('[')) {
+        at += source[at..].find('\n').unwrap_or(source.len() - at);
+    }
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte >= 0x80;
     while let Some(&byte) = bytes.get(at) {
         let rest = &bytes[at..];
         let start = at;
         let known = constants.len();
+        if all.len() >= MAX_TOKENS {
+            return None;
+        }
         if byte.is_ascii_whitespace() {
             at += 1;
         } else if rest.starts_with(b"//") {
@@ -80,6 +98,7 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             let text = &rest[opens..];
             let length = text.windows(end.len()).position(|part| part == end)?;
             constants.extend(&text[..length]);
+            includes |= is_included(&all, &text[..length]);
             at += opens + length + end.len();
         } else if byte == b'"' || matches!(rest, [b'b' | b'c', b'"', ..]) {
             at += 1 + usize::from(byte != b'"');
@@ -88,6 +107,7 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
                 at += 1 + usize::from(bytes[at] == b'\\');
             }
             constants.extend(&bytes[text..at]);
+            includes |= is_included(&all, &bytes[text..at]);
             at += 1;
         } else if byte == b'\'' || rest.starts_with(b"b'") {
             at += 1 + usize::from(byte == b'b');
@@ -119,6 +139,8 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             // r#type is the word after its sign.
             if &source[start..at] == "r" && bytes.get(at) == Some(&b'#') {
                 at += 1;
+            } else if at - start > MAX_NAME {
+                return None;
             } else {
                 let kind = Kind::Word(&source[start..at]);
                 all.push(Token { kind, line });
@@ -142,7 +164,23 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
         all,
         constants,
         lines,
+        includes,
     })
+}
+
+/// Whether this text, after these tokens, names a file that is put in here. One
+/// of Rust is read by itself.
+fn is_included(before: &[Token], text: &[u8]) -> bool {
+    let kinds = before.last_chunk::<3>().map(|last| last.map(|of| of.kind));
+    let is_macro = matches!(
+        kinds,
+        Some([
+            Kind::Word("include"),
+            Kind::Sign(b'!'),
+            Kind::Sign(b'(' | b'[' | b'{')
+        ])
+    );
+    is_macro && !text.ends_with(b".rs")
 }
 
 /// How a raw text begins: the length of that, and how many `#` it has.
@@ -326,6 +364,8 @@ struct Source<'a> {
     aliases: HashMap<&'a str, BTreeSet<Says>>,
     numbers: HashMap<&'a str, u32>,
     modules: BTreeSet<&'a str>,
+    /// Why a use in here can't be told.
+    open: Option<&'static str>,
 }
 
 impl<'a> Source<'a> {
@@ -338,6 +378,7 @@ impl<'a> Source<'a> {
             aliases: HashMap::new(),
             numbers: HashMap::new(),
             modules: BTreeSet::new(),
+            open: None,
         };
         let pairs = source.pairs();
         let mut around: Vec<_> = std::iter::once(0..source.tokens.len()).collect();
@@ -390,6 +431,9 @@ impl<'a> Source<'a> {
         // One can be made of another. Few are more than two deep.
         for _ in 0..2 {
             for (name, range) in &aliases {
+                if budget.is_spent() {
+                    return source;
+                }
                 let says = source.says_within(range.clone(), 0);
                 if !says.is_empty() {
                     source.aliases.insert(name, says);
@@ -436,7 +480,9 @@ impl<'a> Source<'a> {
     fn until(&self, at: usize, is: impl Fn(Kind<'a>) -> bool) -> usize {
         let end = self.tokens.len().min(at + MAX_INSIDE);
         let found = (at..end).find(|at| self.kind(*at).is_some_and(&is));
-        found.unwrap_or(end)
+        let found = found.unwrap_or(end);
+        let _ = self.budget.spend(found.saturating_sub(at));
+        found
     }
 
     /// Where the braces that open at each place close.
@@ -505,13 +551,19 @@ impl<'a> Source<'a> {
                     break;
                 }
                 Kind::Path => at += 1,
+                Kind::Sign(b'$') if path.first().is_some_and(|of| is_crate(of)) => {
+                    self.open = Some(BY_MACRO);
+                    break;
+                }
                 Kind::Sign(b'*') => {
                     // Every name is looked for in all of them.
                     if path
                         .first()
                         .is_some_and(|first| PUBLIC_NAMES.crates.contains(*first))
                     {
-                        self.globs.insert(path.join("::"));
+                        let path = path.join("::");
+                        let _ = self.budget.spend(path.len());
+                        self.globs.insert(path);
                     }
                     at += 1;
                     break;
@@ -556,9 +608,11 @@ impl<'a> Source<'a> {
                 _ => {}
             }
             if depth == 0 {
+                let _ = self.budget.spend(index - at);
                 return Some(index);
             }
         }
+        let _ = self.budget.spend(MAX_INSIDE);
         None
     }
 
@@ -626,6 +680,19 @@ impl<'a> Source<'a> {
         Vec::new()
     }
 
+    /// Whether this path begins with the name of such a crate.
+    fn is_of_crate(&self, written: &Written<'a>, at: usize, is: impl Fn(&str) -> bool) -> bool {
+        let same = self.imports.get(written.parts[0]).map_or(0, Vec::len);
+        if self.budget.spend(64 + 64 * same).is_none() {
+            return false;
+        }
+        let paths = self.resolve(&written.parts, at);
+        let _ = self.budget.spend(paths.iter().map(String::len).sum());
+        let is_there = |path: &String| is(path.split("::").next().unwrap_or_default());
+        paths.iter().any(is_there)
+            || paths.is_empty() && !self.modules.contains(written.parts[0]) && is(written.parts[0])
+    }
+
     /// What this path says, and how it is called in full.
     fn says(&self, written: &Written<'a>, at: usize) -> (BTreeSet<Says>, String) {
         let mut out = BTreeSet::new();
@@ -649,6 +716,9 @@ impl<'a> Source<'a> {
                 return (says.clone(), name);
             }
             for glob in &self.globs {
+                if self.budget.spend(glob.len() + name.len()).is_none() {
+                    break;
+                }
                 let path = format!("{glob}::{name}");
                 // Not what is said of everything in there.
                 let of_all = says_of(&format!("{glob}::_"));
@@ -665,7 +735,7 @@ impl<'a> Source<'a> {
     fn says_within(&self, range: Range<usize>, depth: usize) -> BTreeSet<Says> {
         let mut out = BTreeSet::new();
         let mut at = range.start;
-        while at < range.end && depth < 8 {
+        while at < range.end && depth < 8 && !self.budget.is_spent() {
             let Some(written) = self.written(at) else {
                 at += 1;
                 continue;
@@ -747,14 +817,15 @@ impl<'a> Source<'a> {
         let split = (start..end).find(|at| {
             self.kind(*at) == Some(Kind::Word("for")) && self.kind(at + 1) != Some(Kind::Sign(b'<'))
         });
-        Scope::Methods(match split {
+        let name = match split {
             Some(split) => format!(
                 "<{} as {}>",
                 self.full_name(split + 1..end, module),
                 self.full_name(start..split, module)
             ),
             None => format!("<{}>", self.full_name(start..end, module)),
-        })
+        };
+        Scope::Methods(shortened(&name, MAX_NAME).into_owned())
     }
 }
 
@@ -782,6 +853,15 @@ fn caller(scopes: &[Scope]) -> String {
         }
     }
     name
+}
+
+/// What it takes to put their names together.
+fn work(scopes: &[Scope]) -> usize {
+    let lengths = scopes.iter().map(|scope| match scope {
+        Scope::Module(name) | Scope::Methods(name) | Scope::Function(name) => 64 + name.len(),
+        Scope::Enum | Scope::Other => 64,
+    });
+    lengths.sum()
 }
 
 /// The module of a file that these are in: `self::a::b`.
@@ -813,6 +893,9 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         }
         match kind {
             Kind::Sign(b'{') => {
+                if scopes.len() >= MAX_SCOPES {
+                    return None;
+                }
                 scopes.push(next.take().unwrap_or(Scope::Other));
                 at += 1;
                 continue;
@@ -848,7 +931,9 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             // Not one that is a type: `fn f(x: impl Read)`.
             Kind::Word("impl") if round == 0 && next.is_none() => {
                 let end = source.until(at, |kind| kind == Kind::Sign(b'{'));
-                next = Some(source.methods(at + 1, end, &module(&scopes)));
+                budget.spend(work(&scopes))?;
+                let module = module(&scopes);
+                next = Some(source.methods(at + 1, end, &shortened(&module, MAX_NAME)));
             }
             _ => {}
         }
@@ -864,6 +949,17 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             at += 1;
             continue;
         };
+        let is_macro = source.kind(written.end) == Some(Kind::Path)
+            && source.kind(written.end + 1) == Some(Kind::Sign(b'$'));
+        if is_macro && source.is_of_crate(&written, at, is_crate) {
+            source.open = Some(BY_MACRO);
+        }
+        let last = written.parts.last();
+        if last.is_some_and(|last| ["fetch", "from_name", "from_nid"].contains(last))
+            && source.is_of_crate(&written, at, |name| name == "openssl")
+        {
+            source.open = Some(BY_NAME);
+        }
         let (mut says, mut symbol) = source.says(&written, at);
         if says.is_empty() {
             // What is in its angle brackets counts by itself.
@@ -904,7 +1000,8 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             budget.spend(numbers.len() * 8)?;
             size = key_size(&numbers);
         }
-        budget.spend(scopes.len() * 64)?;
+        budget
+            .spend(work(&scopes) + next.as_ref().map_or(0, |of| work(std::slice::from_ref(of))))?;
         // The code of a function also has what is said in its first line.
         let caller = match &next {
             Some(scope) => caller(&[&scopes[..], std::slice::from_ref(scope)].concat()),
@@ -991,6 +1088,16 @@ const MAX_USES: usize = 20_000;
 const HANDS_ON: &str =
     "hands on a cryptography crate under a name of its own, which is not followed into other files";
 const RENAMED: &str = "gives a cryptography crate another name, which is not followed";
+
+const BY_MACRO: &str =
+    "has a macro that picks from a cryptography crate by what it is given, which is not followed";
+const BY_NAME: &str = "asks OpenSSL for an algorithm by its name or number, which is not followed";
+const INCLUDES: &str = "has another file put into its code, which is not followed";
+
+/// Whether it is known what this crate has.
+fn is_crate(name: &str) -> bool {
+    PUBLIC_NAMES.crates.contains(name)
+}
 
 fn plain(name: &str) -> String {
     name.replace('-', "_")
@@ -1098,8 +1205,10 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             && !NEUTRAL.contains(&rest)
             && first != "rand"
     });
-    if hands_on {
-        into.missed(file.path, HANDS_ON);
+    let includes = tokens.includes.then_some(INCLUDES);
+    let hands_on = hands_on.then_some(HANDS_ON);
+    for why in [hands_on, includes, source.open].into_iter().flatten() {
+        into.missed(file.path, why);
     }
     for mark in marks::find(&tokens.constants, &[]) {
         let line = tokens.lines.partition_point(|(at, _)| *at <= mark.at);
@@ -1341,6 +1450,24 @@ mod tests {
             fn f<'a>(x: &'a str) { x.sha2(); let _ = ("md5::Md5", 'x', '\'', b'"', r#"sha1::Sha1"#); }
             use aes_gcm::aead::OsRng; fn g() { OsRng.fill(); }"##;
         assert_eq!(found(source), []);
+    }
+
+    #[test]
+    fn a_file_can_begin_with_what_is_not_rust() {
+        let code = "fn f() { md5::compute(1); }";
+        for first in [
+            "#!/usr/bin/env -S sh -c \"\n",
+            "\u{feff}\n",
+            "\u{feff}#!/bin/x '\n",
+        ] {
+            let row = [row("MD5", 2, "app::net::f")];
+            assert_eq!(found(&format!("{first}{code}")), row, "{first}");
+        }
+        assert_eq!(
+            found("#![doc = \"\n\"] use md5::compute;fn f(){compute(1)}").len(),
+            1
+        );
+        assert_eq!(found(&format!("\u{feff}use md5::compute; {code}")).len(), 1);
     }
 
     #[test]
