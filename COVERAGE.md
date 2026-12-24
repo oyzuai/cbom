@@ -231,9 +231,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   another is reported as chosen when the program runs.
 - An address without its beginning, such as `/a` in the script of a page, is not
   reported. It goes to where the page came from.
-- Connections go by lists of libraries. One that isn't in them is only reported
-  if it is given an address with `https:` in a usual way.
-- `curl https://…` in a shell script is not reported as a use of TLS.
+- Connections go by lists of libraries and programs. One that isn't in them is
+  only reported if it is given an address with `https:` in a usual way. What
+  package managers and other programs connect to by themselves is not told.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
