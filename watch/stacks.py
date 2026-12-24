@@ -160,7 +160,9 @@ def java(root, version, found):
     found.run(["sh", "-c", 'javac -d uses "$0"/*.java', found.given / "uses"], [root], env)
     found.files = [f"/work/uses/{path.stem}.class" for path in found.files]
     found.offers["nothing"] = first(found.offered(["java", "Client"], [root], env))
-    found.programs["nothing"] = "/work/Client.class"
+    # A class doesn't say which Java runs it, so that one's own words go with it.
+    found.run(["sh", "-c", 'mkdir app && cp Client.class "$0" app', root / "release"], [root], env)
+    found.programs["nothing"] = "/work/app"
 
 
 def node(root, version, found):

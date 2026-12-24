@@ -126,6 +126,7 @@ the lists under the table say what is known to go wrong.
 | Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | Java settings | Spring, java.security and Tomcat | Yes | 5 of 5 | 6 of 6 | 4 of 4 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
+| IIS settings | applicationHost.config | Yes | 2 of 2 | – | – | – | – | 1 of 1 | – | – |
 | WebAssembly | Module with the names of its functions, linked to OpenSSL | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | WebAssembly | npm package with a module without names, and one packed into a text | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
@@ -288,7 +289,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
-| Settings of IIS | Files | Not yet | Not yet |
+| Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
 
 ## Known limits
 

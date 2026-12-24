@@ -1,6 +1,6 @@
 # Names that need nothing from us, and why. Every line hides a silence from WATCHED.md,
-# so a person reads each new one. `*` stands for anything. Those of Go are in
-# knowledge/go.json, where the program uses them too.
+# so a person reads each new one. `*` stands for anything. Those of Go and
+# Java are in knowledge/, with what the program uses.
 
 [node.nothing]
 "crypto.getCiphers" = "lists names"
