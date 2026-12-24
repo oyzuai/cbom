@@ -25,10 +25,15 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                     Some(caller) => format!(", from {caller}"),
                     None => String::new(),
                 };
+                let mut at = location(place["location"].as_str().unwrap_or_default());
+                // SARIF counts lines from one, and compilers write zero for none.
+                if let Some(line) = place["line"].as_u64().filter(|line| *line > 0) {
+                    at["physicalLocation"]["region"] = json!({"startLine": line});
+                }
                 results.push(
                     json!({"ruleId": id, "kind": "informational", "level": "none",
                     "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},
-                    "locations": [location(place["location"].as_str().unwrap_or_default())],
+                    "locations": [at],
                     "properties": {"evidence": evidence}}),
                 );
             }

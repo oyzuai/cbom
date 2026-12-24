@@ -1,0 +1,269 @@
+//! The parts of a class file that are needed here (JVM specification, chapter 4).
+
+/// The Java machine takes no more code in one method.
+const MAX_CODE: usize = 65_535;
+
+#[derive(Clone, Copy)]
+pub(super) enum Constant<'a> {
+    Text(&'a [u8]),
+    Int(i32),
+    /// The text's index, for a class or a string.
+    Class(u16),
+    String(u16),
+    /// The class's index and the name and type's.
+    Member(u16, u16),
+    NameAndType(u16, u16),
+    /// A method or field that is passed on as a value, by its member's index.
+    Handle(u16),
+    /// The name and type's index of a call that is only bound when it runs.
+    Dynamic(u16),
+    Other,
+}
+
+/// Reads big-endian values; `None` once the bytes run out.
+pub(super) struct Reader<'a> {
+    bytes: &'a [u8],
+    pub at: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    pub(super) fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let taken = self.bytes.get(self.at..self.at.checked_add(count)?)?;
+        self.at += count;
+        Some(taken)
+    }
+
+    pub(super) fn u1(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    pub(super) fn u2(&mut self) -> Option<u16> {
+        Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?))
+    }
+
+    pub(super) fn u4(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+}
+
+pub(super) struct Class<'a> {
+    pub constants: Vec<Constant<'a>>,
+    pub name: &'a str,
+    /// The class it extends, and the interfaces it has.
+    pub above: Vec<&'a str>,
+    pub fields: Vec<Member<'a>>,
+    pub methods: Vec<Member<'a>>,
+}
+
+/// A field or method of the class itself.
+pub(super) struct Member<'a> {
+    pub flags: u16,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub code: Option<Code<'a>>,
+}
+
+impl Member<'_> {
+    pub(super) fn is_static(&self) -> bool {
+        self.flags & 0x8 != 0
+    }
+
+    /// Whether a class below can have its own in place of this one.
+    pub(super) fn is_open(&self) -> bool {
+        // Private and static ones, and what makes an object, are never replaced.
+        self.flags & 0xa == 0 && !self.name.starts_with('<')
+    }
+}
+
+pub(super) struct Code<'a> {
+    pub bytes: &'a [u8],
+    pub locals: usize,
+    pub handlers: Vec<Handler>,
+    /// Where each line of the source starts in the code, in no order.
+    pub lines: Vec<(u16, u16)>,
+}
+
+/// Where code goes when something fails between two places.
+pub(super) struct Handler {
+    pub start: usize,
+    pub end: usize,
+    pub target: usize,
+}
+
+impl<'a> Class<'a> {
+    pub(super) fn read(bytes: &'a [u8]) -> Option<Self> {
+        let mut reader = Reader::new(bytes);
+        reader.take(8)?;
+        let mut class = Self {
+            constants: constants(&mut reader)?,
+            name: "",
+            above: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+        };
+        reader.take(2)?;
+        class.name = class.class(reader.u2()?)?;
+        // Only the class of all objects has none above it.
+        let above = reader.u2()?;
+        if above != 0 {
+            class.above.push(class.class(above)?);
+        }
+        for _ in 0..reader.u2()? {
+            class.above.push(class.class(reader.u2()?)?);
+        }
+        class.fields = class.members(&mut reader)?;
+        class.methods = class.members(&mut reader)?;
+        Some(class)
+    }
+
+    fn members(&self, reader: &mut Reader<'a>) -> Option<Vec<Member<'a>>> {
+        let mut members = Vec::new();
+        for _ in 0..reader.u2()? {
+            let flags = reader.u2()?;
+            let (name, kind) = (self.text(reader.u2()?)?, self.text(reader.u2()?)?);
+            let mut code = None;
+            for _ in 0..reader.u2()? {
+                let name = self.text(reader.u2()?);
+                let length = reader.u4()? as usize;
+                let content = reader.take(length)?;
+                if name == Some("Code") {
+                    code = Some(self.code(content)?);
+                }
+            }
+            members.push(Member {
+                flags,
+                name,
+                kind,
+                code,
+            });
+        }
+        Some(members)
+    }
+
+    fn code(&self, content: &'a [u8]) -> Option<Code<'a>> {
+        let mut reader = Reader::new(content);
+        reader.take(2)?;
+        let locals = reader.u2()?.into();
+        let length = reader.u4()? as usize;
+        if length > MAX_CODE {
+            return None;
+        }
+        let bytes = reader.take(length)?;
+        let mut handlers = Vec::new();
+        for _ in 0..reader.u2()? {
+            handlers.push(Handler {
+                start: reader.u2()?.into(),
+                end: reader.u2()?.into(),
+                target: reader.u2()?.into(),
+            });
+            reader.take(2)?;
+        }
+        let mut lines = Vec::new();
+        for _ in 0..reader.u2()? {
+            let name = self.text(reader.u2()?);
+            let length = reader.u4()? as usize;
+            let mut about = Reader::new(reader.take(length)?);
+            if name == Some("LineNumberTable") {
+                for _ in 0..about.u2()? {
+                    lines.push((about.u2()?, about.u2()?));
+                }
+            }
+        }
+        Some(Code {
+            bytes,
+            locals,
+            handlers,
+            lines,
+        })
+    }
+
+    pub(super) fn get(&self, index: u16) -> Constant<'a> {
+        let constant = self.constants.get(usize::from(index));
+        constant.copied().unwrap_or(Constant::Other)
+    }
+
+    pub(super) fn text(&self, index: u16) -> Option<&'a str> {
+        match self.get(index) {
+            Constant::Text(text) => std::str::from_utf8(text).ok(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn class(&self, index: u16) -> Option<&'a str> {
+        match self.get(index) {
+            Constant::Class(name) => self.text(name),
+            _ => None,
+        }
+    }
+
+    /// The class, name and descriptor of a method or field.
+    pub(super) fn member(&self, index: u16) -> Option<(&'a str, &'a str, &'a str)> {
+        let Constant::Member(class, member) = self.get(index) else {
+            return None;
+        };
+        let (name, kind) = self.name_and_type(member)?;
+        Some((self.class(class)?, name, kind))
+    }
+
+    /// The name and descriptor of a call that is only bound when it runs.
+    pub(super) fn dynamic(&self, index: u16) -> Option<(&'a str, &'a str)> {
+        match self.get(index) {
+            Constant::Dynamic(member) => self.name_and_type(member),
+            _ => None,
+        }
+    }
+
+    fn name_and_type(&self, index: u16) -> Option<(&'a str, &'a str)> {
+        match self.get(index) {
+            Constant::NameAndType(name, kind) => Some((self.text(name)?, self.text(kind)?)),
+            _ => None,
+        }
+    }
+}
+
+fn constants<'a>(reader: &mut Reader<'a>) -> Option<Vec<Constant<'a>>> {
+    let count = usize::from(reader.u2()?);
+    let mut constants = vec![Constant::Other];
+    while constants.len() < count {
+        let constant = match reader.u1()? {
+            1 => {
+                let length = usize::from(reader.u2()?);
+                Constant::Text(reader.take(length)?)
+            }
+            3 => Constant::Int(reader.u4()? as i32),
+            5 | 6 => {
+                reader.take(8)?;
+                // These two take up two places.
+                constants.push(Constant::Other);
+                Constant::Other
+            }
+            7 => Constant::Class(reader.u2()?),
+            8 => Constant::String(reader.u2()?),
+            9..=11 => Constant::Member(reader.u2()?, reader.u2()?),
+            12 => Constant::NameAndType(reader.u2()?, reader.u2()?),
+            4 => {
+                reader.take(4)?;
+                Constant::Other
+            }
+            15 => {
+                reader.take(1)?;
+                Constant::Handle(reader.u2()?)
+            }
+            17 | 18 => {
+                reader.take(2)?;
+                Constant::Dynamic(reader.u2()?)
+            }
+            16 | 19 | 20 => {
+                reader.take(2)?;
+                Constant::Other
+            }
+            _ => return None,
+        };
+        constants.push(constant);
+    }
+    Some(constants)
+}

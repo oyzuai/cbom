@@ -431,6 +431,7 @@ fn place(file: &File, symbol: &str) -> Occurrence {
     Occurrence {
         evidence: Evidence::Certificate,
         location: file.path.to_owned(),
+        line: None,
         symbol: symbol.to_owned(),
         caller: None,
     }

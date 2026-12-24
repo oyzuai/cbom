@@ -115,6 +115,16 @@ impl Class {
         vec![0xb8, high, low]
     }
 
+    /// The instructions that take the text in a field, and put one there.
+    pub fn field(&mut self, class: &str, name: &str) -> [Vec<u8>; 2] {
+        let class = self.class(class);
+        let (name, kind) = (self.text(name), self.text("Ljava/lang/String;"));
+        let member = self.add(12, &[name.to_be_bytes(), kind.to_be_bytes()].concat());
+        let field = self.add(9, &[class.to_be_bytes(), member.to_be_bytes()].concat());
+        let [high, low] = field.to_be_bytes();
+        [vec![0xb2, high, low], vec![0xb3, high, low]]
+    }
+
     pub fn build(mut self, name: &str, methods: &[Vec<u8>]) -> Vec<u8> {
         let this = self.class(name);
         let (code, method, kind) = (self.text("Code"), self.text("m"), self.text("()V"));

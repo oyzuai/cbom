@@ -28,14 +28,25 @@ it is, and has a reader for each:
 - *Go* (`crypto/go.rs`): every Go program has the names of its functions for stack
   traces, also when it was stripped. Its tables say which function each piece of
   code came from, also after inlining, so calls are followed back to who makes them.
-- *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code is
-  read far enough to tell which text goes to which call.
+- *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
+  every method is followed to tell which text goes to which call, and the names are
+  then followed through the whole program (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order.
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
   yet, and are reported as not read.
+
+![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
+
+Java programs often write the name in one class and ask for it in another. While the
+classes are read, `crypto/java/program.rs` keeps which field, parameter and result
+gives its text to which other. At the end it goes through them until nothing new
+arrives. A name that reaches a call is used there. What can't be told is open, and so
+is all that it reaches: the names that are known are still listed, and the class is
+reported as one where an algorithm is chosen when it runs. A call on an object can
+mean the method of any class below it, so more names can be listed than one run uses.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

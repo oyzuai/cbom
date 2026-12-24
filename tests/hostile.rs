@@ -16,6 +16,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -617,7 +618,10 @@ fn a_link_out_of_a_folder_is_named() {
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
-    let folder = folder(&format!("cheap-{name}"));
+    // Tests run beside each other, and may use the same name.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = folder(&format!("cheap-{next}"));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -654,6 +658,31 @@ const DIGEST: &str = "java/security/MessageDigest";
 const KIND: &str = "(Ljava/lang/String;)V";
 
 #[test]
+fn subroutines_of_old_java_are_followed() {
+    let mut class = Class::default();
+    let (other, name) = (class.load("SHA-512"), class.load("MD5"));
+    let call = class.call(DIGEST, "getInstance", KIND);
+    let method = [
+        &other[..],
+        // astore_0, jsr to the subroutine, aload_0
+        &[0x4b, 0xa8, 0, 8, 0x2a],
+        &call,
+        // return, and the subroutine: astore_1, the name, astore_0, ret 1
+        &[0xb1, 0x4c],
+        &name,
+        &[0x4b, 0xa9, 1],
+    ]
+    .concat();
+    let answer = scan("A.class", &class.build("a/A", &[method]), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let found = answer["findings"].to_string();
+    assert!(
+        found.contains("MD5") && found.contains("own-call"),
+        "{found}"
+    );
+}
+
+#[test]
 fn a_small_class_cannot_fill_memory() {
     let long = "z".repeat(60_000);
     // More code than Java takes, and then as much as it does in many methods.
@@ -664,6 +693,45 @@ fn a_small_class_cannot_fill_memory() {
         let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
         assert!(said.contains("not read"), "{said}");
     }
+}
+
+#[test]
+fn many_names_through_many_fields_end_somewhere() {
+    let mut classes = Vec::new();
+    for file in 0..150 {
+        let mut class = Class::default();
+        let mut code = Vec::new();
+        let fields: Vec<_> = (0..5000)
+            .map(|index| {
+                class.field(
+                    &format!("a/A{}", (file + index) % 150),
+                    &format!("f{index}"),
+                )
+            })
+            .collect();
+        for index in 0..5000 {
+            // Each gives to the one before it, so they are gone through again and again.
+            let to = &fields[(index + 4999) % 5000][1];
+            code.extend([&fields[index][0][..], to].concat());
+        }
+        for index in 0..200 {
+            let name = class.load(&format!("AES/{file}/{index}"));
+            code.extend([&name[..], &fields[index][1]].concat());
+        }
+        let ask = class.call(DIGEST, "getInstance", KIND);
+        code.extend([&fields[4000][0][..], &ask].concat());
+        code.push(0xb1);
+        classes.push((
+            format!("A{file}.class"),
+            class.build(&format!("a/A{file}"), &[code]),
+        ));
+    }
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    let said = is_cheap("fields.jar", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
 }
 
 #[test]

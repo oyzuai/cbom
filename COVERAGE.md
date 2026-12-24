@@ -18,17 +18,17 @@ the lists under the table say what is known to go wrong.
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Java | Jar | In part, and it says so | 5 of 5 | 3 of 4 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | Jar with its libraries merged in (shaded) | In part, and it says so | 5 of 5 | 3 of 5, 1 in part | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | Jar with jars inside (Spring Boot) | In part, and it says so | 5 of 5 | 4 of 5 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | War | In part, and it says so | 5 of 5 | 4 of 5 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar | In part, and it says so | 5 of 5 | 7 of 7 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar with its libraries merged in (shaded) | In part, and it says so | 5 of 5 | 7 of 8, 1 in part | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar with jars inside (Spring Boot) | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | War | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
-| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 10 of 10 | 7 of 9, 1 in part | 10 of 11, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 10 of 10 | 11 of 12, 1 in part | 10 of 11, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
@@ -36,14 +36,10 @@ the lists under the table say what is known to go wrong.
 
 ## Not found
 
-- SHA-1. The name goes through a method of the program. It is listed as present, and the class as not fully read.
-  In: Java (Jar); Java (Jar with its libraries merged in (shaded)); Java (Jar with jars inside (Spring Boot)); Java (War).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- SHA-1 in app.jar. The name goes through a method of the program. It is listed as present, and the class as not fully read.
-  In: Container image (Go program, jar and certificate in gzip and zstd layers).
 - MD5. JavaScript is not read yet.
   In: Node.js (npm package).
 - MD5. Python is not read yet.

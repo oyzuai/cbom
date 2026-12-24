@@ -29,7 +29,7 @@ go_program tls linux amd64 go-tls &
 go_program clean linux amd64 go-clean &
 wait
 
-java_classes() { javac -g:none --release 17 -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
+java_classes() { javac -g:source,lines --release 17 -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 jar_of "$out/planted.jar" -C "$work/java/planted" .

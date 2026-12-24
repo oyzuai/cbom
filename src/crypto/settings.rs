@@ -196,6 +196,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
                 Occurrence {
                     evidence: Evidence::Certificate,
                     location: file.path.to_owned(),
+                    line: None,
                     symbol: comment.clone(),
                     caller: None,
                 },

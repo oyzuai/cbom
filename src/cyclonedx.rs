@@ -199,10 +199,12 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
             }
-            occurrences.push(
-                json!({"location": place["location"], "symbol": place["symbol"],
-                "additionalContext": context}),
-            );
+            let mut occurrence = json!({"location": place["location"],
+                "symbol": place["symbol"], "additionalContext": context});
+            if let Some(line) = place["line"].as_u64() {
+                occurrence["line"] = json!(line);
+            }
+            occurrences.push(occurrence);
         }
         let (seen, listed) = (finding["seen"].as_u64(), finding["occurrences"].as_array());
         if let (Some(seen), Some(listed)) = (seen, listed) {

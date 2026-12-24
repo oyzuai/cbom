@@ -5,7 +5,7 @@
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
 //! family, parameter, mode, paddings, functions, groups, groups_from, versions,
 //! seen,
-//! occurrences: [{evidence, location, symbol, caller}]}`. A `certificate` has
+//! occurrences: [{evidence, location, line, symbol, caller}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
@@ -68,6 +68,8 @@ impl Evidence {
 struct Occurrence {
     evidence: Evidence,
     location: String,
+    /// In the source, where the artifact says it.
+    line: Option<u32>,
     /// The function, class or certificate that was named.
     symbol: String,
     /// The code that asks for it, where that can be told.
@@ -102,6 +104,9 @@ impl Places {
         let places = self.0.iter().take(MAX_OCCURRENCES).map(|place| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
+            if let Some(line) = place.line {
+                out["line"] = json!(line);
+            }
             if let Some(caller) = &place.caller {
                 out["caller"] = json!(caller);
             }
@@ -169,10 +174,8 @@ pub struct Cryptography {
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
-    /// Archives with Java code that chooses an algorithm when it runs, and the
-    /// names of algorithms in their code, which it may choose from.
-    chosen_later: BTreeSet<String>,
-    choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
+    /// What waits until all Java classes are known.
+    java: java::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -232,9 +235,9 @@ impl Cryptography {
         self.findings.entry(algorithm).or_default()
     }
 
-    /// Whether there is still room for this text.
-    fn keep(&mut self, text: &str) -> bool {
-        self.kept += text.len() + size_of::<String>();
+    /// Whether there is still room for a text this long.
+    fn keep(&mut self, size: usize) -> bool {
+        self.kept += size + size_of::<String>();
         self.kept <= MAX_KEPT
     }
 
@@ -265,7 +268,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "3"
+        "4"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -296,7 +299,7 @@ impl Detector for Cryptography {
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
             Kind::Launcher { packed: false } => {
-                if self.keep(file.path) {
+                if self.keep(file.path.len()) {
                     self.launchers.insert(without_end(file.path).to_owned());
                     return Ok(());
                 }
@@ -319,7 +322,7 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
-        java::choices(self);
+        java::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);

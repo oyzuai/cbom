@@ -266,6 +266,23 @@ fn a_program_without_cryptography_has_none() {
 }
 
 #[test]
+fn a_find_names_its_line() {
+    let source = include_str!("corpus/src/java/planted/ex/Planted.java");
+    let answer = scan("planted.jar");
+    for (name, code) in [
+        ("SHA-1", "digest(\"SHA-1\")"),
+        ("RC4", "getInstance(\"RC4\")"),
+    ] {
+        let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+        let found = findings(&answer).iter().any(|finding| {
+            text(&finding["name"]) == name
+                && finding.to_string().contains(&format!("\"line\":{line}"))
+        });
+        assert!(found, "{name} at line {line}: {answer}");
+    }
+}
+
+#[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
         assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);

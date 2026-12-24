@@ -162,6 +162,18 @@
       {
         "name": "TLS",
         "kind": "protocol"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest"
       }
     ],
     "library": [
@@ -482,9 +494,6 @@
       "unread": [
         "an algorithm is chosen when it runs"
       ],
-      "misses": {
-        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
-      },
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
       }
@@ -501,9 +510,6 @@
       "unread": [
         "an algorithm is chosen when it runs"
       ],
-      "misses": {
-        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
-      },
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
       },
@@ -526,9 +532,6 @@
       "unread": [
         "an algorithm is chosen when it runs"
       ],
-      "misses": {
-        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
-      },
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
       }
@@ -545,9 +548,6 @@
       "unread": [
         "an algorithm is chosen when it runs"
       ],
-      "misses": {
-        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
-      },
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
       }
@@ -671,9 +671,6 @@
         "RSASSA-PKCS1": "It signs the certificate",
         "RSA-3072": "The key of the certificate",
         "HMAC-SHA-256": "PBKDF2 uses it in the jar"
-      },
-      "misses": {
-        "SHA-1 in app.jar": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
       }
     },
     {
