@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="The parts of an Android app: its classes go the same way as Java's, and are then given the names that the mapping file has. The signature, the texts and the settings are read by themselves">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="330"/>
+  <text class="small" x="115" y="22" text-anchor="middle">In the app</text>
+  <rect x="20" y="32" width="190" height="50" rx="6"/>
+  <text x="115" y="53" text-anchor="middle">classes.dex</text>
+  <text class="small" x="115" y="71" text-anchor="middle">all classes, on registers</text>
+  <rect x="20" y="102" width="190" height="50" rx="6"/>
+  <text x="115" y="123" text-anchor="middle">Mapping file</text>
+  <text class="small" x="115" y="141" text-anchor="middle">a.a is ex.Planted</text>
+  <rect x="20" y="172" width="190" height="60" rx="6"/>
+  <text x="115" y="197" text-anchor="middle">Texts and pages</text>
+  <text class="small" x="115" y="217" text-anchor="middle">resources.arsc, manifest</text>
+  <rect x="20" y="252" width="190" height="60" rx="6"/>
+  <text x="115" y="277" text-anchor="middle">(signature)</text>
+  <text class="small" x="115" y="297" text-anchor="middle">not in the list of files</text>
+  <rect x="260" y="32" width="150" height="50" rx="6"/>
+  <text x="335" y="53" text-anchor="middle">Follow each method</text>
+  <text class="small" x="335" y="71" text-anchor="middle">what is in each register</text>
+  <rect x="460" y="32" width="170" height="50" rx="6"/>
+  <text x="545" y="53" text-anchor="middle">Follow the program</text>
+  <text class="small" x="545" y="71" text-anchor="middle">the same as for Java</text>
+  <rect x="460" y="102" width="170" height="50" rx="6"/>
+  <text x="545" y="123" text-anchor="middle">Give names back</text>
+  <text class="small" x="545" y="141" text-anchor="middle">and lines of the source</text>
+  <rect x="690" y="92" width="170" height="70" rx="6"/>
+  <text x="775" y="122" text-anchor="middle">Calls, with who asks</text>
+  <text class="small" x="775" y="142" text-anchor="middle">own-call, dependency-call</text>
+  <rect x="690" y="172" width="170" height="60" rx="6"/>
+  <text x="775" y="197" text-anchor="middle">Names of algorithms</text>
+  <text class="small" x="775" y="217" text-anchor="middle">library-name</text>
+  <rect x="690" y="252" width="170" height="60" rx="6"/>
+  <text x="775" y="277" text-anchor="middle">Who signed, and how</text>
+  <text class="small" x="775" y="297" text-anchor="middle">certificate</text>
+  <path d="M210 57H258"/><path d="M410 57H458"/><path d="M545 82V100"/>
+  <path d="M210 127H458"/><path d="M210 112L262 84"/><text class="small" x="335" y="110" text-anchor="middle">which are libraries</text><path d="M630 127H688"/>
+  <path class="open" d="M210 202H688"/><path d="M210 282H688"/>
+  <text class="small" x="449" y="194" text-anchor="middle">nothing shows that these are used</text>
+</svg>

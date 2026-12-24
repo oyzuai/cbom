@@ -516,3 +516,21 @@ pub fn has_more(bytes: &[u8], from: usize, mut known: Vec<(usize, usize)>) -> bo
     }
     false
 }
+
+/// What an apk is signed with ends with this, right before the list of files.
+pub const SIGNATURE_END: &[u8] = b"APK Sig Block 42";
+
+/// Where the signature of an apk is that ends at this place.
+pub fn signature(bytes: &[u8], list: usize) -> Option<std::ops::Range<usize>> {
+    let size = |at: usize| {
+        let size = bytes.get(at..at.checked_add(8)?)?;
+        usize::try_from(u64::from_le_bytes(size.try_into().ok()?)).ok()
+    };
+    if !bytes.get(..list)?.ends_with(SIGNATURE_END) {
+        return None;
+    }
+    // Its size is written at both ends, and leaves out the first of them.
+    let length = size(list.checked_sub(24)?)?;
+    let start = list.checked_sub(length.checked_add(8)?)?;
+    (length >= 24 && size(start)? == length).then_some(start..list)
+}

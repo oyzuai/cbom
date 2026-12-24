@@ -408,6 +408,22 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    // One has the lines, and one has shortened names and a file that maps them.
+    for program in ["android-debug.apk", "android.aab"] {
+        let answer = scan(program, false);
+        for (name, method, code) in [
+            ("RC4", "ex.Planted.ciphers", "getInstance(\"RC4\")"),
+            ("SHA-1", "ex.Planted.main", "digest(\"SHA-1\")"),
+        ] {
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let at = format!("\"ex/Planted.java:{line}\"");
+            let found = findings(&answer).iter().any(|finding| {
+                let all = finding.to_string();
+                text(&finding["name"]) == name && all.contains(&at) && all.contains(method)
+            });
+            assert!(found, "{program}, {name} at {at}: {answer}");
+        }
+    }
     let source = include_str!("corpus/src/go/planted/main.go");
     let line = 1 + source
         .lines()
@@ -770,6 +786,13 @@ the lists under the table say what is known to go wrong.
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
+         - A Java method that is looked up by its name is reported if it can be one that\n\
+         \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
+         - A list of shortened names is believed if it has the number that the Android app\n\
+         \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
+         \x20 that moved a library below a name of its own, can hide the library.\n\
+         - Android code in the assets of an app, which the app may load by itself, is\n\
+         \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
@@ -815,4 +838,17 @@ fn the_checklist_says_what_these_tests_show() {
         written == coverage(),
         "COVERAGE.md is out of date: run it with UPDATE_COVERAGE=1"
     );
+}
+
+/// Of two with the same name, the last would take the place of the first.
+#[test]
+fn no_two_lists_have_one_name() {
+    let text = fs::read_to_string(folder().join("corpus/cases.json")).unwrap();
+    let lists = text.lines().filter_map(|line| line.strip_prefix("    \""));
+    let names = lists.filter_map(|line| line.split_once("\": ["));
+    let mut seen = BTreeSet::new();
+    for (name, _) in names {
+        assert!(seen.insert(name), "{name} is there twice");
+    }
+    assert!(!seen.is_empty());
 }

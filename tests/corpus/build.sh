@@ -7,6 +7,7 @@
 # gcc, zig 0.17, cargo, node 22 with npm (which fetches the bundlers, bun and deno),
 # python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
+# android.sh says what it needs for the Android apps.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -82,6 +83,7 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
 # library with the names of its functions takes its place.
 c="$here/src/c"
