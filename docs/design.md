@@ -55,7 +55,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
+source, `knowledge/`, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
