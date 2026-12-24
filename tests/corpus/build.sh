@@ -4,7 +4,7 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22, python3 and bcprov.jar
+# gcc, cargo 1.99 with cargo-zigbuild and zig, node 22, python3 and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -56,6 +56,24 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+rust_program() { # program, target or nothing, profile, name
+  local folder=$work/rust-$4 build=build
+  if [ -n "$2" ]; then build=zigbuild; fi
+  (cd "$here/src/rust" && CARGO_TARGET_DIR=$folder \
+    cargo $build -q --locked --profile "$3" -p "$1" ${2:+--target "$2"})
+  local built=$folder/$2/$3/$1
+  if [ -e "$built.exe" ]; then built=$built.exe; fi
+  pack "$built" "$4"
+}
+# Those of zig have no names, as most programs that are given to others.
+rust_program planted "" release rust-linux-amd64
+rust_program planted "" small rust-small
+rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
+rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
+rust_program planted aarch64-apple-darwin release rust-darwin-arm64
+rust_program tls "" release rust-tls
+rust_program clean "" release rust-clean
+
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '
 import sys, zipfile
@@ -68,9 +86,6 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --transform 's,^\.,packag
   -czf "$out/planted-1.0.0.tgz" -C "$here/src/node" ./index.js ./package.json
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
 pack "$work/native" native-openssl
-cp -r "$here/src/rust" "$work/rust"
-(cd "$work/rust" && cargo build -q --release)
-pack "$work/rust/target/release/planted" rust-linux-amd64
 
 # Certificates and keys. The keys are made here and used nowhere.
 mkdir "$work/keys" && cd "$work/keys"

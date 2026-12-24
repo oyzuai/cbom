@@ -1,0 +1,9 @@
+[package]
+name = "tls"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

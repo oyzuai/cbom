@@ -104,6 +104,13 @@ fn damaged_programs_that_can_be_placed_anywhere() {
 }
 
 #[test]
+fn damaged_rust_programs() {
+    survives("rust-linux-amd64.zst", 60);
+    survives("rust-darwin-arm64.zst", 60);
+    survives("rust-windows-amd64.exe.zst", 60);
+}
+
+#[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
     survives("dotnet-single-file.zst", 200);
@@ -857,6 +864,67 @@ fn many_generators_before_many_sizes_end_somewhere() {
     let class = class.build("a/A", &vec![code; 1_000]);
     let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
     assert!(said.contains("not read"), "{said}");
+}
+
+/// A name in which each type holds the one before it twice.
+fn long_name() -> String {
+    let start = "INvC1a1f";
+    let mut inner = "NtC4sha26Sha256".to_owned();
+    for depth in 0..24 {
+        // The innermost of them begins this far behind the start.
+        let place = start.len() + 24 - depth;
+        let place = match place - 1 {
+            digit @ 0..=9 => (b'0' + digit as u8) as char,
+            letter => (b'a' + (letter - 10) as u8) as char,
+        };
+        inner = format!("T{inner}B{place}_E");
+    }
+    format!("_R{start}{inner}E")
+}
+
+#[test]
+fn calls_in_a_rust_program_belong_to_its_functions() {
+    // call Sha256, ret; and Sha256 itself.
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let program = made::rust(
+        &code,
+        &[
+            (0, "_RNvC7planted4main"),
+            (8, "_RNvMC4sha2NtB2_6Sha2563new"),
+        ],
+    );
+    let answer = scan("planted", &program, Limits::default());
+    let text = answer["findings"]["cryptography"].to_string();
+    assert!(text.contains("\"caller\":\"planted::main\""), "{answer}");
+    assert!(text.contains("own-call"), "{answer}");
+}
+
+#[test]
+fn many_functions_with_long_names_end_somewhere() {
+    const COUNT: usize = 200_000;
+    let name = long_name();
+    let mut code = Vec::new();
+    let mut symbols = vec![(0, "_RNvMC4sha2NtB2_6Sha2563new")];
+    code.resize(16, 0xc3);
+    for index in 0..COUNT {
+        symbols.push((code.len() as u64, [&*name, "_RNvC7planted4main"][index % 2]));
+        let distance = -(code.len() as i32 + 5);
+        code.push(0xe8);
+        code.extend(distance.to_le_bytes());
+        code.extend([0xc3; 3]);
+    }
+    let said = is_cheap("program", &made::rust(&code, &symbols));
+    assert!(said.contains("too much work"), "{said}");
+}
+
+#[test]
+fn many_source_files_in_a_rust_program_end_somewhere() {
+    let mut files = b"/library/core/src/".to_vec();
+    for index in 0..1_000_000 {
+        files.extend(format!("/a{index}-1.0.0/src/a{index}.rs").bytes());
+    }
+    is_cheap("program", &made::rust(&files, &[]));
+    is_cheap("program", &made::rust(&b"/src/".repeat(4 << 20), &[]));
 }
 
 #[test]

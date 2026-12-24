@@ -1,0 +1,966 @@
+//! Rust programs and libraries. With their names they say which code asks for
+//! what. Most releases are stripped of them, and then what is left are the
+//! numbers an algorithm can't do without, and the source files named in the
+//! messages of a panic. That shows what is there, and it is said each time that
+//! more could be.
+
+mod packages;
+mod program;
+mod table;
+
+use super::{
+    algorithms::{curve, named, ssh, tls, Algorithm},
+    marks, Cryptography, Evidence, File, Occurrence, MAX_NAME, MORE_PLACES,
+};
+use crate::{shortened, Budget};
+use aho_corasick::{AhoCorasick, MatchKind};
+use program::{plain, Program};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::LazyLock,
+};
+use table::{Says, FILES, OPEN, PATHS, PLUMBING, RING, STANDARD};
+
+/// What the compiler and the standard library leave in everything they build.
+static SIGNS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::new([
+        "/rustc/",
+        "rustc version 1.",
+        "/library/core/src/",
+        "/library/std/src/",
+        "/library/alloc/src/",
+    ])
+    .expect("they are fixed and few")
+});
+
+pub(super) fn is_program(bytes: &[u8]) -> bool {
+    SIGNS.find_iter(bytes).any(|sign| {
+        // The first is followed by the commit the compiler was built from.
+        sign.pattern().as_usize() > 0
+            || bytes
+                .get(sign.end()..sign.end() + 40)
+                .is_some_and(|commit| commit.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
+/// The names that are kept while a program is read, in bytes.
+const MAX_NAMES: usize = 128 << 20;
+const MORE_NAMES: &str = "has more names than are read";
+
+type Found = (Algorithm, Option<&'static str>);
+
+struct Names {
+    search: AhoCorasick,
+    says: Vec<Says>,
+    /// The first part of each path: the crate it is in.
+    crates: BTreeSet<&'static str>,
+}
+
+static NAMES: LazyLock<Names> = LazyLock::new(|| {
+    let mut paths: Vec<(String, Says)> = PATHS
+        .iter()
+        .map(|(path, says)| ((*path).to_owned(), *says))
+        .collect();
+    for ring in ["ring", "aws_lc_rs"] {
+        let all = RING.iter();
+        paths.extend(all.map(|(path, says)| (format!("{ring}::{path}"), *says)));
+    }
+    let search = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(paths.iter().map(|(path, _)| path))
+        .expect("the paths are fixed and few");
+    let crates = PATHS.iter().filter_map(|(path, _)| path.split("::").next());
+    Names {
+        search,
+        says: paths.into_iter().map(|(_, says)| says).collect(),
+        crates: crates.chain(["ring", "aws_lc_rs"]).collect(),
+    }
+});
+
+/// Everything that a name says, each thing once.
+fn says(name: &str) -> BTreeSet<Says> {
+    let is_word = |letter: u8| letter.is_ascii_alphanumeric() || letter == b'_';
+    let bytes = name.as_bytes();
+    let mut out = BTreeSet::new();
+    // What looks for the abilities of the processor is the same code for all
+    // algorithms, and has the name of any of them.
+    if name.contains("cpuid") || name.contains("init_get") || name.contains("_detected") {
+        return out;
+    }
+    for found in NAMES.search.find_iter(name) {
+        let before = found.start().checked_sub(1).map(|at| bytes[at]);
+        if before.is_some_and(|letter| is_word(letter) || letter == b':') {
+            continue;
+        }
+        let path = &name[found.start()..found.end()];
+        let rest = &bytes[found.end()..];
+        // A crate by itself is no use of it.
+        let whole = match path.contains("::") {
+            true => rest.first().is_none_or(|letter| !is_word(*letter)),
+            false => rest.starts_with(b"::"),
+        };
+        if whole || OPEN.iter().any(|open| path.ends_with(open)) {
+            out.insert(NAMES.says[found.pattern().as_usize()]);
+        }
+    }
+    out
+}
+
+/// The crate whose code this is: that of the type for a method, and that of the
+/// trait for one of a type that everybody has.
+fn crate_of(name: &str) -> &str {
+    let mut rest = name;
+    loop {
+        let cut = rest.trim_start_matches(['<', '&', '*', '[', '(', ' ', '_']);
+        let cut = ["mut ", "const ", "dyn ", "impl "]
+            .iter()
+            .fold(cut, |cut, word| cut.strip_prefix(word).unwrap_or(cut));
+        if cut.len() == rest.len() {
+            break;
+        }
+        rest = cut;
+    }
+    let end = |text: &str| {
+        text.find(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .unwrap_or(text.len())
+    };
+    let first = &rest[..end(rest)];
+    if rest[first.len()..].starts_with("::") {
+        return first;
+    }
+    match name.split_once(" as ") {
+        Some((_, of)) => &of[..end(of)],
+        None => "",
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Whose {
+    Own,
+    Dependency,
+    /// The standard library, and crates that only do what others ask for.
+    Nobody,
+}
+
+/// The names of the project's own crates and of those it depends on.
+struct Crates {
+    own: BTreeSet<String>,
+    others: BTreeSet<String>,
+}
+
+impl Crates {
+    fn whose(&self, name: &str) -> Whose {
+        let first = crate_of(name);
+        if self.own.contains(first) {
+            return Whose::Own;
+        }
+        let standard = STANDARD.contains(&first);
+        // The standard library's code is made anew for what it works on.
+        let mut words = name.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':');
+        if standard
+            && words.any(|word| {
+                let first = word.split("::").next();
+                word.contains("::") && first.is_some_and(|first| self.own.contains(first))
+            })
+        {
+            return Whose::Own;
+        }
+        if first.is_empty()
+            || standard
+            || PLUMBING.contains(&first)
+            || NAMES.crates.contains(first) && !matches!(first, "rustls" | "russh" | "native_tls")
+        {
+            return Whose::Nobody;
+        }
+        Whose::Dependency
+    }
+}
+
+impl Crates {
+    /// The key exchanges that rustls offers with `ring`, which has no others.
+    fn groups(&self) -> &'static [&'static str] {
+        let has = |name: &str| self.others.contains(name);
+        if has("rustls") && has("ring") && !has("aws_lc_rs") {
+            &["X25519", "P-256", "P-384"]
+        } else {
+            &[]
+        }
+    }
+}
+
+/// A source file that is named in the program: its crate, whether that came
+/// with a version, and its path in the crate without the end.
+type Source<'a> = (&'a str, bool, &'a str);
+
+/// The files whose names are there for the messages of a panic.
+fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
+    static FOLDER: LazyLock<AhoCorasick> =
+        LazyLock::new(|| AhoCorasick::new(["/src/", "\\src\\"]).expect("they are fixed and few"));
+    let in_name = |byte: &u8| byte.is_ascii_alphanumeric() || b"-_.+".contains(byte);
+    let mut out = BTreeSet::new();
+    for found in FOLDER.find_iter(bytes) {
+        if budget.spend(384).is_none() {
+            break;
+        }
+        let before = &bytes[found.start().saturating_sub(128)..found.start()];
+        let start = before.iter().rposition(|byte| !in_name(byte));
+        let folder = &before[start.map_or(0, |at| at + 1)..];
+        let after = &bytes[found.end()..bytes.len().min(found.end() + 256)];
+        let length = after
+            .iter()
+            .position(|byte| !in_name(byte) && !matches!(byte, b'/' | b'\\'))
+            .unwrap_or(after.len());
+        let (Ok(folder), Ok(path)) = (
+            std::str::from_utf8(folder),
+            std::str::from_utf8(&after[..length]),
+        ) else {
+            continue;
+        };
+        let Some(end) = path.find(".rs") else {
+            continue;
+        };
+        let version = folder.rmatch_indices('-').find(|(at, _)| {
+            let rest = &folder[at + 1..];
+            rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains('.')
+        });
+        let name = version.map_or(folder, |(at, _)| &folder[..at]);
+        if !name.is_empty() && name != "registry" {
+            out.insert((name, version.is_some(), &path[..end]));
+        }
+    }
+    out
+}
+
+/// An algorithm by its whole name, with a size or curve at the end of it.
+fn algorithm(name: &str) -> Option<Algorithm> {
+    named(name).or_else(|| {
+        let (base, of) = ["AES-GCM", "ECDSA", "ECDH", "EC"]
+            .iter()
+            .find_map(|base| Some((*base, name.strip_prefix(base)?.strip_prefix('-')?)))?;
+        let of = curve(of).or_else(|| super::algorithms::size(of.parse().ok()?))?;
+        Some(named(base)?.with(Some(of)))
+    })
+}
+
+/// What the whole program has, for names that leave something open.
+#[derive(Default)]
+struct Whole {
+    says: BTreeSet<Says>,
+    marks: BTreeSet<&'static str>,
+}
+
+impl Whole {
+    /// The one algorithm of these kinds, if there is only one.
+    fn only(&self, wanted: impl Fn(&Says) -> Option<Algorithm>) -> Option<Algorithm> {
+        let mut all = self.says.iter().filter_map(wanted);
+        let first = all.next()?;
+        all.all(|other| other == first).then_some(first)
+    }
+
+    /// The algorithms that one name stands for.
+    fn algorithms(&self, says: &BTreeSet<Says>) -> Vec<Found> {
+        let known = |name: &str| algorithm(name).expect("the table names known algorithms");
+        let cipher = |says: &Says| match says {
+            Says::Aes(size) => Some(known("AES").with(Some(size))),
+            Says::Is(name, _) => {
+                Some(known(name)).filter(|found| found.primitive == Some("block-cipher"))
+            }
+            _ => None,
+        };
+        let on = |says: &Says| match says {
+            Says::Curve(name) => curve(name),
+            _ => None,
+        };
+        let digest = |says: &Says| match says {
+            Says::Is(name, _) => Some(known(name)).filter(|a| a.primitive == Some("hash")),
+            Says::Sha256 | Says::Sha512 => self.sha2(*says).first().copied(),
+            _ => None,
+        };
+        let one = |found: Vec<Algorithm>| match found[..] {
+            [first, ref rest @ ..] if rest.iter().all(|other| *other == first) => Some(first),
+            _ => None,
+        };
+        let here = says.iter().filter_map(cipher).collect::<Vec<_>>();
+        let mut out: Vec<Found> = Vec::new();
+        for thing in says {
+            match *thing {
+                Says::Is(name, function) => out.push((known(name), function)),
+                Says::Aes(_) => out.extend(cipher(thing).map(|aes| (aes, None))),
+                Says::Mode(mode) => {
+                    let of = one(here.clone())
+                        .or_else(|| here.is_empty().then(|| self.only(cipher)).flatten());
+                    out.push((of.unwrap_or(known("Unknown cipher")).in_mode(mode), None));
+                }
+                Says::Gcm => {
+                    let aes = |says: &Says| match says {
+                        Says::Aes(size) => Some(known("AES-GCM").with(Some(size))),
+                        _ => None,
+                    };
+                    let here = one(says.iter().filter_map(aes).collect());
+                    let all = here.or_else(|| self.only(aes));
+                    out.push((all.unwrap_or(known("AES-GCM")), None));
+                }
+                Says::Hmac => {
+                    let of = one(says.iter().filter_map(digest).collect());
+                    let name = of.map(|of| format!("HMAC-{}", of.name));
+                    let hmac = name.and_then(|name| named(&name));
+                    out.push((hmac.unwrap_or(known("HMAC")), None));
+                }
+                Says::OnCurve(name, function) => {
+                    let here = says.iter().find_map(on);
+                    let all = || {
+                        let mut all = self.says.iter().filter_map(on);
+                        all.next().filter(|_| all.next().is_none())
+                    };
+                    out.push((known(name).with(here.or_else(all)), function));
+                }
+                // By itself it doesn't say what it is for.
+                Says::Curve(name) => out.push((known("EC").with(curve(name)), None)),
+                Says::Sha256 | Says::Sha512 => {
+                    let all = self.sha2(*thing);
+                    out.extend(all.into_iter().map(|digest| (digest, None)));
+                }
+                Says::Tls => out.push((tls(), None)),
+                Says::Ssh => out.push((ssh(), None)),
+            }
+        }
+        out
+    }
+
+    /// The code is the same for a digest and its shorter one.
+    fn sha2(&self, says: Says) -> Vec<Algorithm> {
+        let both = match says {
+            Says::Sha256 => ["SHA-256", "SHA-224"],
+            _ => ["SHA-512", "SHA-384"],
+        };
+        let short = self.marks.contains(both[1]);
+        let long = self.marks.contains(both[0]) || !short;
+        let there = both.iter().zip([long, short]);
+        there
+            .filter(|(_, there)| *there)
+            .filter_map(|(name, _)| named(name))
+            .collect()
+    }
+}
+
+/// Something that was found at one address, and what it is.
+struct Thing {
+    symbol: String,
+    found: Vec<Found>,
+    /// Only for a name: whose code it is.
+    whose: Whose,
+}
+
+const STRIPPED: &str =
+    "has no names of its functions, so cryptography that leaves no other trace is not found";
+const BUILT_IN: &str = "has no names for functions that were built into others, so cryptography that leaves no other trace is not found";
+const C_CODE: &str = "the C code linked into it is not read yet";
+const C_LIBRARY: &str = "the cryptography library in C that it uses is not read yet";
+
+pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let mut any = false;
+    for part in program::slices(file.bytes) {
+        let bytes = &file.bytes[part];
+        if !is_program(bytes) {
+            into.missed(
+                file.path,
+                "has a part for another processor that is not read",
+            );
+            continue;
+        }
+        any = true;
+        Reader::new(into, file, bytes).read(into);
+    }
+    if any {
+        Ok(())
+    } else {
+        Err("could not be taken apart")
+    }
+}
+
+struct Reader<'a> {
+    file: &'a File<'a>,
+    bytes: &'a [u8],
+    crates: Crates,
+    sources: BTreeSet<Source<'a>>,
+    /// Whether the program lists everything it was built from.
+    listed: bool,
+    /// The bytes of the texts in what was found.
+    kept: usize,
+    out: BTreeMap<Algorithm, Vec<(Option<&'static str>, Occurrence)>>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(into: &Cryptography, file: &'a File<'a>, bytes: &'a [u8]) -> Self {
+        let sources = sources(bytes, file.budget);
+        let plain = |name: &str| name.replace('-', "_");
+        let listed = packages::listed(bytes);
+        let mut others: BTreeSet<_> = into.packages.iter().map(|name| plain(name)).collect();
+        let versions = sources.iter().filter(|(_, version, _)| *version);
+        others.extend(versions.map(|(name, ..)| plain(name)));
+        // A library is named after its crate: `libplanted.so`.
+        let name = file.name().split('.').next().unwrap_or_default();
+        let own = [name, name.strip_prefix("lib").unwrap_or(name)];
+        let mut own: BTreeSet<_> = own.iter().map(|name| plain(name)).collect();
+        // Those of a workspace are in its own folders, without a version.
+        let folders = sources.iter().filter(|(_, version, _)| !version);
+        own.extend(folders.map(|(name, ..)| plain(name)));
+        for package in listed.iter().flatten() {
+            let to = if package.local { &mut own } else { &mut others };
+            to.insert(plain(&package.name));
+        }
+        own.retain(|name| !others.contains(name) && !is_known(name));
+        Self {
+            file,
+            bytes,
+            crates: Crates { own, others },
+            sources,
+            listed: listed.is_some(),
+            kept: 0,
+            out: BTreeMap::new(),
+        }
+    }
+
+    fn found(&mut self, (algorithm, function): Found, place: Occurrence) {
+        let caller = place.caller.as_ref().map_or(0, String::len);
+        self.kept += size_of::<Occurrence>() + place.symbol.len() + caller;
+        let places = self.out.entry(algorithm).or_default();
+        if self.kept <= MAX_NAMES || places.is_empty() {
+            places.push((function, place));
+        }
+    }
+
+    fn place(&self, evidence: Evidence, symbol: &str, caller: Option<String>) -> Occurrence {
+        Occurrence {
+            evidence,
+            location: self.file.path.to_owned(),
+            line: None,
+            symbol: shortened(symbol, MAX_NAME).into_owned(),
+            caller,
+            source: None,
+        }
+    }
+
+    fn read(mut self, into: &mut Cryptography) {
+        let program = Program::read(self.bytes, self.file.budget);
+        let arm64 = program.as_ref().map(Program::arm64).unwrap_or_default();
+        let marks = marks::find(self.bytes, &arm64);
+        let mut whole = Whole {
+            marks: marks.iter().map(|mark| mark.name).collect(),
+            ..Whole::default()
+        };
+        let mut has_names = false;
+        let mut things: BTreeMap<u64, Thing> = BTreeMap::new();
+        if let Some(program) = &program {
+            has_names = self.names(program, &mut whole, &mut things, into);
+            for mark in &marks {
+                let Some(address) = program.address(mark.at) else {
+                    continue;
+                };
+                let algorithm = algorithm(mark.name).expect("marks have known names");
+                things.entry(address).or_insert_with(|| Thing {
+                    symbol: format!("the constants of {}", mark.name),
+                    found: vec![(algorithm, None)],
+                    whose: Whose::Nobody,
+                });
+            }
+            match program.uses(&things, self.file.budget) {
+                Some(uses) => self.uses(program, &things, &uses),
+                None => into.missed(self.file.path, crate::SPENT),
+            }
+        } else {
+            into.missed(
+                self.file.path,
+                "which of its code uses what could not be told",
+            );
+        }
+        for thing in things.into_values() {
+            for found in thing.found {
+                let place = self.place(Evidence::Linked, &thing.symbol, None);
+                self.found(found, place);
+            }
+        }
+        for mark in &marks {
+            let algorithm = algorithm(mark.name).expect("marks have known names");
+            let symbol = format!("the constants of {}", mark.name);
+            let place = self.place(Evidence::Linked, &symbol, None);
+            self.found((algorithm, None), place);
+        }
+        // Both can hide what nothing else shows, unless the list has it.
+        if !self.listed {
+            into.missed(self.file.path, if has_names { BUILT_IN } else { STRIPPED });
+        }
+        self.files();
+        self.only_there();
+        self.unknown(into, &whole, has_names);
+        self.write(into);
+    }
+
+    /// Reads every name once. `false` if there are none of Rust's.
+    fn names(
+        &mut self,
+        program: &Program,
+        whole: &mut Whole,
+        things: &mut BTreeMap<u64, Thing>,
+        into: &mut Cryptography,
+    ) -> bool {
+        let mut any = false;
+        let mut telling: Vec<(u64, String, BTreeSet<Says>)> = Vec::new();
+        let mut name = String::new();
+        let mut last = "";
+        let mut kept = 0;
+        let (mut c_code, mut crates) = (false, BTreeSet::new());
+        for (address, raw) in program.symbols() {
+            if raw == last {
+                continue;
+            }
+            last = raw;
+            if !plain(raw, &mut name) {
+                c_code |= is_c_library(raw);
+                continue;
+            }
+            any = true;
+            if self.file.budget.spend(name.len() * 4).is_none() {
+                into.missed(self.file.path, crate::SPENT);
+                break;
+            }
+            let first = crate_of(&name);
+            if name.strip_prefix(first) == Some("::main") {
+                self.crates.own.insert(first.to_owned());
+            }
+            if !crates.contains(first) {
+                crates.insert(first.to_owned());
+            }
+            let says = says(&name);
+            if !says.is_empty() {
+                kept += name.len();
+                if kept > MAX_NAMES {
+                    into.missed(self.file.path, MORE_NAMES);
+                    break;
+                }
+                whole.says.extend(&says);
+                telling.push((address, name.clone(), says));
+            }
+        }
+        if c_code {
+            into.missed(self.file.path, C_LIBRARY);
+        }
+        crates.retain(|name| !self.crates.own.contains(name) && !STANDARD.contains(&&**name));
+        self.crates.others.extend(crates);
+        for (address, name, says) in telling {
+            let found = whole.algorithms(&says);
+            let whose = self.crates.whose(&name);
+            things.entry(address).or_insert_with(|| Thing {
+                symbol: name,
+                found,
+                whose,
+            });
+        }
+        any
+    }
+
+    fn uses(&mut self, program: &Program, things: &BTreeMap<u64, Thing>, uses: &[program::Use]) {
+        for thing in things.values() {
+            // The project's own code, made for an algorithm.
+            if thing.whose == Whose::Own {
+                for found in &thing.found {
+                    let place = self.place(Evidence::OwnCall, &thing.symbol, None);
+                    self.found(*found, place);
+                }
+            }
+        }
+        let mut names: HashMap<usize, (String, Whose)> = HashMap::new();
+        for used in uses {
+            if self.file.budget.is_spent() {
+                break;
+            }
+            let thing = &things[&used.address];
+            let (caller, whose) = names.entry(used.function).or_insert_with(|| {
+                let name = program.name(used.function);
+                let whose = self.crates.whose(&name);
+                let _ = self.file.budget.spend(name.len() * 32);
+                (shortened(&name, MAX_NAME).into_owned(), whose)
+            });
+            let evidence = match whose {
+                Whose::Own => Evidence::OwnCall,
+                Whose::Dependency if crate_of(caller) != crate_of(&thing.symbol) => {
+                    Evidence::DependencyCall
+                }
+                _ => continue,
+            };
+            for (algorithm, function) in &thing.found {
+                let place = self.place(evidence, &thing.symbol, Some(caller.clone()));
+                let makes =
+                    thing.symbol.contains("PrivateKey>::new") || *function == Some("keygen");
+                let size = (algorithm.name == "RSA" && makes)
+                    .then(|| key_size(&used.numbers))
+                    .flatten();
+                self.found((algorithm.with(size), *function), place);
+            }
+        }
+    }
+
+    /// The files that the messages of a panic name.
+    fn files(&mut self) {
+        let mut found = BTreeSet::new();
+        for (name, _, path) in &self.sources {
+            let path = path.replace('\\', "/");
+            let mut rows = FILES.iter();
+            let row = rows.find(|(of, start, _)| of == name && path.starts_with(start));
+            if let Some((_, _, algorithm)) = row {
+                found.insert((*algorithm, format!("{name}/src/{path}.rs")));
+            }
+        }
+        for (name, file) in found {
+            let algorithm = match name {
+                "TLS" => Some(tls()),
+                "SSH" => Some(ssh()),
+                _ => algorithm(name),
+            };
+            let algorithm = algorithm.expect("the table names known algorithms");
+            let place = self.place(Evidence::Linked, &file, None);
+            self.found((algorithm, None), place);
+        }
+    }
+
+    /// Crates that are in the program, and of which nothing else was seen.
+    fn only_there(&mut self) {
+        let plain = |name: &str| name.replace('-', "_");
+        let mut crates: BTreeMap<&str, Vec<Algorithm>> = BTreeMap::new();
+        for (name, _, is) in FILES {
+            if self.crates.others.contains(&plain(name)) {
+                crates.entry(name).or_default().extend(algorithm(is));
+            }
+        }
+        let mut found = Vec::new();
+        for (name, brings) in crates {
+            let is_seen = brings.iter().any(|algorithm| {
+                self.out.keys().any(|other| {
+                    other.family.is_some() && other.family == algorithm.family
+                        || algorithm.name == "EC" && other.parameter == algorithm.parameter
+                        || algorithm.name == "RSA" && other.name.starts_with("RSA")
+                })
+            });
+            if !is_seen {
+                found.extend(brings.into_iter().map(|algorithm| (algorithm, name)));
+            }
+        }
+        for (algorithm, name) in found {
+            let place = self.place(Evidence::LibraryName, name, None);
+            self.found((algorithm, None), place);
+        }
+    }
+
+    /// Names what sounds like cryptography and isn't known.
+    fn unknown(&self, into: &mut Cryptography, whole: &Whole, has_names: bool) {
+        let has = |name: &str| self.crates.others.contains(name);
+        const IN_C: &[&str] = &[
+            "aws_lc_sys",
+            "aws_lc_fips_sys",
+            "boring_sys",
+            "libsodium_sys",
+            "mbedtls",
+            "openssl_sys",
+            "wolfssl_sys",
+        ];
+        if IN_C.iter().any(|name| has(name)) || is_c_text(self.bytes) {
+            into.missed(self.file.path, C_LIBRARY);
+        } else if whole
+            .says
+            .iter()
+            .any(|says| matches!(says, Says::Is("ECDSA-secp256k1", _)))
+            && has("secp256k1_sys")
+        {
+            into.missed(self.file.path, C_CODE);
+        }
+        let both =
+            has("curve25519_dalek") || self.sources.iter().any(|s| s.0 == "curve25519-dalek");
+        // One use of the cipher in both, and it is weak only in one.
+        let des = named("DES").and_then(|des| self.out.get(&des));
+        if best(des) <= Some(Evidence::Linked)
+            && des.is_some()
+            && !whole.says.contains(&Says::Is("3DES", None))
+        {
+            into.missed(
+                self.file.path,
+                "uses DES, and whether once or as 3DES could not be told",
+            );
+        }
+        let is_found = |name: &str| named(name).is_some_and(|a| self.out.contains_key(&a));
+        if both && !is_found("X25519") && !(has_names && is_found("Ed25519")) {
+            into.missed(
+                self.file.path,
+                "computes on Curve25519, and whether for a key exchange (X25519) could not be told",
+            );
+        }
+        let unknown: Vec<_> = self
+            .crates
+            .others
+            .iter()
+            .filter(|name| !is_known(name) && !into.packages.contains(*name))
+            .filter(|name| {
+                let mut parts = name.split('_');
+                parts.any(|part| TELLING.contains(&part))
+            })
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            let more = unknown.len().saturating_sub(8);
+            let mut names = unknown[..unknown.len() - more].join(", ");
+            if more > 0 {
+                names = format!("{names} and {more} more");
+            }
+            into.missed(
+                self.file.path,
+                format!("has crates that may bring cryptography of their own: {names}"),
+            );
+        }
+    }
+
+    /// Hands over what was found, without what says less than something else.
+    fn write(mut self, into: &mut Cryptography) {
+        if self.kept > MAX_NAMES {
+            into.missed(self.file.path, MORE_PLACES);
+        }
+        let all: Vec<_> = self.out.keys().copied().collect();
+        // ChaCha20 is only used with Poly1305, or by itself.
+        let has = |name: &str| all.iter().any(|a| a.name == name);
+        if has("ChaCha") && has("Poly1305") && !has("XSalsa20-Poly1305") {
+            let aead = named("ChaCha20-Poly1305").expect("it has a row");
+            if !self.out.contains_key(&aead) {
+                let places = self.out.remove(&named("Poly1305").expect("it has a row"));
+                self.out.insert(aead, places.unwrap_or_default());
+            }
+        }
+        let all: Vec<_> = self
+            .out
+            .iter()
+            .map(|(algorithm, places)| (*algorithm, best(Some(places))))
+            .collect();
+        self.out.retain(|algorithm, places| {
+            let sure = best(Some(places));
+            let says_more = |(other, other_sure): &(Algorithm, Option<Evidence>)| {
+                let in_mode = algorithm.mode.is_none() && other.mode.is_some();
+                other != algorithm
+                    && *other_sure <= sure
+                    && (in_mode && other.name == algorithm.name
+                        || match algorithm.name {
+                            "AES" => other.family == Some("AES") && other.name != "AES",
+                            "AES-GCM" => algorithm.parameter.is_none() && other.name == "AES-GCM",
+                            "Blowfish" => other.name == "bcrypt",
+                            "ChaCha" => other.name.starts_with("ChaCha20"),
+                            "ChaCha20" => other.name == "ChaCha20-Poly1305",
+                            "DES" => other.name == "3DES",
+                            "EC" => {
+                                matches!(other.name, "ECDSA" | "ECDH" | "ECDSA-secp256k1")
+                                    && other.parameter == algorithm.parameter
+                            }
+                            "ECDSA" | "ECDH" => {
+                                algorithm.parameter.is_none()
+                                    && other.name.starts_with(algorithm.name)
+                            }
+                            "HMAC" => other.name.starts_with("HMAC-"),
+                            "ML-DSA" | "ML-KEM" => other.name.starts_with(algorithm.name),
+                            "Poly1305" => other.name.ends_with("-Poly1305"),
+                            "RSA" => {
+                                algorithm.parameter.is_none()
+                                    && (other.name == "RSA" || other.name.starts_with("RSA"))
+                            }
+                            "BLAKE2" => other.family == Some("BLAKE2"),
+                            "SHA-3" => other.family == Some("SHA-3"),
+                            _ => false,
+                        })
+            };
+            !all.iter().any(says_more)
+        });
+        let (versions, groups) = (versions(&self.sources), self.crates.groups());
+        for (algorithm, places) in self.out {
+            let calls = places
+                .iter()
+                .any(|(_, place)| place.evidence < Evidence::Linked);
+            let mut linked = false;
+            for (function, place) in places {
+                // One place shows that it is there. Where it is used says more.
+                if place.evidence >= Evidence::Linked
+                    && (calls || std::mem::replace(&mut linked, true))
+                {
+                    continue;
+                }
+                let finding = into.found(algorithm, function, place);
+                if algorithm == tls() {
+                    finding.versions.extend(&versions);
+                    finding.groups.extend(groups);
+                }
+            }
+        }
+    }
+}
+
+/// The versions of TLS that rustls was built with. Each has files of its own.
+fn versions(sources: &BTreeSet<Source>) -> Vec<&'static str> {
+    let has = |of: &str| {
+        let mut all = sources.iter().filter(|(name, ..)| *name == "rustls");
+        all.any(|(_, _, path)| path.contains(of))
+    };
+    let known = [("tls12", "1.2"), ("tls13", "1.3")];
+    let there = known.iter().filter(|(file, _)| has(file));
+    there.map(|(_, version)| *version).collect()
+}
+
+/// The surest that any of these places is.
+fn best(places: Option<&Vec<(Option<&'static str>, Occurrence)>>) -> Option<Evidence> {
+    places?.iter().map(|(_, place)| place.evidence).min()
+}
+
+fn is_known(name: &str) -> bool {
+    NAMES.crates.contains(name) || PLUMBING.contains(&name) || STANDARD.contains(&name)
+}
+
+/// The only size of a key among these numbers.
+fn key_size(numbers: &[u32]) -> Option<&'static str> {
+    const SIZES: &[u32] = &[1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384];
+    let mut sizes = numbers.iter().filter(|number| SIZES.contains(number));
+    let first = sizes.next()?;
+    sizes
+        .all(|other| other == first)
+        .then(|| super::algorithms::size(*first as i32))?
+}
+
+/// Functions of the libraries in C that Rust programs are built with.
+fn is_c_library(name: &str) -> bool {
+    let name = name.trim_start_matches('_');
+    [
+        "EVP_",
+        "SSL_CTX_",
+        "aws_lc_",
+        "crypto_aead_",
+        "crypto_sign_",
+        "mbedtls_",
+        "wolfSSL_",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start))
+}
+
+fn is_c_text(bytes: &[u8]) -> bool {
+    static TEXTS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        AhoCorasick::new([
+            "\0EVP_",
+            "\0SSL_CTX_",
+            "aws-lc-sys",
+            "aws-lc-fips-sys",
+            "OpenSSL 1.",
+            "OpenSSL 3.",
+            "OpenSSL 4.",
+            "\0sodium_init",
+        ])
+        .expect("they are fixed and few")
+    });
+    TEXTS.is_match(bytes)
+}
+
+/// Words in the name of a crate that brings cryptography of its own.
+const TELLING: &[&str] = &[
+    "aead",
+    "aes",
+    "age",
+    "bls12",
+    "blst",
+    "bn254",
+    "chacha20",
+    "crypto",
+    "cryptography",
+    "curve25519",
+    "dilithium",
+    "dryoc",
+    "ecdsa",
+    "ed25519",
+    "falcon",
+    "frost",
+    "graviola",
+    "kyber",
+    "md5",
+    "mldsa",
+    "mlkem",
+    "noise",
+    "openpgp",
+    "openssl",
+    "orion",
+    "pairing",
+    "pgp",
+    "poseidon",
+    "pqcrypto",
+    "ristretto",
+    "rsa",
+    "schnorr",
+    "secp256k1",
+    "secp256r1",
+    "sha1",
+    "sha2",
+    "sha256",
+    "sha3",
+    "snow",
+    "sodium",
+    "sodiumoxide",
+    "sphincs",
+    "symcrypt",
+    "x25519",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_path_names_a_known_algorithm() {
+        for (path, says) in PATHS.iter().chain(RING) {
+            if let Says::Is(name, _) | Says::OnCurve(name, _) = says {
+                assert!(algorithm(name).is_some(), "{path}: {name}");
+            }
+        }
+        for (name, path, is) in FILES {
+            let protocol = matches!(*is, "TLS" | "SSH");
+            assert!(protocol || algorithm(is).is_some(), "{name}/{path}: {is}");
+        }
+    }
+
+    #[test]
+    fn code_belongs_to_a_crate() {
+        for (name, expected) in [
+            ("planted::main", "planted"),
+            (
+                "<aes_gcm::AesGcm<aes::Aes256> as aead::Aead>::encrypt",
+                "aes_gcm",
+            ),
+            ("<&mut [planted::Key] as core::fmt::Debug>::fmt", "planted"),
+            ("<[u8; 32] as planted::Seal>::seal", "planted"),
+            ("<u8>::from", ""),
+            ("main", ""),
+        ] {
+            assert_eq!(crate_of(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_path_counts_as_a_whole() {
+        assert_eq!(says("sha2::Sha256"), [Says::Is("SHA-256", None)].into());
+        assert!(says("sha2::Sha256Wrapper").is_empty());
+        assert!(says("my::sha2::Sha256").is_empty());
+        assert!(says("my_sha2::Sha256").is_empty());
+        assert!(says("hkdf").is_empty());
+    }
+
+    #[test]
+    fn files_are_found_in_messages_without_an_end() {
+        let bytes =
+            b"xx/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/md-5-0.10.6/src/lib.rs\
+            crates/seal/src/a/b.rsC:\\x\\sha2-0.10.9\\src\\sha256.rs";
+        let budget = Budget::new(1 << 20);
+        budget.begin(bytes.len());
+        let found = sources(bytes, &budget);
+        assert!(found.contains(&("md-5", true, "lib")));
+        assert!(found.contains(&("seal", false, "a/b")));
+        assert!(found.contains(&("sha2", true, "sha256")));
+        assert_eq!(found.len(), 3);
+    }
+}

@@ -76,6 +76,10 @@ struct Case {
     /// where the same things are in several: `go@server`.
     planted: Vec<String>,
     coverage: String,
+    /// Whether the program has no names, so that nothing in it says who uses
+    /// what. Then what is merely there counts too, and is found in part.
+    #[serde(default)]
+    nameless: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -135,14 +139,15 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
-/// The names of what is said to be in use, each with how and where.
-fn used(answer: &Value) -> BTreeMap<&str, BTreeSet<(&str, &str)>> {
+/// The names of what is said to be in use, or with `linked` also of what is
+/// said to be there, each with how and where.
+fn used(answer: &Value, linked: bool) -> BTreeMap<&str, BTreeSet<(&str, &str)>> {
     let mut used: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for finding in findings(answer) {
         for place in finding["occurrences"].as_array().unwrap() {
             let evidence = text(&place["evidence"]);
             // These two say themselves that nothing shows a use.
-            if !matches!(evidence, "library-name" | "linked") {
+            if linked || !matches!(evidence, "library-name" | "linked") {
                 let places = used.entry(text(&finding["name"])).or_default();
                 places.insert((evidence, text(&place["location"])));
             }
@@ -169,7 +174,7 @@ fn planted(case: &Case) -> Vec<Planted> {
 /// Everything about a case that isn't as it says.
 fn differences(case: &Case, answer: &Value) -> Vec<String> {
     let mut wrong = Vec::new();
-    let used = used(answer);
+    let used = used(answer, case.nameless);
     let mut expected: BTreeSet<&str> = BTreeSet::new();
     let mut known: BTreeSet<String> = BTreeSet::new();
     let is_found = |name: &str, planted: &Planted, evidence: Option<&str>| {

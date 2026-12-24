@@ -17,6 +17,7 @@ mod go;
 mod java;
 mod marks;
 mod material;
+mod rust;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
@@ -207,6 +208,7 @@ enum Kind {
     Go,
     Java,
     Dotnet,
+    Rust,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -282,11 +284,11 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "5"
+        "6"
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "certificates", "keys"]
+        &["go", "java", "dotnet", "rust", "certificates", "keys"]
     }
 
     fn context(&self) -> Value {
@@ -309,6 +311,7 @@ impl Detector for Cryptography {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Rust => rust::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -546,6 +549,8 @@ fn kind(file: &File) -> Kind {
             Kind::Dotnet
         } else if go::is_program(bytes) {
             Kind::Go
+        } else if rust::is_program(bytes) {
+            Kind::Rust
         } else {
             launcher(file).unwrap_or(Kind::Other("native code is not read yet"))
         };

@@ -37,6 +37,8 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
+  for, and most releases have none (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -54,6 +56,17 @@ mean the method of any class below it, so more names can be listed than one run 
 A helper that asks any of Java's classes for the name it is given would mix them up,
 so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
 `Mac`, not of `Cipher`.
+
+![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
+
+A Rust program with its names says which function asks for what: `crypto/rust/program.rs`
+finds every place in the code that leads to a known one, for x86-64 and 64-bit ARM.
+Most programs that are given to others are stripped of their names. Then two things
+are left: the tables and constants an algorithm can't do without (`crypto/marks.rs`),
+and the names of source files in the messages of a panic. Both only show that it is
+there. Code that was built into its caller, or that can't panic, can leave nothing,
+so a Rust program is always reported as read in part. The one exception is a
+program made with `cargo auditable`, which lists every package that it was built from.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -73,5 +86,6 @@ front, which is the extension both standards provide.
   too. Both count bytes and not time, so a slow machine gives the same answer.
 - The parsers for class files, .NET metadata, DER and Go tables are written here.
   Each reads only the small part that is needed, and a general library would bring
-  more code to trust.
+  more code to trust. Programs are taken apart with `object`, and the names of Rust
+  with `rustc-demangle`, which are what the compiler's own tools use.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.
