@@ -2625,6 +2625,42 @@ fn many_uses_that_look_the_same_are_joined_in_time() {
 }
 
 #[test]
+fn deep_and_wide_rust_source_ends_somewhere() {
+    const MANY: usize = 300_000;
+    let sources = [
+        "a::<".repeat(MANY),
+        "mod a { use sha2::Sha256; fn f() { Sha256::new(); ".repeat(MANY / 10),
+        format!("use {}b", "a::{".repeat(MANY)),
+        format!("use {}::{{{}}};", "a".repeat(1 << 20), "b,".repeat(MANY)),
+        "use sha2::Sha256; ".repeat(MANY / 10) + &"Sha256::new(); ".repeat(MANY / 10),
+        "use sha2::*; use ring::digest::*; ".repeat(MANY / 10) + &"b; ".repeat(MANY),
+        "type A = Hmac<A<A<A<A>>>>; ".repeat(MANY / 10),
+        format!("r{}\"{}", "#".repeat(MANY), "#".repeat(MANY)),
+        "impl A<B> for C { fn f() { md5::compute(1); } }".repeat(MANY / 10),
+        "/*".repeat(MANY),
+    ];
+    for source in sources {
+        is_cheap("lib.rs", source.as_bytes());
+    }
+}
+
+#[test]
+fn rust_source_that_cannot_be_read_says_so() {
+    for source in [
+        "fn f() { /* sha2::Sha256::new()",
+        "let a = \"",
+        "\u{0}\u{1}'\\",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "could not be taken apart");
+    }
+    is_reported("lib.rs", b"use ring as r; \xff", "could not be taken apart");
+    is_reported("lib.rs", b"pub use ring as mine;", "hands on");
+    is_reported("lib.rs", b"use my_crypto::seal;", "my_crypto");
+    let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
+    is_reported("Cargo.toml", manifest, "another name");
+}
+
+#[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();
     let said = is_cheap("same.gz", &gzip(&made::elf(&vec![0x1000; 60_000], &bytes)));

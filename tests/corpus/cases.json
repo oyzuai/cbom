@@ -2533,6 +2533,12 @@
         "name": "TLS",
         "kind": "protocol"
       }
+    ],
+    "rust-off": [
+      {
+        "name": "MD4",
+        "kind": "digest"
+      }
     ]
   },
   "cases": [
@@ -4341,6 +4347,17 @@
         "has code of its own, and of the",
         "has no names for functions that were built into others"
       ]
+    },
+    {
+      "artifact": "planted-1.0.0.crate",
+      "stack": "Rust",
+      "shape": "Crate, which is source",
+      "planted": [
+        "rust",
+        "rust-off"
+      ],
+      "coverage": "covered",
+      "source": true
     }
   ],
   "joined": [
@@ -4373,6 +4390,11 @@
       "stack": "Ruby",
       "source": "ruby",
       "artifact": "ruby-joined.gem"
+    },
+    {
+      "stack": "Rust",
+      "source": "rust",
+      "artifact": "rust-joined.zst"
     }
   ]
 }

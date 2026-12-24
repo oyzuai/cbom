@@ -187,7 +187,14 @@ rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
 rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
 rust_program planted aarch64-apple-darwin release rust-darwin-arm64
 rust_program tls "" release rust-tls
+# The same program as source, as registries have it.
+cp -r "$here/src/rust" "$work/rust-source"
+(cd "$work/rust-source" && CARGO_TARGET_DIR=$work/rust-crate \
+  cargo package -q --locked --no-verify --allow-dirty -p planted)
+cp "$work/rust-crate/package/planted-1.0.0.crate" "$out"
 rust_program clean "" release rust-clean
+(cd "$here/src/joined/rust" && CARGO_TARGET_DIR=$work/rust-joined cargo build -q --locked --release)
+pack "$work/rust-joined/release/shop" rust-joined
 
 # What is not read yet.
 

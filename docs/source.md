@@ -32,6 +32,8 @@ An address that is only known when the program runs can hide a use of TLS and no
 else, so it only makes the answer `unknown` for TLS.
 A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
 because the program only has the number.
+A compiled Rust program is always read in part, so what its source has and it doesn't show
+is `unknown` too.
 With several artifacts, what is in any of them ships.
 
 ## What is matched
@@ -82,7 +84,8 @@ too, and the join shows that they don't ship.
 
 Each stack also plants the same program twice, in `tests/corpus/src/joined` and as
 built, with one use that the compiler or packager leaves out. A line that uses something
-ends with `ships: yes` or `ships: not-found`, and the entry in `joined` of `cases.json`
+ends with `ships: yes` or `ships: not-found`, or with `ships: unknown` where the artifact
+is only read in part, and the entry in `joined` of `cases.json`
 has the test compare them.
 
 ## How Java source is read
