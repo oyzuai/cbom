@@ -17,7 +17,7 @@ const MAX_TEXT: usize = 32 << 20;
 const MAX_NAME: usize = 4096;
 const MAX_DEEP: usize = 128;
 /// What a step of a path costs, and a byte.
-const STEP: usize = 64;
+const STEP: usize = 192;
 const BYTE: usize = 2;
 /// As many as Linux follows.
 const MAX_STEPS: usize = 40;
