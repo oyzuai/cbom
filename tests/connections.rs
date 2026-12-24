@@ -301,6 +301,111 @@ fn lua() {
     check("a.lua", "", &programs);
 }
 
+#[test]
+fn shell_scripts() {
+    let programs = [
+        ("curl https://a.b/c", TLS),
+        ("curl -fsSL https://a.b/c -o c", TLS),
+        ("wget https://a.b", TLS),
+        ("wget -qO- https://a.b | tar xz", TLS),
+        ("curl -X POST -H 'a: b' -d @x https://a.b", TLS),
+        ("curl --url https://a.b", TLS),
+        ("curl 'HTTPS://a.b'", TLS),
+        (r#"curl "https://a.b/$X""#, TLS),
+        ("URL=https://a.b/$V\ncurl -LO \"$URL\"", TLS),
+        ("URL=https://a.b\ncurl \"${URL}/c\"", TLS),
+        ("export URL=https://a.b\nwget $URL/x", TLS),
+        ("f() { local u=https://a.b; curl $u; }\nf", TLS),
+        ("curl --proto '=https' --tlsv1.2 -sSf https://a.b", TLS),
+        ("curl --proto-default https a.b", TLS),
+        ("curl --ssl-reqd smtp://a", TLS),
+        ("sudo curl https://a.b", TLS),
+        ("curl -x https://p.a http://a.b", TLS),
+        ("if curl https://a.b; then x; fi", TLS),
+        ("x=$(curl -s https://a.b)", TLS),
+        ("curl $URL", OPEN),
+        (r#"curl -o c "$1""#, OPEN),
+        (r#"curl -fsSL "${BASE}/a""#, OPEN),
+        ("URL=https://a.b\nURL=$1\ncurl $URL", OPEN),
+        ("wget -i list.txt", OPEN),
+        ("curl -K c.cfg", OPEN),
+        ("cat l | xargs curl -O", OPEN),
+        ("cat l | xargs -n 1 curl", OPEN),
+        (r#"git clone "$REPO""#, OPEN),
+        ("curl ${URL:-https://a.b}", OPEN),
+        ("git clone https://a.b/c", TLS),
+        ("git -c a=b clone --depth 1 https://a.b/c d", TLS),
+        ("git submodule add https://a.b/c", TLS),
+        ("git ls-remote https://a.b", TLS),
+        ("pip install https://a.b/c.whl", TLS),
+        ("pip install --index-url https://a.b x", TLS),
+        ("helm repo add x https://a.b", TLS),
+        ("kubectl apply -f https://a.b/c.yaml", TLS),
+        ("rpm --import https://a.b", TLS),
+        ("aria2c https://a.b", TLS),
+        ("https a.b", TLS),
+        ("npm config set registry https://a.b", TLS),
+        ("foo https://a.b", HANDED),
+        ("foo --url=https://a.b", HANDED),
+        ("xdg-open https://a.b", HANDED),
+        ("curl http://a.b", NOTHING),
+        ("curl -e https://a.b http://c.d", NOTHING),
+        ("curl -d https://a.b http://c.d", NOTHING),
+        (r#"curl -H "$H" http://a.b"#, NOTHING),
+        (r#"curl -o "$X" http://a.b"#, NOTHING),
+        (r#"curl -u "$U" http://a.b"#, NOTHING),
+        (r#"wget -nv -O "$X" http://a.b"#, NOTHING),
+        ("curl --version", NOTHING),
+        ("command -v curl", NOTHING),
+        ("which curl", NOTHING),
+        ("if ! command -v curl >/dev/null; then x; fi", NOTHING),
+        ("apt-get install -y curl wget", NOTHING),
+        ("echo https://a.b", NOTHING),
+        ("log https://a.b", NOTHING),
+        ("sed -i 's|a|b|' https://a", NOTHING),
+        ("git commit -m x", NOTHING),
+        (r#"git push origin "$B""#, NOTHING),
+        ("git config --global url.https://a.b.insteadOf x", NOTHING),
+        ("URL=https://a.b", NOTHING),
+        ("curl localhost:80", NOTHING),
+        (r#"[ "$X" = https://a.b ]"#, NOTHING),
+        (r#"git checkout "$X""#, NOTHING),
+    ];
+    check("a.sh", "", &programs);
+}
+
+#[test]
+fn dockerfiles() {
+    let programs = [
+        ("FROM a\nRUN curl https://a.b/c", TLS),
+        ("FROM a\nADD https://a.b/c /c", TLS),
+        ("FROM a\nADD [\"https://a.b/c\", \"/c\"]", TLS),
+        ("FROM a\nRUN [\"curl\", \"https://a.b\"]", TLS),
+        ("FROM a\nADD $TOOL_URL /c", OPEN),
+        ("FROM a\nADD $DIR /c", NOTHING),
+        ("FROM a\nADD a /c", NOTHING),
+        (
+            "FROM a\nHEALTHCHECK CMD curl -f http://localhost/ || exit 1",
+            NOTHING,
+        ),
+    ];
+    check("Dockerfile", "", &programs);
+    check("Dockerfile_windows", "", &programs[..2]);
+}
+
+#[test]
+fn commands_of_python() {
+    let programs = [
+        (
+            "import subprocess\nsubprocess.run(['curl', 'https://a.b'])",
+            TLS,
+        ),
+        ("import subprocess\nsubprocess.run(['curl', x])", OPEN),
+        ("import os\nos.system('git clone https://a.b')", TLS),
+    ];
+    check("a.py", "", &programs);
+}
+
 /// Files that are made to take long.
 #[test]
 fn many_connections_take_no_long_time() {

@@ -2190,7 +2190,7 @@
         "evidence": "config"
       }
     ],
-    "windows": [
+    "windows-scripts": [
       {
         "name": "AES-GCM",
         "kind": "cipher",
@@ -3567,7 +3567,7 @@
       "stack": "Windows scripts",
       "shape": "PowerShell, batch file and registry",
       "planted": [
-        "windows"
+        "windows-scripts"
       ],
       "coverage": "partial",
       "unread": [

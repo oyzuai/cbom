@@ -139,7 +139,8 @@ and the source map leads back.
 A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
 `LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
 scripts have a `connections.rs` each, with the libraries they know and where these take
-the address. An address that isn't known, and one with `https:` that goes to something
+the address, and the shell reader has `settings/web.rs` for `curl https://…` and other
+programs. An address that isn't known, and one with `https:` that goes to something
 unknown, are reported as not read.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
