@@ -54,6 +54,9 @@ mean the method of any class below it, so more names can be listed than one run 
 A helper that asks any of Java's classes for the name it is given would mix them up,
 so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
 `Mac`, not of `Cipher`.
+An array can be changed by whoever has it, so what a method puts into one goes back
+to where the array came from, but not to others who only gave theirs to the same
+method. A method that the platform can call has open parameters.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
