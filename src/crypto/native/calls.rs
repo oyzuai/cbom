@@ -69,7 +69,7 @@ fn distance(bytes: &[u8], at: usize) -> Option<i64> {
 
 impl<'a> Code<'a> {
     /// `None` for a processor whose instructions aren't known here.
-    pub(super) fn read(object: &object::File<'a>, budget: &Budget) -> Option<Self> {
+    pub(super) fn read(object: &object::File<'a>, size: usize, budget: &Budget) -> Option<Self> {
         let machine = match object.architecture() {
             object::Architecture::X86_64 => Machine::Amd64,
             object::Architecture::Aarch64 => Machine::Arm64,
@@ -102,8 +102,7 @@ impl<'a> Code<'a> {
         for symbol in object.symbols().chain(object.dynamic_symbols()) {
             budget.spend(32)?;
             if symbol.kind() == SymbolKind::Text && symbol.is_definition() {
-                let name = symbol.name().unwrap_or_default();
-                budget.spend(name.len())?;
+                let name = name(&symbol, size, budget)?;
                 functions.push((symbol.address(), symbol.size(), name));
             }
         }
@@ -546,6 +545,19 @@ fn aes_of_intel(code: &[u8]) -> Aes {
     found
 }
 
+/// The name of a symbol in a file of this size, or nothing if it has none that can
+/// be read. `None` if that takes too much work: many symbols can share a long name,
+/// and one that can't be read has been gone through as well, up to the end.
+pub(super) fn name<'a>(
+    symbol: &impl ObjectSymbol<'a>,
+    size: usize,
+    budget: &Budget,
+) -> Option<&'a str> {
+    let name = symbol.name();
+    budget.spend(name.map_or(size, str::len))?;
+    Some(name.unwrap_or_default())
+}
+
 /// Where the addresses of these functions are put when the program is loaded.
 pub(super) fn slots(
     object: &object::File,
@@ -573,10 +585,10 @@ pub(super) fn slots(
         let symbol = table
             .as_ref()
             .and_then(|table| table.symbol_by_index(index).ok());
-        let Some(name) = symbol.as_ref().and_then(|symbol| symbol.name().ok()) else {
+        let Some(symbol) = symbol else {
             continue;
         };
-        budget.spend(name.len())?;
+        let name = name(&symbol, bytes.len(), budget)?;
         if let Some(index) = wanted.get(name) {
             slots.insert(at, *index);
         }
@@ -618,8 +630,7 @@ fn apple_slots(
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            let name = symbol.name().unwrap_or_default();
-            budget.spend(name.len())?;
+            let name = name(&symbol, file.data().len(), budget)?;
             if let Some(index) = wanted.get(name.strip_prefix('_').unwrap_or(name)) {
                 slots.insert(at, *index);
             }

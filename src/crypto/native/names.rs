@@ -403,6 +403,7 @@ const STARTS: &[Row] = &[
     ("CC_SHA384", &["SHA-384"], None),
     ("CC_SHA512", &["SHA-512"], None),
     ("CCKeyDerivationPBKDF", &["PBKDF2"], None),
+    ("BCryptDeriveKeyPBKDF2", &["PBKDF2"], None),
     // The BSDs, and libmd elsewhere.
     ("MD5End", &["MD5"], None),
     ("MD5File", &["MD5"], None),
@@ -618,6 +619,10 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
             }
         }
     }
+    // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
+    if name.starts_with("CRYPTO_") && name.contains("128_") {
+        return Some(Later);
+    }
     if let Some((_, version)) = VERSIONS.iter().find(|(start, _)| {
         name.strip_prefix(start)
             .is_some_and(|rest| matches!(rest, "method" | "client_method" | "server_method"))
@@ -730,6 +735,11 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         | "CryptSignHashW" | "CryptVerifySignatureA" | "CryptVerifySignatureW"
         | "CryptProtectData" | "CryptUnprotectData" | "CryptSignMessage" | "BCryptHash"
         | "BCryptGenerateSymmetricKey" | "BCryptGenerateKeyPair" | "NCryptSignHash"
+        // Windows 10 has fixed numbers for algorithms that these take.
+        | "BCryptCreateHash" | "BCryptCreateMultiHash" | "BCryptImportKey"
+        | "BCryptImportKeyPair" | "BCryptEncrypt" | "BCryptDecrypt" | "BCryptSignHash"
+        | "BCryptVerifySignature" | "BCryptSecretAgreement" | "BCryptDeriveKey"
+        | "BCryptDeriveKeyCapi" | "BCryptKeyDerivation"
         | "NCryptEncrypt" | "NCryptDecrypt" | "NCryptVerifySignature" | "SecKeyCreateSignature"
         | "SecKeyVerifySignature" | "SecKeyCreateEncryptedData" | "SecKeyCreateDecryptedData"
         | "SecKeyCreateRandomKey" | "SecKeyGeneratePair" | "SecKeyRawSign" | "SecKeyRawVerify"

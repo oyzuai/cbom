@@ -5,6 +5,7 @@ use crate::Budget;
 use object::{
     elf, pod,
     read::elf::{Dyn, ElfFile, FileHeader, GnuHashTable, ProgramHeader, Sym},
+    read::macho::{MachHeader, MachOFile},
     Endianness, Object, ObjectSegment, ReadRef,
 };
 
@@ -31,6 +32,57 @@ pub(super) fn read(object: &object::File, budget: &Budget) -> Option<Loaded> {
     }
 }
 
+/// Whether the file says what to load with it, or who loads it. What was taken out
+/// of a program for a debugger has the rows that say so, and nothing where they point.
+pub(super) fn is_led(object: &object::File) -> bool {
+    match object {
+        object::File::Elf64(file) => is_led_elf(file),
+        object::File::Elf32(file) => is_led_elf(file),
+        object::File::MachO64(file) => is_led_apple(file),
+        object::File::MachO32(file) => is_led_apple(file),
+        _ => false,
+    }
+}
+
+fn is_led_elf<Elf: FileHeader<Endian = Endianness>>(file: &ElfFile<Elf>) -> bool {
+    let endian = file.endian();
+    file.elf_program_headers().iter().any(|part| {
+        let (kind, size) = (part.p_type(endian), part.p_filesz(endian).into());
+        // Linux takes the name of who loads it from the file, and that one the rest
+        // from memory, whatever the row says of the file.
+        kind == elf::PT_INTERP && size > 0
+            || kind == elf::PT_DYNAMIC
+                && (size > 0 || at(file, part.p_vaddr(endian).into()).is_some())
+    })
+}
+
+fn is_led_apple<Mach: MachHeader<Endian = Endianness>>(file: &MachOFile<Mach>) -> bool {
+    let Ok(mut commands) = file.macho_load_commands() else {
+        return true;
+    };
+    loop {
+        match commands.next() {
+            Ok(Some(command)) if matches!(command.dylib(), Ok(None)) => {}
+            Ok(None) => return false,
+            _ => return true,
+        }
+    }
+}
+
+/// What is in memory from this address on.
+fn at<'a, Elf: FileHeader<Endian = Endianness>>(
+    file: &ElfFile<'a, Elf>,
+    address: u64,
+) -> Option<&'a [u8]> {
+    file.segments().find_map(|segment| {
+        let inside = address.checked_sub(segment.address())?;
+        let bytes = segment.data().ok()?;
+        bytes
+            .get(usize::try_from(inside).ok()?..)
+            .filter(|rest| !rest.is_empty())
+    })
+}
+
 fn of<Elf: FileHeader<Endian = Endianness>>(
     file: &ElfFile<Elf>,
     budget: &Budget,
@@ -54,15 +106,7 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
     budget: &Budget,
 ) -> Option<()> {
     let endian = file.endian();
-    let at = |address: u64| {
-        file.segments().find_map(|segment| {
-            let inside = address.checked_sub(segment.address())?;
-            let bytes = segment.data().ok()?;
-            bytes
-                .get(usize::try_from(inside).ok()?..)
-                .filter(|rest| !rest.is_empty())
-        })
-    };
+    let at = |address: u64| at(file, address);
     let rows = at(table)?;
     let count = (rows.len() / size_of::<Elf::Dyn>()).min(MAX_ROWS);
     let (rows, _) = pod::slice_from_bytes::<Elf::Dyn>(rows, count).ok()?;

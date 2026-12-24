@@ -2319,6 +2319,18 @@ fn code_of_its_own_is_never_said_to_be_read_completely() {
 }
 
 #[test]
+fn functions_that_are_handed_an_algorithm_say_that_it_is_not_told() {
+    for name in ["BCryptCreateHash", "CRYPTO_gcm128_encrypt"] {
+        let bytes = with_names(&[name], &[], b"text\0");
+        is_reported("tool", &bytes, "chooses an algorithm when it runs");
+    }
+    is_found("tool", &with_names(&["EVP_md5"], &[], b"text\0"));
+    let bytes = with_names(&["BCryptDeriveKeyPBKDF2"], &[], b"text\0");
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "PBKDF2"), "{answer}");
+}
+
+#[test]
 fn libraries_that_a_program_loads_itself_are_named() {
     let texts = b"/usr/lib/libcrypto.so.3\0EVP_md5\0EVP_Digest\0MD5\0";
     let answer = scan(
@@ -2580,16 +2592,21 @@ fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
     let mut parts = whole.clone();
     parts.insert(0, (whole[1].0.clone(), b"other".to_vec()));
     is_reported("image.tar", &packed(&parts), "digest could not be checked");
-    // `docker save` has the digests of its layers in the settings.
-    for (given, right) in [
-        (layer.clone(), true),
-        (format!("sha256:{}", "0".repeat(64)), false),
+    // `docker save` has the digests of its layers in the settings, and an image
+    // can have them in both places.
+    let named = format!("blobs/sha256/{}", digest(&app));
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    for (given, path, right) in [
+        (&layer, "a/layer.tar", true),
+        (&wrong, "a/layer.tar", false),
+        (&layer, &*named, true),
+        (&wrong, &*named, false),
     ] {
         let config = json!({"rootfs": {"diff_ids": [given]}}).to_string();
         let name = format!("{}.json", digest(config.as_bytes()));
-        let manifest = json!([{"Config": name, "Layers": ["a/layer.tar"]}]).to_string();
+        let manifest = json!([{"Config": name, "Layers": [path]}]).to_string();
         let bytes = tar(&[
-            ("a/layer.tar", b'0', &app),
+            (path, b'0', &app),
             (&name, b'0', config.as_bytes()),
             ("manifest.json", b'0', manifest.as_bytes()),
         ]);
@@ -2597,7 +2614,7 @@ fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
         assert_eq!(unread(&answer).contains(changed), !right, "{answer}");
         assert_eq!(
             answer["images"].to_string().contains(&layer),
-            right,
+            right || path == named,
             "{answer}"
         );
     }
@@ -2714,30 +2731,137 @@ fn linux(bytes: &[u8]) -> [Vec<usize>; 2] {
     [rows(0x28, 0x3a, 0x3c), rows(0x20, 0x36, 0x38)]
 }
 
-#[test]
-fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    let whole = built("c-linux-names.zst");
-    let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
-    let [sections, segments] = linux(&bytes);
-    // The sections say that there is no code, and nothing about libraries. Who
-    // starts the program doesn't look at them.
+/// Sections that say that there is no code, and nothing about libraries. Who starts
+/// the program doesn't look at them.
+fn without_sections(bytes: &mut [u8]) {
+    let [sections, _] = linux(bytes);
     for row in sections {
-        let kind = match word(&bytes, row + 4) {
+        let kind = match word(bytes, row + 4) {
             1 if bytes[row + 8] & 4 != 0 => 8,
             2 | 6 | 11 => 0,
             kind => kind as u8,
         };
         bytes[row + 4] = kind;
     }
+}
+
+#[test]
+fn libraries_are_listed_where_the_one_who_loads_them_looks() {
+    let mut bytes = built("c-linux-names.zst");
+    without_sections(&mut bytes);
+    let [_, rows] = linux(&bytes);
+    let row_of = |kind: usize| rows.iter().position(|row| word(&bytes, *row) == kind);
+    let dynamic = row_of(2).unwrap();
+    let list = word(&bytes, rows[dynamic] + 8);
+    // Another list, of which only one can count: the last. What the row says of
+    // the file never does.
+    for (row, is_found) in [(0, true), (dynamic, true), (dynamic + 1, false)] {
+        let mut bytes = bytes.clone();
+        bytes[rows[row]] = 2;
+        bytes[rows[row] + 8..][..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+        if row != dynamic {
+            bytes[rows[row] + 16..][..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+        }
+        let answer = scan("tool", &bytes, Limits::default());
+        assert_eq!(finds(&answer, "MD5"), is_found, "{row}: {answer}");
+    }
+    // The name of a library that has none.
+    bytes[list + 8..list + 16].fill(0);
+    let answer = scan("tool", &bytes, Limits::default());
+    let unread = unread(&answer);
+    assert!(unread.contains("takes from libraries"), "{answer}");
+    assert!(
+        !unread.contains(": ,") && !unread.contains(": \""),
+        "{answer}"
+    );
+}
+
+/// Names that end late, or are not text, or don't end.
+#[test]
+fn many_symbols_with_one_long_name_end_somewhere() {
+    let size = 8 << 20;
+    let mut symbol = vec![1, 0, 0, 0, 0x12, 0, 0, 0];
+    symbol.extend([0; 16]);
+    let symbols = symbol.repeat(100_000);
+    for (letter, end) in [(b'a', 0), (0xff, 0), (b'a', b'a')] {
+        let mut names = vec![letter; size];
+        (names[0], names[size - 1]) = (0, end);
+        // What is wrong with it only shows at its end.
+        names[size - 2] = letter.max(b'a');
+        names[1..size - 2].fill(b'a');
+        let parts = [(3, 0, &names[..], 0, 0), (11, 2, &symbols[..], 1, 24)];
+        is_cheap("tool", &library(62, &parts));
+    }
+}
+
+/// Reading its list three times would be too much.
+#[test]
+fn the_list_of_a_program_is_paid_for_once() {
+    let mut bytes = built("c-linux-amd64.zst");
+    let [_, rows] = linux(&bytes);
+    let place = 0x10_0000_u64;
+    let count = 2_000;
+    let mut list = [1_u64, 0].repeat(count);
+    list.extend([5, place + 16 * (count as u64 + 2), 0, 0]);
+    let mut more: Vec<u8> = list.iter().flat_map(|value| value.to_le_bytes()).collect();
+    more.extend([b'a'; 4_000]);
+    more.push(0);
+    for row in rows {
+        let new = match word(&bytes, row) {
+            // Notes become a part that is loaded.
+            4 => [1 | 4 << 32, bytes.len() as u64],
+            2 => [2, 0],
+            _ => continue,
+        };
+        let size = more.len() as u64;
+        let new = [new[0], new[1], place, place, size, size];
+        for (index, value) in new.iter().enumerate() {
+            bytes[row + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes.extend(more);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(unread(&answer).contains("aaaa"), "{answer}");
+    assert!(!unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
+    let whole = built("c-linux-names.zst");
+    let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
+    without_sections(&mut bytes);
+    let [_, segments] = linux(&bytes);
     let answer = scan("tool", &bytes, Limits::default());
     assert!(finds(&answer, "MD5"), "{answer}");
     assert_eq!(state(&answer), "partial", "{answer}");
-    // What a debugger gets has no code to run either.
-    for row in segments {
-        if word(&bytes, row) == 1 && bytes[row + 4] & 1 != 0 {
-            bytes[row + 32..row + 40].fill(0);
+    // It can start in a library, and have no code of its own.
+    let without = |bytes: &mut [u8], is_kind: fn(usize, u8) -> bool| {
+        for row in &segments {
+            if is_kind(word(bytes, *row), bytes[row + 4]) {
+                bytes[row + 32..row + 40].fill(0);
+            }
         }
-    }
+    };
+    without(&mut bytes, |kind, flags| kind == 1 && flags & 1 != 0);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // The rows of what is loaded count by where they are in memory.
+    let mut other = bytes.clone();
+    without(&mut other, |kind, _| kind == 2 || kind == 3);
+    let answer = scan("tool", &other, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    // Who starts it is enough.
+    let mut other = bytes.clone();
+    without(&mut other, |kind, flags| {
+        kind == 2 || kind == 1 && flags & 2 != 0
+    });
+    let answer = scan("tool", &other, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // What a debugger gets has none of these.
+    without(&mut bytes, |kind, flags| {
+        kind == 2 || kind == 3 || kind == 1 && flags & 2 != 0
+    });
     let answer = scan("tool.debug", &bytes, Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
 }
