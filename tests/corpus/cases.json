@@ -760,7 +760,11 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs"
-      ]
+      ],
+      "also": {
+        "AES": "A helper with a choice of classes gets the name",
+        "RSA": "A helper with a choice of classes gets the name"
+      }
     },
     {
       "artifact": "clean.jar",
@@ -890,7 +894,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ],
       "partly": {
         "HMAC-SHA-256": [
@@ -945,7 +949,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ],
       "misses": {
         "SHA-256": "Only that it is there is told, and not who uses it"
@@ -960,7 +964,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ],
       "partly": {
         "HMAC-SHA-256": [
@@ -983,7 +987,10 @@
       "planted": [
         "c"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ],
       "partly": {
         "HMAC-SHA-256": [
           "HMAC",
@@ -1007,7 +1014,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ],
       "partly": {
         "HMAC-SHA-256": [
@@ -1032,7 +1039,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ]
     },
     {
@@ -1042,7 +1049,10 @@
       "planted": [
         "apple"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     },
     {
       "artifact": "c-own.zst",
@@ -1053,7 +1063,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "has no names of its own functions"
+        "has code of its own"
       ]
     },
     {
@@ -1063,14 +1073,20 @@
       "planted": [
         "c-own"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     },
     {
       "artifact": "c-clean.zst",
       "stack": "C and C++",
       "shape": "Program without cryptography",
       "planted": [],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     },
     {
       "artifact": "c-shipped.zst",
@@ -1079,7 +1095,10 @@
       "planted": [
         "c-shipped"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     },
     {
       "artifact": "c-source.tar",

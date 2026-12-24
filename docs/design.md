@@ -69,10 +69,13 @@ algorithm as a name or a number, so `native/calls.rs` finds their calls and look
 what was put into the registers right before. Where that can't be told, the names in
 the program's data are listed as only being there. Cryptography that a program brings
 itself is known by the names of its functions, or by the numbers and tables that an
-algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, so a
-program without names is always reported as read in part. Libraries that a program
-needs and that aren't in the artifact are named. Where a program still has what a
-debugger needs, `native/lines.rs` gives each call the file and line of its source.
+algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
+can be anything, so a program with code of its own is always reported as read in part.
+Libraries that a program needs and that aren't in the artifact are named, and so are
+those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+do without its list of sections, and then `native/loaded.rs` reads what the one who
+loads it reads. Where a program still has what a debugger needs,
+`native/lines.rs` gives each call the file and line of its source.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
@@ -87,6 +90,13 @@ has its layer, whether that came with the base image, and which later layer repl
 deletes the file. A base image is told by the image's history: it ends by saying what
 to run, and what is built on it follows. If the history doesn't show that, nothing is
 said about it. A layer that is named and isn't there is reported as not read.
+
+Every part of an image has its digest computed while it is read. One that is not what
+the image says is reported, and nothing that the image says about it is repeated: not
+its digest, and for the image's settings not its history. Images for several
+processors can share a layer, so where a find is told for each of them, if they differ.
+Text of an image goes into a report only as far as it can't carry a secret or act on
+a terminal: the first word of a command, and never an address.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

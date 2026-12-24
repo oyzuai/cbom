@@ -5,8 +5,13 @@
 //! the same artifact always gives the same answer, and reaching one is reported
 //! as something that wasn't read.
 
-use crate::{archive, bundle, image::Images, shortened, Budget, Detector, File, State, SPENT};
+use crate::{
+    archive, bundle,
+    image::{self, Images},
+    shortened, Budget, Detector, File, State, SPENT,
+};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     io::{self, Cursor, Read},
@@ -153,6 +158,45 @@ impl<R: Read> Read for Metered<'_, R> {
     }
 }
 
+/// Keeps the digest of what comes through.
+struct Hashed<R> {
+    input: R,
+    hash: Sha256,
+    start: Vec<u8>,
+}
+
+impl<R: Read> Hashed<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input,
+            hash: Sha256::new(),
+            start: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> image::Blob {
+        image::Blob {
+            digest: self
+                .hash
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            packed: self.start.starts_with(&[0x1f, 0x8b]) || archive::is_zstandard(&self.start),
+        }
+    }
+}
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.input.read(into)?;
+        self.hash.update(&into[..count]);
+        let more = 4_usize.saturating_sub(self.start.len()).min(count);
+        self.start.extend(&into[..more]);
+        Ok(count)
+    }
+}
+
 impl Walk<'_, '_> {
     /// More of the artifact is opened, so more may be done, up to the limits.
     fn allow(&mut self, size: u64) {
@@ -172,7 +216,7 @@ impl Walk<'_, '_> {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         let mut images = std::mem::take(&mut self.images);
         for (path, reason) in images.resolve() {
-            self.unread(&path, reason);
+            self.unread(&path, &reason);
         }
         for detector in self.detectors.iter_mut() {
             let outcome = detector.finish();
@@ -247,7 +291,7 @@ impl Walk<'_, '_> {
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
             self.allow(file.metadata()?.len());
-            self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
+            self.named(name, &mut file, 0);
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -451,7 +495,25 @@ impl Walk<'_, '_> {
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
-        self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
+        self.named(&path, input, depth + 1);
+    }
+
+    /// Read something. If it's one of an image, its name says what its digest
+    /// is, or another document does, so the digest of what is there is kept.
+    fn named(&mut self, path: &str, input: &mut dyn Read, depth: usize) {
+        if !image::is_blob(path) {
+            return self.guarded(path, DAMAGED, |walk| walk.stream(path, input, depth));
+        }
+        let mut input = Hashed::new(input);
+        self.guarded(path, DAMAGED, |walk| walk.stream(path, &mut input, depth));
+        // Not every reader goes to the end.
+        let mut rest = Metered {
+            input: &mut input,
+            left: self.left,
+        };
+        let read = io::copy(&mut rest, &mut io::sink());
+        let digest = read.is_ok().then(|| input.finish());
+        self.images.blob(path, digest);
     }
 }
 

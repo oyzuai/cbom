@@ -235,7 +235,8 @@ impl<'a> Code<'a> {
                         continue;
                     }
                     let here = part.address + at as u64;
-                    let slot = arm_page(page, here) + u64::from(load >> 10 & 0xfff) * 8;
+                    let rest = u64::from(load >> 10 & 0xfff) * 8;
+                    let slot = arm_page(page, here).wrapping_add(rest);
                     each(here, slot);
                     // bti c
                     if at >= 4 && word(at - 4) == 0xd503_245f {
@@ -610,7 +611,8 @@ fn apple_slots(
             continue;
         }
         let entries = own.indirect_symbols(endian, table).unwrap_or_default();
-        for (at, entry) in (section.address()..).step_by(8).zip(entries) {
+        for (index, entry) in (0_u64..).zip(entries) {
+            let at = section.address().wrapping_add(index * 8);
             budget.spend(32)?;
             let index = object::SymbolIndex(entry.get(endian).0 as usize);
             let Ok(symbol) = file.symbol_by_index(index) else {
@@ -663,4 +665,42 @@ fn windows_slots<Pe: ImageNtHeaders>(
         }
     }
     Some(())
+}
+
+/// A library, and the name of a function of it.
+type Late<'a> = (&'a [u8], Option<&'a [u8]>);
+
+/// The functions that a program for Windows takes only once it needs them, each
+/// with its library. One without a name has a number. `None` if the list is
+/// damaged or takes too much work.
+pub(super) fn late_imports<'a>(bytes: &'a [u8], budget: &Budget) -> Option<Vec<Late<'a>>> {
+    fn of<'a, Pe: ImageNtHeaders>(file: &PeFile<'a, Pe>, budget: &Budget) -> Option<Vec<Late<'a>>> {
+        let mut found = Vec::new();
+        let Some(table) = file.delay_load_import_table().ok()? else {
+            return Some(found);
+        };
+        let mut descriptors = table.descriptors().ok()?;
+        while let Some(descriptor) = descriptors.next().ok()? {
+            let library = table.name(descriptor.dll_name_rva.get(object::LittleEndian));
+            let library = library.ok()?;
+            let names = descriptor.import_name_table_rva.get(object::LittleEndian);
+            let mut thunks = table.thunks(names).ok()?;
+            while let Some(thunk) = thunks.next::<Pe>().ok()? {
+                budget.spend(library.len() + 32)?;
+                found.push((
+                    library,
+                    match table.import::<Pe>(thunk).ok()? {
+                        Import::Name(_, name) => Some(name),
+                        Import::Ordinal(_) => None,
+                    },
+                ));
+            }
+        }
+        Some(found)
+    }
+    if let Ok(file) = PeFile::<object::pe::ImageNtHeaders64>::parse(bytes) {
+        return of(&file, budget);
+    }
+    let file = PeFile::<object::pe::ImageNtHeaders32>::parse(bytes).ok()?;
+    of(&file, budget)
 }
