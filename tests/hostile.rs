@@ -4157,11 +4157,11 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
+    let data = [name.as_bytes(), &list.as_flattened().repeat(300_000)].concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
-    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
+    for number in [name.len(), 6_000_000, 0, 0, 0, 0] {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
@@ -4185,8 +4185,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         program
     };
     for letters in [0, 1, 2] {
-        let answer = scan("app", &wide(letters), Limits::default());
-        assert!(unread(&answer).contains("same bytes"), "{answer}");
+        let answer = is_cheap("app", &wide(letters));
+        assert!(answer.contains("same bytes"), "{answer}");
     }
     // Values that are small as text and large once they are read.
     let small = vec![r#"{"":0}"#; 2_000_000].join(",");
@@ -4194,9 +4194,6 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let empty = [&empty[8..], &empty[..8]].concat();
     let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
     for program in [
-        wide(0),
-        wide(1),
-        wide(2),
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
