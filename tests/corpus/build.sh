@@ -57,14 +57,10 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+# `src/python/run.py` runs what is planted against the real libraries.
+python3 -I "$here/python.py" "$here/src/python" "$out"
+
 # What is not read yet.
-(cd "$here/src/python" && python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as wheel:
-    for name in ("planted.py", "planted-1.0.0.dist-info/METADATA"):
-        text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
-        wheel.writestr(zipfile.ZipInfo(name), text)
-' "$out/planted-1.0.0-py3-none-any.whl")
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --transform 's,^\.,package,' \
   -czf "$out/planted-1.0.0.tgz" -C "$here/src/node" ./index.js ./package.json
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"

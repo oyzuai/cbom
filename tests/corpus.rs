@@ -315,6 +315,29 @@ fn a_find_names_its_line() {
 }
 
 #[test]
+fn a_find_in_python_names_its_line() {
+    let folder = "corpus/src/python/project/src/planted";
+    for artifact in ["planted-1.0.0-py3-none-any.whl", "planted-1.0.0.tar.gz"] {
+        let answer = scan(artifact);
+        for (file, name, code) in [
+            ("own.py", "SHA3-256", "\"sha3_256\""),
+            ("library.py", "AES-CTR-128", "modes.CTR"),
+            ("others.py", "bcrypt", "bcrypt.hashpw"),
+            ("names.py", "SHA-224", "settings.DIGEST"),
+        ] {
+            let source = fs::read_to_string(self::folder().join(folder).join(file)).unwrap();
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let mut all = findings(&answer).iter();
+            let found = all.find(|finding| finding["name"] == name).unwrap();
+            let mut places = found["occurrences"].as_array().unwrap().iter();
+            let at =
+                |place: &Value| text(&place["location"]).ends_with(file) && place["line"] == line;
+            assert!(places.any(at), "{name} at line {line} of {file}: {found}");
+        }
+    }
+}
+
+#[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
         assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);
@@ -540,8 +563,12 @@ the lists under the table say what is known to go wrong.
          \x20 artifact, are not looked for.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is not recognised.\n\
-         - A name that others give to a public method of a Java library is not known, and\n\
-         \x20 only the names that are given inside the artifact are listed.\n\
+         - A name that others give to a public method of a Java or Python library is not\n\
+         \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Python that opens a TLS connection without saying so, such as `requests` does\n\
+         \x20 for an `https` address, is not listed as using TLS.\n\
+         - A compiled Python file that was made by the date of its source is taken for that\n\
+         \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",

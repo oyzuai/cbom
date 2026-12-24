@@ -37,6 +37,9 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
+  names are followed through the whole program (see below). A table of libraries
+  (`crypto/python/libraries.rs`) says what each call uses.
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -57,6 +60,27 @@ so there a name counts only for the class it belongs to: `HmacSHA256` is asked o
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.
+
+![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
+
+Python is read the other way around. Each file is parsed once (`lexer.rs`,
+`parser.rs`) and lowered to what every name, field, parameter and result can be
+(`module.rs`), without its order: `if` and `else` both count. Nothing but that is
+kept. After the last file `flow.rs` follows every call back to where its function
+came from, so it doesn't matter how a library was imported or renamed. When that ends
+at a known library, `ask.rs` follows the arguments that the table names. What ends
+at nothing in the artifact is open, as in Java.
+
+- A parameter is open when others can call its function. When all callers are known,
+  it is only what they give.
+- A project's own class named `AES` or method named `sha256` is not a library, because
+  its name ends in the project. A name in a comment or a text is not a use.
+- A checkout and a wheel give the same finds: callers are spelled by the name a
+  module is imported by, not by its path.
+- Compiled files (`.pyc`) aren't decompiled. One that says it was made from a source
+  next to it is read with that. Any other is reported as not read.
+- Code that is made when it runs (`exec`, a module whose name isn't known) can't be
+  followed, and is reported. So is each library that is asked for and isn't there.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

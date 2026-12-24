@@ -1,0 +1,1095 @@
+//! Which algorithms the calls and names of a program ask its libraries for.
+
+use super::{
+    super::{
+        algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+        settings, shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
+    },
+    flow::{Program, Term, Terms},
+    libraries::{self, Arg, Means},
+    module::{Asks, At, Module, Node},
+    parser::Pass,
+};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
+
+const CHOSEN: &str = "an algorithm is chosen when it runs";
+const RUNS: &str = "runs code that it puts together when it runs";
+
+struct Asker<'a, 'p> {
+    into: &'a mut Cryptography,
+    program: Program<'p>,
+    module: u32,
+    line: u32,
+    scope: u32,
+    /// The name of the last function that something was found in.
+    around: Option<(u32, String)>,
+    /// What of the libraries this file has used by now.
+    used: HashSet<String>,
+    /// Paddings that were told to be for a signature or for encryption.
+    paddings: HashSet<(u32, u32)>,
+    /// What isn't known of each library, and the first file that asks for it.
+    unknown: BTreeMap<(Unknown, String), (String, BTreeSet<String>)>,
+    /// Functions that `partial` calls later on.
+    partly: HashSet<At>,
+    /// What was said of a line by now.
+    said: HashSet<(u32, String)>,
+    /// The file is one of a library that is reported as a whole.
+    in_library: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unknown {
+    /// Something of a library for cryptography.
+    Asked,
+    /// Its own name says that it could be about cryptography.
+    Named,
+}
+
+/// Where the size, curve or key of something is to be found.
+type Call = Option<(u32, u32)>;
+
+/// `offered` are the folders of the cryptography libraries among the files.
+pub(super) fn everything(into: &mut Cryptography, program: Program, offered: &[&[String]]) {
+    let modules = program.modules;
+    let mut asker = Asker {
+        into,
+        program,
+        module: 0,
+        line: 0,
+        scope: 0,
+        around: None,
+        used: HashSet::new(),
+        paddings: HashSet::new(),
+        unknown: BTreeMap::new(),
+        partly: HashSet::new(),
+        said: HashSet::new(),
+        in_library: false,
+    };
+    for (number, module) in modules.iter().enumerate() {
+        asker.module = number as u32;
+        asker.used.clear();
+        asker.around = None;
+        asker.said.clear();
+        asker.partly.clear();
+        let is_in = |folder: &&[String]| module.parts.starts_with(folder);
+        asker.in_library = offered.iter().any(is_in);
+        asker.file(module);
+        if asker.program.steps == 0 {
+            asker.into.missed(&module.path, super::FULL);
+        }
+    }
+    for ((kind, library), (path, names)) in std::mem::take(&mut asker.unknown) {
+        let shown: Vec<_> = names.iter().take(MAX_SHOWN).cloned().collect();
+        let more = match names.len().saturating_sub(MAX_SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let names = shown.join(", ");
+        let reason = match kind {
+            Unknown::Asked => format!("asks {library} for things that are not known yet: {names}{more}"),
+            Unknown::Named => format!(
+                "imports from {library} what is about cryptography by its name and not known: {names}{more}"
+            ),
+        };
+        asker.into.missed(&path, reason);
+    }
+}
+
+/// How many of the names that aren't known are shown for each library.
+const MAX_SHOWN: usize = 8;
+
+impl Asker<'_, '_> {
+    fn here(&self) -> &Module {
+        &self.program.modules[self.module as usize]
+    }
+
+    fn file(&mut self, module: &Module) {
+        for line in &module.runs {
+            self.line = *line;
+            self.missed(RUNS);
+        }
+        for (name, line, scope) in &module.constants {
+            (self.line, self.scope) = (*line, *scope);
+            if let Some(algorithm) = named(name) {
+                self.found(algorithm, None, "its constants", Evidence::LibraryName);
+            }
+        }
+        let mut paddings = Vec::new();
+        for (number, call) in module.calls.iter().enumerate() {
+            (self.line, self.scope) = (call.line, call.scope);
+            for term in self.program.terms(self.module, call.function).iter() {
+                match term {
+                    Term::Library { path, from } => {
+                        let path = self.program.names.text(*path).to_owned();
+                        let here = (self.module, number as u32);
+                        if path.ends_with("padding.PKCS1v15") {
+                            paddings.push((here, call.line, call.scope));
+                        }
+                        self.called(&path, from.unwrap_or(here), call);
+                    }
+                    Term::Open => self.on_unknown(call),
+                    _ => {}
+                }
+            }
+        }
+        for (at, line, scope) in paddings {
+            if !self.paddings.contains(&at) {
+                (self.line, self.scope) = (line, scope);
+                self.missed("uses PKCS #1 v1.5, and whether to sign or to encrypt can't be told");
+            }
+        }
+        for mention in &module.mentions {
+            if self.partly.contains(&mention.value) {
+                continue;
+            }
+            (self.line, self.scope) = (mention.line, mention.scope);
+            for term in self.program.terms(self.module, mention.value).iter() {
+                if let Term::Library { path, from: None } = term {
+                    let path = self.program.names.text(*path).to_owned();
+                    if !path.contains("()") {
+                        self.mentioned(&path, mention.renamed);
+                    }
+                }
+            }
+        }
+        for (value, line) in &module.imports {
+            (self.line, self.scope) = (*line, 0);
+            for term in self.program.terms(self.module, *value).iter() {
+                if let Term::Library { path, from: None } = term {
+                    let path = self.program.names.text(*path).to_owned();
+                    self.imported(&path);
+                }
+            }
+        }
+    }
+
+    fn missed(&mut self, reason: impl AsRef<str>) {
+        // Of these it is said already that not everything is told.
+        if !self.in_library && self.said.insert((self.line, reason.as_ref().to_owned())) {
+            let path = &self.program.modules[self.module as usize].path;
+            self.into.missed(path, reason);
+        }
+    }
+
+    /// The function or class around this, by the name that a program has for it.
+    fn caller(&mut self) -> String {
+        if let Some((_, known)) = self.around.as_ref().filter(|(at, _)| *at == self.scope) {
+            return known.clone();
+        }
+        let here = self.here();
+        let mut names = Vec::new();
+        let mut scope = self.scope;
+        while scope != 0 {
+            let one = &here.scopes[scope as usize];
+            names.push(shortened(self.program.names.text(one.name), MAX_NAME));
+            scope = one.around;
+        }
+        let file = self.program.import_name(self.module).iter().rev();
+        names.extend(file.map(|name| Cow::Borrowed(&**name)));
+        names.reverse();
+        let caller = names.join(".");
+        self.around = Some((self.scope, caller.clone()));
+        caller
+    }
+
+    fn found(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        symbol: &str,
+        evidence: Evidence,
+    ) {
+        self.place(algorithm, function, symbol, evidence, None);
+    }
+
+    fn place(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        symbol: &str,
+        evidence: Evidence,
+        version: Option<&'static str>,
+    ) {
+        let caller = self.caller();
+        let here = self.here();
+        let evidence = match evidence {
+            Evidence::OwnCall if here.installed => Evidence::DependencyCall,
+            evidence => evidence,
+        };
+        let place = Occurrence {
+            evidence,
+            location: here.path.clone(),
+            line: Some(self.line),
+            symbol: symbol.replace("()", ""),
+            caller: Some(caller),
+            source: None,
+        };
+        let finding = self.into.found(algorithm, function, place);
+        finding.versions.extend(version);
+    }
+
+    /// Everything that an argument can be, if it is there.
+    fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
+        let (module, number) = call;
+        let asks = &self.program.modules[module as usize].calls[number as usize];
+        let mut place = 0;
+        let mut spread = false;
+        for (pass, value) in &asks.args {
+            match pass {
+                Pass::Place => {
+                    if place == wanted.0 {
+                        return Some(self.told(module, *value));
+                    }
+                    place += 1;
+                }
+                Pass::Name(name) if self.program.names.text(*name) == wanted.1 => {
+                    return Some(self.told(module, *value));
+                }
+                Pass::Name(_) => {}
+                Pass::Spread => spread = true,
+            }
+        }
+        // It could be in what is spread.
+        spread.then(|| vec![Term::Open].into())
+    }
+
+    /// What the value can be, which is open if nothing is known of it.
+    fn told(&mut self, module: u32, value: At) -> Terms {
+        let terms = self.program.terms(module, value);
+        if terms.is_empty() {
+            return vec![Term::Open].into();
+        }
+        terms
+    }
+
+    /// A method of something that can't be told. A few say enough by themselves,
+    /// or by what they are given.
+    fn on_unknown(&mut self, call: &Asks) {
+        let Node::Attr(_, name) = self.here().nodes[call.function as usize] else {
+            return;
+        };
+        let name = self.program.names.text(name).to_owned();
+        self.method(&name, call);
+    }
+
+    fn method(&mut self, name: &str, call: &Asks) {
+        match name {
+            "sign" | "verify" | "encrypt" | "decrypt" => {}
+            "set_ciphers" | "set_ciphersuites" | "set_cipher_list" => {
+                return self
+                    .missed("sets which ciphers TLS may use, and that list is not read yet");
+            }
+            "set_ecdh_curve" => {
+                for (_, value) in &call.args {
+                    for term in self.program.terms(self.module, *value).iter() {
+                        if let Term::Text(text) = term {
+                            let known = curve(self.program.names.text(*text));
+                            if let (Some(ecdh), Some(_)) = (named("ECDH"), known) {
+                                self.found(ecdh.with(known), None, name, Evidence::OwnCall);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            _ => return,
+        }
+        let function = libraries::function(name);
+        for (_, value) in &call.args {
+            for term in self.program.terms(self.module, *value).iter() {
+                let Term::Library {
+                    path,
+                    from: Some(from),
+                } = term
+                else {
+                    continue;
+                };
+                let path = self.program.names.text(*path).to_owned();
+                let algorithm = match path.strip_suffix("()") {
+                    Some(path) if path.ends_with(".asymmetric.padding.PKCS1v15") => {
+                        self.paddings.insert(*from);
+                        match name {
+                            "sign" | "verify" => "RSASSA-PKCS1",
+                            _ => "RSAES-PKCS1",
+                        }
+                    }
+                    Some(path) if path.ends_with(".asymmetric.padding.PSS") => "RSASSA-PSS",
+                    Some(path) if path.ends_with(".asymmetric.padding.OAEP") => "RSAES-OAEP",
+                    Some(path) if path.ends_with(".asymmetric.ec.ECDSA") => "ECDSA",
+                    _ => continue,
+                };
+                if let Some(algorithm) = named(algorithm) {
+                    self.found(algorithm, function, &path, Evidence::OwnCall);
+                }
+            }
+        }
+    }
+
+    /// Something of a library is called. `from` is the call that made what it is
+    /// a method of, or else this one.
+    fn called(&mut self, path: &str, from: (u32, u32), call: &Asks) {
+        if path == "functools.partial" {
+            return self.partly(from, call);
+        }
+        if matches!(path, "importlib.import_module" | "builtins.__import__") {
+            return self.imports(call);
+        }
+        let (name, rest) = libraries::split(path);
+        if rest.is_empty() || libraries::look_up(path).is_some_and(|(_, known)| known == path.len())
+        {
+            return self.asks(path, Some(from), None, true);
+        }
+        // A method of what a call gave.
+        let method = libraries::last_name(path).to_owned();
+        self.method(&method, call);
+        if let Some(function) = libraries::function(&method) {
+            let is_direct = rest.matches("()").count() == 1
+                || rest.contains("public_key")
+                || rest.contains("private_key");
+            if is_direct && libraries::is_known(name) {
+                self.asks(name, Some(from), Some(function), true);
+            }
+        }
+    }
+
+    /// `partial(hashlib.new, "md5")`, whose first argument is what is called.
+    fn partly(&mut self, at: (u32, u32), call: &Asks) {
+        let Some((_, first)) = call.args.first() else {
+            return;
+        };
+        for term in self.program.terms(self.module, *first).iter() {
+            if let Term::Library { path, from: None } = term {
+                let path = self.program.names.text(*path).to_owned();
+                // Its own arguments come after it.
+                let means = libraries::look_up(&path).map(|(means, _)| means);
+                let (arg, means) = match means {
+                    Some(Means::Hash(Arg(place, name), default)) => {
+                        let arg = Arg(place + 1, name);
+                        (arg, Means::Hash(arg, default))
+                    }
+                    Some(Means::Hmac(Arg(place, name), default)) => {
+                        let arg = Arg(place + 1, name);
+                        (arg, Means::Hmac(arg, default))
+                    }
+                    Some(Means::Kdf(kdf, Arg(place, name), default)) => {
+                        let arg = Arg(place + 1, name);
+                        (arg, Means::Kdf(kdf, arg, default))
+                    }
+                    _ => continue,
+                };
+                self.partly.insert(*first);
+                if self.arg(at, arg).is_some() {
+                    self.with_arguments(&path, means, at, None);
+                } else {
+                    // What is missing is given where the outcome is called.
+                    self.handed_on(&path, means);
+                }
+            }
+        }
+    }
+
+    /// A module by a name that the code puts together.
+    fn imports(&mut self, call: &Asks) {
+        let Some((_, first)) = call.args.first() else {
+            return;
+        };
+        for term in self.program.terms(self.module, *first).iter() {
+            match term {
+                // The call then gives that module.
+                Term::Text(_) => {}
+                _ => self.missed("imports modules that it chooses when it runs"),
+            }
+        }
+    }
+
+    /// Something of a library is named and not called, such as `hashlib.sha256`
+    /// given to `hmac.new`.
+    fn mentioned(&mut self, path: &str, renamed: bool) {
+        self.asks(path, None, None, !renamed);
+    }
+
+    fn imported(&mut self, path: &str) {
+        let is_known = libraries::is_known(path);
+        if !is_known && libraries::look_up(path).is_none() {
+            // Python's own aren't about cryptography, whatever they are called.
+            let name = path.trim_start_matches('.');
+            if settings::word(name.as_bytes()).is_some() && !path.starts_with("builtins.") {
+                self.unknown(path, Unknown::Named);
+            }
+            return;
+        }
+        if self.used.contains(path) {
+            return;
+        }
+        match libraries::look_up(path) {
+            Some((Means::Is(name), known)) if known == path.len() => {
+                if let Some(algorithm) = named(name) {
+                    self.found(algorithm, None, path, Evidence::LibraryName);
+                }
+            }
+            Some(_) => {}
+            None => self.unknown(path, Unknown::Asked),
+        }
+    }
+
+    fn unknown(&mut self, path: &str, kind: Unknown) {
+        let (name, _) = libraries::split(path);
+        let inner = name.trim_start_matches('.');
+        let end = inner.find('.').map(|end| end + name.len() - inner.len());
+        let (library, rest) = end.map_or((name, name), |end| (&name[..end], &name[end + 1..]));
+        if self.in_library {
+            return;
+        }
+        let path = &self.program.modules[self.module as usize].path;
+        let entry = self.unknown.entry((kind, plain(library).to_owned()));
+        let (_, names) = entry.or_insert_with(|| (path.clone(), BTreeSet::new()));
+        if names.len() < 1000 {
+            names.insert(plain(rest).to_owned());
+        }
+    }
+
+    /// `call` is there if it is called, and `counts` is false if the thing only
+    /// gets another name.
+    fn asks(&mut self, path: &str, call: Call, function: Option<&'static str>, counts: bool) {
+        let is_known = libraries::is_known(path);
+        let Some((means, _)) = libraries::look_up(path) else {
+            if path.ends_with(".*") && is_known {
+                self.missed(CHOSEN);
+            } else if is_known {
+                self.unknown(path, Unknown::Asked);
+            }
+            return;
+        };
+        if self.used.len() < 100_000 {
+            self.used.insert(path.to_owned());
+        }
+        let function = function.or_else(|| libraries::function(libraries::last_name(path)));
+        // The class of a key is mostly named to tell what a key is.
+        let is_class = call.is_none() && path.ends_with("Key");
+        let own = match is_class {
+            true => Evidence::LibraryName,
+            false => Evidence::OwnCall,
+        };
+        match means {
+            Means::Quiet => {}
+            Means::Is(name) => {
+                let bits = path
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .strip_prefix("AES");
+                let bits = bits.and_then(|bits| size(bits.parse().ok()?));
+                if let Some(algorithm) = named(name) {
+                    self.found(algorithm.with(bits), function, path, own);
+                }
+            }
+            Means::All(names) => {
+                for name in names {
+                    if let Some((name, bits)) = name.strip_suffix("-128").map(|n| (n, "128")) {
+                        if let Some(algorithm) = named(name) {
+                            self.found(algorithm.with(Some(bits)), function, path, own);
+                        }
+                    } else if let Some(algorithm) = named(name) {
+                        self.found(algorithm, function, path, own);
+                    }
+                }
+            }
+            Means::Type(name) => {
+                if let Some(algorithm) = named(name) {
+                    let evidence = match call {
+                        Some(_) => Evidence::OwnCall,
+                        None => Evidence::LibraryName,
+                    };
+                    self.found(algorithm, function, path, evidence);
+                }
+            }
+            Means::Tls(version) => self.place(tls(), None, path, own, version),
+            Means::Named => self.jose_name(path, &path[path.rfind('.').map_or(0, |at| at + 1)..]),
+            Means::Ssh => self.found(ssh(), None, path, own),
+            means => match call {
+                Some(call) => self.with_arguments(path, means, call, function),
+                // Whoever gets it calls it with what isn't seen here.
+                None if counts => self.handed_on(path, means),
+                None => {}
+            },
+        }
+    }
+
+    fn handed_on(&mut self, path: &str, means: Means) {
+        let (name, is_all) = match means {
+            Means::Keyed(name, _)
+            | Means::Sized(name, _)
+            | Means::OnCurve(name, ..)
+            | Means::WithMode(name) => (named(name), true),
+            // The hash in it is still to be told.
+            Means::Kdf(name, ..) => (named(name), false),
+            Means::Hmac(..) => (named("HMAC"), false),
+            _ => (None, false),
+        };
+        if let Some(algorithm) = name {
+            self.found(algorithm, None, path, Evidence::OwnCall);
+        }
+        if !is_all {
+            self.missed(CHOSEN);
+        }
+    }
+
+    fn with_arguments(
+        &mut self,
+        path: &str,
+        means: Means,
+        call: (u32, u32),
+        function: Option<&'static str>,
+    ) {
+        let own = Evidence::OwnCall;
+        match means {
+            Means::Hash(arg, default) => {
+                for hash in self.hashes(call, arg, default) {
+                    self.found(hash, None, path, own);
+                }
+            }
+            Means::Hmac(arg, default) => {
+                let hashes = self.hashes(call, arg, default);
+                if hashes.is_empty() {
+                    self.found_named("HMAC", function, path);
+                }
+                for hash in hashes {
+                    if let Some(mac) = hmac(hash.name) {
+                        self.found(mac, None, path, own);
+                    }
+                }
+            }
+            Means::Kdf(name, arg, default) => {
+                self.found_named(name, None, path);
+                for hash in self.hashes(call, arg, default) {
+                    if name == "PBKDF1" {
+                        self.found(hash, None, path, own);
+                    } else if let Some(mac) = hmac(hash.name) {
+                        self.found(mac, None, path, own);
+                    }
+                }
+            }
+            Means::Sized(name, arg) => {
+                let sizes = self.arg(call, arg);
+                let bits: Vec<_> = sizes
+                    .iter()
+                    .flat_map(|all| all.iter())
+                    .map(bits_of)
+                    .collect();
+                self.sizes(name, &bits, function, path);
+            }
+            Means::Keyed(name, arg) => {
+                let keys = self.arg(call, arg);
+                let keys: Vec<_> = keys.iter().flat_map(|all| all.iter().copied()).collect();
+                let bits: Vec<_> = keys.into_iter().map(|key| self.key_bits(key)).collect();
+                self.sizes(name, &bits, function, path);
+            }
+            Means::OnCurve(name, arg, default) => {
+                let curves = self.arg(call, arg);
+                let mut all: Vec<Option<&'static str>> = Vec::new();
+                for term in curves.iter().flat_map(|all| all.iter()) {
+                    all.push(self.curve(*term));
+                }
+                if all.is_empty() {
+                    all.push(default);
+                }
+                for curve in all {
+                    match curve
+                        .and_then(named)
+                        .filter(|own| own.name.starts_with(['E', 'X']))
+                    {
+                        // Those have a name of their own.
+                        Some(own_name) => self.found(own_name, function, path, own),
+                        None => {
+                            if let Some(algorithm) = named(name) {
+                                self.found(algorithm.with(curve), function, path, own);
+                            }
+                        }
+                    }
+                }
+            }
+            Means::Cipher => self.cipher(path, call),
+            Means::WithMode(name) => self.with_mode(path, name, call),
+            Means::SignsWith(arg) => {
+                let mut known = false;
+                for term in self.arg(call, arg).iter().flat_map(|all| all.iter()) {
+                    if let Term::Library { path: key, .. } = term {
+                        let key = self.program.names.text(*key).to_owned();
+                        let name = match () {
+                            () if key.contains(".ECC.") => "ECDSA",
+                            () if key.contains(".DSA.") => "DSA",
+                            () => continue,
+                        };
+                        known = true;
+                        self.found_named(name, function, path);
+                    }
+                }
+                if !known {
+                    self.missed(CHOSEN);
+                }
+            }
+            Means::Jose(arg, default) => self.jose(path, call, arg, default),
+            Means::Header => self.header(path, call),
+            Means::Schemes(arg) => self.schemes(path, call, arg),
+            // The call that it is given to says what it is for.
+            Means::Pkcs1 => {}
+            _ => {}
+        }
+    }
+
+    fn found_named(&mut self, name: &str, function: Option<&'static str>, symbol: &str) {
+        if let Some(algorithm) = named(name) {
+            self.found(algorithm, function, symbol, Evidence::OwnCall);
+        }
+    }
+
+    /// The algorithm with each size, or without one if none is known.
+    fn sizes(
+        &mut self,
+        name: &str,
+        bits: &[Option<i64>],
+        function: Option<&'static str>,
+        symbol: &str,
+    ) {
+        let Some(algorithm) = named(name) else { return };
+        // No library makes such keys, so that number is for something else that
+        // can come this way.
+        let least = if matches!(name, "RSA" | "DSA" | "DH") {
+            512
+        } else {
+            0
+        };
+        let bits = bits
+            .iter()
+            .filter(|bits| bits.is_none_or(|bits| bits >= least));
+        let known = bits
+            .flatten()
+            .filter_map(|bits| size(i32::try_from(*bits).ok()?));
+        let mut known: Vec<_> = known.map(Some).collect();
+        if known.is_empty() {
+            known.push(None);
+        }
+        for bits in known {
+            self.found(algorithm.with(bits), function, symbol, Evidence::OwnCall);
+        }
+    }
+
+    /// How long the key is, where the code says how it is made.
+    fn key_bits(&mut self, key: Term) -> Option<i64> {
+        match key {
+            Term::Bytes(length) => Some(i64::from(length) * 8),
+            Term::Library {
+                path,
+                from: Some(from),
+            } => {
+                let path = self.program.names.text(path).to_owned();
+                let path = path.strip_suffix("()")?;
+                let (arg, unit) = match path {
+                    "os.urandom"
+                    | "secrets.token_bytes"
+                    | "nacl.utils.random"
+                    | "Crypto.Random.get_random_bytes"
+                    | "Cryptodome.Random.get_random_bytes" => (Arg(0, "nbytes"), 8),
+                    path if path.ends_with(".generate_key") && path.contains(".aead.") => {
+                        (Arg(0, "bit_length"), 1)
+                    }
+                    "hashlib.sha256().digest" => return Some(256),
+                    "hashlib.md5().digest" => return Some(128),
+                    _ => return None,
+                };
+                let terms = self.arg(from, arg)?;
+                match terms[..] {
+                    [Term::Int(number)] => number.checked_mul(unit),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn curve(&mut self, term: Term) -> Option<&'static str> {
+        let text = match term {
+            Term::Text(text) => {
+                let text = self.program.names.text(text).to_owned();
+                match text.to_ascii_lowercase().as_str() {
+                    "ed25519" => return Some("Ed25519"),
+                    "ed448" => return Some("Ed448"),
+                    "curve25519" | "x25519" => return Some("X25519"),
+                    "curve448" | "x448" => return Some("X448"),
+                    _ => curve(&text),
+                }
+            }
+            Term::Library { path, .. } => {
+                let path = self.program.names.text(path);
+                libraries::curve_of(path)
+            }
+            _ => None,
+        };
+        if text.is_none() {
+            self.missed("a curve is chosen when it runs");
+        }
+        text
+    }
+
+    /// The hashes that an argument can be. What can't be told is reported.
+    fn hashes(
+        &mut self,
+        call: (u32, u32),
+        arg: Arg,
+        default: Option<&'static str>,
+    ) -> Vec<Algorithm> {
+        let Some(terms) = self.arg(call, arg) else {
+            if default.is_none() {
+                self.missed(CHOSEN);
+            }
+            return default.and_then(hash).into_iter().collect();
+        };
+        let mut out = Vec::new();
+        for term in terms.iter() {
+            let known = match term {
+                Term::Text(text) => {
+                    let text = self.program.names.text(*text).to_owned();
+                    // Stands for none in Python's own, which then refuses it.
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let known = hash(&text);
+                    if known.is_none() {
+                        // It could be anything, also something to be kept secret.
+                        let shown = match settings::word(text.as_bytes()) {
+                            Some(_) => plain(&text),
+                            None => HIDDEN,
+                        };
+                        self.missed(format!("asks for a hash that is not known: {shown}"));
+                        continue;
+                    }
+                    known
+                }
+                Term::Library { path, .. } => libraries::hash_of(self.program.names.text(*path)),
+                // `digestmod=None`
+                Term::Nothing => match default {
+                    Some(default) => hash(default),
+                    None => continue,
+                },
+                _ => None,
+            };
+            match known {
+                Some(known) => out.push(known),
+                None => self.missed(CHOSEN),
+            }
+        }
+        out
+    }
+
+    /// `Cipher(algorithms.AES(key), modes.CBC(iv))`
+    fn cipher(&mut self, path: &str, call: (u32, u32)) {
+        let ciphers = self.arg(call, Arg(0, "algorithm")).unwrap_or_default();
+        let modes = self.arg(call, Arg(1, "mode")).unwrap_or_default();
+        let mut names: Vec<Option<String>> = Vec::new();
+        let mut open = ciphers.is_empty();
+        for mode in modes.iter() {
+            match mode {
+                Term::Nothing => names.push(None),
+                Term::Library { path, .. } => {
+                    let path = self.program.names.text(*path);
+                    if path.contains(".modes.") {
+                        names.push(Some(libraries::last_name(path).to_owned()));
+                    } else {
+                        open = true;
+                    }
+                }
+                _ => open = true,
+            }
+        }
+        if names.is_empty() {
+            names.push(None);
+        }
+        for cipher in ciphers.iter() {
+            let Term::Library {
+                path: of,
+                from: Some(from),
+            } = cipher
+            else {
+                open = true;
+                continue;
+            };
+            let of = self.program.names.text(*of).to_owned();
+            let of = of.strip_suffix("()").unwrap_or(&of);
+            let (name, bits) = match libraries::look_up(of) {
+                // Those have their mode in them, and go nowhere else.
+                _ if of.contains(".aead.") => continue,
+                Some((Means::Is(name), _)) => {
+                    let bits = libraries::last_name(of).strip_prefix("AES");
+                    (name, bits.and_then(|bits| bits.parse().ok()))
+                }
+                Some((Means::Keyed(name, arg), _)) => {
+                    let key = self.arg(*from, arg).and_then(|key| match key[..] {
+                        [key] => self.key_bits(key),
+                        _ => None,
+                    });
+                    (name, key)
+                }
+                _ => {
+                    open = true;
+                    continue;
+                }
+            };
+            for mode in &names {
+                let mode = mode
+                    .as_ref()
+                    .map(|mode| if mode == "CFB8" { "CFB" } else { mode });
+                let known = match mode {
+                    Some(mode) => libraries::in_mode(name, mode),
+                    None => named(name),
+                };
+                match known {
+                    Some(algorithm) => {
+                        let bits = bits.and_then(|bits| size(i32::try_from(bits).ok()?));
+                        self.found(algorithm.with(bits), None, path, Evidence::OwnCall);
+                    }
+                    None => open = true,
+                }
+            }
+        }
+        if open {
+            if let (Some(unknown), true) =
+                (named("Unknown cipher"), names.iter().any(Option::is_some))
+            {
+                for mode in names.iter().flatten() {
+                    let mode = unknown.in_mode(&mode.to_ascii_lowercase());
+                    if ciphers.contains(&Term::Open) && mode.mode.is_some() {
+                        self.found(mode, None, path, Evidence::OwnCall);
+                    }
+                }
+            }
+            self.missed(CHOSEN);
+        }
+    }
+
+    /// `AES.new(key, AES.MODE_GCM)`
+    fn with_mode(&mut self, path: &str, name: &str, call: (u32, u32)) {
+        let keys = self.arg(call, Arg(0, "key"));
+        let bits = keys.and_then(|keys| match keys[..] {
+            [key] => self.key_bits(key),
+            _ => None,
+        });
+        // The size of the other ciphers' keys says less than it seems to.
+        let bits = bits
+            .filter(|_| name == "AES")
+            .and_then(|bits| size(i32::try_from(bits).ok()?));
+        let modes = self.arg(call, Arg(1, "mode"));
+        // The library's predecessor took ECB if none was given.
+        let Some(modes) = modes else {
+            if let Some(algorithm) = libraries::in_mode(name, "ECB") {
+                self.found(algorithm.with(bits), None, path, Evidence::OwnCall);
+            }
+            return;
+        };
+        for mode in modes.iter() {
+            let known = match mode {
+                Term::Library { path, .. } => {
+                    let last = libraries::last_name(self.program.names.text(*path));
+                    last.strip_prefix("MODE_")
+                        .and_then(|mode| libraries::in_mode(name, mode))
+                }
+                Term::Int(number) => {
+                    const MODES: &[(i64, &str)] = &[
+                        (1, "ECB"),
+                        (2, "CBC"),
+                        (3, "CFB"),
+                        (5, "OFB"),
+                        (6, "CTR"),
+                        (7, "CFB"),
+                        (8, "CCM"),
+                        (9, "EAX"),
+                        (10, "SIV"),
+                        (11, "GCM"),
+                        (12, "OCB"),
+                    ];
+                    let mode = MODES.iter().find(|(known, _)| known == number);
+                    mode.and_then(|(_, mode)| libraries::in_mode(name, mode))
+                }
+                _ => None,
+            };
+            match known {
+                Some(algorithm) => {
+                    self.found(algorithm.with(bits), None, path, Evidence::OwnCall);
+                }
+                None => {
+                    self.found_named(name, None, path);
+                    self.missed("a cipher's mode is chosen when it runs");
+                }
+            }
+        }
+    }
+
+    /// One name of the JOSE standards, or a list of them.
+    fn jose(&mut self, path: &str, call: (u32, u32), arg: Arg, default: Option<&'static str>) {
+        let Some(terms) = self.arg(call, arg) else {
+            match default {
+                Some(default) => self.jose_name(path, default),
+                // Older versions take whatever the token says.
+                None => self.missed(CHOSEN),
+            }
+            return;
+        };
+        for term in self.flat(&terms) {
+            match term {
+                Term::Text(name) => {
+                    let name = self.program.names.text(name).to_owned();
+                    self.jose_name(path, &name);
+                }
+                // `ALGORITHMS.HS256`
+                Term::Library { path: name, .. } => {
+                    let name = libraries::last_name(self.program.names.text(name)).to_owned();
+                    self.jose_name(path, &name);
+                }
+                Term::Nothing if default.is_some() => self.jose_name(path, default.unwrap_or("")),
+                _ => self.missed(CHOSEN),
+            }
+        }
+    }
+
+    fn jose_name(&mut self, path: &str, name: &str) {
+        match libraries::jose(name) {
+            Some(all) => {
+                for algorithm in all {
+                    self.found(
+                        algorithm,
+                        libraries::function(libraries::last_name(path)),
+                        path,
+                        Evidence::OwnCall,
+                    );
+                }
+            }
+            None => self.missed(CHOSEN),
+        }
+    }
+
+    /// The terms, and those in the lists among them.
+    fn flat(&mut self, terms: &Terms) -> Vec<Term> {
+        let mut out = Vec::new();
+        for term in terms.iter() {
+            let Term::Many(module, at) = term else {
+                out.push(*term);
+                continue;
+            };
+            match self.program.modules[*module as usize].nodes[*at as usize] {
+                Node::List(from, count) => {
+                    let parts = self.program.modules[*module as usize].part(from, count);
+                    for part in parts {
+                        out.extend(self.program.terms(*module, *part).iter());
+                    }
+                }
+                _ => out.push(Term::Open),
+            }
+        }
+        out
+    }
+
+    /// Any argument with an `alg` or `enc` in it, as a dictionary or as JSON.
+    fn header(&mut self, path: &str, call: (u32, u32)) {
+        let asks = &self.program.modules[call.0 as usize].calls[call.1 as usize];
+        let mut names: Vec<Option<String>> = Vec::new();
+        for (pass, value) in &asks.args {
+            let is_name =
+                matches!(pass, Pass::Name(name) if self.program.names.text(*name) == "alg");
+            for term in self.program.terms(call.0, *value).iter() {
+                match term {
+                    Term::Text(text) if is_name => {
+                        names.push(Some(self.program.names.text(*text).to_owned()));
+                    }
+                    Term::Text(text) => {
+                        let text = self.program.names.text(*text);
+                        let header = serde_json::from_str::<serde_json::Value>(text);
+                        if let Ok(header) = header {
+                            let all = ["alg", "enc"].iter().filter_map(|key| header.get(key));
+                            names.extend(all.map(|name| name.as_str().map(str::to_owned)));
+                        }
+                    }
+                    Term::Many(module, at) => self.header_names(*module, *at, &mut names),
+                    _ => {}
+                }
+            }
+        }
+        if names.is_empty() {
+            self.missed(CHOSEN);
+        }
+        for name in names {
+            match name {
+                Some(name) => self.jose_name(path, &name),
+                None => self.missed(CHOSEN),
+            }
+        }
+    }
+
+    fn header_names(&mut self, module: u32, at: At, names: &mut Vec<Option<String>>) {
+        let here = &self.program.modules[module as usize];
+        let Node::Dict(from, count) = here.nodes[at as usize] else {
+            return;
+        };
+        for pair in here.part(from, count).as_chunks::<2>().0 {
+            let keys = self.program.terms(module, pair[0]);
+            let is_wanted = keys.iter().any(|key| {
+                matches!(key, Term::Text(key) if matches!(self.program.names.text(*key), "alg" | "enc"))
+            });
+            if is_wanted {
+                for value in self.program.terms(module, pair[1]).iter() {
+                    names.push(match value {
+                        Term::Text(text) => Some(self.program.names.text(*text).to_owned()),
+                        _ => None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn schemes(&mut self, path: &str, call: (u32, u32), arg: Arg) {
+        let Some(terms) = self.arg(call, arg) else {
+            return self.missed(CHOSEN);
+        };
+        for term in self.flat(&terms) {
+            let name = match term {
+                Term::Text(name) => self.program.names.text(name).to_owned(),
+                Term::Library { path, .. } => {
+                    libraries::last_name(self.program.names.text(path)).to_owned()
+                }
+                _ => {
+                    self.missed(CHOSEN);
+                    continue;
+                }
+            };
+            match libraries::scheme(&name) {
+                Some(all) => {
+                    for name in all {
+                        self.found_named(name, None, path);
+                    }
+                }
+                None => self.missed(CHOSEN),
+            }
+        }
+    }
+}
+
+fn bits_of(term: &Term) -> Option<i64> {
+    match term {
+        Term::Int(number) => Some(*number),
+        _ => None,
+    }
+}
+
+const HIDDEN: &str = "(a name that is not shown)";
+
+/// A name from the program, if it looks like one. It could be anything, also
+/// something that is meant to be kept secret.
+fn plain(name: &str) -> &str {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    if name.len() <= 80 && name.chars().all(is_name) {
+        name
+    } else {
+        HIDDEN
+    }
+}

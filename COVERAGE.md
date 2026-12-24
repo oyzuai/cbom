@@ -28,23 +28,29 @@ the lists under the table say what is known to go wrong.
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 
 ## Not found
 
+- MD5. Compiled Python is not read without its source.
+  In: Python (Wheel with only compiled files).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - MD5. JavaScript is not read yet.
   In: Node.js (npm package).
-- MD5. Python is not read yet.
-  In: Python (Wheel).
 - SHA-256. Native code is not read yet.
   In: Rust (Program for Linux on x86-64).
 - MD5. Native code is not read yet.
@@ -83,7 +89,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
@@ -139,8 +145,12 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   artifact, are not looked for.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is not recognised.
-- A name that others give to a public method of a Java library is not known, and
-  only the names that are given inside the artifact are listed.
+- A name that others give to a public method of a Java or Python library is not
+  known, and only the names that are given inside the artifact are listed.
+- Python that opens a TLS connection without saying so, such as `requests` does
+  for an `https` address, is not listed as using TLS.
+- A compiled Python file that was made by the date of its source is taken for that
+  source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
