@@ -2,12 +2,13 @@
 
 use super::{
     super::{
+        address::{Address, ADDRESS, HANDED},
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
         settings::{self, Place, Start},
         shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
     commands::{self, Settings, Takes},
-    connections::{self, Address},
+    connections,
     flow::{is_table, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node},
@@ -22,8 +23,6 @@ const COMMANDS: &str = "runs other programs, and which ones can't be told";
 /// How much work the commands of all files may be.
 const MAX_COMMANDS: usize = 64 << 20;
 const ENVIRONMENT: &str = "gives settings to other programs that are only known when it runs";
-const HANDED: &str = "gives an https address to something that isn't known, maybe to use TLS";
-const ADDRESS: &str = "connects to an address that is only known when it runs, maybe with TLS";
 const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
 struct Asker<'a, 'p> {

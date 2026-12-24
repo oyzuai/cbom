@@ -377,6 +377,50 @@ pub fn elf(addresses: &[u64], bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A library for Linux with these parts, each with its kind, flags, contents, the
+/// part it belongs to, and the size of its rows.
+pub fn library(machine: u16, parts: &[(u32, u64, &[u8], u32, u64)]) -> Vec<u8> {
+    let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+    out.resize(16, 0);
+    out.extend(3_u16.to_le_bytes());
+    out.extend(machine.to_le_bytes());
+    out.extend(1_u32.to_le_bytes());
+    for value in [0_u64, 0, 64] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend([0; 4]);
+    // Behind them is one with their names, which are empty.
+    let mut parts = parts.to_vec();
+    parts.push((3, 0, &[0], 0, 0));
+    for value in [64, 56, 0, 64, parts.len() as u16 + 1, parts.len() as u16] {
+        out.extend(value.to_le_bytes());
+    }
+    out.resize(128, 0);
+    let mut at = 128 + 64 * parts.len();
+    let mut last: (&[u8], usize) = (&[], at);
+    let mut all = Vec::new();
+    for (kind, flags, contents, link, row) in &parts {
+        // Several can be the same bytes.
+        if last.0.as_ptr() != contents.as_ptr() {
+            last = (contents, at);
+            all.extend_from_slice(contents);
+            at += contents.len();
+        }
+        out.extend([0; 4]);
+        out.extend(kind.to_le_bytes());
+        for value in [*flags, last.1 as u64, last.1 as u64, contents.len() as u64] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(link.to_le_bytes());
+        out.extend([0; 4]);
+        for value in [1, *row] {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    out.extend(all);
+    out
+}
+
 /// Enough for a program to look like one of Go's.
 pub const GO: &[u8] = b"\0runtime.main\0\xff Go buildinf:\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 

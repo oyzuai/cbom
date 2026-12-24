@@ -72,6 +72,8 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
+  whatever has no reader of its own. Three things show what they use, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
@@ -84,8 +86,8 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL
-  and the classic .NET Framework each have a reader, and one table says what a setting means.
+  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
 
@@ -147,6 +149,12 @@ and the source map leads back.
 
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
 
+A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
+`LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
+scripts have a `connections.rs` each, with the libraries they know and where these take
+the address. An address that isn't known, and one with `https:` that goes to something
+unknown, are reported as not read.
+
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
 and functions, `scripts/program.rs` follows what a name stands for, and
@@ -203,6 +211,37 @@ at nothing in the artifact is open, as in Java.
   next to it is read with that. Any other is reported as not read.
 - Code that is made when it runs (`exec`, a module whose name isn't known) can't be
   followed, and is reported. So is each library that is asked for and isn't there.
+
+![A native program is looked at in three ways: the functions it names, the arguments of their calls, and fixed tables](native.svg)
+
+A native program has to name each function it takes from a library, also when it was
+stripped. `native/names.rs` knows what those of OpenSSL, GnuTLS, libgcrypt, Nettle,
+libsodium, Mbed TLS, wolfSSL, Windows and macOS stand for. Many functions take the
+algorithm as a name or a number, so `native/calls.rs` finds their calls and looks at
+what was put into the registers right before. Where that can't be told, the names in
+the program's data are listed as only being there. Cryptography that a program brings
+itself is known by the names of its functions, or by the numbers and tables that an
+algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
+can be anything, so a program with code of its own is always reported as read in part.
+Libraries that a program needs and that aren't in the artifact are named, and so are
+those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+do without its list of sections, and then `native/loaded.rs` reads what the one who
+loads it reads.
+
+**Container images** (`src/image.rs`) are archives of layers, which lie on each other
+in the order that a document in the image gives. The walk remembers the paths in each
+layer, as digests, and the marks that delete files of the layers below. So each find
+has its layer, whether that came with the base image, and which later layer replaces or
+deletes the file. A base image is told by the image's history: it ends by saying what
+to run, and what is built on it follows. If the history doesn't show that, nothing is
+said about it. A layer that is named and isn't there is reported as not read.
+
+Every part of an image has its digest computed while it is read. One that is not what
+the image says is reported, and nothing that the image says about it is repeated: not
+its digest, and for the image's settings not its history. Images for several
+processors can share a layer, so where a find is told for each of them, if they differ.
+Text of an image goes into a report only as far as it can't carry a secret or act on
+a terminal: the name of an instruction, and of a command the program.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

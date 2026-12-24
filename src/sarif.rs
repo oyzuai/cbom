@@ -5,6 +5,7 @@
 
 use crate::{
     cyclonedx::{findings, record, shipping, shown, Artifact},
+    image::Layers,
     TOOL,
 };
 use serde_json::{json, Value};
@@ -14,6 +15,7 @@ pub fn log(artifacts: &[Artifact]) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
     for artifact in artifacts {
+        let layers = Layers::of(artifact.answer);
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
@@ -27,6 +29,10 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                 };
                 if let Some(source) = place["source"].as_str() {
                     by = format!("{by} at {source}");
+                }
+                let layer = layers.place(place["location"].as_str().unwrap_or_default());
+                if let Some(layer) = layer {
+                    by = format!("{by}, {layer}");
                 }
                 if let Some(answer) = shipping(place) {
                     by = format!("{by}; {answer}");
