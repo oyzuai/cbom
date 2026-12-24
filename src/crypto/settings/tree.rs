@@ -19,7 +19,7 @@ const SHOWN: usize = 3;
 /// In Kubernetes they have at most 253 letters.
 const MAX_NAME: usize = 1 << 8;
 
-fn cut(name: &str) -> Cow<'_, str> {
+pub(super) fn cut(name: &str) -> Cow<'_, str> {
     shortened(name, MAX_NAME)
 }
 

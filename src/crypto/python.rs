@@ -394,6 +394,17 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Look {
     Ok(())
 }
 
+/// A word that a program has to use to start another one.
+fn is_command(word: &str) -> bool {
+    matches!(
+        word,
+        "system" | "startfile" | "getoutput" | "getstatusoutput"
+    ) || ["subprocess", "popen", "exec", "spawn", "posix_spawn"]
+        .iter()
+        .any(|start| word.starts_with(start))
+        || word.starts_with("create_subprocess_")
+}
+
 /// The code of a notebook is a program from its first cell to its last.
 pub(super) fn notebook(into: &mut Cryptography, file: &File) -> Look {
     const WRONG: &str = "is not a notebook that can be read";
@@ -465,6 +476,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
                 "exec" | "eval" | "globals" | "locals" | "vars" | "modules" | "builtins"
             )
             || word == "__builtins__"
+            || is_command(word)
     };
     let light = !names_cryptography(text) && !words().any(hides);
     if light {

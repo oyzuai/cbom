@@ -203,7 +203,7 @@ impl Finding {
 }
 
 /// Finds the cryptography in one artifact at a time.
-/// Where a script is when it runs can't be told, so only its own name counts.
+/// Where a file is when it is used can't be told, so only its own name counts.
 fn script_name(path: &str) -> String {
     name(path.rsplit('/').next().unwrap_or(path))
 }
@@ -227,9 +227,10 @@ pub struct Cryptography {
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
-    /// Scripts that others run, with the place that does, and the names of all
-    /// texts that were read.
-    scripts: BTreeMap<String, String>,
+    /// Scripts and settings that others run or include, why that matters, and the
+    /// place that does. Then the names of all texts that were read, alone and
+    /// with their folder.
+    needed: BTreeMap<(String, &'static str), String>,
     texts: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
@@ -355,22 +356,64 @@ impl Cryptography {
 
     /// A text with this path is read.
     fn text(&mut self, path: &str) {
-        let name = script_name(path);
-        if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
-            self.texts.insert(name);
+        let own = script_name(path);
+        let in_folder = path.rsplit_once('/').map(|(folders, _)| {
+            let folder = script_name(folders);
+            format!("{folder}/{own}")
+        });
+        for name in in_folder.into_iter().chain([own]) {
+            if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
+                self.texts.insert(name);
+            }
         }
     }
 
-    /// A script runs another one from this place.
-    fn runs(&mut self, path: &str, place: String) {
-        let name = script_name(path);
-        if self.scripts.contains_key(&name) {
+    /// A text runs or includes another one from this place, which is `reason`
+    /// for not knowing all if it isn't there.
+    fn needs(&mut self, path: &str, reason: &'static str, place: String) {
+        let path = path.trim_end_matches('/');
+        let mut name = script_name(path);
+        if name.contains(['*', '?', '[']) {
+            // Which files it means can only be told with their folder.
+            let folder = path.rsplit_once('/').map(|(folders, _)| folders);
+            name = format!("{}/{name}", script_name(folder.unwrap_or_default()));
+        }
+        let key = (name, reason);
+        if self.needed.contains_key(&key) {
             return;
         }
-        if self.keep(name.len() + place.len()) {
-            self.scripts.insert(name, place);
+        if self.keep(key.0.len() + place.len()) {
+            self.needed.insert(key, place);
         } else {
-            self.missed(&place, NO_SCRIPT);
+            self.missed(&place, reason);
+        }
+    }
+
+    /// Reports what was needed and is not there.
+    fn look_for_needed(&mut self) {
+        let texts = std::mem::take(&mut self.texts);
+        // Each looks at all texts in its folder.
+        let mut patterns = 0;
+        for ((name, reason), place) in std::mem::take(&mut self.needed) {
+            let begins = |start: &str| {
+                let start = start.to_owned();
+                texts
+                    .range(start.clone()..)
+                    .take_while(move |text| text.starts_with(&start))
+            };
+            let is_there = match name.split_once('*') {
+                Some((start, end)) if !end.contains(['*', '?', '[']) => {
+                    patterns += 1;
+                    let long = start.len() + end.len();
+                    patterns <= MAX_PATTERNS
+                        && begins(start).any(|text| text.len() >= long && text.ends_with(end))
+                }
+                // The name of a folder means all that is in it.
+                _ => texts.contains(&name) || begins(&format!("{name}/")).next().is_some(),
+            };
+            if !is_there {
+                self.missed(&place, reason);
+            }
         }
     }
 
@@ -401,7 +444,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "13"
+        "14"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -524,12 +567,7 @@ impl Detector for Cryptography {
         go::finish(self);
         node::finish(self);
         python::finish(self);
-        let texts = std::mem::take(&mut self.texts);
-        for (script, place) in std::mem::take(&mut self.scripts) {
-            if !texts.contains(&script) {
-                self.missed(&place, NO_SCRIPT);
-            }
-        }
+        self.look_for_needed();
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -583,6 +621,9 @@ impl Detector for Cryptography {
 }
 
 const NO_SCRIPT: &str = "runs a script that is not there";
+const NO_SETTINGS: &str = "includes settings that are not there";
+/// How many patterns such as `conf.d/*.conf` are looked for.
+const MAX_PATTERNS: usize = 100;
 const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
 /// The path of a program or library without `.exe` or `.dll`.

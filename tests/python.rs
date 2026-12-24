@@ -347,6 +347,30 @@ fn a_program_that_a_shell_starts_is_read() {
 }
 
 #[test]
+fn that_other_programs_are_run_is_said() {
+    for program in [
+        "import subprocess\nsubprocess.run(['openssl', 'md5'])",
+        "from subprocess import check_output as c\nc('md5sum x', shell=True)",
+        "import subprocess as s\nclass A(s.Popen): pass\nA('x')",
+        "import os\nos.system('md5sum x')",
+        "from os import popen\npopen(x)",
+        "import os\nos.execvp('openssl', x)",
+        "import os\nos.spawnlp(os.P_WAIT, 'openssl')",
+        "import os\nos.posix_spawn('/bin/openssl', x, y)",
+        "import os\nrun = os.system\nrun(x)",
+        "import os\nmap(os.system, x)",
+        "import asyncio\nasyncio.create_subprocess_exec('openssl')",
+        "import asyncio.subprocess as p\np.create_subprocess_shell('openssl')",
+        "import pty\npty.spawn('openssl')",
+    ] {
+        is_open(program, "runs other programs");
+    }
+    is("import platform\nplatform.system()", &[]);
+    is("import subprocess\nsubprocess.PIPE", &[]);
+    is("import os\nos.path.join(a, b)\nself.system(x)", &[]);
+}
+
+#[test]
 fn what_is_changed_from_elsewhere_counts() {
     let class = "import hashlib\nclass C:\n  n = 'sha256'\n  def f(s): return hashlib.new(s.n)\n";
     let both = ["SHA-256", "MD5"];

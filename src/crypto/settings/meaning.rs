@@ -8,7 +8,7 @@
 use super::{
     super::{
         algorithms::{curve, size, ssh, tls, Algorithm},
-        Cryptography, Evidence, File, Finding, Occurrence,
+        Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
     },
     names::{self, Algorithms, Word},
     word,
@@ -98,6 +98,17 @@ pub(super) struct Reader<'a, 'f> {
 }
 
 impl Reader<'_, '_> {
+    /// Other settings are read here, from a file or all of a folder.
+    pub(super) fn includes(&mut self, path: &str, line: u32) {
+        let path = path.trim().trim_matches(['"', '\'']);
+        let name = path.trim_end_matches('/').rsplit('/').next();
+        if name.is_none_or(|name| name.is_empty() || name.contains([OPEN, OPEN_NAMED])) {
+            return self.missed("", line, NO_SETTINGS);
+        }
+        let place = format!("{}:{}", self.file.path, self.at(line));
+        self.into.needs(path, NO_SETTINGS, place);
+    }
+
     pub(super) fn at(&self, line: u32) -> u32 {
         match self.flat {
             true => self.before + 1,

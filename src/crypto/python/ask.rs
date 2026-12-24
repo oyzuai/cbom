@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
+const COMMANDS: &str = "runs other programs, and what they are asked for is not read yet";
 const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
 struct Asker<'a, 'p> {
@@ -92,6 +93,37 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             ),
         };
         asker.into.missed(&path, reason);
+    }
+}
+
+/// Whether this starts another program, or a shell that does.
+fn starts_another(path: &str) -> bool {
+    let Some((library, name)) = path.split_once('.') else {
+        return false;
+    };
+    match library {
+        "subprocess" | "commands" => matches!(
+            name,
+            "run"
+                | "call"
+                | "check_call"
+                | "check_output"
+                | "Popen"
+                | "getoutput"
+                | "getstatusoutput"
+        ),
+        "os" | "posix" | "nt" => {
+            matches!(name, "system" | "startfile")
+                || ["popen", "exec", "spawn", "posix_spawn"]
+                    .iter()
+                    .any(|start| name.starts_with(start))
+        }
+        "asyncio" => {
+            let name = name.trim_start_matches("subprocess.");
+            matches!(name, "create_subprocess_exec" | "create_subprocess_shell")
+        }
+        "pty" => name == "spawn",
+        _ => false,
     }
 }
 
@@ -369,6 +401,7 @@ impl Asker<'_, '_> {
         match path {
             "importlib.import_module" | "builtins.__import__" => return self.imports(call),
             "builtins.exec" | "builtins.eval" => return self.runs(call),
+            _ if starts_another(path) => return self.missed(COMMANDS),
             _ => {}
         }
         let (name, rest) = libraries::split(path);
@@ -457,6 +490,9 @@ impl Asker<'_, '_> {
     fn mentioned(&mut self, path: &str, renamed: bool) {
         if matches!(path, "builtins.exec" | "builtins.eval") && !renamed {
             return self.missed(RUNS);
+        }
+        if starts_another(path) && !renamed {
+            return self.missed(COMMANDS);
         }
         self.asks(path, None, None, !renamed);
     }

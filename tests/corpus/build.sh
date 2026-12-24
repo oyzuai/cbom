@@ -95,9 +95,9 @@ cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
 # One program as it is written, and as it is shipped with its source map.
-packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$node_src/app" .
+packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$here/src/joined/node" .
 mkdir -p "$work/shipped/node_modules"
-cp -r "$node_src/app/." "$work/shipped"
+cp -r "$here/src/joined/node/." "$work/shipped"
 cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
 (cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
@@ -119,6 +119,7 @@ helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 # It makes a plan without an account, since nothing in it asks for one.
