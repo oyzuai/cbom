@@ -377,6 +377,121 @@
         "kind": "digest"
       }
     ],
+    "node": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "ML-DSA-65",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange"
+      },
+      {
+        "name": "DH-2048",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "node-library": [
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "web": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      }
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -856,15 +971,107 @@
       "stack": "Node.js",
       "shape": "npm package",
       "planted": [
-        "md5"
+        "node"
       ],
-      "coverage": "not-covered",
-      "unread": [
-        "JavaScript is not read yet"
-      ],
-      "misses": {
-        "MD5": "JavaScript is not read yet"
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
+    },
+    {
+      "artifact": "node-app.tar.gz",
+      "stack": "Node.js",
+      "shape": "Program with its `node_modules`",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      }
+    },
+    {
+      "artifact": "node-esbuild.mjs",
+      "stack": "Node.js",
+      "shape": "Bundle made by esbuild, minified",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      },
+      "partly": {
+        "SHA3-256": [
+          "SHA3-256",
+          "A library's call is taken for the program's own"
+        ]
+      }
+    },
+    {
+      "artifact": "node-webpack.js",
+      "stack": "Node.js",
+      "shape": "Bundle made by webpack, minified",
+      "planted": [
+        "node",
+        "node-library"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 and HKDF use it"
+      },
+      "partly": {
+        "SHA3-256": [
+          "SHA3-256",
+          "A library's call is taken for the program's own"
+        ]
+      }
+    },
+    {
+      "artifact": "web.ts",
+      "stack": "Node.js",
+      "shape": "TypeScript for browsers",
+      "planted": [
+        "web"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "AES-GCM": "The call that encrypts, without the size",
+        "ECDSA": "The call that signs, without the curve"
+      }
+    },
+    {
+      "artifact": "web.min.js",
+      "stack": "Node.js",
+      "shape": "Bundle for browsers, minified",
+      "planted": [
+        "web"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "AES-GCM": "The call that encrypts, without the size",
+        "ECDSA": "The call that signs, without the curve"
+      }
+    },
+    {
+      "artifact": "page.html",
+      "stack": "Node.js",
+      "shape": "Web page with a script",
+      "planted": [
+        "sha256"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-1.0.0.tgz",
+      "stack": "Node.js",
+      "shape": "npm package without cryptography",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "planted-1.0.0-py3-none-any.whl",
