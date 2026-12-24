@@ -1,7 +1,7 @@
 # oyzu-cbom
 
 Finds the cryptography inside built software and its settings: which algorithms a program, jar,
-.NET assembly, package or container image asks for, with their modes, key sizes
+.NET assembly, Python package or container image asks for, with their modes, key sizes
 and curves, who asks for them, and which certificates and keys lie among the
 files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
 SARIF 2.1.0.
@@ -72,6 +72,9 @@ them were made for these tests and are used nowhere else.
 [docs/design.md](docs/design.md) describes how it works,
 [docs/settings.md](docs/settings.md) how settings and scripts are read, and
 [docs/source.md](docs/source.md) how source is joined to what ships.
+[docs/staying-current.md](docs/staying-current.md) proposes how it keeps up with new
+releases of libraries. The part that measures them is in [watch/](watch/README.md), and
+[WATCHED.md](WATCHED.md) has what it found.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.

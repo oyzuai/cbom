@@ -83,7 +83,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Ok(());
     }
     let names = Names::read(&object, file)?;
-    into.needs(&object, file, &names);
+    into.needs_libraries(&object, file, &names);
     found(into, file, &object, &names);
     match code {
         Contents::Missing => into.missed(file.path, EMPTY),
@@ -868,7 +868,7 @@ fn is_library(object: &object::File, file: &File) -> bool {
 
 impl Cryptography {
     /// The libraries that a file needs, and the one it is.
-    fn needs(&mut self, object: &object::File, file: &File, names: &Names) {
+    fn needs_libraries(&mut self, object: &object::File, file: &File, names: &Names) {
         for name in names
             .itself
             .clone()
