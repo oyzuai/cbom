@@ -485,8 +485,35 @@ fn is_system_data(bytes: &[u8], path: &str) -> bool {
         // Translations.
         || has(&[0xde, 0x12, 0x04, 0x95])
         || (has(&[0x1a, 0x01]) || has(&[0x1e, 0x02])) && path.contains("/terminfo/")
-        || path.contains("/locale/")
-            && matches!(bytes, [_, 0x11, 0x03, 0x20, ..] | [_, 0x07, 0x09, 0x20, ..] | [_, 0x10, 0x05, 0x20, ..])
+        || path.contains("/locale/") && is_locale(bytes)
+}
+
+/// What a language and country has for dates, money and letters, as glibc has it:
+/// a mark, a count, where each part starts, and the parts, one behind the other.
+fn is_locale(bytes: &[u8]) -> bool {
+    let number = |bytes: &[u8]| bytes.first_chunk().map(|word| u32::from_le_bytes(*word));
+    let Some(count) = bytes.get(4..).and_then(number) else {
+        return false;
+    };
+    let count = count as usize;
+    let is_known = matches!(
+        bytes,
+        [_, 0x11, 0x03, 0x20, ..] | [_, 0x07, 0x09, 0x20, ..] | [_, 0x10, 0x05, 0x20, ..]
+    );
+    let Some(starts) = bytes
+        .get(8..)
+        .and_then(|rest| rest.get(..count.checked_mul(4)?))
+    else {
+        return false;
+    };
+    let starts: Vec<_> = starts.chunks(4).filter_map(number).collect();
+    let first = 8 + 4 * count;
+    is_known
+        && starts.first().is_some_and(|start| *start as usize == first)
+        && starts.is_sorted()
+        && starts
+            .last()
+            .is_some_and(|last| *last as usize <= bytes.len())
 }
 
 /// Documentation and lists, among files that are text to their end.

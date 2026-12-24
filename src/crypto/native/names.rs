@@ -1027,6 +1027,7 @@ pub(super) fn implementation(name: &str) -> Option<Algorithm> {
         "set",
         "setkey",
         "setup",
+        "stream",
         "sum",
         "transform",
         "update",
@@ -1039,6 +1040,11 @@ pub(super) fn implementation(name: &str) -> Option<Algorithm> {
     let (start, algorithm) = IMPLEMENTED
         .iter()
         .find(|(start, _)| lower.starts_with(start))?;
+    // One called `rc4` or `sha256` does all of it. A word such as `serpent` can
+    // be anything.
+    if lower == *start && start.contains(|c: char| c.is_ascii_digit() || lower == "arcfour") {
+        return named(algorithm);
+    }
     // Where the next word starts: behind a line, or at a capital letter.
     let rest = &name[start.len()..];
     let rest = rest.strip_prefix('_').or_else(|| {

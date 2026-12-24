@@ -223,7 +223,7 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
 pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io::Result<()> {
     skip(input, AR.len() as u64)?;
     let mut long_names = Vec::new();
-    loop {
+    for index in 0_usize.. {
         let mut header = Vec::with_capacity(60);
         (&mut *input).take(60).read_to_end(&mut header)?;
         if header.is_empty() {
@@ -241,6 +241,12 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
         let mut content = (&mut *input).take(size);
         if name == "//" && size <= MAX_ATTRIBUTES {
             content.read_to_end(&mut long_names)?;
+            // Whoever links with it takes this for names, whatever it is.
+            let is_name = |byte: &u8| *byte >= b' ' || matches!(byte, b'\n' | b'\0');
+            if index > 2 || !long_names.iter().all(is_name) {
+                each("(names)", &mut &*long_names);
+            }
+            name.clear();
         } else if let Some(length) = name.strip_prefix("#1/") {
             // The BSD form has the name before the content.
             let length = length.parse().ok();
@@ -258,9 +264,18 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
                 name = text(&rest[..end]);
             }
         }
-        // The list of symbols and the table of long names.
-        if !matches!(&*name, "/" | "//" | "/SYM64/") && !name.starts_with("__.SYMDEF") {
-            each(name.trim_end_matches('/'), &mut content);
+        // Those of Windows have two lists of symbols.
+        let is_list = index == 0 && SYMBOLS.contains(&&*name) || index == 1 && name == "/";
+        let left = content.limit();
+        let mut start = Vec::new();
+        (&mut content).take(8).read_to_end(&mut start)?;
+        if !name.is_empty() && !(is_list && lists_symbols(&name, &start, left)) {
+            let mut whole = io::Cursor::new(start).chain(&mut content);
+            let shown = name.trim_end_matches('/');
+            each(
+                if shown.is_empty() { "(symbols)" } else { shown },
+                &mut whole,
+            );
         }
         let rest = content.limit();
         skip(input, rest)?;
@@ -269,6 +284,56 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
             io::copy(&mut (&mut *input).take(1), &mut io::sink())?;
         }
     }
+    Ok(())
+}
+
+/// What the first member of a static library is called, if it lists the symbols
+/// of the others.
+const SYMBOLS: &[&str] = &[
+    "/",
+    "/SYM64/",
+    "__.SYMDEF",
+    "__.SYMDEF SORTED",
+    "__.SYMDEF_64",
+    "__.SYMDEF_64 SORTED",
+];
+
+/// Whether a member with such a name can be a list, by how long it says it is.
+/// Linkers don't look at it as a file, but something can be hidden there.
+fn lists_symbols(name: &str, start: &[u8], size: u64) -> bool {
+    let long = |bytes: &[u8]| -> [Option<u64>; 2] {
+        let short = bytes.first_chunk::<4>();
+        [
+            short.map(|bytes| u32::from_be_bytes(*bytes).into()),
+            short.map(|bytes| u32::from_le_bytes(*bytes).into()),
+        ]
+    };
+    let wide = |bytes: &[u8]| -> [Option<u64>; 2] {
+        let all = bytes.first_chunk::<8>();
+        [
+            all.map(|bytes| u64::from_be_bytes(*bytes)),
+            all.map(|bytes| u64::from_le_bytes(*bytes)),
+        ]
+    };
+    let fits = |count: Option<u64>, each: u64| {
+        count.is_some_and(|count| count.checked_mul(each).is_some_and(|all| all < size))
+    };
+    let is_apple = name.starts_with("__");
+    let counts = if name.contains("64") {
+        wide(start)
+    } else {
+        long(start)
+    };
+    // Apple says how many bytes the list has, and the others how many rows.
+    let row = if is_apple {
+        1
+    } else if name.contains("64") {
+        8
+    } else {
+        4
+    };
+    let whole = |count: &Option<u64>| !is_apple || count.is_some_and(|size| size % 8 == 0);
+    size == 0 || counts.iter().any(|count| whole(count) && fits(*count, row))
 }
 
 /// Where a zip ends in these bytes, for each one. It begins wherever it likes:

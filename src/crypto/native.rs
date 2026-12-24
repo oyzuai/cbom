@@ -7,6 +7,7 @@
 //! them, and then only that it is there can be told.
 
 mod calls;
+mod loaded;
 mod names;
 
 use super::{
@@ -17,8 +18,9 @@ use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
 use names::{function, implementation, spelled, windows, By, Known, Meaning, LATER};
 use object::{
+    elf,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
-    Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
+    Object, ObjectKind, ObjectSection, ObjectSymbol, SectionFlags, SectionKind, SymbolKind,
 };
 use std::{
     borrow::Cow,
@@ -29,8 +31,11 @@ const BROKEN: &str = "is not a program that can be read";
 const DAMAGED: &str = "has a damaged list of its functions";
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
-const NAMELESS: &str =
-    "has no names of its own functions, so of the cryptography it brings itself only what has fixed tables is told, and not RC4 or X25519";
+const EMPTY: &str = "has code that is not in the file, as a packed program has";
+const OWN_CODE: &str =
+    "has code of its own, and of the cryptography in that only what a known name or a fixed table shows is told, so RC4 or X25519 can be missed";
+const UNLISTED: &str = "names what it takes from libraries in a way that could not be read";
+const VERSIONS: &str = "can set the versions of TLS in a way that is not told";
 const BY_PROCESSOR: &str =
     "uses the AES instructions of the processor, for encryption or only to spread a hash table";
 /// The names of a file are read once, and no real one has this many.
@@ -73,19 +78,17 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Err(PACKED.into());
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
-    let mut code = object
-        .sections()
-        .filter(|part| part.kind() == SectionKind::Text)
-        .peekable();
-    if code.peek().is_some() && code.all(|part| holds_nothing(&part)) {
-        // Only what a debugger needs to know about a program elsewhere.
+    let code = Contents::of(&object);
+    if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
     let names = Names::read(&object, file)?;
     into.needs(&object, file);
     found(into, file, &object, &names);
-    if !names.says_what_it_has {
-        into.missed(file.path, NAMELESS);
+    match code {
+        Contents::Missing => into.missed(file.path, EMPTY),
+        Contents::There => into.missed(file.path, OWN_CODE),
+        Contents::None => {}
     }
     Ok(())
 }
@@ -140,8 +143,51 @@ fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> cr
     Ok(())
 }
 
-fn holds_nothing<'a>(section: &impl ObjectSection<'a>) -> bool {
-    section.size() > 0 && section.data().is_ok_and(<[u8]>::is_empty)
+/// What there is of a file's code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    None,
+    There,
+    /// It is only said how long it is, for some of it at least.
+    Missing,
+}
+
+impl Contents {
+    fn of(object: &object::File) -> Self {
+        let mut found = Self::None;
+        for section in object.sections() {
+            let runs = match section.flags() {
+                SectionFlags::Elf { sh_flags, .. } => sh_flags.contains(elf::SHF_EXECINSTR),
+                _ => section.kind() == SectionKind::Text,
+            };
+            if !runs || section.size() == 0 {
+                continue;
+            }
+            if section.data().is_ok_and(<[u8]>::is_empty) {
+                return Self::Missing;
+            }
+            found = Self::There;
+        }
+        // Linux and macOS run a program whatever it says of its sections.
+        let by_segments = object.format() != object::BinaryFormat::Pe;
+        if by_segments && object.kind() != ObjectKind::Relocatable {
+            found = Self::There;
+        }
+        found
+    }
+}
+
+/// Whether this is only what a debugger needs to know about a program elsewhere.
+fn is_for_debuggers(object: &object::File) -> bool {
+    let takes_nothing = match object.format() {
+        object::BinaryFormat::Elf => object.dynamic_symbols().next().is_none(),
+        object::BinaryFormat::MachO => {
+            let names = object.imports();
+            names.is_ok_and(|mut names| names.next().is_none())
+        }
+        _ => false,
+    };
+    takes_nothing && object.has_debug_symbols()
 }
 
 /// The functions that a file names.
@@ -152,8 +198,10 @@ struct Names {
     offers: BTreeSet<String>,
     /// Its own that nobody else sees, and where each is.
     has: BTreeMap<String, u64>,
-    /// Whether it would name what it has.
-    says_what_it_has: bool,
+    /// Libraries with cryptography, of which it calls functions by number.
+    by_number: BTreeSet<String>,
+    /// Whether some that it calls could not be read.
+    is_unclear: bool,
 }
 
 impl Names {
@@ -162,7 +210,8 @@ impl Names {
             calls: BTreeSet::new(),
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
-            says_what_it_has: false,
+            by_number: BTreeSet::new(),
+            is_unclear: false,
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -174,7 +223,6 @@ impl Names {
             name.split('@').next().unwrap_or(name).to_owned()
         };
         let relocatable = object.kind() == ObjectKind::Relocatable;
-        names.says_what_it_has = relocatable;
         let mut count = 0;
         let all = object.symbols().map(|symbol| (symbol, false));
         let dynamic = object.dynamic_symbols().map(|symbol| (symbol, true));
@@ -195,7 +243,6 @@ impl Names {
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
                 let offered = is_dynamic || apple && symbol.is_global();
-                names.says_what_it_has |= is_code && !offered;
                 if (offered || relocatable) && symbol.is_global() {
                     names.offers.insert(plain(name));
                 } else if is_code && !name.ends_with("__thunk") {
@@ -215,15 +262,45 @@ impl Names {
             for import in object.imports().map_err(|_| DAMAGED)? {
                 let import = import.map_err(|_| DAMAGED)?;
                 let name = import.name();
-                let name = String::from_utf8_lossy(name.name().unwrap_or_default());
-                file.budget.spend(name.len() + 32).ok_or(WORK)?;
-                names.calls.insert(plain(&name));
+                let library = String::from_utf8_lossy(import.library());
+                names.windows(name.name(), &library, file)?;
             }
+            let late = calls::late_imports(file.bytes, file.budget);
+            for (library, name) in late.ok_or(DAMAGED)? {
+                names.windows(name, &String::from_utf8_lossy(library), file)?;
+            }
+        }
+        if let Some(loaded) = loaded::read(object, file.budget) {
+            names.is_unclear = loaded.is_unclear;
+            names
+                .calls
+                .extend(loaded.calls.iter().map(|name| plain(name)));
+            names
+                .offers
+                .extend(loaded.offers.iter().map(|name| plain(name)));
         }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
         Ok(names)
+    }
+
+    /// A function that a program for Windows takes from this library.
+    fn windows(
+        &mut self,
+        name: Option<&[u8]>,
+        library: &str,
+        file: &File,
+    ) -> Result<(), Cow<'static, str>> {
+        let length = name.map_or(0, <[u8]>::len) + library.len();
+        file.budget.spend(length + 32).ok_or(WORK)?;
+        if let Some(name) = name {
+            self.calls
+                .insert(String::from_utf8_lossy(name).into_owned());
+        } else if is_known(library) {
+            self.by_number.insert(library.to_ascii_lowercase());
+        }
+        Ok(())
     }
 }
 
@@ -330,6 +407,9 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                 reasons.insert(what);
             }
             Meaning::Control => {
+                if calls.iter().all(|call| call.arguments[1].is_none()) {
+                    reasons.insert(VERSIONS);
+                }
                 for call in &calls {
                     // The lowest and the highest version of TLS.
                     if !matches!(call.arguments[1], Some(Argument::Number(123 | 124))) {
@@ -397,6 +477,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
             into.found(algorithm, None, place(Evidence::Linked, name, None));
         }
     }
+    let any_named = any || !own.is_empty();
     match unnamed(object, file, &own) {
         Some((all, by_processor)) => {
             for algorithm in all {
@@ -424,8 +505,9 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         reasons.insert(super::LIBRARY);
     }
     // Its headers put the version into programs that only use the library, too.
-    let uses_one = linked(object).0.iter().any(|name| is_known(name));
-    if !any && !uses_one {
+    let linked = linked(object, file.budget).0;
+    let uses_one = linked.iter().any(|name| is_known(name));
+    if !any_named && !uses_one {
         if let Some(library) = built_in(file.bytes) {
             into.missed(
                 file.path,
@@ -433,9 +515,112 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
             );
         }
     }
+    if names.is_unclear {
+        reasons.insert(UNLISTED);
+    }
     for reason in reasons {
         into.missed(file.path, reason);
     }
+    for library in &names.by_number {
+        let library = shortened(library, 64);
+        into.missed(
+            file.path,
+            format!("calls functions of {library} by their numbers, which are not told"),
+        );
+    }
+    if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
+        by_text(into, file, object, names, &linked);
+    }
+}
+
+/// What takes a library, or a function of one, by a text while it runs.
+const LOADS: &[&str] = &[
+    "GetProcAddress",
+    "LoadLibraryA",
+    "LoadLibraryExA",
+    "LoadLibraryExW",
+    "LoadLibraryW",
+    "dlmopen",
+    "dlopen",
+    "dlsym",
+    "dlvsym",
+];
+
+/// The libraries and functions with cryptography that a program can load, by the
+/// texts in it.
+fn by_text(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    linked: &[String],
+) {
+    // One that offers cryptography has such texts for many reasons.
+    if names.offers.iter().any(|name| function(name).is_some()) {
+        return;
+    }
+    let is_name = |text: &str| {
+        text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && text.contains(|c: char| c.is_ascii_lowercase())
+            && spelled(text).is_empty()
+    };
+    let mut functions = BTreeMap::new();
+    let mut libraries = BTreeSet::new();
+    texts(object, file, |text| {
+        let listed = |all: &BTreeSet<String>| all.contains(text);
+        // The program's own lists are texts too. A name such as `MD5` can be
+        // there for any reason.
+        let known = listed(&names.calls) || listed(&names.offers) || names.has.contains_key(text);
+        if known || text.len() < 6 {
+            return;
+        }
+        let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
+        if library.contains('.') && is_known(library) {
+            if !linked.iter().any(|name| name.eq_ignore_ascii_case(library)) {
+                libraries.insert(library.to_owned());
+            }
+        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+            functions.insert(text.to_owned(), meaning);
+        }
+    });
+    if functions.is_empty() && libraries.is_empty() {
+        return;
+    }
+    for (name, meaning) in &functions {
+        let place = Occurrence {
+            evidence: Evidence::LibraryName,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: name.clone(),
+            caller: None,
+            source: None,
+        };
+        match meaning {
+            Meaning::Uses(all) => {
+                for (algorithm, _) in all {
+                    into.found(*algorithm, None, place.clone());
+                }
+            }
+            Meaning::Tls(version) => {
+                into.found(tls(), None, place).versions.extend(version);
+            }
+            _ => {}
+        }
+    }
+    let what = match libraries.len() {
+        0 => "cryptography".to_owned(),
+        _ => {
+            let all: Vec<_> = libraries.iter().take(MAX_NAMED).collect();
+            all.iter()
+                .map(|name| &***name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    into.missed(
+        file.path,
+        format!("can load {what} when it runs, and what it uses of that is only told by names in the file"),
+    );
 }
 
 /// Algorithms whose code is there and that no name gives away, and whether the
@@ -543,6 +728,25 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
 /// Texts of the file that are the name of an algorithm and nothing else.
 fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
+    let is_windows = object.format() == object::BinaryFormat::Pe;
+    texts(object, file, |text| {
+        if text.len() > 48 || found.contains_key(text) {
+            return;
+        }
+        let mut all = spelled(text);
+        if all.is_empty() && is_windows {
+            all = windows(text);
+        }
+        if !all.is_empty() {
+            found.insert(text.to_owned(), all);
+        }
+    });
+    found
+}
+
+/// Each text in the data of a program, up to the length of a long name.
+fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
+    const MOST: usize = 128;
     let data = [
         SectionKind::ReadOnlyString,
         SectionKind::ReadOnlyData,
@@ -556,34 +760,22 @@ fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>
             break;
         }
         for text in bytes.split(|byte| *byte == 0) {
-            if text.len() < 3 || text.len() > 48 || !text[0].is_ascii_alphanumeric() {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(text) else {
-                continue;
-            };
-            if !found.contains_key(text) {
-                let all = spelled(text);
-                if !all.is_empty() {
-                    found.insert(text.to_owned(), all);
-                }
+            let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
+            if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
+                std::str::from_utf8(text).into_iter().for_each(&mut each);
             }
         }
-        // The names of Windows, in letters of two bytes.
+        // Those of Windows, in letters of two bytes.
         if object.format() == object::BinaryFormat::Pe {
             for text in bytes.as_chunks::<2>().0.split(|letter| *letter == [0, 0]) {
-                if text.len() < 2 || text.len() > 24 || text.iter().any(|letter| letter[1] != 0) {
-                    continue;
-                }
-                let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
-                let all = windows(&text);
-                if !all.is_empty() {
-                    found.insert(text, all);
+                let is_plain = |letter: &[u8; 2]| letter[1] == 0 && letter[0].is_ascii_graphic();
+                if (2..=MOST).contains(&text.len()) && text.iter().all(is_plain) {
+                    let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
+                    each(&text);
                 }
             }
         }
     }
-    found
 }
 
 /// The version that a library writes into what it is linked into.
@@ -640,7 +832,7 @@ fn is_library(object: &object::File, file: &File) -> bool {
 impl Cryptography {
     /// The libraries that a file needs, and the one it is.
     fn needs(&mut self, object: &object::File, file: &File) {
-        let (needs, calls_itself) = linked(object);
+        let (needs, calls_itself) = linked(object, file.budget);
         for name in calls_itself.into_iter().chain([file.name().to_owned()]) {
             if is_library(object, file) && self.keep(name.len()) {
                 self.native.has.insert(name.to_ascii_lowercase());
@@ -678,11 +870,8 @@ pub(super) fn finish(into: &mut Cryptography) {
     );
 }
 
-fn linked(object: &object::File) -> (Vec<String>, Option<String>) {
-    use object::{
-        elf,
-        read::elf::{Dyn, ElfFile, FileHeader},
-    };
+fn linked(object: &object::File, budget: &crate::Budget) -> (Vec<String>, Option<String>) {
+    use object::read::elf::{Dyn, ElfFile, FileHeader};
     fn of_elf<Elf: FileHeader<Endian = object::Endianness>>(
         file: &ElfFile<Elf>,
     ) -> Option<(Vec<String>, Option<String>)> {
@@ -709,6 +898,9 @@ fn linked(object: &object::File) -> (Vec<String>, Option<String>) {
             .collect();
         all.into_iter().filter(|name| !name.is_empty()).collect()
     };
+    if let Some(loaded) = loaded::read(object, budget) {
+        return (loaded.needs, loaded.own);
+    }
     match object {
         object::File::Elf64(file) => of_elf(file).unwrap_or_default(),
         object::File::Elf32(file) => of_elf(file).unwrap_or_default(),
@@ -718,132 +910,141 @@ fn linked(object: &object::File) -> (Vec<String>, Option<String>) {
 
 /// Libraries that are known by the names of their functions.
 fn is_known(name: &str) -> bool {
-    const STARTS: &[&str] = &[
-        "advapi32.dll",
-        "bcrypt.dll",
+    const NAMES: &[&str] = &[
+        "advapi32",
+        "bcrypt",
         "commoncrypto",
-        "libargon2.",
-        "libcrypt-",
-        "libcrypt.",
+        "libargon2",
+        "libcrypt",
         "libcrypto",
-        "libgcrypt.",
-        "libgnutls.",
-        "libhogweed.",
-        "libmbedcrypto.",
-        "libmbedtls.",
-        "libmbedx509.",
-        "libmd.",
-        "libnettle.",
-        "libnss3.",
-        "liboqs.",
-        "libsecp256k1.",
+        "libgcrypt",
+        "libgnutls",
+        "libhogweed",
+        "libmbedcrypto",
+        "libmbedtls",
+        "libmbedx509",
+        "libmd",
+        "libnettle",
+        "libnss3",
+        "liboqs",
+        "libsecp256k1",
         "libsodium",
         "libssl",
-        "libtls.",
-        "libwolfssl.",
-        "ncrypt.dll",
-        "nss3.",
+        "libtls",
+        "libwolfssl",
+        "ncrypt",
+        "nss3",
         "security",
     ];
-    let name = name.to_ascii_lowercase();
-    STARTS.iter().any(|start| name.starts_with(start))
+    is_one_of(name, NAMES)
 }
 
 /// Libraries that are known to bring no cryptography.
 fn is_plain(name: &str) -> bool {
-    const STARTS: &[&str] = &[
+    const NAMES: &[&str] = &[
         // The C library and what belongs to it.
-        "ld-linux",
-        "ld-musl",
-        "ld.so",
-        "ld64.so",
-        "libanl.so",
-        "libatomic.",
+        "ld-linux-",
+        "ld-musl-",
+        "ld",
+        "ld64",
+        "libanl",
+        "libatomic",
         "libc++",
-        "libc.",
-        "libc_",
-        "libdl.",
+        "libc++abi",
+        "libc",
+        "libc_nonshared",
+        "libdl",
         "libgcc_s",
-        "libgfortran.",
-        "libgomp.",
-        "libm.",
-        "libmvec.",
-        "libnsl.",
-        "libpthread.",
-        "libquadmath.",
-        "libresolv.",
-        "librt.",
+        "libgfortran",
+        "libgomp",
+        "libm",
+        "libmvec",
+        "libnsl",
+        "libpthread",
+        "libquadmath",
+        "libresolv",
+        "librt",
         "libstdc++",
-        "libsystem.",
-        "libthread_db.",
-        "libunwind.",
-        "libutil.",
+        "libsystem",
+        "libthread_db",
+        "libunwind",
+        "libutil",
         "linux-vdso",
         // Compression, text, terminals and permissions.
-        "libacl.",
-        "libasan.",
-        "libattr.",
-        "libbrotli",
-        "libbz2.",
-        "libcap-ng.",
-        "libcap.",
-        "libedit.",
-        "libexpat.",
-        "libffi.",
+        "libacl",
+        "libasan",
+        "libattr",
+        "libbrotlicommon",
+        "libbrotlidec",
+        "libbrotlienc",
+        "libbz2",
+        "libcap-ng",
+        "libcap",
+        "libedit",
+        "libexpat",
+        "libffi",
         "libform",
-        "libgmp.",
-        "libiconv.",
-        "libicu",
-        "libintl.",
-        "libjansson.",
-        "libjson-c.",
-        "liblz4.",
-        "liblzma.",
+        "libformw",
+        "libgmp",
+        "libiconv",
+        "libicudata",
+        "libicui18n",
+        "libicuio",
+        "libicuuc",
+        "libintl",
+        "libjansson",
+        "libjson-c",
+        "liblz4",
+        "liblzma",
         "libmenu",
-        "libmpfr.",
+        "libmenuw",
+        "libmpfr",
         "libncurses",
-        "libnuma.",
+        "libncursesw",
+        "libnuma",
         "libpanel",
+        "libpanelw",
         "libpcre",
-        "libpopt.",
-        "libreadline.",
-        "libseccomp.",
-        "libselinux.",
-        "libsepol.",
+        "libpopt",
+        "libreadline",
+        "libseccomp",
+        "libselinux",
+        "libsepol",
         "libtinfo",
-        "libunistring.",
+        "libtinfow",
+        "libunistring",
         "libyaml",
-        "libz.",
-        "libzstd.",
+        "libz",
+        "libzstd",
         // What every Windows has.
         "api-ms-win-",
-        "comctl32.",
-        "comdlg32.",
-        "dbghelp.",
+        "comctl32",
+        "comdlg32",
+        "dbghelp",
         "ext-ms-win-",
-        "gdi32.",
-        "imm32.",
-        "iphlpapi.",
-        "kernel32.",
-        "kernelbase.",
+        "gdi32",
+        "imm32",
+        "iphlpapi",
+        "kernel32",
+        "kernelbase",
         "msvcp",
-        "msvcrt.",
-        "ntdll.",
-        "ole32.",
-        "oleaut32.",
-        "powrprof.",
-        "psapi.",
-        "setupapi.",
-        "shell32.",
-        "shlwapi.",
+        "msvcrt",
+        "ntdll",
+        "ole32",
+        "oleaut32",
+        "powrprof",
+        "psapi",
+        "setupapi",
+        "shell32",
+        "shlwapi",
         "ucrtbase",
-        "user32.",
-        "userenv.",
+        "user32",
+        "userenv",
         "vcruntime",
-        "version.",
-        "winmm.",
-        "ws2_32.",
-        "wsock32.",
+        "version",
+        "winmm",
+        "ws2_32",
+        "wsock32",
         // And every macOS, whose frameworks have no ending.
         "appkit",
         "cocoa",
@@ -852,9 +1053,82 @@ fn is_plain(name: &str) -> bool {
         "coreservices",
         "foundation",
         "iokit",
-        "libobjc.",
+        "libobjc",
         "systemconfiguration",
     ];
+    is_one_of(name, NAMES)
+}
+
+/// Whether a library has one of these names, with whatever else belongs to such
+/// a name: its version, the processor and the kind of file. A name that ends in a
+/// line is that of a whole group.
+fn is_one_of(name: &str, all: &[&str]) -> bool {
+    const PROCESSORS: &[&str] = &[
+        "", "aarch64", "arm64", "dw2", "posix", "seh", "sjlj", "x64", "x86",
+    ];
     let name = name.to_ascii_lowercase();
-    STARTS.iter().any(|start| name.starts_with(start))
+    let (name, ends) = name.split_once('.').unwrap_or((&name, "so"));
+    let is_number = |part: &str| part.starts_with(|c: char| c.is_ascii_digit());
+    let is_end = |part: &str| {
+        ["so", "dll", "drv", "dylib", "a"].contains(&part)
+            || is_number(part)
+            // `libSystem.B.dylib`, and `libc.musl-x86_64.so.1`.
+            || part.len() == 1
+            || part.starts_with("musl-")
+    };
+    let is_more = |rest: &str| {
+        let first = rest.starts_with(|c: char| !c.is_ascii_alphabetic());
+        let known = |part: &str| is_number(part) || PROCESSORS.contains(&part);
+        rest.is_empty() || first && rest.split(['-', '_']).all(known)
+    };
+    let is_one = |one: &&str| {
+        let rest = name.strip_prefix(one);
+        rest.is_some_and(|rest| one.ends_with('-') || is_more(rest))
+    };
+    ends.split('.').all(is_end) && all.iter().any(is_one)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_is_known_by_its_whole_name() {
+        for name in [
+            "libcrypto.so.3",
+            "libcrypto.1.1.dylib",
+            "libcrypto-3-x64.dll",
+            "libssl.so.1.0.0",
+            "bcrypt.dll",
+            "BCRYPT.DLL",
+            "Security",
+            "libsodium-23.dll",
+        ] {
+            assert!(is_known(name) && !is_plain(name), "{name}");
+        }
+        for name in [
+            "libc.so.6",
+            "libc-2.31.so",
+            "libc.musl-x86_64.so.1",
+            "ld-linux-x86-64.so.2",
+            "libstdc++.so.6",
+            "libgcc_s_seh-1.dll",
+            "libSystem.B.dylib",
+            "libpcre2-8.so.0",
+            "libicuuc.so.74",
+            "VCRUNTIME140_1.dll",
+            "api-ms-win-crt-heap-l1-1-0.dll",
+        ] {
+            assert!(is_plain(name) && !is_known(name), "{name}");
+        }
+        for name in [
+            "libsslx.so",
+            "libc.evil.so",
+            "libc-evil.so",
+            "securityagent.so",
+            "libcfoo.so",
+        ] {
+            assert!(!is_plain(name) && !is_known(name), "{name}");
+        }
+    }
 }

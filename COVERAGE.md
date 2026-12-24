@@ -35,13 +35,13 @@ the lists under the table say what is known to go wrong.
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
-| C and C++ | The same, not optimized and with its names | Yes | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
-| C and C++ | Program for macOS, with CommonCrypto | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
-| C and C++ | Static library with its own SHA-256 | Yes | – | 1 of 1 | – | – | – | – | – | – |
-| C and C++ | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 
 ## Not found
 
@@ -94,8 +94,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
-| Rust | Programs, libraries, crates | Not yet | Not yet |
-| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| Rust | Programs, libraries, crates | **Started** | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar | Not yet | Not yet |

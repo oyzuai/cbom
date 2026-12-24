@@ -11,6 +11,7 @@ use oyzu_cbom::{
     Detector, File, Look, Outcome, State,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -499,7 +500,7 @@ fn a_program_that_starts_dotnet_shows_nothing_by_itself() {
     program.extend([0; 8]);
     program.extend(made::MARK);
     program.extend(b"hostfxr_main_startupinfo\0");
-    is_reported("evil", &program, "no names of its own functions");
+    is_reported("evil", &program, "code of its own");
     program.extend(b"evil.dll\0");
     is_reported("evil", &program, "not beside it");
 }
@@ -1143,7 +1144,7 @@ fn a_small_program_cannot_ask_for_much_work() {
 
 #[test]
 fn what_a_program_brings_itself_is_found_or_said_to_be_unknown() {
-    let nameless = "has no names of its own functions";
+    let nameless = "has code of its own";
     // Nothing but code.
     let empty = library(62, &[(TEXT.0, TEXT.1, &[0xc3; 64], 0, 0)]);
     let answer = scan("program", &empty, Limits::default());
@@ -1295,7 +1296,16 @@ fn data_of_a_system_is_known_by_more_than_its_name() {
         ("zoneinfo/UTC", b"\0\x01\x02\x03", false),
         ("terminfo/x/xterm", &terminal, true),
         ("other/x/xterm", &terminal, false),
-        ("locale/C/LC_TIME", b"\x17\x11\x03\x20\0\0", true),
+        (
+            "locale/C/LC_TIME",
+            b"\x17\x11\x03\x20\x01\0\0\0\x0c\0\0\0Mon\0",
+            true,
+        ),
+        (
+            "locale/C/LC_CTYPE",
+            b"\x17\x11\x03\x20\x7fELF\x02\x01\x01\0",
+            false,
+        ),
         (
             "lib/libc.so",
             b"/* GNU ld script\n*/\nGROUP ( libc.so.6 )",
@@ -1307,4 +1317,435 @@ fn data_of_a_system_is_known_by_more_than_its_name() {
         let answer = scan("root.tar", &bytes, Limits::default());
         assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
     }
+}
+
+fn finds(answer: &Value, name: &str) -> bool {
+    answer["findings"].to_string().contains(name)
+}
+
+/// A library for Linux with these texts in its data, that calls these functions
+/// and has these of its own.
+fn with_names(calls: &[&str], own: &[&str], texts: &[u8]) -> Vec<u8> {
+    let mut names = vec![0];
+    let mut rows = |all: &[&str], kind: u8, part: u8| {
+        let mut rows = vec![0; 24];
+        for name in all {
+            rows.extend((names.len() as u32).to_le_bytes());
+            rows.extend([kind, 0, part, 0]);
+            rows.extend([0; 16]);
+            names.extend(name.bytes().chain([0]));
+        }
+        rows
+    };
+    let (called, had) = (rows(calls, 0x10, 0), rows(own, 0x02, 4));
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &called, 1, 24),
+        (2, 0, &had, 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+#[test]
+fn code_of_its_own_is_never_said_to_be_read_completely() {
+    for (own, found) in [
+        ("rc4", true),
+        ("arcfour_stream", true),
+        ("crypt_buffer", false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&[], &[own], b"text\0"),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "RC4"), found, "{own}: {answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn libraries_that_a_program_loads_itself_are_named() {
+    let texts = b"/usr/lib/libcrypto.so.3\0EVP_md5\0EVP_Digest\0MD5\0";
+    let answer = scan(
+        "tool",
+        &with_names(&["dlopen", "dlsym"], &[], texts),
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert!(
+        unread(&answer).contains("can load libcrypto.so.3 when it runs"),
+        "{answer}"
+    );
+    // The same texts in one that can't load anything say nothing.
+    let answer = scan(
+        "tool",
+        &with_names(&["puts"], &[], texts),
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "MD5"), "{answer}");
+    // And one that loads something else is like any other.
+    let answer = scan(
+        "tool",
+        &with_names(&["dlopen"], &[], b"libfoo.so\0"),
+        Limits::default(),
+    );
+    assert!(!unread(&answer).contains("when it runs"), "{answer}");
+}
+
+fn word(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(*bytes[at..].first_chunk().unwrap()) as usize
+}
+
+/// Where the list of sections of a program for Windows is, and where in the file
+/// an address of it is.
+fn windows(bytes: &[u8]) -> (usize, impl Fn(usize) -> usize + use<>) {
+    let start = word(bytes, 60);
+    let short = |at: usize| word(bytes, at) & 0xffff;
+    let list = start + 24 + short(start + 20);
+    let all: Vec<_> = (0..short(start + 6))
+        .map(|index| {
+            let at = list + 40 * index;
+            (
+                word(bytes, at + 12),
+                word(bytes, at + 16),
+                word(bytes, at + 20),
+            )
+        })
+        .collect();
+    let place = move |address: usize| {
+        let part = all
+            .iter()
+            .find(|(from, size, _)| (*from..from + size).contains(&address));
+        address - part.unwrap().0 + part.unwrap().2
+    };
+    (list, place)
+}
+
+#[test]
+fn a_program_without_its_code_still_tells_what_it_calls() {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (list, _) = windows(&bytes);
+    assert!(bytes[list..].starts_with(b".text\0"));
+    bytes[list + 16..list + 20].fill(0);
+    let answer = scan("tool.exe", &bytes, Limits::default());
+    assert!(finds(&answer, "AES"), "{answer}");
+    assert!(
+        unread(&answer).contains("code that is not in the file"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn functions_called_by_their_numbers_are_reported() {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (_, place) = windows(&bytes);
+    let start = word(&bytes, 60);
+    let mut at = place(word(&bytes, start + 24 + 112 + 8));
+    while word(&bytes, at + 12) != 0 {
+        if bytes[place(word(&bytes, at + 12))..]
+            .to_ascii_lowercase()
+            .starts_with(b"bcrypt.dll")
+        {
+            for list in [at, at + 16] {
+                let mut row = place(word(&bytes, list));
+                while word(&bytes, row) != 0 {
+                    bytes[row..row + 8].copy_from_slice(&(1_u64 << 63 | 1).to_le_bytes());
+                    row += 8;
+                }
+            }
+        }
+        at += 20;
+    }
+    let answer = scan("tool.exe", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("functions of bcrypt.dll by their numbers"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_program_without_a_list_of_sections_still_tells_what_it_calls() {
+    let mut bytes = built("c-linux-amd64.zst");
+    bytes[0x28..0x30].fill(0);
+    bytes[0x3c..0x40].fill(0);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    // A damaged one says so.
+    let dynamic = (0..13)
+        .map(|index| 64 + 56 * index)
+        .find(|at| word(&bytes, *at) == 2);
+    let at = word(&bytes, dynamic.unwrap() + 8);
+    bytes[at + 8..at + 16].fill(0xff);
+    is_reported("tool", &bytes, "could not be read");
+}
+
+#[test]
+fn addresses_at_the_end_of_everything_do_not_lose_a_program() {
+    // adrp x16, the last page of all; ldr x17, [x16, as far as it goes]
+    let code: Vec<u8> = [0xf0ff_fff0_u32, 0xf97f_fe11]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let answer = scan(
+        "tool",
+        &library(183, &[(TEXT.0, TEXT.1, &code.repeat(8), 0, 0)]),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(!unread(&answer).contains("broke"), "{answer}");
+}
+
+#[test]
+fn a_program_in_the_list_of_a_library_is_read() {
+    let own = {
+        let library = built("libown.a");
+        let start = library
+            .windows(4)
+            .position(|four| four == b"\x7fELF")
+            .unwrap();
+        library[start..].to_vec()
+    };
+    for name in ["__.SYMDEF_a_mem/", "__.SYMDEF", "/SYM64/", "/", "//"] {
+        for bytes in [
+            members(&[(name, &own)]),
+            members(&[("a/", b"text"), (name, &own)]),
+            members(&[("/", &[0; 4]), (name, &own)]),
+        ] {
+            let answer = scan("lib.a", &bytes, Limits::default());
+            assert!(finds(&answer, "SHA-256"), "{name}: {answer}");
+        }
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An image as OCI has it, for these processors, each with its layers. All have
+/// this history.
+fn layout(images: &[(&str, &[&[u8]])], history: &Value) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    let mut put = |bytes: Vec<u8>| {
+        let name = digest(&bytes);
+        let part = (format!("blobs/sha256/{name}"), bytes);
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+        json!({"digest": format!("sha256:{name}")})
+    };
+    let mut all = Vec::new();
+    for (processor, layers) in images {
+        let config = json!({"os": "linux", "architecture": processor, "history": history,
+            "config": {"Env": ["KEY=hunter2"], "Labels": {"key": "hunter2"}}});
+        let config = put(config.to_string().into());
+        let layers: Vec<_> = layers.iter().map(|layer| put(layer.to_vec())).collect();
+        let mut image = put(json!({"config": config, "layers": layers})
+            .to_string()
+            .into());
+        image["platform"] = json!({"os": "linux", "architecture": processor});
+        all.push(image);
+    }
+    parts.push((
+        "index.json".to_owned(),
+        json!({"manifests": all}).to_string().into(),
+    ));
+    parts
+}
+
+fn packed(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<_> = parts
+        .iter()
+        .map(|(name, bytes)| (&**name, b'0', &**bytes))
+        .collect();
+    tar(&entries)
+}
+
+/// The document that people get about this image.
+fn told(bytes: &[u8]) -> String {
+    let answer = scan("image.tar", bytes, Limits::default());
+    let artifact = Artifact {
+        name: "image.tar",
+        sha256: None,
+        answer: &answer,
+    };
+    let artifacts = [artifact];
+    format!("{}{}", cyclonedx::bill(&artifacts), sarif::log(&artifacts))
+}
+
+#[test]
+fn a_layer_is_told_as_every_image_has_it() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let other = tar(&[("etc/name", b'0', b"name")]);
+    let gone = tar(&[("app/A.class", b'0', b"")]);
+    let image = |images: &[(&str, &[&[u8]])]| told(&packed(&layout(images, &json!([]))));
+
+    // The same layer again puts back what it has.
+    let text = image(&[("amd64", &[&other, &app, &gone, &app])]);
+    assert!(text.contains("in layers 2 and 4 of 4"), "{text}");
+    assert!(!text.contains("replaced"), "{text}");
+
+    // One image replaces the file, and the other has it.
+    let hides: (&str, &[&[u8]]) = ("amd64", &[&other, &app, &gone]);
+    let shows: (&str, &[&[u8]]) = ("arm64", &[&other, &app]);
+    for images in [[hides, shows], [shows, hides]] {
+        let text = image(&images);
+        let expected =
+            "in layer 2 of 2 for linux/arm64; in layer 2 of 3, replaced in layer 3 for linux/amd64";
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let history = json!([{"created_by": "COPY a /etc/a"}]);
+    let whole = layout(&[("amd64", &[&app])], &history);
+    let changed = "digest is not the one that the image gives";
+    let layer = format!("sha256:{}", digest(&app));
+    let answer = scan("image.tar", &packed(&whole), Limits::default());
+    assert!(!unread(&answer).contains(changed), "{answer}");
+    assert!(answer["images"].to_string().contains(&layer), "{answer}");
+    assert!(
+        answer["images"].to_string().contains("COPY a /etc/a"),
+        "{answer}"
+    );
+    // The settings, the layer and the list of layers, each with something more.
+    for part in 0..3 {
+        let mut parts = whole.clone();
+        let bytes = &mut parts[part].1;
+        if part == 1 {
+            *bytes = tar(&[("app/A.class", b'0', &md5()), ("b", b'0', b"b")]);
+        } else {
+            bytes.push(b' ');
+        }
+        let bytes = packed(&parts);
+        is_reported("image.tar", &bytes, changed);
+        let images = scan("image.tar", &bytes, Limits::default())["images"].to_string();
+        assert_eq!(images.contains(&layer), part != 1, "{images}");
+        assert_eq!(images.contains("COPY a /etc/a"), part != 0, "{images}");
+    }
+    // The same part twice, and not the same.
+    let mut parts = whole.clone();
+    parts.insert(0, (whole[1].0.clone(), b"other".to_vec()));
+    is_reported("image.tar", &packed(&parts), "digest could not be checked");
+    // `docker save` has the digests of its layers in the settings.
+    for (given, right) in [
+        (layer.clone(), true),
+        (format!("sha256:{}", "0".repeat(64)), false),
+    ] {
+        let config = json!({"rootfs": {"diff_ids": [given]}}).to_string();
+        let name = format!("{}.json", digest(config.as_bytes()));
+        let manifest = json!([{"Config": name, "Layers": ["a/layer.tar"]}]).to_string();
+        let bytes = tar(&[
+            ("a/layer.tar", b'0', &app),
+            (&name, b'0', config.as_bytes()),
+            ("manifest.json", b'0', manifest.as_bytes()),
+        ]);
+        let answer = scan("image.tar", &bytes, Limits::default());
+        assert_eq!(unread(&answer).contains(changed), !right, "{answer}");
+        assert_eq!(
+            answer["images"].to_string().contains(&layer),
+            right,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn documents_of_an_image_that_say_nothing_or_other_things_are_reported() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let other = tar(&[("b", b'0', b"b")]);
+    let whole = layout(&[("amd64", &[&app, &other])], &json!([]));
+    let last = whole.len() - 1;
+    let mut parts = whole.clone();
+    parts[last].1 = b"{not json".to_vec();
+    is_reported(
+        "image.tar",
+        &packed(&parts),
+        "index.json: describes an image",
+    );
+    parts[last].1 = [&b"{"[..], &vec![b' '; 5 << 20], b"}"].concat();
+    is_reported(
+        "image.tar",
+        &packed(&parts),
+        "index.json: describes images in more",
+    );
+    // The layers the other way round.
+    let path = |layer: &[u8]| format!("blobs/sha256/{}", digest(layer));
+    for (layers, agrees) in [
+        ([path(&app), path(&other)], true),
+        ([path(&other), path(&app)], false),
+    ] {
+        let mut parts = whole.clone();
+        let manifest = json!([{"Layers": layers}]).to_string();
+        parts.push(("manifest.json".to_owned(), manifest.into()));
+        let answer = scan("image.tar", &packed(&parts), Limits::default());
+        assert_eq!(
+            unread(&answer).contains("describes other layers"),
+            !agrees,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn what_an_image_was_made_with_stays_out_of_reports() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let history: Vec<_> = [
+        "RUN echo correcthorse | login admin",
+        "RUN login admin hunter2",
+        "RUN |1 KEY=hunter2 /bin/sh -c make",
+        "ADD https://host/download/ghp_hunter2/file.tgz /x",
+        "COPY [x](https://evil.example/) \u{202e}{0}\u{1b}[2J /x",
+    ]
+    .map(|by| json!({"created_by": by}))
+    .into();
+    let layers: Vec<_> = (0..history.len() - 1)
+        .map(|layer| tar(&[("name", b'0', format!("{layer}").as_bytes())]))
+        .collect();
+    let mut layers: Vec<&[u8]> = layers.iter().map(|layer| &**layer).collect();
+    layers.push(&app);
+    let images = [("am\u{202e}\u{1b}[2Jd64](https://evil.example)", &layers[..])];
+    let text = told(&packed(&layout(&images, &json!(history))));
+    assert!(text.contains("RUN login (cut)"), "{text}");
+    for secret in [
+        "hunter2",
+        "correcthorse",
+        "evil.example/",
+        "](",
+        "\u{202e}",
+        "\\u001b",
+    ] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+    // What `docker save` calls a layer is text of the image, too.
+    let name = "a/1](evil.example){0}/layer.tar";
+    let text = told(&image(&[(name, &app)], &[name]));
+    let layer = text.split("oyzu-cbom:layer").nth(1).unwrap();
+    assert!(!layer[..80].contains("evil"), "{layer}");
+}
+
+#[test]
+fn many_images_with_many_layers_make_a_short_answer() {
+    let names: Vec<_> = (0..1000).map(|layer| layer.to_string()).collect();
+    let folder = "r".repeat(3_800);
+    let one = json!([{"Config": "c", "Layers": names}]).to_string();
+    let all = json!(vec![json!({"Config": "c", "Layers": names}); 256]).to_string();
+    let mut files: Vec<_> = (0..1000)
+        .map(|index| (format!("{index}{folder}"), &one))
+        .collect();
+    files.push((folder.clone(), &all));
+    let mut bytes = Vec::new();
+    for (folder, text) in &files {
+        let path = format!("{folder}/manifest.json");
+        bytes.extend(entry("long", b'x', &line("path", &path)));
+        bytes.extend(entry("short", b'0', text.as_bytes()));
+    }
+    bytes.extend(END);
+    let start = Instant::now();
+    is_cheap("image.tar.gz", &gzip(&bytes));
+    assert!(start.elapsed() < Duration::from_secs(10));
 }
