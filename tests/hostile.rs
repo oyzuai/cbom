@@ -880,10 +880,11 @@ fn arrays_in_arrays_end_somewhere() {
 fn names_that_others_put_into_an_array_are_not_missed() {
     let bytes = built("arrays.jar");
     let answer = scan("arrays.jar", &bytes, Limits::default());
-    // A name from outside can get to the calls in two of these.
+    // A name from outside can get to the calls in two of these, and which call
+    // gets it can't be told in the third.
     let parts = &answer["detectors"][0]["parts"];
     assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
-    assert!(parts[0].as_str().unwrap().contains("2 times"), "{parts}");
+    assert!(parts[0].as_str().unwrap().contains("3 times"), "{parts}");
     let one = |class: &str| {
         let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
         let mut class_bytes = Vec::new();
@@ -899,10 +900,67 @@ fn names_that_others_put_into_an_array_are_not_missed() {
     for class in ["Put", "Copied"] {
         assert_eq!(state(&one(class)), "covered");
     }
-    for class in ["Handed", "Called"] {
+    for class in ["Handed", "Called", "Several"] {
         let answer = one(class);
         assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
+}
+
+/// `RSA` is a key to one class and an encryption with an old padding to another.
+#[test]
+fn a_name_that_any_of_several_calls_can_get_is_listed_for_each() {
+    let bytes = built("arrays.jar");
+    let mut folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut class = Vec::new();
+    let mut file = folder.by_name("arrays/Several.class").unwrap();
+    file.read_to_end(&mut class).unwrap();
+    let answer = scan("A.class", &class, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = findings
+        .iter()
+        .map(|finding| finding["name"].as_str().unwrap())
+        .collect();
+    // `SHA-512` only means something to one of them.
+    assert_eq!(names, ["AES", "AES-ECB", "RSA", "RSAES-PKCS1", "SHA-512"]);
+}
+
+#[test]
+fn a_text_of_many_parts_with_many_meanings_each_ends_somewhere() {
+    const TEXT: &str = "Ljava/lang/String;";
+    let builder = "java/lang/StringBuilder";
+    let mut class = Class::default();
+    let names: Vec<_> = (0..250)
+        .map(|n| class.load(&format!("with{n}{}", "z".repeat(20_000))))
+        .collect();
+    // A switch to each name, which goes into variable 1.
+    let (switch, end): (i32, i32) = (4 + 12 + 4 * 250, 7 * 250);
+    let mut code = vec![0x03, 0xaa, 0, 0];
+    for value in [switch - 1, 0, 249] {
+        code.extend(value.to_be_bytes());
+    }
+    for index in 0..250 {
+        code.extend((switch - 1 + 7 * index).to_be_bytes());
+    }
+    for (index, name) in (0..).zip(&names) {
+        let rest = (end - 7 * index - 4) as i16;
+        code.extend([&name[..], &[0x4c, 0xa7], &rest.to_be_bytes()].concat());
+    }
+    let new = class.call("a/B", "f", &format!("()L{builder};"));
+    let append = class.call(
+        builder,
+        "append",
+        &format!("(L{builder};{TEXT})L{builder};"),
+    );
+    let whole = class.call(builder, "toString", &format!("(L{builder};){TEXT}"));
+    let ask = class.call(DIGEST, "getInstance", KIND);
+    code.extend(new);
+    code.extend([&[0x2b][..], &append].concat().repeat(95));
+    // It is asked for many times.
+    code.extend([&[0x59][..], &whole, &ask].concat().repeat(2_000));
+    code.push(0xb1);
+    let class = class.build("a/A", &vec![code; 10]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("too much work"), "{said}");
 }
 
 #[test]
@@ -989,6 +1047,17 @@ fn many_generators_before_many_sizes_end_somewhere() {
     let class = class.build("a/A", &vec![code; 1_000]);
     let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
     assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn what_a_checkout_has_is_not_said_to_be_used() {
+    let mut detector = Cryptography::of_source([]);
+    for _ in 0..2 {
+        let answer = walk::bytes(&md5(), "A.class", &mut [&mut detector], Limits::default());
+        let found = answer["findings"].to_string();
+        assert!(found.contains(r#""evidence":"source""#), "{found}");
+        assert!(!found.contains("own-call"), "{found}");
+    }
 }
 
 #[test]

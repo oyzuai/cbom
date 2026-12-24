@@ -733,7 +733,11 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs"
-      ]
+      ],
+      "also": {
+        "AES": "A helper with a choice of classes gets the name",
+        "RSA": "A helper with a choice of classes gets the name"
+      }
     },
     {
       "artifact": "clean.jar",

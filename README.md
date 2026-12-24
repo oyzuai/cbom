@@ -33,6 +33,7 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | --- | --- |
 | `own-call` | The program's own code asks for it. |
 | `dependency-call` | Code of a dependency in the artifact asks for it. |
+| `source` | A checkout has it, whether or not it ships. |
 | `linked` | The linker kept it, which it only does for code that can be reached. |
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
@@ -57,7 +58,8 @@ cargo test
 
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
-[docs/design.md](docs/design.md) describes how it works.
+[docs/design.md](docs/design.md) describes how it works, and
+[docs/source.md](docs/source.md) how source will be joined to what ships.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.
