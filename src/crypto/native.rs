@@ -6,9 +6,13 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod apple;
 mod calls;
 mod loaded;
 mod names;
+mod swift;
+
+pub(super) use apple::signed;
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
@@ -31,6 +35,7 @@ use std::{
 const BROKEN: &str = "is not a program that can be read";
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
+const TLS_VERSION: &str = "sets the versions of TLS when it runs";
 const EMPTY: &str = "has code that is not in the file, as a packed program has";
 const OWN_CODE: &str =
     "has code of its own, and of the cryptography in that only what a known name or a fixed table shows is told, so RC4 or X25519 can be missed";
@@ -85,7 +90,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let names = Names::read(&object, file)?;
     into.needs_libraries(&object, file, &names);
     found(into, file, &object, &names);
+    apple::signed(into, file);
     match code {
+        _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
@@ -372,7 +379,13 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         location: file.path.to_owned(),
         line: None,
         symbol: symbol.to_owned(),
-        caller: caller.map(str::to_owned),
+        caller: caller.map(|name| {
+            swift::plain(
+                name.strip_prefix('_')
+                    .filter(|name| name.starts_with("$s"))
+                    .unwrap_or(name),
+            )
+        }),
         source: None,
     };
     let mut reasons = BTreeSet::new();
@@ -381,13 +394,17 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     let mut own: Vec<Algorithm> = Vec::new();
 
     // What it calls, in the order of the names.
+    let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
         .iter()
         .map(|name| (name, used))
-        .chain(names.has.keys().map(|name| (name, Evidence::Linked)))
+        .chain(own_names.map(|name| (name, Evidence::Linked)))
         .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
         .collect();
+    if names.calls.iter().any(|name| apple::connects(name)) {
+        reasons.insert(apple::CONNECTS);
+    }
     let index: HashMap<String, usize> = called
         .iter()
         .enumerate()
@@ -428,7 +445,8 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                         own.push(*algorithm);
                     }
                     for caller in callers {
-                        into.found(*algorithm, *function, place(*evidence, name, *caller));
+                        let name = swift::plain(name);
+                        into.found(*algorithm, *function, place(*evidence, &name, *caller));
                     }
                 }
             };
@@ -440,11 +458,29 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                     finding.versions.extend(version);
                 }
             }
+            Meaning::Later if apple::is_told(name, names.calls.iter()) => {}
             Meaning::Later => {
                 reasons.insert(LATER);
             }
             Meaning::Unread(what) => {
                 reasons.insert(what);
+            }
+            Meaning::Version(argument) => {
+                let mut all_told = !calls.is_empty();
+                for call in &calls {
+                    let number = match call.arguments[usize::from(*argument)] {
+                        Some(Argument::Number(number)) => Some(number),
+                        _ => None,
+                    };
+                    let version = number.and_then(apple::version);
+                    all_told &= version.is_some();
+                    let finding = into.found(tls(), None, place(*evidence, name, caller(call)));
+                    finding.versions.extend(version);
+                }
+                if !all_told {
+                    into.found(tls(), None, place(*evidence, name, None));
+                    reasons.insert(TLS_VERSION);
+                }
             }
             Meaning::Control => {
                 if calls.iter().all(|call| call.arguments[1].is_none()) {
@@ -456,7 +492,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                         continue;
                     }
                     let Some(Argument::Number(number)) = call.arguments[2] else {
-                        reasons.insert("sets the versions of TLS when it runs");
+                        reasons.insert(TLS_VERSION);
                         continue;
                     };
                     if let Some(version) = names::version(number) {
@@ -879,7 +915,8 @@ impl Cryptography {
                 self.native.has.insert(name.to_ascii_lowercase());
             }
         }
-        for name in names.needs.iter().take(MAX_NEEDS) {
+        let ours = |name: &&String| !apple::is_of_system(name);
+        for name in names.needs.iter().take(MAX_NEEDS).filter(ours) {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned();
             let known = self.native.needs.contains_key(&name) || is_plain(&name) || is_known(&name);
             if !known && self.keep(name.len() + file.path.len()) {

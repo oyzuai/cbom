@@ -2,6 +2,7 @@
 //! and numbers by which those libraries know algorithms.
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
+use super::{apple, swift};
 
 /// An algorithm, and what is done with it where that is known.
 pub(super) type Known = (Algorithm, Option<&'static str>);
@@ -16,6 +17,8 @@ pub(super) enum Meaning {
     Chooses(u8, By),
     /// A setting of TLS, chosen by the second argument.
     Control,
+    /// The lowest or highest version of TLS, by this argument.
+    Version(u8),
     /// Which algorithm depends on a key, or on what was set before.
     Later,
     /// It names cryptography in a way that isn't understood.
@@ -654,6 +657,11 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         | "EVP_PKEY_CTX_new_from_name"
         | "EVP_Q_digest"
         | "EVP_Q_mac" => Chooses(1, Name),
+        "sec_protocol_options_set_min_tls_protocol_version"
+        | "sec_protocol_options_set_max_tls_protocol_version"
+        | "SSLSetProtocolVersionMin"
+        | "SSLSetProtocolVersionMax" => Meaning::Version(1),
+        name if apple::is_tls(name) => Tls(None),
         "EVP_PKEY_Q_keygen" => Chooses(2, NameAndMore),
         "EVP_EC_gen" => Chooses(0, Curve),
         "EVP_PKEY_CTX_new_id" | "EVP_PKEY_new_raw_private_key" | "EVP_PKEY_new_raw_public_key" => {
@@ -778,20 +786,18 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
 }
 
 fn start(name: &str) -> Option<Meaning> {
-    // Mangled names of C++ and Swift have those of the namespace in them.
+    if let Some(meaning) = swift::function(name).or_else(|| apple::constant(name)) {
+        return Some(meaning);
+    }
+    // Mangled names of C++ have those of the namespace in them.
     for (part, what) in [
         (
             "8CryptoPP",
             "uses Crypto++, whose algorithms are not listed yet",
         ),
         ("5Botan", "uses Botan, whose algorithms are not listed yet"),
-        (
-            "9CryptoKit",
-            "uses Apple's CryptoKit, which is not read yet",
-        ),
     ] {
-        let mangled = ["_Z", "$s", "$S"].iter().any(|mark| name.starts_with(mark));
-        if mangled && name.contains(part) {
+        if name.starts_with("_Z") && name.contains(part) {
             return Some(Meaning::Unread(what));
         }
     }

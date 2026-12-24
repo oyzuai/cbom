@@ -109,6 +109,10 @@ the lists under the table say what is known to go wrong.
 | Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
+| iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
+| Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
 
@@ -122,6 +126,8 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on x86-64).
 - RC2-ECB. The call is looked up by its name, which is reported.
   In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
+- 3DES in Store. The call that names it is in the encrypted code.
+  In: iOS (The same as an app store encrypts it).
 
 ## Found in part
 
@@ -167,7 +173,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | Not yet |
 | C, C++ | Programs, libraries, archives | **Started** | Not yet |
-| Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
+| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
@@ -192,9 +198,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | Not yet | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
-| Mac apps | app, dmg, pkg | Not yet | – |
+| Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
-| iOS apps | ipa, xcframework | Not yet | – |
+| iOS apps | ipa, xcframework | **Started** | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
 | Disk images and firmware | iso, squashfs, qcow2, UEFI | **Started** | – |

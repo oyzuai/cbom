@@ -21,6 +21,7 @@ mod marks;
 mod material;
 mod native;
 mod node;
+mod plist;
 mod python;
 mod scripts;
 mod settings;
@@ -265,6 +266,8 @@ pub struct Cryptography {
 
 /// What a file is to this detector.
 enum Kind {
+    /// Apple's binary form of a list of settings.
+    Plist,
     Go,
     GoSource,
     Java,
@@ -539,7 +542,10 @@ impl Detector for Cryptography {
         }
         let marks = material::embedded(self, file, is_text);
         match kind {
-            Kind::Go => go::read(self, file)?,
+            Kind::Go => {
+                native::signed(self, file);
+                go::read(self, file)?;
+            }
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Android => java::read_dex(self, file)?,
@@ -547,6 +553,10 @@ impl Detector for Cryptography {
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::Plist => {
+                plist::read(self, file)?;
+                return Ok(());
+            }
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
@@ -583,6 +593,7 @@ impl Detector for Cryptography {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
                 if !scripts::package(self, file, name) {
+                    plist::text(self, file);
                     settings::read(self, file, &marks);
                 }
                 return Ok(());
@@ -694,6 +705,8 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
         b"GIF87a",
         b"GIF89a",
         b"icns",
+        // Windows and buttons of Apple's systems.
+        b"NIBArchive",
         b"wOFF",
         b"wOF2",
         b"OTTO",
@@ -860,6 +873,9 @@ fn kind(file: &File) -> Kind {
     }
     if java::dex::is_dex(bytes) {
         return Kind::Android;
+    }
+    if plist::is_binary(bytes) {
+        return Kind::Plist;
     }
     if bytes.starts_with(b"\0asm") {
         return Kind::Other("WebAssembly is not read yet");

@@ -48,6 +48,8 @@ enum Machine {
 struct Segment<'a> {
     address: u64,
     bytes: &'a [u8],
+    /// Only the linker's own jumps to other libraries, which macOS has apart.
+    is_stubs: bool,
 }
 
 pub(super) struct Code<'a> {
@@ -82,10 +84,14 @@ impl<'a> Code<'a> {
                 let bytes = segment.data().ok()?;
                 let address = segment.address();
                 address.checked_add(bytes.len() as u64)?;
-                Some(Segment { address, bytes })
+                Some(Segment {
+                    address,
+                    bytes,
+                    is_stubs: false,
+                })
             })
             .collect();
-        let code = object
+        let code: Vec<_> = object
             .sections()
             .filter(|section| section.kind() == SectionKind::Text)
             .take(MAX_SEGMENTS)
@@ -95,6 +101,7 @@ impl<'a> Code<'a> {
                 Some(Segment {
                     address: section.address(),
                     bytes,
+                    is_stubs: section.name() == Ok("__stubs"),
                 })
             })
             .collect();
@@ -107,6 +114,10 @@ impl<'a> Code<'a> {
             }
         }
         functions.sort_unstable();
+        if object.format() == object::BinaryFormat::MachO {
+            budget.spend(functions.len() * (code.len() + 1))?;
+            measure(&mut functions, &code);
+        }
         Some(Self {
             machine,
             is_windows: object.format() == object::BinaryFormat::Pe,
@@ -175,7 +186,7 @@ impl<'a> Code<'a> {
             });
         }
         let mut found = Vec::new();
-        for part in &self.code {
+        for part in self.code.iter().filter(|part| !part.is_stubs) {
             budget.spend(part.bytes.len())?;
             self.each_call(part, |at, target, slot| {
                 let wanted = match slot {
@@ -407,6 +418,24 @@ impl<'a> Code<'a> {
                 .checked_sub(part.address)
                 .is_some_and(|inside| inside < part.bytes.len() as u64)
         })
+    }
+}
+
+/// These files don't say how long a function is, so each goes on to the next,
+/// and the last to the end of its part of the code.
+fn measure(functions: &mut [(u64, u64, &str)], code: &[Segment]) {
+    let mut next = u64::MAX;
+    for index in (0..functions.len()).rev() {
+        let start = functions[index].0;
+        if let Some((after, ..)) = functions.get(index + 1).filter(|(at, ..)| *at > start) {
+            next = *after;
+        }
+        let end = code
+            .iter()
+            .map(|part| (part.address, part.address + part.bytes.len() as u64))
+            .find(|(from, to)| (*from..*to).contains(&start))
+            .map_or(start, |(_, to)| to);
+        functions[index].1 = end.min(next) - start;
     }
 }
 

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -4235,4 +4235,130 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     ] {
         is_cheap("app", &program);
     }
+}
+
+/// The program of an app for iPhones, as a person signed it.
+fn signed_app(name: &str) -> Vec<u8> {
+    let mut app = zip::ZipArchive::new(Cursor::new(built(name))).unwrap();
+    let mut out = Vec::new();
+    let mut program = app.by_name("Payload/Vault.app/Vault").unwrap();
+    program.read_to_end(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn a_damaged_app_for_iphones_is_never_said_to_be_read_completely() {
+    let program = signed_app("Vault.ipa");
+    let answer = scan("Vault", &program, Limits::default());
+    assert!(finds(&answer, "CN=signer.example"), "{answer}");
+    let start = [0xfa, 0xde, 0x0c, 0xc0];
+    let at = program.windows(4).position(|four| four == start).unwrap();
+    // What it is, how many parts it has, and where the first one is.
+    for (place, bytes) in [(0, [0; 4]), (8, [0xff; 4]), (16, [0xff; 4])] {
+        let mut broken = program.clone();
+        broken[at + place..at + place + 4].copy_from_slice(&bytes);
+        let answer = scan("Vault", &broken, Limits::default());
+        assert!(
+            unread(&answer).contains("has a signature that could not be read"),
+            "{place}: {answer}"
+        );
+        assert!(finds(&answer, "Vault.Keys.seal"), "{place}: {answer}");
+    }
+    let mut numbers = Numbers(7);
+    for name in ["Vault.ipa", "VaultFromStore.ipa"] {
+        let program = signed_app(name);
+        for _ in 0..300 {
+            let mut broken = program.clone();
+            // Mostly in what says where everything is.
+            let end = [2048, broken.len()][numbers.below(4) / 3];
+            for _ in 0..4 {
+                let at = numbers.below(end);
+                broken[at] = numbers.below(256) as u8;
+            }
+            broken.truncate(broken.len() - [0, numbers.below(end)][numbers.below(2)]);
+            let answer = scan("Vault", &broken, Limits::default());
+            assert_ne!(state(&answer), "covered", "{answer}");
+        }
+    }
+}
+
+/// A list of settings in its binary form, with these values, each of which is
+/// where the number says.
+fn settings(values: &[u8], places: &[u32]) -> Vec<u8> {
+    let mut out = [b"bplist00", values].concat();
+    let table = out.len() as u64;
+    out.extend(places.iter().flat_map(|place| place.to_be_bytes()));
+    out.extend([0, 0, 0, 0, 0, 0, 4, 4]);
+    for number in [places.len() as u64, 0, table] {
+        out.extend(number.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn settings_of_an_app_are_read_or_said_not_to_be() {
+    let text = |text: &str| [&[0x5f, 0x10, text.len() as u8], text.as_bytes()].concat();
+    let secure = settings(&text("NSAppTransportSecurity"), &[8]);
+    let answer = scan("Info.plist", &secure, Limits::default());
+    assert!(
+        unread(&answer).contains("how connections are secured"),
+        "{answer}"
+    );
+    let plain = settings(&text("CFBundleIdentifier"), &[8]);
+    let answer = scan("Info.plist", &plain, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    for broken in [
+        settings(&text("CFBundleIdentifier"), &[u32::MAX]),
+        settings(
+            &[0x5f, 0x13, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[8],
+        ),
+        plain[..plain.len() - 1].to_vec(),
+    ] {
+        let answer = scan("Info.plist", &broken, Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+    // The same long text, over and over.
+    let long = [&[0x5f, 0x12, 0, 0x10, 0, 0][..], &[b'a'; 1 << 20]].concat();
+    let said = is_cheap("Info.plist", &settings(&long, &[8; 1 << 18]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+/// One file with a part for each of several processors.
+fn universal(parts: &[(u32, u32, u32)], bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xca, 0xfe, 0xba, 0xbe];
+    out.extend((parts.len() as u32).to_be_bytes());
+    for (kind, start, size) in parts {
+        for number in [*kind, 0, *start, *size, 0] {
+            out.extend(number.to_be_bytes());
+        }
+    }
+    out.resize(4096, 0);
+    out.extend(bytes);
+    out
+}
+
+#[test]
+fn a_library_for_many_processors_is_opened_for_each() {
+    let library = members(&[("code.o", b"\x7fELF and no more")]);
+    let size = library.len() as u32;
+    let both = universal(
+        &[(0x0100_0007, 4096, size), (0x0100_000c, 4096, size)],
+        &library,
+    );
+    let answer = scan("libboth.a", &both, Limits::default());
+    assert!(
+        unread(&answer).contains("2 times, such as in libboth.a!/x86_64!/code.o"),
+        "{answer}"
+    );
+    // One that ends too early.
+    let answer = scan("libboth.a", &both[..both.len() - 1], Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    // The same large one for each of them, and in each of these the next.
+    let mut all = members(&[("zeros", &[0; 1 << 20])]);
+    for _ in 0..6 {
+        let part = (0x0100_000c, 4096, all.len() as u32);
+        all = members(&[("next.a", &universal(&[part; 16], &all))]);
+    }
+    is_cheap("libmany.a", &all);
 }
