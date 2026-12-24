@@ -757,6 +757,7 @@ the lists under the table say what is known to go wrong.
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
          \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
          \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\

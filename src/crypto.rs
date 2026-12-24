@@ -465,7 +465,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "19"
+        "22"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -523,9 +523,10 @@ impl Detector for Cryptography {
                 "go.sum" => return Ok(()),
                 name if [".csproj", ".props", ".targets"]
                     .iter()
-                    .any(|end| name.ends_with(end)) =>
+                    .any(|end| name.ends_with(end))
+                    && dotnet::project(self, file) =>
                 {
-                    dotnet::project(self, file);
+                    return Ok(());
                 }
                 _ => {}
             }

@@ -3,7 +3,7 @@
 # in the repository so that the tests need none of these compilers. After
 # running it, update cases.json for whatever was planted.
 #
-# It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
+# It needs go 1.27, a JDK, dotnet 11, openssl and its headers,
 # gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
 # terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
