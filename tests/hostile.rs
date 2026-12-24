@@ -1,0 +1,769 @@
+//! Artifacts that are broken, or made to break what reads them.
+
+mod made;
+
+use made::{asks, entry, frame, gzip, line, md5, zip, Assembly, Class, END};
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    sarif,
+    walk::{self, Limits},
+    Detector, File, Look, Outcome, State,
+};
+use serde_json::Value;
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
+    let mut detector = Cryptography::new([]);
+    let answer = walk::bytes(bytes, name, &mut [&mut detector], limits);
+    // Whatever is in the answer has to fit into the document too.
+    cyclonedx::bill(&[Artifact {
+        name,
+        sha256: None,
+        answer: &answer,
+    }]);
+    answer
+}
+
+fn state(answer: &Value) -> &str {
+    answer["detectors"][0]["state"].as_str().unwrap()
+}
+
+fn unread(answer: &Value) -> String {
+    answer["detectors"][0]["parts"].to_string()
+}
+
+fn built(name: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    let bytes = fs::read(folder.join(name)).unwrap();
+    if !name.ends_with(".zst") {
+        return bytes;
+    }
+    let mut out = Vec::new();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&*bytes).unwrap();
+    decoder.read_to_end(&mut out).unwrap();
+    out
+}
+
+/// Numbers that look random and are the same in each run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end as u64) as usize
+    }
+}
+
+/// Whatever is broken, there is an answer, and soon.
+fn survives(name: &str, rounds: usize) {
+    let whole = built(name);
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    for round in 0..rounds {
+        let mut bytes = whole.clone();
+        if round % 4 == 0 {
+            bytes.truncate(numbers.below(whole.len()));
+        } else {
+            // The beginning has the tables that lead to everything else.
+            let reach = if round % 2 == 0 { 4096 } else { whole.len() };
+            for _ in 0..=numbers.below(64) {
+                let at = numbers.below(reach.min(bytes.len()));
+                bytes[at] = match numbers.below(3) {
+                    0 => 0xff,
+                    1 => 0,
+                    _ => numbers.below(256) as u8,
+                };
+            }
+        }
+        let start = Instant::now();
+        scan(name, &bytes, Limits::default());
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{name} {round}: {took:?}");
+    }
+}
+
+#[test]
+fn damaged_programs() {
+    survives("go-linux-arm64.zst", 40);
+    survives("go-windows-amd64.exe.zst", 40);
+}
+
+#[test]
+fn damaged_programs_that_can_be_placed_anywhere() {
+    survives("go-darwin-arm64.zst", 40);
+    survives("go-pie.zst", 40);
+}
+
+#[test]
+fn damaged_assemblies() {
+    survives("Planted.dll", 3000);
+    survives("dotnet-single-file.zst", 200);
+}
+
+#[test]
+fn damaged_archives() {
+    survives("planted.war", 2000);
+    survives("spring-boot.jar", 2000);
+    survives("keys.tar.gz", 500);
+}
+
+#[test]
+fn a_file_that_unpacks_to_too_much_is_not_read_and_says_so() {
+    let limits = Limits {
+        file: 1 << 20,
+        ..Limits::default()
+    };
+    let huge = vec![0; 8 << 20];
+    for bytes in [zip(&[("a.class", &huge)]), gzip(&huge)] {
+        assert!(bytes.len() < 1 << 20);
+        let answer = scan("bomb", &bytes, limits);
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+}
+
+#[test]
+fn archives_in_archives_end_somewhere() {
+    let mut bytes = zip(&[("Main.class", b"x")]);
+    for _ in 0..50 {
+        bytes = zip(&[("a.jar", &bytes)]);
+    }
+    let answer = scan("nested.jar", &bytes, Limits::default());
+    assert_eq!(state(&answer), "not-covered", "{answer}");
+}
+
+#[test]
+fn everything_read_is_counted_across_files() {
+    let limits = Limits {
+        total: 3 << 20,
+        ..Limits::default()
+    };
+    let part = vec![b' '; 1 << 20];
+    let files: Vec<_> = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
+        .map(|name| (name, &part[..]))
+        .into();
+    let answer = scan("many.zip", &zip(&files), limits);
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn the_number_of_files_has_an_end() {
+    let limits = Limits {
+        files: 3,
+        ..Limits::default()
+    };
+    let files = [("a", &b"x"[..]), ("b", b"x"), ("c", b"x"), ("d", b"x")];
+    let answer = scan("many.zip", &zip(&files), limits);
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn a_name_that_leads_out_of_the_archive_is_only_a_name() {
+    let answer = scan(
+        "odd.zip",
+        &zip(&[("../../etc/evil.py", b"import hashlib")]),
+        Limits::default(),
+    );
+    assert!(
+        unread(&answer).contains("Python is not read yet"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_what_its_name_says_is_not_read() {
+    for name in ["app.jar", "app.dll", "layer.tar.gz", "Main.class"] {
+        let answer = scan(name, b"Too many requests", Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{name}: {answer}");
+    }
+}
+
+#[test]
+fn half_an_archive_is_not_a_whole_one() {
+    let whole = built("spring-boot.jar");
+    let answer = scan("half.jar", &whole[..whole.len() / 2], Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let whole = built("keys.tar.gz");
+    let answer = scan("half.tar.gz", &whole[..whole.len() / 2], Limits::default());
+    assert!(unread(&answer).contains("damaged"), "{answer}");
+}
+
+#[test]
+fn a_private_key_is_never_repeated() {
+    let answer = scan("keys.tar.gz", &built("keys.tar.gz"), Limits::default()).to_string();
+    let mut keys = 0;
+    let bytes = built("keys.tar.gz");
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(&*bytes)
+        .read_to_end(&mut text)
+        .unwrap();
+    for block in String::from_utf8_lossy(&text)
+        .split("PRIVATE KEY-----\n")
+        .skip(1)
+    {
+        for line in block.lines().take_while(|line| !line.starts_with('-')) {
+            keys += 1;
+            assert!(!answer.contains(line));
+        }
+    }
+    assert!(keys > 20);
+}
+
+/// Nothing in it was read, or what wasn't is named. An answer that says it is
+/// complete and has nothing is the worst this tool can give.
+fn is_not_overlooked(name: &str, bytes: &[u8]) -> Value {
+    let answer = scan(name, bytes, Limits::default());
+    let found = answer["findings"].to_string().contains("MD5");
+    assert!(found || state(&answer) != "covered", "{name}: {answer}");
+    answer
+}
+
+/// The class that asks for MD5 was read.
+fn is_found(name: &str, bytes: &[u8]) {
+    let answer = is_not_overlooked(name, bytes);
+    assert!(answer["findings"].to_string().contains("MD5"), "{answer}");
+}
+
+fn is_reported(name: &str, bytes: &[u8], reason: &str) {
+    let answer = is_not_overlooked(name, bytes);
+    assert!(unread(&answer).contains(reason), "{name}: {answer}");
+}
+
+fn tar(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
+    let entries = entries
+        .iter()
+        .map(|(name, kind, bytes)| entry(name, *kind, bytes));
+    entries.flatten().chain(END).collect()
+}
+
+#[test]
+fn a_detector_that_does_not_say_what_it_read_has_not() {
+    #[derive(Default)]
+    struct Silent(Vec<String>);
+    impl Detector for Silent {
+        fn name(&self) -> &'static str {
+            "silent"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn covers(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn begin(&mut self) {}
+        fn unread(&mut self, path: &str, reason: &str) {
+            self.0.push(format!("{path}: {reason}"));
+        }
+        fn finish(&mut self) -> Outcome {
+            Outcome {
+                state: State::NotCovered,
+                reason: None,
+                parts: std::mem::take(&mut self.0),
+                findings: Vec::new(),
+            }
+        }
+    }
+    let answer = walk::bytes(b"x", "a", &mut [&mut Silent::default()], Limits::default());
+    assert!(
+        unread(&answer).contains("nothing here can read it"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_file_that_breaks_a_detector_is_not_read_and_the_others_are() {
+    #[derive(Default)]
+    struct Fragile(Vec<String>);
+    impl Detector for Fragile {
+        fn name(&self) -> &'static str {
+            "fragile"
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn covers(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn begin(&mut self) {}
+        fn file(&mut self, file: &File) -> Look {
+            assert_ne!(file.bytes, b"break");
+            Ok(())
+        }
+        fn unread(&mut self, path: &str, _: &str) {
+            self.0.push(path.to_owned());
+        }
+        fn finish(&mut self) -> Outcome {
+            Outcome {
+                state: State::Partial,
+                reason: None,
+                parts: std::mem::take(&mut self.0),
+                findings: Vec::new(),
+            }
+        }
+    }
+    let bytes = zip(&[("a", b"fine"), ("b", b"break"), ("c", b"fine")]);
+    let mut detector = Fragile::default();
+    let answer = walk::bytes(&bytes, "x.zip", &mut [&mut detector], Limits::default());
+    assert_eq!(unread(&answer), "[\"x.zip!/b\"]");
+}
+
+#[test]
+fn every_frame_of_a_compressed_file_is_read() {
+    let first = entry("c.txt", b'0', b"hello");
+    let second = tar(&[("A.class", b'0', &md5())]);
+    let skipped = [&[0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0][..], b"abc"].concat();
+    let whole = [skipped.clone(), frame(&first), skipped, frame(&second)].concat();
+    is_found("layer.tar.zst", &whole);
+    let more = [&frame(&tar(&[("c.txt", b'0', b"hello")]))[..], b"more"].concat();
+    is_reported("layer.tar.zst", &more, "damaged");
+}
+
+#[test]
+fn a_tar_is_read_to_its_end() {
+    let two = [
+        tar(&[("c.txt", b'0', b"hello")]),
+        tar(&[("A.class", b'0', &md5())]),
+    ]
+    .concat();
+    is_found("two.tar", &two);
+    is_found("two.tar.gz", &gzip(&two));
+    let odd = [&tar(&[("c.txt", b'0', b"hello")])[..], b"anything else"].concat();
+    is_reported("odd.tar", &odd, "behind the end");
+    // The sum at the end of a compressed file is behind the end of the tar.
+    let mut sum = gzip(&tar(&[("c.txt", b'0', b"hello")]));
+    let at = sum.len() - 6;
+    sum[at] ^= 1;
+    is_reported("sum.tar.gz", &sum, "damaged");
+}
+
+#[test]
+fn whatever_a_tar_calls_its_entries_their_contents_are_read() {
+    for (name, kind) in [("A.class", b'Z'), ("A.class", b'7'), ("A.class/", b'0')] {
+        is_found("odd.tar", &tar(&[(name, kind, &md5())]));
+    }
+    for kind in b'1'..=b'6' {
+        let bytes = tar(&[("A.class", kind, &md5()), ("B.class", b'0', &md5())]);
+        is_reported("link.tar", &bytes, "says it has contents");
+        is_found("link.tar", &bytes);
+    }
+    // A size that is only said, as some writers do for hard links.
+    let mut only_said = entry("A.class", b'1', &[1; 700])[..512].to_vec();
+    only_said.extend(tar(&[("B.class", b'0', &md5())]));
+    is_found("said.tar", &only_said);
+}
+
+#[test]
+fn what_a_tar_says_of_the_next_entry_holds_until_then() {
+    let class = md5();
+    let size = line("size", &class.len().to_string());
+    let mut file = entry("A.class", b'0', &class);
+    // The header by itself says that there is nothing in it.
+    file[..512].copy_from_slice(&entry("A.class", b'0', b""));
+    let between = |kind| entry("between", kind, b"x\0");
+    for kind in *b"Kg" {
+        let odd = line("comment", "x");
+        let other = if kind == b'g' {
+            entry("g", kind, &odd)
+        } else {
+            between(kind)
+        };
+        let bytes = [entry("x", b'x', &size), other, file.clone(), END.to_vec()].concat();
+        is_found("size.tar", &bytes);
+    }
+}
+
+#[test]
+fn a_zip_that_names_two_files_the_same_says_so() {
+    let bytes = zip(&[("a/A.class", &md5()), ("a/B.class", b"")]);
+    let bytes = made::renamed(bytes, "a/B.class", "a/A.class");
+    is_reported("two.jar", &bytes, "more than one file of the same name");
+}
+
+#[test]
+fn folders_and_links_with_contents_are_files() {
+    let bytes = zip(&[("a/A.class_", &md5())]);
+    is_found(
+        "folder.jar",
+        &made::renamed(bytes, "a/A.class_", "a/A.class/"),
+    );
+    let mut link = zip(&[("a/A.class", &md5())]);
+    let list = link.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    // Made on Unix, and a link there.
+    link[list + 5] = 3;
+    link[list + 38..list + 42].copy_from_slice(&(0o120_777_u32 << 16).to_le_bytes());
+    is_found("link.jar", &link);
+}
+
+#[test]
+fn an_archive_behind_something_else_is_opened() {
+    let jar = zip(&[("A.class", &md5())]);
+    is_found("picture.gif", &[b"GIF89a", &jar[..]].concat());
+    is_found(
+        "two.jar",
+        &[zip(&[("c.txt", b"hello")]), jar.clone()].concat(),
+    );
+    is_reported(
+        "run.jar",
+        &[b"#!/bin/sh\n", &jar[..]].concat(),
+        "scripts are not read",
+    );
+    let inside = [b"GIF89a", &jar[..], &[0; 70_000]].concat();
+    is_reported("picture.gif", &inside, "an archive in it");
+}
+
+#[test]
+fn a_program_that_starts_dotnet_shows_nothing_by_itself() {
+    let whole = built("dotnet-single-file.zst");
+    let real = whole.windows(32).position(|w| w == made::MARK).unwrap();
+    let empty = whole.windows(64).position(|w| w == [0; 64]).unwrap();
+    assert!(empty < real);
+    let mut decoy = whole.clone();
+    decoy[empty + 8..empty + 40].copy_from_slice(&made::MARK);
+    let answer = scan("decoy", &decoy, Limits::default());
+    assert!(unread(&answer).contains("more than one place"), "{answer}");
+    assert_eq!(
+        answer["findings"].as_object().unwrap()["cryptography"]
+            .as_array()
+            .unwrap()
+            .len(),
+        scan("decoy", &whole, Limits::default())["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .len(),
+    );
+    let mut program = made::elf(&[0x1000], b"code");
+    program.extend([0; 8]);
+    program.extend(made::MARK);
+    program.extend(b"hostfxr_main_startupinfo\0");
+    is_reported("evil", &program, "native code");
+    program.extend(b"evil.dll\0");
+    is_reported("evil", &program, "not beside it");
+}
+
+#[test]
+fn a_method_that_cannot_be_read_is_named() {
+    let fine = Assembly::default().build();
+    is_found("a.dll", &fine);
+    assert_eq!(state(&scan("a.dll", &fine, Limits::default())), "covered");
+    let nowhere = Assembly {
+        address: Some(0x90_0000),
+        ..Assembly::default()
+    };
+    is_reported("a.dll", &nowhere.build(), "could not be read");
+    for (space, kind, reason) in [
+        (
+            "System.Security.Cryptography",
+            "HashAlgorithm",
+            "chosen by its name",
+        ),
+        (
+            "System.Security.Cryptography",
+            "Shiny",
+            "Shiny, which is not known",
+        ),
+    ] {
+        let bytes = Assembly {
+            uses: (space, kind),
+            ..Assembly::default()
+        };
+        is_reported("a.dll", &bytes.build(), reason);
+    }
+    let native = Assembly {
+        method: "bcrypt.dll",
+        uses: ("System", "Object"),
+        ..Assembly::default()
+    };
+    is_reported("a.dll", &native.build(), "native libraries");
+    let half = Assembly {
+        code: &[0x00, 0x28, 1, 0],
+        ..Assembly::default()
+    };
+    is_reported("a.dll", &half.build(), "not understood to the end");
+}
+
+#[test]
+fn a_cryptography_library_is_not_a_library_without_cryptography() {
+    let library = "is a cryptography library";
+    for package in [
+        "org/bouncycastle/A",
+        "com/google/crypto/tink/A",
+        "org/conscrypt/A",
+    ] {
+        let class = Class::default().build(package, &[vec![0xb1]]);
+        is_reported("a.jar", &zip(&[("A.class", &class)]), library);
+    }
+    let bouncy_castle = Assembly {
+        space: "Org.BouncyCastle.Crypto",
+        ..Assembly::default()
+    };
+    is_reported("Any.dll", &bouncy_castle.build(), library);
+    // What a file is called says nothing.
+    is_found(
+        "BouncyCastle.Cryptography.dll",
+        &Assembly::default().build(),
+    );
+}
+
+#[test]
+fn text_that_names_cryptography_in_any_way_says_so() {
+    for text in [
+        "algorithm: SHA-256\n",
+        "signature: HmacSHA1\n",
+        "kex: x25519\n",
+        "{\"alg\":\"ES256\"}",
+        "{\"enc\":\"A256GCM\"}",
+        "digest = sha224\n",
+        "kdf = argon2id\n",
+        "run: gpg --sign y\n",
+        "# -----BEGIN of it\nalgorithm: SHA-256\n",
+        "-----BEGIN KEY-----\nalgorithm: SHA-256\n",
+        "{\"ca\":\"-----BEGIN A-----\\nAAAA\\n-----END A-----\", \"cipher\":\"aes\"}",
+    ] {
+        is_reported("a.conf", text.as_bytes(), "names cryptography");
+    }
+    for (name, text) in [
+        ("run", "#!/bin/sh\nsha256sum x\n"),
+        ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
+        (
+            "a.ps1",
+            "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
+        ),
+        ("a.bat", "certutil -hashfile x\n"),
+        (
+            "page.html",
+            "<script>crypto.subtle.digest('SHA-1', x)</script>",
+        ),
+    ] {
+        is_reported(name, text.as_bytes(), "not read");
+    }
+}
+
+#[test]
+fn a_file_that_only_begins_as_text_is_not_text() {
+    let packed = gzip(&tar(&[("A.class", b'0', &md5())]));
+    let text = "echo hello\n".repeat(1_000);
+    let script = ["#!/bin/sh\n".as_bytes(), text.as_bytes(), &packed].concat();
+    is_reported("install.run", &script, "scripts are not read");
+    let other = [text.as_bytes(), &packed].concat();
+    is_reported("install", &other, "goes on as something else");
+}
+
+#[test]
+fn a_name_does_not_make_a_file_harmless() {
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(&*built("keys.tar.gz"))
+        .read_to_end(&mut bytes)
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    let start = text.find("-----BEGIN PRIVATE KEY-----").unwrap();
+    let end = "-----END PRIVATE KEY-----\n";
+    let key = &text[start..start + text[start..].find(end).unwrap() + end.len()];
+    for name in ["tls.key.1", "notes.md", "LICENSE", "a.png", "site.css"] {
+        let answer = scan(name, key.as_bytes(), Limits::default());
+        assert!(
+            answer["findings"].to_string().contains("private-key"),
+            "{name}: {answer}"
+        );
+    }
+    for name in ["a.png", "a.ttf", "a.pdb", "page.1", "NOTICE"] {
+        is_reported(name, &[1, 2, 3, 4, 5, 6, 7, 8], "format is not known");
+    }
+}
+
+/// An empty folder of its own for one test.
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_a_folder_is_named() {
+    let outer = folder("links");
+    let inner = outer.join("app");
+    fs::create_dir(&inner).unwrap();
+    fs::write(outer.join("A.class"), md5()).unwrap();
+    fs::write(inner.join("readme.txt"), "hello").unwrap();
+    std::os::unix::fs::symlink("readme.txt", inner.join("inside")).unwrap();
+    let look = || {
+        let mut detector = Cryptography::new([]);
+        walk::artifact(&inner, "app", &mut [&mut detector], Limits::default())
+    };
+    assert_eq!(state(&look()), "covered");
+    std::os::unix::fs::symlink("../A.class", inner.join("A.class")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(inner.join("socket")).unwrap();
+    let answer = look();
+    assert_eq!(state(&answer), "not-covered");
+    let parts = unread(&answer);
+    assert!(
+        parts.contains("app/A.class: is a link to something"),
+        "{parts}"
+    );
+    assert!(
+        parts.contains("app/socket: is not a file or folder"),
+        "{parts}"
+    );
+}
+
+/// The whole program reads this in little time and memory, and has an answer.
+/// It returns what it says to a person.
+fn is_cheap(name: &str, bytes: &[u8]) -> String {
+    let folder = folder(&format!("cheap-{name}"));
+    let (path, out) = (folder.join(name), folder.join("out.json"));
+    fs::write(&path, bytes).unwrap();
+    let mut command = if cfg!(target_os = "linux") {
+        // In KiB, and of addresses, of which a program has more than it uses.
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "ulimit -v 1000000 && exec \"$0\" \"$@\""]);
+        shell.arg(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        shell
+    } else {
+        Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+    };
+    let start = Instant::now();
+    let ran = command.arg("scan").arg(&path).arg("-o").arg(&out).output();
+    let (ran, took) = (ran.unwrap(), start.elapsed());
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(ran.status.success(), "{name}: {said}");
+    assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+    let size = fs::metadata(&out).unwrap().len();
+    assert!(size < 4 << 20, "{name}: an answer of {size} bytes");
+    fs::remove_dir_all(folder).unwrap();
+    said
+}
+
+#[test]
+fn numbers_past_the_end_of_everything_do_not_break_the_answer() {
+    let table = made::functions([1, 0, u64::MAX - 1, 72, 0, 0, 72, 72], &[100, 16, 0]);
+    let said = is_cheap("go", &made::elf(&[0x1000], &[&table, made::GO].concat()));
+    assert!(said.contains("not read"), "{said}");
+    let high = made::elf(&[u64::MAX - 63], &[&table, made::GO].concat());
+    assert!(is_cheap("high", &high).contains("not read"));
+}
+
+const DIGEST: &str = "java/security/MessageDigest";
+const KIND: &str = "(Ljava/lang/String;)V";
+
+#[test]
+fn a_small_class_cannot_fill_memory() {
+    let long = "z".repeat(60_000);
+    // More code than Java takes, and then as much as it does in many methods.
+    for (calls, methods) in [(100_000, 1), (10_000, 100)] {
+        let mut class = Class::default();
+        let one = [class.load(&long), class.call(DIGEST, "getInstance", KIND)].concat();
+        let class = class.build("a/A", &vec![one.repeat(calls); methods]);
+        let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+        assert!(said.contains("not read"), "{said}");
+    }
+}
+
+#[test]
+fn long_names_in_many_files_cannot_fill_memory() {
+    let long = "p".repeat(1_000_000);
+    let class = asks("a/A", DIGEST, "MD5");
+    let mut bytes = Vec::new();
+    for index in 0..400 {
+        let name = line("path", &format!("{index}/{long}.class"));
+        bytes.extend(entry("x", b'x', &name));
+        bytes.extend(entry("A.class", b'0', &class));
+    }
+    bytes.extend(END);
+    let said = is_cheap("paths.tar.gz", &gzip(&bytes));
+    assert!(said.contains("1 findings"), "{said}");
+}
+
+#[test]
+fn many_methods_with_the_same_code_end_somewhere() {
+    let shared = Assembly {
+        methods: 400_000,
+        code: &vec![0; 4_000_000],
+        ..Assembly::default()
+    };
+    let long = Assembly {
+        methods: 20_000,
+        method: &"n".repeat(4_000_000),
+        ..Assembly::default()
+    };
+    for (name, assembly) in [("code", shared), ("names", long)] {
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        assert!(said.contains("too much work"), "{said}");
+    }
+}
+
+#[test]
+fn many_generators_before_many_sizes_end_somewhere() {
+    let mut class = Class::default();
+    let ask = [
+        class.load("RSA"),
+        class.call("java/security/KeyPairGenerator", "getInstance", KIND),
+    ];
+    let size = class.call("a/KeyX", "init", "(I)V");
+    let code = [ask.concat().repeat(5_400), size.repeat(10_900)].concat();
+    let class = class.build("a/A", &vec![code; 1_000]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn many_segments_of_the_same_bytes_end_somewhere() {
+    let bytes = [made::GO, &vec![0; 8 << 20]].concat();
+    let said = is_cheap("same.gz", &gzip(&made::elf(&vec![0x1000; 60_000], &bytes)));
+    assert!(said.contains("could not be told"), "{said}");
+}
+
+#[test]
+fn many_reasons_make_a_short_answer() {
+    let mut bytes = Vec::new();
+    for index in 0..200_000 {
+        let block = format!("-----BEGIN X{index}-----\nAAAA\n-----END X-----\n");
+        bytes.extend(block.into_bytes());
+    }
+    let said = is_cheap("labels.txt", &bytes);
+    assert!(said.lines().count() < 1_100);
+    assert!(said.contains("yet other reasons"));
+}
+
+#[test]
+fn a_name_cannot_act_on_the_terminal() {
+    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.py";
+    let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
+    assert_eq!(said.lines().count(), 2, "{said}");
+    assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[test]
+fn names_stay_plain_text_in_sarif() {
+    let name = "../../../a [b](https://example.com) {0}.py";
+    let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
+    let class = asks("a/A[b](https://example.com){0}", DIGEST, "MD5");
+    let found = scan(
+        "../a.jar",
+        &zip(&[("../A.class", &class)]),
+        Limits::default(),
+    );
+    let artifact = |name, answer| Artifact {
+        name,
+        sha256: None,
+        answer,
+    };
+    let log = sarif::log(&[artifact("odd.zip", &answer), artifact("../a.jar", &found)]);
+    let text = log["runs"].to_string();
+    assert!(text.contains(r"\\[b\\](https://example.com)"), "{text}");
+    assert!(text.contains("{{0}}"), "{text}");
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    assert!(!results.is_empty());
+    for result in results {
+        let place = &result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
+        let place = place.as_str().unwrap();
+        assert!(place.split('/').all(|part| part != ".."), "{place}");
+    }
+}

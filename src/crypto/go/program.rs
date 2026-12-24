@@ -1,0 +1,655 @@
+//! Who calls whom in a Go program, from the tables that every Go program
+//! carries for its stack traces. That tells the project's own use of an
+//! algorithm from a dependency's, and from code that only came along.
+//!
+//! The layout is that of Go 1.18 and later (`runtime/symtab.go`). Whatever is
+//! read here is checked before it is believed; without it a program is still
+//! searched by name.
+
+use crate::Budget;
+use object::{Object, ObjectSection, ObjectSegment, RelocationTarget, SectionKind};
+use std::collections::HashMap;
+
+/// The largest program has under a million functions.
+const MAX_FUNCTIONS: usize = 4_000_000;
+const MAX_LOADED: usize = 8_000_000;
+/// Programs have under twenty.
+const MAX_SEGMENTS: usize = 64;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Machine {
+    Amd64,
+    Arm64,
+}
+
+struct Segment<'a> {
+    address: u64,
+    bytes: &'a [u8],
+}
+
+struct Function {
+    start: u64,
+    /// In the table of names.
+    name: u32,
+    /// Where its description is in the table of functions.
+    about: usize,
+}
+
+pub(super) struct Program<'a> {
+    budget: &'a Budget,
+    machine: Machine,
+    segments: Vec<Segment<'a>>,
+    /// Addresses that are only written into the data when the program is
+    /// loaded: where, and which. In order.
+    loaded: Vec<(u64, u64)>,
+    names: &'a [u8],
+    /// Tables of positions, and the descriptions of functions.
+    positions: &'a [u8],
+    descriptions: &'a [u8],
+    functions: Vec<Function>,
+    end: u64,
+    /// The smallest step between instructions.
+    step: u64,
+    /// Where the lists of inlined functions are.
+    inlined: Option<u64>,
+}
+
+/// One use of a function that was asked about.
+pub(super) struct Use<'a> {
+    /// Its place in the question.
+    pub wanted: usize,
+    /// The function whose source has the call.
+    pub caller: &'a str,
+    /// Where in the program it is.
+    pub at: u64,
+    /// The numbers the code sets up shortly before the call.
+    pub numbers: Vec<(u8, i32)>,
+}
+
+pub(super) struct Uses<'a> {
+    pub uses: Vec<Use<'a>>,
+    /// Which of the functions are in tables, so that anything may call them.
+    pub in_data: Vec<bool>,
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let value = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes(value.try_into().ok()?))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    let value = bytes.get(at..at.checked_add(8)?)?;
+    Some(u64::from_le_bytes(value.try_into().ok()?))
+}
+
+fn size_at(bytes: &[u8], at: usize) -> Option<usize> {
+    usize::try_from(u64_at(bytes, at)?).ok()
+}
+
+impl<'a> Program<'a> {
+    pub(super) fn read(file: &'a [u8], budget: &'a Budget) -> Option<Self> {
+        let object = object::File::parse(file).ok()?;
+        let machine = match object.architecture() {
+            object::Architecture::X86_64 => Machine::Amd64,
+            object::Architecture::Aarch64 => Machine::Arm64,
+            _ => return None,
+        };
+        let mut segments: Vec<_> = object
+            .segments()
+            .take(MAX_SEGMENTS + 1)
+            .filter_map(|segment| {
+                Some(Segment {
+                    address: segment.address(),
+                    bytes: segment.data().ok()?,
+                })
+            })
+            .filter(|segment| !segment.bytes.is_empty())
+            .collect();
+        segments.sort_unstable_by_key(|segment| segment.address);
+        // Those of a real program are apart, both in memory and in the file.
+        let end = |segment: &Segment| segment.address.checked_add(segment.bytes.len() as u64);
+        let apart = segments
+            .windows(2)
+            .all(|pair| end(&pair[0]).is_some_and(|end| end <= pair[1].address));
+        let all: usize = segments.iter().map(|segment| segment.bytes.len()).sum();
+        let last_ends = segments.last().is_some_and(|last| end(last).is_some());
+        // Neighbours can share a page of the file.
+        let most = file.len() + segments.len() * (64 << 10);
+        if segments.len() > MAX_SEGMENTS || !apart || !last_ends || all > most {
+            return None;
+        }
+        let mut loaded: Vec<_> = object
+            .dynamic_relocations()
+            .into_iter()
+            .flatten()
+            .filter(|(_, change)| change.target() == RelocationTarget::Absolute)
+            .filter_map(|(at, change)| Some((at, u64::try_from(change.addend()).ok()?)))
+            .take(MAX_LOADED)
+            .collect();
+        loaded.sort_unstable();
+        // A program that is placed anywhere may have no address of its code in
+        // it. The code then starts with its section, unless C code comes first.
+        let code: Vec<_> = object
+            .sections()
+            .filter(|section| section.kind() == SectionKind::Text)
+            .map(|section| section.address())
+            .take(64)
+            .collect();
+        let step = if machine == Machine::Amd64 { 1 } else { 4 };
+        for (index, table) in tables(&segments, step) {
+            budget.spend(all / 4 + loaded.len())?;
+            let program = Self::with(
+                (machine, step, budget),
+                &segments,
+                (&loaded, &code),
+                index,
+                table,
+            );
+            if program.is_some() {
+                return program;
+            }
+        }
+        None
+    }
+
+    fn with(
+        (machine, step, budget): (Machine, u8, &'a Budget),
+        segments: &[Segment<'a>],
+        (loaded, code): (&[(u64, u64)], &[u64]),
+        index: usize,
+        at: usize,
+    ) -> Option<Self> {
+        let table = &segments[index].bytes[at..];
+        let count = size_at(table, 8).filter(|count| *count <= MAX_FUNCTIONS)?;
+        let part = |field: usize| table.get(size_at(table, field)?..);
+        let (names, positions, descriptions) = (part(32)?, part(56)?, part(64)?);
+        let address = segments[index].address.checked_add(at as u64)?;
+        let module = module(segments, loaded, address);
+        let mut starts: Vec<u64> = vec![u64_at(table, 24)?];
+        starts
+            .extend(module.and_then(|module| word(segments, loaded, module.checked_add(22 * 8)?)));
+        starts.extend(code);
+        starts.extend(segments.iter().map(|segment| segment.address));
+        // The table has eight bytes for each.
+        budget.spend(count * 8)?;
+        let mut offsets = Vec::with_capacity(count.min(descriptions.len() / 8));
+        for row in 0..count {
+            let about = u32_at(descriptions, row * 8 + 4)? as usize;
+            offsets.push((u32_at(descriptions, row * 8)?, about));
+        }
+        if !offsets.is_sorted_by_key(|(offset, _)| *offset) {
+            return None;
+        }
+        let last = u32_at(descriptions, count * 8)?;
+        if offsets.last().is_none_or(|(offset, _)| *offset > last) {
+            return None;
+        }
+        for start in starts {
+            if start == 0 || start.checked_add(u64::from(last)).is_none() {
+                continue;
+            }
+            budget.spend(count * 8 + loaded.len())?;
+            let functions = offsets
+                .iter()
+                .map(|(offset, about)| {
+                    Some(Function {
+                        start: start + u64::from(*offset),
+                        name: u32_at(descriptions, about.checked_add(4)?)?,
+                        about: *about,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let mut program = Self {
+                budget,
+                machine,
+                segments: segments
+                    .iter()
+                    .map(|segment| Segment { ..*segment })
+                    .collect(),
+                loaded: loaded.to_vec(),
+                names,
+                positions,
+                descriptions,
+                functions,
+                end: start + u64::from(last),
+                step: step.into(),
+                inlined: None,
+            };
+            if program.is_right() {
+                program.inlined = program.find_inlined(module);
+                return Some(program);
+            }
+        }
+        None
+    }
+
+    /// Calls lead to the start of a function only if the starts are right.
+    fn is_right(&self) -> bool {
+        let (mut calls, mut right) = (0, 0);
+        for index in 0..self.functions.len() {
+            let Some((start, code)) = self.code(index) else {
+                continue;
+            };
+            // Jumps within the function look the same.
+            let own = start..start + code.len() as u64;
+            self.calls(start, code, |_, target| {
+                let inside = (self.functions[0].start..self.end).contains(&target);
+                if inside && !own.contains(&target) {
+                    calls += 1;
+                    right += usize::from(self.starting_at(target).is_some());
+                }
+            });
+            if calls > 2_000 || self.budget.spend(code.len()).is_none() {
+                break;
+            }
+        }
+        calls > 100 && right * 10 > calls * 7
+    }
+
+    fn starting_at(&self, address: u64) -> Option<usize> {
+        self.functions
+            .binary_search_by_key(&address, |function| function.start)
+            .ok()
+    }
+
+    fn data(&self, address: u64) -> Option<&'a [u8]> {
+        data(&self.segments, address)
+    }
+
+    fn code(&self, index: usize) -> Option<(u64, &'a [u8])> {
+        let start = self.functions[index].start;
+        let next = self.functions.get(index + 1);
+        let end = next.map_or(self.end, |next| next.start);
+        let length = usize::try_from(end.checked_sub(start)?).ok()?;
+        Some((start, self.data(start)?.get(..length)?))
+    }
+
+    fn name(&self, at: u32) -> Option<&'a str> {
+        let at = at as usize;
+        // Each one ends with a zero, so the one before does too.
+        if at > 0 && self.names.get(at - 1) != Some(&0) {
+            return None;
+        }
+        let rest = self.names.get(at..)?;
+        let rest = &rest[..rest.len().min(16 << 10)];
+        let end = rest.iter().position(|byte| *byte == 0)?;
+        std::str::from_utf8(&rest[..end]).ok()
+    }
+
+    /// Direct calls, as the place after the call begins and where it leads.
+    fn calls(&self, start: u64, code: &[u8], mut each: impl FnMut(usize, u64)) {
+        match self.machine {
+            Machine::Amd64 => {
+                for at in 0..code.len().saturating_sub(4) {
+                    if matches!(code[at], 0xe8 | 0xe9) {
+                        let distance = u32_at(code, at + 1).unwrap_or(0) as i32;
+                        let next = start.wrapping_add(at as u64 + 5);
+                        each(at, next.wrapping_add_signed(distance.into()));
+                    }
+                }
+            }
+            Machine::Arm64 => {
+                for at in (0..code.len().saturating_sub(3)).step_by(4) {
+                    let word = u32_at(code, at).unwrap_or(0);
+                    if word & 0x7c00_0000 == 0x1400_0000 {
+                        let distance = i64::from((word << 6) as i32 >> 4);
+                        each(
+                            at,
+                            start.wrapping_add(at as u64).wrapping_add_signed(distance),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Places in the data that code takes the address of.
+    fn addresses(&self, start: u64, code: &[u8], mut each: impl FnMut(usize, u64)) {
+        match self.machine {
+            Machine::Amd64 => {
+                for at in 0..code.len().saturating_sub(6) {
+                    // lea register, [rip + distance]
+                    if matches!(code[at], 0x48 | 0x4c)
+                        && code[at + 1] == 0x8d
+                        && code[at + 2] & 0xc7 == 0x05
+                    {
+                        let distance = u32_at(code, at + 3).unwrap_or(0) as i32;
+                        let next = start.wrapping_add(at as u64 + 7);
+                        each(at, next.wrapping_add_signed(distance.into()));
+                    }
+                }
+            }
+            Machine::Arm64 => {
+                for at in (0..code.len().saturating_sub(7)).step_by(4) {
+                    let page = u32_at(code, at).unwrap_or(0);
+                    let add = u32_at(code, at + 4).unwrap_or(0);
+                    // adrp register, page; add register, register, rest
+                    if page & 0x9f00_0000 == 0x9000_0000
+                        && add & 0xffc0_0000 == 0x9100_0000
+                        && add >> 5 & 31 == page & 31
+                    {
+                        let pages = (page >> 5 & 0x7_ffff) << 2 | page >> 29 & 3;
+                        let pages = i64::from((pages << 11) as i32 >> 11) << 12;
+                        let here = start.wrapping_add(at as u64) & !0xfff;
+                        let rest = u64::from(add >> 10 & 0xfff);
+                        each(at, here.wrapping_add_signed(pages).wrapping_add(rest));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The numbers put into registers just before a call.
+    fn numbers(&self, code: &[u8], at: usize) -> Vec<(u8, i32)> {
+        let from = at.saturating_sub(64);
+        let mut found = Vec::new();
+        match self.machine {
+            Machine::Amd64 => {
+                for at in from..at.saturating_sub(4) {
+                    // mov register, number: the argument registers of Go.
+                    if (0xb8..=0xbf).contains(&code[at]) {
+                        let number = u32_at(code, at + 1).unwrap_or(0) as i32;
+                        let argument = match code[at] & 7 {
+                            0 => 0,
+                            3 => 1,
+                            1 => 2,
+                            7 => 3,
+                            6 => 4,
+                            _ => continue,
+                        };
+                        found.push((argument, number));
+                    }
+                }
+            }
+            Machine::Arm64 => {
+                for at in (from / 4 * 4..at).step_by(4) {
+                    let word = u32_at(code, at).unwrap_or(0);
+                    let register = (word & 31) as u8;
+                    // movz register, number
+                    if word & 0xffe0_0000 == 0xd280_0000 {
+                        found.push((register, (word >> 5 & 0xffff) as i32));
+                    }
+                    // orr register, zero, one bit
+                    if word & 0xffc0_ffe0 == 0xb240_03e0 {
+                        let turned = word >> 16 & 63;
+                        found.push((register, 1_i32.checked_shl((64 - turned) & 63).unwrap_or(0)));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Every use of these functions.
+    pub(super) fn uses(&self, wanted: &[&str]) -> Uses<'a> {
+        let by_name: HashMap<&str, usize> = wanted
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (*name, index))
+            .collect();
+        let known = |name: u32| -> Option<usize> {
+            let name = self.name(name)?;
+            let name = name.strip_prefix("vendor/").unwrap_or(name);
+            // One that takes types has them behind its name.
+            by_name.get(name.split('[').next()?).copied()
+        };
+        let mut starts: HashMap<u64, usize> = HashMap::new();
+        for function in &self.functions {
+            if let Some(index) = known(function.name) {
+                starts.insert(function.start, index);
+            }
+        }
+        // A function that is passed on is a place that holds its address.
+        let values = self.places_of(&starts);
+        let mut in_data = vec![false; wanted.len()];
+        for index in self.places_of(&values).values() {
+            in_data[*index] = true;
+        }
+        let mut uses = Vec::new();
+        for index in 0..self.functions.len() {
+            let Some((start, code)) = self.code(index) else {
+                continue;
+            };
+            if self.budget.spend(code.len()).is_none() {
+                break;
+            }
+            let mut at: Vec<(usize, usize)> = Vec::new();
+            self.calls(start, code, |place, target| {
+                at.extend(starts.get(&target).map(|wanted| (place, *wanted)));
+            });
+            self.addresses(start, code, |place, target| {
+                at.extend(values.get(&target).map(|wanted| (place, *wanted)));
+            });
+            let outer = self.name(self.functions[index].name).unwrap_or("?");
+            let inlined = self.inlined(index);
+            // What each of them keeps is larger than what it stands for.
+            if self.budget.spend(at.len() * 256).is_none() {
+                break;
+            }
+            for (place, wanted) in at {
+                let caller = inlined.at(place as u64);
+                uses.push(Use {
+                    wanted,
+                    caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
+                    at: start + place as u64,
+                    numbers: self.numbers(code, place),
+                });
+            }
+            for (name, parent) in &inlined.calls {
+                if let Some(wanted) = known(*name) {
+                    let caller = inlined.at(u64::from(*parent));
+                    uses.push(Use {
+                        wanted,
+                        caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
+                        at: start + u64::from(*parent),
+                        numbers: Vec::new(),
+                    });
+                }
+            }
+        }
+        Uses { uses, in_data }
+    }
+
+    /// Where the data has any of these addresses.
+    fn places_of(&self, addresses: &HashMap<u64, usize>) -> HashMap<u64, usize> {
+        let mut places = HashMap::new();
+        let (Some(low), Some(high)) = (addresses.keys().min(), addresses.keys().max()) else {
+            return places;
+        };
+        for segment in &self.segments {
+            let skip = (8 - segment.address % 8) % 8;
+            let Some(aligned) = segment.bytes.get(skip as usize..) else {
+                continue;
+            };
+            for (index, value) in aligned.as_chunks::<8>().0.iter().enumerate() {
+                let value = u64::from_le_bytes(*value);
+                if value < *low || value > *high {
+                    continue;
+                }
+                if let Some(wanted) = addresses.get(&value) {
+                    let at = segment.address.checked_add(skip + index as u64 * 8);
+                    places.extend(at.map(|at| (at, *wanted)));
+                }
+            }
+        }
+        for (at, value) in &self.loaded {
+            if let Some(wanted) = addresses.get(value) {
+                places.insert(*at, *wanted);
+            }
+        }
+        places
+    }
+
+    /// Names of all functions, also of those that only exist inside others.
+    pub(super) fn functions(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.functions
+            .iter()
+            .filter_map(|function| self.name(function.name))
+    }
+
+    /// The list of inlined functions is found from a field that has moved
+    /// between versions of Go, so each place is tried on the functions.
+    fn find_inlined(&mut self, module: Option<u64>) -> Option<u64> {
+        let module = module?;
+        let mut best = (0, None);
+        for field in 38..=46 {
+            let base = module
+                .checked_add(field * 8)
+                .and_then(|at| word(&self.segments, &self.loaded, at));
+            let Some(base) = base.filter(|base| *base != 0) else {
+                continue;
+            };
+            self.inlined = Some(base);
+            let (mut right, mut wrong) = (0, 0);
+            for index in 0..self.functions.len() {
+                for (name, _) in self.inlined(index).calls {
+                    if self.name(name).is_some_and(|name| name.contains('.')) {
+                        right += 1;
+                    } else {
+                        wrong += 1;
+                    }
+                }
+                if right + wrong > 1_000 {
+                    break;
+                }
+            }
+            if right > wrong * 20 && right > best.0 {
+                best = (right, Some(base));
+            }
+        }
+        best.1
+    }
+
+    fn inlined(&self, index: usize) -> Inlined {
+        self.read_inlined(index).unwrap_or_default()
+    }
+
+    fn read_inlined(&self, index: usize) -> Option<Inlined> {
+        const POSITIONS: usize = 2;
+        const TREE: usize = 3;
+        let base = self.inlined?;
+        let about = self.descriptions.get(self.functions[index].about..)?;
+        let tables = u32_at(about, 28)? as usize;
+        let lists = usize::from(*about.get(43)?);
+        if tables <= POSITIONS || lists <= TREE || tables > 64 {
+            return None;
+        }
+        let positions = u32_at(about, 44 + POSITIONS * 4)? as usize;
+        let tree = u32_at(about, 44 + tables * 4 + TREE * 4)?;
+        if positions == 0 || tree == u32::MAX {
+            return None;
+        }
+        let positions = self.positions.get(positions..)?;
+        let tree = self.data(base.checked_add(tree.into())?)?;
+        let mut stretches = Vec::new();
+        for (end, value) in steps(positions, self.step) {
+            self.budget.spend(16)?;
+            stretches.push((end, value));
+        }
+        let count = stretches.iter().map(|(_, value)| *value).max()? + 1;
+        // Many functions can lead to the same list.
+        self.budget.spend(usize::try_from(count).ok()? * 64)?;
+        let calls = (0..usize::try_from(count).ok()?)
+            .map(|index| {
+                let at = index * 16;
+                Some((u32_at(tree, at + 4)?, u32_at(tree, at + 8)?))
+            })
+            .collect::<Option<_>>()?;
+        Some(Inlined { stretches, calls })
+    }
+}
+
+/// The functions whose code is inside another one.
+#[derive(Default)]
+struct Inlined {
+    /// Where each stretch of the code ends, and which function it is from.
+    stretches: Vec<(u64, i64)>,
+    /// The name of each, and from where in the outer function it was called.
+    calls: Vec<(u32, u32)>,
+}
+
+impl Inlined {
+    /// The name of the inlined function that this place belongs to.
+    fn at(&self, place: u64) -> Option<u32> {
+        let after = self.stretches.partition_point(|(end, _)| *end <= place);
+        let (_, index) = self.stretches.get(after)?;
+        let call = self.calls.get(usize::try_from(*index).ok()?)?;
+        Some(call.0)
+    }
+}
+
+/// A table of a value for each stretch of code: where the stretch ends, and
+/// the value.
+fn steps(table: &[u8], step: u64) -> impl Iterator<Item = (u64, i64)> + '_ {
+    let mut at = 0;
+    let (mut end, mut value) = (0_u64, -1_i64);
+    std::iter::from_fn(move || {
+        let change = number(table, &mut at)?;
+        if change == 0 && end != 0 {
+            return None;
+        }
+        let change = i64::from((change >> 1) as i32) ^ -i64::from(change & 1);
+        value = value.checked_add(change)?;
+        end = end.checked_add(u64::from(number(table, &mut at)?).checked_mul(step)?)?;
+        // The table can't describe more than a function can hold.
+        (end <= 1 << 32 && value < 1 << 20).then_some((end, value))
+    })
+}
+
+fn number(table: &[u8], at: &mut usize) -> Option<u32> {
+    let mut value = 0_u32;
+    for shift in (0..35).step_by(7) {
+        let byte = *table.get(*at)?;
+        *at += 1;
+        value |= u32::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Places that look like the table of functions, by their first eight bytes.
+fn tables(segments: &[Segment], step: u8) -> Vec<(usize, usize)> {
+    let marks = [0xf0_u8, 0xf1].map(|version| [version, 0xff, 0xff, 0xff, 0, 0, step, 8]);
+    let search = aho_corasick::AhoCorasick::new(marks).expect("two fixed marks");
+    let mut found = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
+        let places = search.find_iter(segment.bytes).take(16);
+        found.extend(places.map(|place| (index, place.start())));
+    }
+    found
+}
+
+fn data<'a>(segments: &[Segment<'a>], address: u64) -> Option<&'a [u8]> {
+    segments.iter().find_map(|segment| {
+        let at = usize::try_from(address.checked_sub(segment.address)?).ok()?;
+        segment.bytes.get(at..).filter(|rest| !rest.is_empty())
+    })
+}
+
+/// Eight bytes of data, as they are once the program is loaded.
+fn word(segments: &[Segment], loaded: &[(u64, u64)], address: u64) -> Option<u64> {
+    match loaded.binary_search_by_key(&address, |(at, _)| *at) {
+        Ok(index) => Some(loaded[index].1),
+        Err(_) => u64_at(data(segments, address)?, 0),
+    }
+}
+
+/// The address of the runtime's description of the program, which begins with
+/// that of the table of functions.
+fn module(segments: &[Segment], loaded: &[(u64, u64)], table: u64) -> Option<u64> {
+    // The table of names follows, with its length twice.
+    let is_right = |module: &u64| {
+        let length = |at: u64| word(segments, loaded, module.checked_add(at)?);
+        length(16).is_some() && length(16) == length(24) && length(400).is_some()
+    };
+    let search = aho_corasick::AhoCorasick::new([table.to_le_bytes()]).ok()?;
+    let written = segments.iter().flat_map(|segment| {
+        let places = search.find_iter(segment.bytes);
+        places.map(|place| segment.address.wrapping_add(place.start() as u64))
+    });
+    let later = loaded.iter().filter(|(_, value)| *value == table);
+    let mut all = written.chain(later.map(|(at, _)| *at));
+    all.find(is_right)
+}

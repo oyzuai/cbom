@@ -1,0 +1,401 @@
+//! Opens an artifact, and every archive inside it, and shows each file to the
+//! detectors. Nothing is ever run or written to disk.
+//!
+//! What it opens is untrusted. All limits count bytes and files, never time, so
+//! the same artifact always gives the same answer, and reaching one is reported
+//! as something that wasn't read.
+
+use crate::{archive, bundle, shortened, Budget, Detector, File, State, SPENT};
+use serde_json::{json, Value};
+use std::{
+    cell::Cell,
+    io::{self, Cursor, Read},
+    panic::{catch_unwind, AssertUnwindSafe},
+    path::Path,
+};
+
+/// How much of one artifact is read.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The largest single file. Archives other than tars count as one.
+    pub file: u64,
+    /// Everything read. A file in an archive counts again for each archive it
+    /// is in, since it is read out of each.
+    pub total: u64,
+    /// What is in memory at one time, with archives in archives.
+    pub held: u64,
+    pub files: usize,
+    /// Archives in archives, such as a class in a jar in a jar in an image
+    /// layer. A compressed file counts as an archive.
+    pub depth: usize,
+    /// How much may be done with what was read, counted as [`Budget`] says.
+    pub work: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            file: 512 << 20,
+            total: 32 << 30,
+            held: 1 << 30,
+            files: 1_000_000,
+            depth: 8,
+            work: 1 << 35,
+        }
+    }
+}
+
+const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
+const DAMAGED: &str = "is damaged, so the rest of it could not be read";
+const BROKE: &str = "could not be read, because reading it broke this tool";
+const TWICE: &str = "is an archive with more than one file of the same name, and only one was read";
+const UNLISTED: &str = "is an archive with files that its list of files leaves out";
+/// Longer than the path of any real file.
+const MAX_PATH: usize = 4 << 10;
+/// The contents of a link are the path it leads to.
+const MAX_LINK: u64 = 4 << 10;
+
+/// Show one artifact, a file or a folder, to the detectors. `name` begins every
+/// location in the answer.
+pub fn artifact(
+    path: &Path,
+    name: &str,
+    detectors: &mut [&mut dyn Detector],
+    limits: Limits,
+) -> Value {
+    run(name, detectors, limits, |walk| {
+        let root = path.canonicalize()?;
+        walk.top(path, name, &root)
+    })
+}
+
+/// The same for an artifact in memory.
+pub fn bytes(
+    bytes: &[u8],
+    name: &str,
+    detectors: &mut [&mut dyn Detector],
+    limits: Limits,
+) -> Value {
+    run(name, detectors, limits, |walk| {
+        walk.guarded(name, DAMAGED, |walk| {
+            walk.stream(name, &mut Cursor::new(bytes), 0)
+        });
+        Ok(())
+    })
+}
+
+fn run(
+    name: &str,
+    detectors: &mut [&mut dyn Detector],
+    limits: Limits,
+    read: impl FnOnce(&mut Walk) -> io::Result<()>,
+) -> Value {
+    let left = Cell::new(limits.total);
+    let mut walk = Walk {
+        detectors,
+        limits,
+        left: &left,
+        held: 0,
+        files: 0,
+        budget: Budget::new(limits.work),
+    };
+    for detector in walk.detectors.iter_mut() {
+        detector.begin();
+    }
+    walk.guarded(name, "could not be read", read);
+    walk.answer()
+}
+
+struct Walk<'a, 'b> {
+    detectors: &'a mut [&'b mut dyn Detector],
+    limits: Limits,
+    /// How many more bytes may be read.
+    left: &'a Cell<u64>,
+    held: u64,
+    files: usize,
+    budget: Budget,
+}
+
+/// Counts what comes through against what may still be read. It fails at the
+/// limit: ending there would look like the end of the file.
+struct Metered<'a, R> {
+    input: R,
+    left: &'a Cell<u64>,
+}
+
+impl<R: Read> Read for Metered<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if self.left.get() == 0 && !into.is_empty() {
+            return Err(io::Error::other(PAST_LIMIT));
+        }
+        let most = usize::try_from(self.left.get()).map_or(into.len(), |left| left.min(into.len()));
+        let count = self.input.read(&mut into[..most])?;
+        self.left.set(self.left.get() - count as u64);
+        Ok(count)
+    }
+}
+
+impl Walk<'_, '_> {
+    fn answer(&mut self) -> Value {
+        let (mut detectors, mut findings) = (Vec::new(), json!({}));
+        for detector in self.detectors.iter_mut() {
+            let outcome = detector.finish();
+            let mut state = outcome.state;
+            let mut reason = outcome.reason;
+            if self.files == 0 && state == State::Covered {
+                state = State::NotCovered;
+                reason = Some("There was no file to read.".to_owned());
+            }
+            let mut record = json!({"name": detector.name(), "version": detector.version(),
+                "covers": detector.covers(), "state": state.word()});
+            if let Some(reason) = reason {
+                record["reason"] = json!(reason);
+            }
+            if !outcome.parts.is_empty() {
+                record["parts"] = json!(outcome.parts);
+            }
+            detectors.push(record);
+            findings[detector.name()] = json!(outcome.findings);
+        }
+        json!({"detectors": detectors, "findings": findings})
+    }
+
+    fn unread(&mut self, path: &str, reason: &str) {
+        for detector in self.detectors.iter_mut() {
+            detector.unread(path, reason);
+        }
+    }
+
+    /// Why reading failed: the limit, or else this.
+    fn why(&self, otherwise: &'static str) -> &'static str {
+        if self.left.get() == 0 {
+            PAST_LIMIT
+        } else {
+            otherwise
+        }
+    }
+
+    /// Read something, and report it if that fails, in whatever way.
+    fn guarded(
+        &mut self,
+        path: &str,
+        otherwise: &'static str,
+        read: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) {
+        let held = self.held;
+        match catch_unwind(AssertUnwindSafe(|| read(self))) {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => self.unread(path, self.why(otherwise)),
+            Err(_) => self.unread(path, BROKE),
+        }
+        self.held = held;
+    }
+
+    /// An artifact is a file or a folder. A link isn't followed: what it leads
+    /// to is either a file of the artifact too or not part of it.
+    fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
+        let kind = std::fs::symlink_metadata(path)?.file_type();
+        if kind.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+            entries.sort_by_key(std::fs::DirEntry::file_name);
+            for entry in entries {
+                let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
+                let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
+                self.guarded(&inner, "could not be read", read);
+            }
+        } else if kind.is_file() {
+            let mut file = std::fs::File::open(path)?;
+            self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
+        } else if kind.is_symlink() {
+            if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
+                self.unread(name, "is a link to something that is not in the artifact");
+            }
+        } else {
+            self.unread(name, "is not a file or folder");
+        }
+        Ok(())
+    }
+
+    /// Tars and compressed files are read as they come, since an image can be
+    /// larger than memory. Everything else is read whole.
+    fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
+        if self.files >= self.limits.files || depth > self.limits.depth {
+            self.unread(path, PAST_LIMIT);
+            return Ok(());
+        }
+        let mut input = Metered {
+            input,
+            left: self.left,
+        };
+        let mut head = Vec::new();
+        (&mut input)
+            .take(archive::BLOCK as u64)
+            .read_to_end(&mut head)?;
+        let mut whole = Cursor::new(head.clone()).chain(input);
+        if head.starts_with(&[0x1f, 0x8b]) {
+            let mut inner = flate2::read::MultiGzDecoder::new(whole);
+            return self.stream(path, &mut inner, depth + 1);
+        }
+        if archive::is_zstandard(&head) {
+            let mut inner = archive::Frames::new(whole);
+            return self.stream(path, &mut inner, depth + 1);
+        }
+        if archive::is_tar(&head) {
+            self.files += 1;
+            return archive::tar(&mut whole, &mut |name, skipped, entry| {
+                self.inner(path, name, skipped, entry, depth);
+            });
+        }
+        if head.starts_with(archive::AR) {
+            self.files += 1;
+            return archive::ar(&mut whole, &mut |name, entry| {
+                self.inner(path, name, None, entry, depth);
+            });
+        }
+        let most = self
+            .limits
+            .file
+            .min(self.limits.held.saturating_sub(self.held));
+        let mut bytes = Vec::new();
+        (&mut whole).take(most + 1).read_to_end(&mut bytes)?;
+        self.files += 1;
+        if bytes.len() as u64 > most {
+            self.unread(path, "is too large to be read whole");
+            return Ok(());
+        }
+        self.held += bytes.len() as u64;
+        self.whole(path, &bytes, depth);
+        self.held -= bytes.len() as u64;
+        Ok(())
+    }
+
+    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize) {
+        let ends = archive::ends(bytes);
+        let starts = [&b"PK\x03\x04"[..], b"PK\x05\x06"];
+        let is_zip = starts.iter().any(|start| bytes.starts_with(start))
+            || ends.last().is_some_and(|end| archive::is_last(bytes, *end));
+        if is_zip {
+            // What stands before the first file is a file by itself.
+            match self.zip(path, bytes, depth) {
+                0 => {}
+                _ if bytes.starts_with(b"PK\x03\x04") => self.unread(path, UNLISTED),
+                _ if depth >= self.limits.depth => self.unread(path, PAST_LIMIT),
+                start => self.whole(path, &bytes[..start], depth + 1),
+            }
+            return;
+        }
+        if !ends.is_empty() {
+            self.unread(path, "has an archive in it that was not opened");
+        }
+        // The program that starts it is a file by itself, so it is shown too.
+        let (packed, wrong) = bundle::files(bytes);
+        for file in packed {
+            if file.compressed {
+                let mut content = flate2::read::DeflateDecoder::new(file.bytes);
+                self.inner(path, &file.name, None, &mut content, depth);
+            } else {
+                self.inner(path, &file.name, None, &mut Cursor::new(file.bytes), depth);
+            }
+        }
+        if let Some(wrong) = wrong {
+            self.unread(path, wrong);
+        }
+        self.show(path, bytes);
+    }
+
+    /// A file for the detectors. None of them has read it unless it says so.
+    fn show(&mut self, path: &str, bytes: &[u8]) {
+        for detector in self.detectors.iter_mut() {
+            self.budget.begin(bytes.len());
+            let budget = &self.budget;
+            let file = File {
+                path,
+                bytes,
+                budget,
+            };
+            let look = catch_unwind(AssertUnwindSafe(|| detector.file(&file)));
+            let look = look.unwrap_or_else(|_| Err(BROKE.into()));
+            let spent = self.budget.is_spent().then(|| SPENT.into());
+            if let Some(reason) = spent.or(look.err()) {
+                detector.unread(path, &reason);
+            }
+        }
+    }
+
+    /// Returns where the first file in it starts.
+    fn zip(&mut self, path: &str, bytes: &[u8], depth: usize) -> usize {
+        // The list of files is kept in memory, so it is counted before.
+        let listed = memchr_count(bytes, b"PK\x01\x02");
+        if listed > self.limits.files.saturating_sub(self.files) {
+            self.unread(path, PAST_LIMIT);
+            return 0;
+        }
+        let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+            self.unread(path, "is an archive that could not be opened");
+            return 0;
+        };
+        let list = usize::try_from(archive.central_directory_start()).unwrap_or(usize::MAX);
+        if archive::listed(bytes.get(list..).unwrap_or_default()) != archive.len() {
+            self.unread(path, TWICE);
+        }
+        let mut start = list.min(bytes.len());
+        for index in 0..archive.len() {
+            let name = match archive.name_for_index(index) {
+                Some(Ok(name)) => name.into_owned(),
+                _ => format!("(file {index})"),
+            };
+            match archive.by_index(index) {
+                Ok(mut entry) => {
+                    let at = usize::try_from(entry.header_start());
+                    start = start.min(at.unwrap_or(usize::MAX));
+                    // A folder has no contents, whatever its name.
+                    let empty = entry.size() == 0 && entry.compressed_size() <= 2;
+                    if empty && entry.is_dir() {
+                        continue;
+                    }
+                    if !entry.is_symlink() {
+                        self.inner(path, &name, None, &mut entry, depth);
+                        continue;
+                    }
+                    let mut leads = Vec::new();
+                    let read = (&mut entry).take(MAX_LINK).read_to_end(&mut leads);
+                    // Not every program that opens it knows links, and one that
+                    // doesn't takes whatever is in this for a file.
+                    let is_path = |to: &str| !to.contains(char::is_control);
+                    if read.is_err() || !std::str::from_utf8(&leads).is_ok_and(is_path) {
+                        let mut whole = Cursor::new(leads).chain(entry);
+                        self.inner(path, &name, None, &mut whole, depth);
+                    }
+                }
+                Err(_) => {
+                    let reason = "is encrypted or packed in a way that is not known";
+                    self.inner(path, &name, Some(reason), &mut io::empty(), depth);
+                }
+            }
+        }
+        start
+    }
+
+    /// One file of an archive. A broken one says nothing about the others.
+    fn inner(
+        &mut self,
+        archive: &str,
+        name: &str,
+        skipped: Option<&str>,
+        input: &mut dyn Read,
+        depth: usize,
+    ) {
+        // Whoever reads it could take it for a file even if it's called a folder.
+        let path = format!("{archive}!/{}", name.trim_end_matches('/'));
+        let path = shortened(&path, MAX_PATH);
+        if let Some(reason) = skipped {
+            return self.unread(&path, reason);
+        }
+        self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
+    }
+}
+
+fn memchr_count(bytes: &[u8], wanted: &[u8]) -> usize {
+    aho_corasick::AhoCorasick::new([wanted])
+        .map_or(usize::MAX, |search| search.find_iter(bytes).count())
+}
