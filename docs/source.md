@@ -40,9 +40,11 @@ answer. After that the best of these counts:
 
 1. `content`: the same certificate.
 2. `line`: the same file and line.
-3. `caller`: the same function or method.
+3. `caller`: the same function or method. A name that says no package, such as `open`
+   in JavaScript or C, only counts in the same file.
 4. `file`: the same file.
-5. `package`: the same folder of the source.
+5. `package`: the same folder of the source. Where the program doesn't say the file, the
+   same package, crate or namespace: a compiler moves small functions into their callers.
 
 The same algorithm somewhere else isn't a match. A name that fits two places in the
 source matches neither, and is `unknown`.
