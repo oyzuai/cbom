@@ -37,6 +37,8 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
+  the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -57,6 +59,28 @@ so there a name counts only for the class it belongs to: `HmacSHA256` is asked o
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.
+
+![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
+
+PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
+and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
+and functions, `scripts/program.rs` follows what a name stands for, and
+`scripts/table.rs` lists the calls that use cryptography and which argument decides
+what they do. A name has every value that the file gives it anywhere. It is open when
+it can have another one, such as the parameter of a method that other files can call,
+and then the answer lists what is known and says that an algorithm is chosen when it
+runs. A constant can be in another file, so those wait until all are read. A class or
+function of the file's own is not the library's, also when it has the same name. What
+is in `vendor/`, `gems/` and the like is a dependency's.
+
+A phar is a PHP program with an archive behind it. The walk opens it like any other
+(`src/phar.rs`).
+
+What this doesn't do: names other than constants are not followed from one file to
+another, so a helper in another file that is given the algorithm is reported as one
+that chooses it when it runs. A library that isn't in the table is only seen when its
+own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
+packed with bzip2 are reported as not read.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

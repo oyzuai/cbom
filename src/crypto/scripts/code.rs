@@ -219,6 +219,7 @@ impl<'a> Scanner<'a> {
 
     /// Adds what was read from `start` to where the scanner is now.
     pub fn push(&mut self, kind: Kind, start: usize) {
+        self.at = self.at.min(self.bytes.len());
         self.tokens.push(Token {
             kind,
             spaced: start > self.behind || start == 0,

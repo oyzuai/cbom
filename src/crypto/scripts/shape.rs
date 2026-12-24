@@ -5,7 +5,11 @@ use super::{
     program::Program,
     Language,
 };
-use std::{borrow::Cow, collections::HashSet};
+use crate::shortened;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 pub(super) struct Function<'a> {
     /// What it is called in a list of callers. Empty if it has no name.
@@ -35,7 +39,7 @@ pub(super) struct Shape<'a> {
     pub functions: Vec<Function<'a>>,
     pub classes: Vec<Class>,
     /// Names of PHP that stand for others, in small letters.
-    pub imports: Vec<(Vec<u8>, String)>,
+    pub imports: HashMap<Vec<u8>, String>,
     /// Where each namespace of PHP begins.
     pub namespaces: Vec<(u32, String)>,
     /// The names of all classes, as they are compared.
@@ -59,8 +63,15 @@ fn compared(language: Language, name: &str) -> Cow<'_, str> {
     }
 }
 
+/// Longer than any real name. What is in a class has the name of it too.
+const MAX_LONG: usize = 1_000;
+
 fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    short(&String::from_utf8_lossy(bytes))
+}
+
+fn short(name: &str) -> String {
+    shortened(name, MAX_LONG).into_owned()
 }
 
 /// `None` when it takes too much work.
@@ -232,7 +243,7 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
     let mut before = String::new();
     while program.kind(at) == Some(Kind::Name) {
         program.budget.spend(1)?;
-        let name = format!("{before}{}", text(program.text(at)));
+        let name = short(&format!("{before}{}", text(program.text(at))));
         // `A\` before a bracket ends with a sign of its own.
         if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") {
             before = format!("{name}\\");
@@ -247,9 +258,8 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
             short = text(program.text(at + 1));
             at += 2;
         }
-        shape
-            .imports
-            .push((short.to_ascii_lowercase().into_bytes(), name));
+        let short = short.to_ascii_lowercase().into_bytes();
+        shape.imports.entry(short).or_insert(name);
         if program.text(at) != b"," {
             break;
         }
@@ -356,14 +366,12 @@ fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> 
                         full.push_str("::");
                     }
                     full.push_str(&text(program.text(at)));
+                    full = short(&full);
                     if program.text(at + 1) != b"::" {
                         break;
                     }
                     at += 2;
                     program.budget.spend(1)?;
-                }
-                if full.len() > 1000 {
-                    return Some(None);
                 }
                 blocks.push(Block::Class(shape.classes.len()));
                 shape.classes.push(Class {
@@ -481,6 +489,7 @@ fn lua<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> {
                     program.budget.spend(1)?;
                     name = program.text(at);
                     full.push_str(&text(name));
+                    full = short(&full);
                     at += 1;
                     if matches!(program.text(at), b"." | b":") {
                         full.push('.');

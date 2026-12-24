@@ -59,6 +59,8 @@ pub(super) enum Form {
 }
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
+/// What it takes to look for a name in one more module.
+const LOOK: usize = 256;
 const KEY_DECIDES: &str = "uses a key whose kind is not told";
 const SETTINGS: &str = "uses cryptography that its settings choose";
 const RUNS: &str = "puts code together and runs it, and what that does is not known";
@@ -405,6 +407,16 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
         let rest = &bytes[from..];
         rest.windows(end.len()).position(|part| part == end)
     };
+    // Each open bracket, with the one that closes it.
+    let mut pairs = HashMap::new();
+    let mut open = Vec::new();
+    for (at, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' => open.push(at),
+            b')' => pairs.extend(open.pop().map(|open| (open, at))),
+            _ => {}
+        }
+    }
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
@@ -440,22 +452,17 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
         if rest[0] == b'@' && word > 0 {
             let space = rest[1 + word..].iter().take_while(|b| **b == b' ').count();
             let open = at + 1 + word + space;
-            let mut depth = 0;
-            let end = bytes[open..].iter().take(5_000).position(|byte| {
-                depth += i32::from(*byte == b'(') - i32::from(*byte == b')');
-                depth <= 0
-            });
-            if let Some(length) = end.filter(|length| *length > 0) {
+            if let Some(end) = pairs.get(&open) {
                 // `@foreach ($a as $b)` is no value by itself.
                 let is_loop = matches!(&rest[1..1 + word], b"foreach" | b"forelse" | b"for");
                 if is_loop {
-                    blank(open, open + length + 1, &mut out);
+                    blank(open, end + 1, &mut out);
                 } else {
                     out.extend(b";a");
-                    out.extend(&bytes[open..=open + length]);
+                    out.extend(&bytes[open..=*end]);
                     out.push(b';');
                 }
-                at = open + length + 1;
+                at = end + 1;
                 continue;
             }
         }
@@ -613,10 +620,12 @@ impl Reader<'_, '_> {
         if self.is_own(class, name, found.token) {
             return None;
         }
+        let budget = self.program.budget;
         if !class.is_empty() {
             // What is included is used without its name.
             let included = (language == Language::Ruby).then(|| {
                 let modules = self.program.shape.modules.iter();
+                let modules = modules.take_while(|_| budget.spend(LOOK).is_some());
                 let names = modules.filter(|(_, name)| name.starts_with(char::is_uppercase));
                 names.map(|(_, module)| format!("{module}::{class}"))
             });
@@ -649,7 +658,9 @@ impl Reader<'_, '_> {
                     None => None,
                 };
                 let (module, row) = row.or_else(|| {
-                    self.program.shape.modules.iter().find_map(|(_, module)| {
+                    let modules = self.program.shape.modules.iter();
+                    let mut modules = modules.take_while(|_| budget.spend(LOOK).is_some());
+                    modules.find_map(|(_, module)| {
                         let row = table::find(language, module, name)?;
                         let is_sure = !row.1.is_empty() || table::is_exported(module, name);
                         is_sure.then_some((&**module, row))

@@ -7,7 +7,7 @@ use super::{
     shape::{self, Shape},
     Language,
 };
-use crate::Budget;
+use crate::{shortened, Budget};
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
@@ -71,6 +71,8 @@ const MAX_DEPTH: usize = 30;
 const MAX_NAMES: usize = 1_000_000;
 /// How long a name put together from others can become.
 const MAX_LONG: usize = 1_000;
+/// Of how many parts such a name can be.
+const MAX_PARTS: usize = 1_000;
 
 /// Where a name gets its value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +98,12 @@ enum Of {
 }
 
 type Name<'a> = (Of, &'a [u8]);
+
+/// What was found before, and `None` while it is looked for.
+type Told<K> = HashMap<K, Option<Rc<Values>>>;
+
+/// What has it, its name, and where that is, as in [`Use`].
+type Called = (Option<String>, String, u32);
 
 /// One call, or one thing that is asked of a class.
 pub(super) struct Use {
@@ -125,12 +133,12 @@ pub(super) struct Program<'a> {
     closed: HashSet<&'a [u8]>,
     by_name: HashMap<&'a [u8], Vec<u32>>,
     calls: HashMap<&'a [u8], Vec<u32>>,
-    known: RefCell<HashMap<Name<'a>, Option<Rc<Values>>>>,
+    known: RefCell<Told<Name<'a>>>,
     asked: RefCell<Vec<Name<'a>>>,
     /// The values between two tokens, and what functions give back, as they were
-    /// found before. `None` while they are looked for.
-    seen: RefCell<HashMap<(u32, u32), Option<Rc<Values>>>>,
-    results: RefCell<HashMap<u32, Option<Rc<Values>>>>,
+    /// found before.
+    seen: RefCell<Told<(u32, u32)>>,
+    results: RefCell<Told<u32>>,
 }
 
 impl<'a> Program<'a> {
@@ -594,7 +602,7 @@ impl<'a> Program<'a> {
             self.budget.spend(1)?;
             let function = &self.shape.functions[scope as usize];
             if !function.full.is_empty() {
-                return Some(function.full.clone());
+                return Some(shortened(&function.full, MAX_LONG).into_owned());
             }
             scope = function.parent;
         }
@@ -1463,6 +1471,9 @@ impl<'a> Program<'a> {
         if other {
             return Values::open();
         }
+        if joins.len() > MAX_PARTS {
+            return Values::open();
+        }
         if !joins.is_empty() {
             let mut parts = Vec::new();
             let mut from = start;
@@ -1511,10 +1522,13 @@ impl<'a> Program<'a> {
             Some(Kind::Name) => {
                 !self.is_word(start)
                     && !self.is_member(start)
-                    && !matches!(
-                        self.before(start),
-                        b"function" | b"def" | b"sub" | b"class" | b"new"
-                    )
+                    && (start > 0 && self.is_member(start - 1)
+                        || !match self.before(start) {
+                            b"function" | b"def" | b"sub" | b"class" => true,
+                            b"new" => matches!(self.language, Language::Php | Language::Perl),
+                            b"module" => self.language == Language::Ruby,
+                            _ => false,
+                        })
                     && (self.language != Language::Perl
                         || !matches!(self.before(start), b"use" | b"require" | b"no" | b"package"))
             }
@@ -1543,13 +1557,9 @@ impl<'a> Program<'a> {
         let spaces = &self.shape.namespaces;
         let space = spaces.partition_point(|(at, _)| *at <= index);
         let space = space.checked_sub(1).map_or("", |space| &*spaces[space].1);
-        let imported = self
-            .shape
-            .imports
-            .iter()
-            .find(|(short, _)| *short == small.as_bytes());
+        let imported = self.shape.imports.get(small.as_bytes());
         let base = match (imported, rest) {
-            (Some((_, whole)), _) if !is_function || rest.is_some() || whole.contains('\\') => {
+            (Some(whole), _) if !is_function || rest.is_some() || whole.contains('\\') => {
                 whole.clone()
             }
             _ if first.eq_ignore_ascii_case("namespace") => {
@@ -1755,26 +1765,21 @@ impl<'a> Program<'a> {
                 }
             }
             if let Some((arguments, after)) = given {
-                let (class, name, last) = match called.take() {
-                    Some(called) => called,
-                    // The value itself is called: `$f(…)`.
-                    None => match values.known.iter().next() {
-                        Some(Value::Text(name) | Value::Name(name)) if values.known.len() == 1 => {
-                            (Some(String::new()), name.clone(), start)
-                        }
-                        _ => (None, String::new(), start),
-                    },
-                };
                 let is_made = is_made(&values);
-                values = self.returned(&values, class.as_deref(), &name, &arguments, depth);
-                visitor(Use {
-                    class,
-                    name,
-                    token: start,
-                    last,
-                    arguments,
-                    is_made,
-                });
+                let mut results = Values::default();
+                for (class, name, last) in self.called(called.take(), &values, start) {
+                    let class_of = class.as_deref();
+                    results.add(self.returned(&values, class_of, &name, &arguments, depth));
+                    visitor(Use {
+                        class,
+                        name,
+                        token: start,
+                        last,
+                        arguments: arguments.clone(),
+                        is_made,
+                    });
+                }
+                values = results;
                 at = after;
                 // The block that a method of Ruby is given.
                 if self.language == Language::Ruby && self.is_open(at, b"{") && at < end {
@@ -1846,6 +1851,34 @@ impl<'a> Program<'a> {
             }
         }
         (values, at)
+    }
+
+    /// What a call can be of: the function that is named, or the ones that a name
+    /// stands for, as in `$f(…)` and `local f = ngx.md5; f(…)`.
+    fn called(&self, named: Option<Called>, values: &Values, start: u32) -> Vec<Called> {
+        let is_own = |(class, ..): &Called| class.as_ref().is_some_and(String::is_empty);
+        let stands = match &named {
+            Some(named) => self.language == Language::Lua && is_own(named),
+            None => true,
+        };
+        let functions = values.known.iter().filter_map(|value| match value {
+            Value::Name(name) => Some(name),
+            Value::Text(name) if self.language == Language::Php => Some(name),
+            _ => None,
+        });
+        let functions = functions.filter(|_| stands).map(|name| {
+            let sign = match self.language {
+                Language::Lua => ".",
+                _ => "::",
+            };
+            let (class, name) = name.rsplit_once(sign).unwrap_or(("", name));
+            (Some(class.to_owned()), name.to_owned(), start)
+        });
+        let functions: Vec<_> = functions.collect();
+        if functions.is_empty() {
+            return vec![named.unwrap_or((None, String::new(), start))];
+        }
+        functions
     }
 
     /// `new A(…)`
