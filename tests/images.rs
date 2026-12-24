@@ -152,6 +152,16 @@ fn an_image_has_its_digest() {
     }
 }
 
+/// Where a link leads is written in a different way in each.
+#[test]
+fn links_are_followed_in_every_file_system() {
+    for kind in ["squashfs", "ext2", "ext4", "iso", "flatpak"] {
+        let name = format!("links.{kind}");
+        let reason = format!("{name}: has a link to something that is not in the artifact");
+        is_reported(&name, &image(&name), &reason);
+    }
+}
+
 /// Java opens a jar from its end, whatever is in front of it.
 #[test]
 fn a_jar_behind_an_image_is_read() {

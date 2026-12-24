@@ -2,8 +2,8 @@
 //! they may take of memory is known from the header before they start.
 
 use super::{damaged, Meter};
-use crate::archive;
 use bzip2::bufread::BzDecoder;
+use ruzstd::decoding::FrameDecoder;
 use std::io::{self, BufRead, Read};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,10 +29,16 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
         [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, ..]
         | [b'B', b'Z', b'h', b'1'..=b'9', 0x17, 0x72, 0x45, 0x38, 0x50, 0x90, ..] => Kind::Bzip2,
         [0x04, 0x22, 0x4d, 0x18, ..] | [0x02, 0x21, 0x4c, 0x18, ..] => Kind::Lz4,
-        _ if archive::is_zstandard(head) => Kind::Zstandard,
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Kind::Zstandard,
+        _ if is_skippable(head) => Kind::Zstandard,
         _ if is_lzma(head) => Kind::Lzma,
         _ => return None,
     })
+}
+
+/// Something else can stand between the frames of Zstandard and of LZ4.
+fn is_skippable(head: &[u8]) -> bool {
+    matches!(head, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
 }
 
 /// There is no mark, so all of the header has to be as programs write it: the
@@ -58,10 +64,12 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
     BESIDES
         + match kind {
             Kind::Gzip => 0,
+            // Of LZ4 there can be a block, the same packed, and the one before.
+            Kind::Lz4 => 26 << 20,
+            Kind::Zstandard if is_skippable(head) => 26 << 20,
             // Its decoder has a limit of its own.
             Kind::Zstandard => 0,
             Kind::Bzip2 => 8 << 20,
-            Kind::Lz4 => 16 << 20,
             Kind::Lzma => head.get(1..5).map_or(u64::MAX >> 1, |size| {
                 u32::from_le_bytes([size[0], size[1], size[2], size[3]]).into()
             }),
@@ -108,65 +116,250 @@ fn xz_dictionary(head: &[u8]) -> Option<u64> {
 }
 
 /// `None` if it takes more memory than this to unpack it.
-pub fn open<'a>(
+pub fn open<'a, R: Read + 'a>(
     kind: Kind,
     head: &[u8],
-    input: impl Read + 'a,
+    input: R,
     memory: u64,
     meter: &Meter,
-) -> io::Result<Option<Box<dyn Read + 'a>>> {
+) -> Option<Streams<'a, R>> {
     let needs = needs(kind, head);
-    if needs > memory.min(MOST) {
-        return Ok(None);
-    }
-    let kib = u32::try_from(needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
-    Ok(Some(match kind {
-        Kind::Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
-        Kind::Zstandard => Box::new(archive::Frames::new(input)),
-        Kind::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, true, kib)),
-        Kind::Lzma => Box::new(
-            lzma_rust2::LzmaReader::new_mem_limit(input, kib, None).map_err(|_| damaged())?,
-        ),
-        Kind::Bzip2 => Box::new(Bzip2 {
-            streams: Some(BzDecoder::new(io::BufReader::new(input))),
-            meter: meter.clone(),
+    (needs <= memory.min(MOST)).then(|| Streams {
+        kind: (!is_skippable(head)).then_some(kind),
+        needs,
+        meter: meter.clone(),
+        now: None,
+        next: Some(Input {
+            back: Vec::new(),
+            at: 0,
+            input: io::BufReader::new(input),
         }),
-        Kind::Lz4 => Box::new(Lz4::new(input)),
-    }))
+    })
 }
 
-/// What it costs to make the tables of bzip2, which are the same for any size.
-const TABLES: usize = 256 << 10;
+/// How much of a stream has to be there to tell what it is.
+const HEAD: usize = 512;
 
-/// The streams of bzip2, one after the other.
-struct Bzip2<R: Read> {
-    streams: Option<BzDecoder<io::BufReader<R>>>,
-    meter: Meter,
+/// What is unpacked, with a place for what was read too early.
+pub struct Input<R> {
+    back: Vec<u8>,
+    at: usize,
+    input: io::BufReader<R>,
 }
 
-impl<R: Read> Read for Bzip2<R> {
+impl<R: Read> Input<R> {
+    /// What comes next, as far as it is there, and at most this much.
+    fn peek(&mut self, most: usize) -> io::Result<&[u8]> {
+        if self.back.len() - self.at < most {
+            self.back.drain(..self.at);
+            self.at = 0;
+            let missing = most - self.back.len();
+            let input = &mut self.input;
+            input.take(missing as u64).read_to_end(&mut self.back)?;
+        }
+        let rest = &self.back[self.at..];
+        Ok(&rest[..rest.len().min(most)])
+    }
+
+    fn give_back(&mut self, mut bytes: Vec<u8>) {
+        bytes.extend(&self.back[self.at..]);
+        (self.back, self.at) = (bytes, 0);
+    }
+}
+
+impl<R: Read> Read for Input<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        while let Some(stream) = &mut self.streams {
-            let count = stream.read(into)?;
-            if count > 0 || into.is_empty() {
-                return Ok(count);
+        if self.at == self.back.len() {
+            return self.input.read(into);
+        }
+        let count = (&self.back[self.at..]).read(into)?;
+        self.at += count;
+        Ok(count)
+    }
+}
+
+impl<R: Read> BufRead for Input<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self.at == self.back.len() {
+            true => self.input.fill_buf(),
+            false => Ok(&self.back[self.at..]),
+        }
+    }
+
+    fn consume(&mut self, count: usize) {
+        match self.at == self.back.len() {
+            true => self.input.consume(count),
+            false => self.at += count,
+        }
+    }
+}
+
+/// A decoder that ends where its stream does, and has the rest of the input.
+trait Stream<R>: Read {
+    fn rest(self: Box<Self>) -> Input<R>;
+}
+
+impl<R: Read> Stream<R> for flate2::bufread::GzDecoder<Input<R>> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.into_inner()
+    }
+}
+
+impl<R: Read> Stream<R> for ruzstd::decoding::StreamingDecoder<Input<R>, FrameDecoder> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.into_inner()
+    }
+}
+
+impl<R: Read> Stream<R> for lzma_rust2::XzReader<Input<R>> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.into_inner()
+    }
+}
+
+impl<R: Read> Stream<R> for lzma_rust2::LzmaReader<Input<R>> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        let (mut input, unread) = self.into_parts();
+        input.give_back(unread);
+        input
+    }
+}
+
+impl<R: Read> Stream<R> for BzDecoder<Input<R>> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.into_inner()
+    }
+}
+
+impl<R: Read> Stream<R> for Lz4<R> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.input
+    }
+}
+
+/// The streams of a compressed file, one after the other, as long as they are all
+/// packed the same way. Whatever else follows is left for [`Streams::rest`]: no
+/// decoder decides by itself that what is behind the end doesn't matter.
+pub struct Streams<'a, R> {
+    /// `None` until something says it, for the frames to skip that LZ4 and
+    /// Zstandard have in common.
+    kind: Option<Kind>,
+    needs: u64,
+    meter: Meter,
+    now: Option<Box<dyn Stream<R> + 'a>>,
+    next: Option<Input<R>>,
+}
+
+impl<'a, R: Read + 'a> Streams<'a, R> {
+    /// What follows the last stream. `None` if there is nothing, or if not all of the
+    /// streams were read, which whoever stopped has a reason for.
+    pub fn rest(self) -> io::Result<Option<Input<R>>> {
+        let Some(mut rest) = self.next else {
+            return Ok(None);
+        };
+        let is_there = !rest.peek(1)?.is_empty();
+        Ok(is_there.then_some(rest))
+    }
+
+    /// Go on to the next stream. `false` if there is none.
+    fn begin(&mut self) -> io::Result<bool> {
+        let Some(input) = &mut self.next else {
+            return Ok(false);
+        };
+        loop {
+            // Zeros fill up what is behind the end.
+            let zeros = input.fill_buf()?.iter().take_while(|byte| **byte == 0);
+            let zeros = zeros.count();
+            if zeros > 0 {
+                input.consume(zeros);
+                continue;
             }
-            let Some(mut input) = self.streams.take().map(BzDecoder::into_inner) else {
-                break;
+            let head = input.peek(HEAD)?;
+            if is_skippable(head) && matches!(self.kind, None | Some(Kind::Lz4 | Kind::Zstandard)) {
+                self.meter.pay(HEAD)?;
+                let mut about = [0; 8];
+                input.read_exact(&mut about)?;
+                let size = u32::from_le_bytes([about[4], about[5], about[6], about[7]]);
+                if io::copy(&mut input.take(size.into()), &mut io::sink())? < size.into() {
+                    return Err(damaged());
+                }
+                continue;
+            }
+            let Some(kind) = kind(head) else {
+                return Ok(false);
             };
-            if !input.fill_buf()?.is_empty() {
-                self.meter.pay(TABLES)?;
-                self.streams = Some(BzDecoder::new(input));
+            let is_same = match self.kind {
+                None => matches!(kind, Kind::Lz4 | Kind::Zstandard),
+                Some(known) => known == kind,
+            };
+            if !is_same || needs(kind, head) > self.needs {
+                return Ok(false);
+            }
+            self.kind = Some(kind);
+            self.meter.pay(kind.tables())?;
+            break;
+        }
+        let (Some(kind), Some(input)) = (self.kind, self.next.take()) else {
+            return Ok(false);
+        };
+        let kib = u32::try_from(self.needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
+        self.now = Some(match kind {
+            Kind::Gzip => Box::new(flate2::bufread::GzDecoder::new(input)),
+            Kind::Zstandard => {
+                let decoder = ruzstd::decoding::StreamingDecoder::new(input);
+                Box::new(decoder.map_err(|_| damaged())?)
+            }
+            Kind::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, false, kib)),
+            Kind::Lzma => {
+                let reader = lzma_rust2::LzmaReader::new_mem_limit(input, kib, None);
+                let mut reader = reader.map_err(|_| damaged())?;
+                // Otherwise the last byte of it can be left, as if it was the next thing.
+                reader.set_relaxed_end_condition(false);
+                Box::new(reader)
+            }
+            Kind::Bzip2 => Box::new(BzDecoder::new(input)),
+            Kind::Lz4 => Box::new(Lz4::new(input)),
+        });
+        Ok(true)
+    }
+}
+
+impl<'a, R: Read + 'a> Read for Streams<'a, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if into.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if let Some(stream) = &mut self.now {
+                let count = stream.read(into)?;
+                if count > 0 {
+                    return Ok(count);
+                }
+            }
+            if let Some(stream) = self.now.take() {
+                self.next = Some(stream.rest());
+            }
+            if !self.begin()? {
+                return Ok(0);
             }
         }
-        Ok(0)
     }
 }
 
-/// The frames of LZ4, one after the other, in today's form and in the first one,
-/// which Linux still uses for itself. The sums in them are not checked.
+impl Kind {
+    /// What it costs to begin a stream, whatever its size.
+    fn tables(self) -> usize {
+        match self {
+            Self::Bzip2 => 256 << 10,
+            _ => 32 << 10,
+        }
+    }
+}
+
+/// A frame of LZ4, in today's form or in the first one, which Linux still uses for
+/// itself. The sums in it are not checked.
 struct Lz4<R> {
-    input: R,
+    input: Input<R>,
     frame: Option<Frame>,
     /// What came out last, behind as much of what came before as may be asked for.
     out: Vec<u8>,
@@ -192,7 +385,7 @@ const OLD_BLOCK: usize = 8 << 20;
 const WINDOW: usize = 64 << 10;
 
 impl<R: Read> Lz4<R> {
-    fn new(input: R) -> Self {
+    fn new(input: Input<R>) -> Self {
         Self {
             input,
             frame: None,
@@ -203,20 +396,14 @@ impl<R: Read> Lz4<R> {
         }
     }
 
-    /// `None` where the input ends, which it may only do between two parts.
-    fn number(&mut self) -> io::Result<Option<u32>> {
-        let mut bytes = Vec::with_capacity(4);
-        (&mut self.input).take(4).read_to_end(&mut bytes)?;
-        match bytes.first_chunk() {
-            Some(bytes) => Ok(Some(u32::from_le_bytes(*bytes))),
-            None if bytes.is_empty() => Ok(None),
-            None => Err(damaged()),
-        }
+    fn number(&mut self) -> io::Result<u32> {
+        let mut bytes = [0; 4];
+        self.input.read_exact(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
     }
 
-    fn begin(&mut self, mark: u32) -> io::Result<Frame> {
-        self.out.clear();
-        self.given = 0;
+    fn begin(&mut self) -> io::Result<Frame> {
+        let mark = self.number()?;
         if mark == OLD_LZ4 {
             return Ok(Frame {
                 block: OLD_BLOCK,
@@ -271,7 +458,9 @@ impl<R: Read> Lz4<R> {
             self.out.extend(packed);
             return Ok(());
         }
-        self.room.resize(frame.block, 0);
+        if self.room.len() != frame.block {
+            self.room = vec![0; frame.block];
+        }
         let before = match frame.linked {
             true => &self.out[self.out.len().saturating_sub(WINDOW)..],
             false => &[],
@@ -282,29 +471,44 @@ impl<R: Read> Lz4<R> {
         Ok(())
     }
 
-    /// Go on to what comes next. `false` at the end.
+    /// Go on to the next block. `false` at the end.
     fn next(&mut self) -> io::Result<bool> {
-        let Some(frame) = self.frame else {
-            let Some(mark) = self.number()? else {
-                return Ok(false);
-            };
-            self.frame = Some(self.begin(mark)?);
-            return Ok(true);
+        let frame = match self.frame {
+            Some(frame) => frame,
+            None => {
+                let frame = self.begin()?;
+                self.frame = Some(frame);
+                frame
+            }
         };
+        // The old form has no mark for its end. It is where no block can begin.
+        if frame.old {
+            let size = self.input.peek(4)?;
+            let is_end = match size.first_chunk() {
+                Some(size) => {
+                    let size = u32::from_le_bytes(*size) as usize;
+                    size == 0 || size > lz4_flex::block::get_maximum_output_size(frame.block)
+                }
+                None if size.is_empty() => true,
+                None => return Err(damaged()),
+            };
+            // Nobody writes one without a block, so this one was cut.
+            if is_end && self.room.is_empty() {
+                return Err(damaged());
+            }
+            if is_end {
+                return Ok(false);
+            }
+        }
         match self.number()? {
-            // The old form has no mark for its end.
-            None if frame.old => return Ok(false),
-            None => return Err(damaged()),
-            Some(mark @ (LZ4 | OLD_LZ4)) if frame.old => self.frame = Some(self.begin(mark)?),
-            Some(0) if !frame.old => {
+            0 => {
                 if frame.sum {
                     self.input.read_exact(&mut [0; 4])?;
                 }
-                self.frame = None;
+                Ok(false)
             }
-            Some(size) => self.block(frame, size)?,
+            size => self.block(frame, size).map(|()| true),
         }
-        Ok(true)
     }
 }
 

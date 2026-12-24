@@ -202,7 +202,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         each(&part, objects, &meter, &mut |object| {
             match object {
                 Object::Folder(..) => {}
-                Object::Link(digest) => _ = names.remove(&digest),
+                Object::Link(digest, content, pieces) => {
+                    let size = pieces.iter().map(|(_, size)| size).sum();
+                    for name in names.remove(&digest).unwrap_or_default() {
+                        let mut to = Pieces::new(&content, pieces.clone(), size);
+                        super::link(&name, &mut to, out)?;
+                    }
+                }
                 Object::File(digest, content, pieces) => {
                     let size = pieces.iter().map(|(_, size)| size).sum();
                     let unnamed = || vec![String::from("(file without a name)")];
@@ -242,7 +248,7 @@ fn unpacked(packed: &Value, held: &mut u64, out: &mut dyn Out) -> io::Result<Vec
     );
     let room = out.memory() + *held;
     let needs = compress::needs(Kind::Xz, &head);
-    let input = compress::open(Kind::Xz, &head, input, room, &out.meter())?;
+    let input = compress::open(Kind::Xz, &head, input, room, &meter);
     let input = input.ok_or_else(|| io::Error::other(compress::TOO_MUCH))?;
     let most = room.saturating_sub(needs);
     let mut input = input.take(most);
@@ -271,7 +277,7 @@ type Runs = Vec<(Option<u64>, u64)>;
 
 enum Object<'a> {
     Folder(Digest, &'a [u8]),
-    Link(Digest),
+    Link(Digest, &'a [u8], Runs),
     File(Digest, &'a [u8], Runs),
 }
 
@@ -331,9 +337,10 @@ fn each(
                 }
                 let (mode, _) = (number(&mut steps)?, number(&mut steps)?);
                 let (size, at) = (number(&mut steps)?, number(&mut steps)?);
+                let runs = vec![(Some(at), size)];
                 done(match is_file(mode)? {
-                    true => Object::File(digest, content, vec![(Some(at), size)]),
-                    false => Object::Link(digest),
+                    true => Object::File(digest, content, runs),
+                    false => Object::Link(digest, content, runs),
                 })?;
             }
             b'o' => {
@@ -353,7 +360,7 @@ fn each(
                 let (_, digest) = next()?;
                 done(match open.take().ok_or_else(damaged)? {
                     (true, runs) => Object::File(digest, content, runs),
-                    (false, _) => Object::Link(digest),
+                    (false, runs) => Object::Link(digest, content, runs),
                 })?;
             }
             // The others take from a version that is there already.
@@ -408,9 +415,15 @@ fn names(
                 .or_default()
                 .push(within(name)?);
         }
+        let mut inside = Vec::new();
         for folder in inner.list(1, &meter)? {
             let [name, digest, _] = folder.tuple([Open(1), Open(1), Open(1)])?;
-            waiting.push((digest.digest()?, within(name)?, depth + 1));
+            let path = within(name)?;
+            inside.push((digest.digest()?, path, depth + 1));
+        }
+        for folder in inside {
+            out.empty(&folder.1);
+            waiting.push(folder);
         }
     }
     Ok(names)

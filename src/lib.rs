@@ -19,6 +19,7 @@ mod contents;
 pub mod crypto;
 pub mod cyclonedx;
 pub mod join;
+mod links;
 pub mod sarif;
 mod unpack;
 pub mod walk;

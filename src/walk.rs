@@ -6,8 +6,10 @@
 //! as something that wasn't read.
 
 use crate::{
-    archive, bundle,
+    archive::{self, Entry},
+    bundle,
     contents::{self, Content, Contents, Hashed},
+    links::Links,
     shortened,
     unpack::{
         self, compress, cpio,
@@ -123,11 +125,13 @@ fn run(
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
         contents: Contents::default(),
+        links: Links::default(),
     };
     for detector in walk.detectors.iter_mut() {
         detector.begin();
     }
     walk.guarded(name, "could not be read", read);
+    walk.follow();
     walk.answer(name)
 }
 
@@ -142,6 +146,7 @@ struct Walk<'a, 'b> {
     /// Of the artifact, as far as it was opened.
     size: u64,
     contents: Contents,
+    links: Links,
 }
 
 /// Counts what comes through against what may still be read. It fails at the
@@ -205,10 +210,10 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
 
 impl unpack::Out for Files<'_, '_, '_> {
     fn file(&mut self, name: &str, content: &mut dyn Read) {
-        // Once this is spent, the reader is told so by the next thing it does.
         let work = PACKED + self.path.len() + name.len();
-        if self.walk.budget.unpack(work).is_some() {
-            self.walk.inner(self.path, name, None, content, self.depth);
+        match self.walk.budget.unpack(work) {
+            Some(()) => self.walk.inner(self.path, name, None, content, self.depth),
+            None => self.missed(name, SPENT),
         }
     }
 
@@ -216,6 +221,22 @@ impl unpack::Out for Files<'_, '_, '_> {
         let none = &mut io::empty();
         self.walk
             .inner(self.path, name, Some(reason), none, self.depth);
+    }
+
+    fn empty(&mut self, name: &str) {
+        self.walk.links.there(self.path, name);
+    }
+
+    fn link(&mut self, name: &str, to: &str) {
+        self.walk.links.link(self.path, name, to);
+    }
+
+    /// Nothing more is read once there were too many files, so nothing more is done.
+    fn pay(&mut self, work: usize) -> io::Result<()> {
+        if self.walk.files >= self.walk.limits.files {
+            return Err(io::Error::other(PAST_LIMIT));
+        }
+        self.meter().pay(work)
     }
 
     fn same(&mut self, content: &mut dyn Read) -> io::Result<()> {
@@ -254,6 +275,19 @@ impl unpack::Out for Files<'_, '_, '_> {
 }
 
 impl Walk<'_, '_> {
+    /// Links can lead to what comes after them, so this is done at the end.
+    fn follow(&mut self) {
+        let budget = &self.budget;
+        let out = self.links.leading_out(|work| budget.unpack(work).is_some());
+        for (archive, count) in out {
+            let reason = match count {
+                1 => "has a link to something that is not in the artifact".to_owned(),
+                _ => format!("has {count} links to something that is not in the artifact"),
+            };
+            self.unread(&archive, &reason);
+        }
+    }
+
     /// More of the artifact is opened, so more may be done, up to the limits.
     fn allow(&mut self, size: u64) {
         let all = |size: u64, first: u64, each: u64, most: u64| {
@@ -301,7 +335,7 @@ impl Walk<'_, '_> {
 
     /// Why reading failed: the limit, or else this.
     fn why(&self, otherwise: &'static str) -> &'static str {
-        if self.left.get() == 0 {
+        if self.left.get() == 0 || self.files >= self.limits.files {
             PAST_LIMIT
         } else if self.budget.is_over() {
             SPENT
@@ -417,7 +451,7 @@ impl Walk<'_, '_> {
         if let Some(kind) = compress::kind(&head) {
             let memory = self.limits.held.saturating_sub(self.held);
             let meter = Meter::new(&self.budget);
-            let Some(mut inner) = compress::open(kind, &head, whole, memory, &meter)? else {
+            let Some(mut inner) = compress::open(kind, &head, whole, memory, &meter) else {
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
@@ -425,8 +459,13 @@ impl Walk<'_, '_> {
             self.held += needs;
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
             let read = self.stream(path, &mut inner, depth + 1);
+            let rest = inner.rest();
             self.held -= needs;
-            return read;
+            read?;
+            if let Some(mut rest) = rest? {
+                self.inner(path, unpack::BEHIND, None, &mut rest, depth);
+            }
+            return Ok(());
         }
         if let Some(reason) = unpack::unknown(&head) {
             self.unread(path, reason);
@@ -442,8 +481,13 @@ impl Walk<'_, '_> {
         }
         if archive::is_tar(&head) {
             self.files += 1;
-            return archive::tar(&mut whole, &mut |name, skipped, entry| {
-                self.inner(path, name, skipped, entry, depth);
+            return archive::tar(&mut whole, &mut |name, entry| match entry {
+                Entry::File(content) => self.inner(path, name, None, content, depth),
+                Entry::Missed(reason) => {
+                    self.inner(path, name, Some(reason), &mut io::empty(), depth);
+                }
+                Entry::Empty => self.links.there(path, name),
+                Entry::Link(to) => self.links.link(path, name, to),
             });
         }
         if head.starts_with(archive::AR) {
@@ -456,8 +500,7 @@ impl Walk<'_, '_> {
             .limits
             .file
             .min(self.limits.held.saturating_sub(self.held));
-        let mut bytes = Vec::new();
-        (&mut whole).take(most + 1).read_to_end(&mut bytes)?;
+        let bytes = read_whole(&mut whole, most + 1)?;
         self.files += 1;
         if bytes.len() as u64 > most {
             self.unread(path, "is too large to be read whole");
@@ -574,6 +617,7 @@ impl Walk<'_, '_> {
                     // A folder has no contents, whatever its name.
                     let empty = entry.size() == 0 && entry.compressed_size() <= 2;
                     if empty && entry.is_dir() {
+                        self.links.there(path, &name);
                         continue;
                     }
                     if !entry.is_symlink() {
@@ -588,6 +632,9 @@ impl Walk<'_, '_> {
                     if read.is_err() || !std::str::from_utf8(&leads).is_ok_and(is_path) {
                         let mut whole = Cursor::new(leads).chain(entry);
                         self.inner(path, &name, None, &mut whole, depth);
+                    } else {
+                        self.links
+                            .link(path, &name, &String::from_utf8_lossy(&leads));
                     }
                 }
                 Err(_) => {
@@ -612,12 +659,27 @@ impl Walk<'_, '_> {
         depth: usize,
     ) {
         self.contents.inside += 1;
+        self.links.there(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = within(archive, name);
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
+    }
+}
+
+/// All of it, without taking twice the memory for something that is very large.
+fn read_whole(input: &mut dyn Read, most: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let room = most.saturating_sub(bytes.len() as u64);
+        let next = room.min((bytes.len() as u64).max(64 << 10));
+        bytes.reserve_exact(next as usize);
+        if (&mut *input).take(next).read_to_end(&mut bytes)? as u64 != next || next == 0 {
+            bytes.shrink_to_fit();
+            return Ok(bytes);
+        }
     }
 }
 
