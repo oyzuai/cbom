@@ -21,8 +21,9 @@
     {"name": "WebAssembly", "forms": "Modules and components", "artifact": null, "source": false},
     {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
     {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
-    {"name": "Shell, PowerShell", "forms": "-", "artifact": null, "source": true},
-    {"name": "SQL", "forms": "-", "artifact": null, "source": true}
+    {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
+    {"name": "PowerShell, batch files", "forms": "-", "artifact": null, "source": true},
+    {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
@@ -39,10 +40,13 @@
   ],
   "Settings and keys": [
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS", "artifact": "Certificates and keys", "source": false},
-    {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": null, "source": true},
-    {"name": "Terraform, OpenTofu, Pulumi, CloudFormation, Bicep", "forms": "Plans, modules", "artifact": null, "source": true},
+    {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
+    {"name": "Terraform, OpenTofu", "forms": "Plans, modules", "artifact": "Terraform", "source": "Terraform"},
+    {"name": "Pulumi, CloudFormation, Bicep", "forms": "Templates", "artifact": null, "source": true},
     {"name": "Ansible, Chef, Puppet", "forms": "-", "artifact": null, "source": true},
-    {"name": "Dockerfiles, build and CI files", "forms": "-", "artifact": null, "source": true},
-    {"name": "Server settings", "forms": "nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java", "artifact": null, "source": true}
+    {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
+    {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
+    {"name": "Settings of nginx, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
+    {"name": "Settings of Apache, HAProxy, Envoy, Java and IIS", "forms": "Files", "artifact": null, "source": true}
   ]
 }

@@ -15,6 +15,7 @@
 
 mod archive;
 mod bundle;
+mod contents;
 pub mod crypto;
 pub mod cyclonedx;
 pub mod join;

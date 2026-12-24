@@ -3,8 +3,8 @@
 //! judges them.
 //!
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
-//! family, parameter, mode, paddings, functions, groups, groups_from, versions,
-//! seen,
+//! family, parameter, mode, paddings, functions, groups, groups_from, suites,
+//! versions, part_of, seen,
 //! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
@@ -53,6 +53,8 @@ enum Evidence {
     DependencyCall,
     /// The source has it, whether or not it is in what ships.
     Source,
+    /// A setting asks for it, whatever program reads that.
+    Config,
     /// The linker kept it, which it does only for code that can be reached.
     Linked,
     /// A certificate or key uses it.
@@ -67,6 +69,7 @@ impl Evidence {
             Self::OwnCall => "own-call",
             Self::DependencyCall => "dependency-call",
             Self::Source => "source",
+            Self::Config => "config",
             Self::Linked => "linked",
             Self::Certificate => "certificate",
             Self::LibraryName => "library-name",
@@ -148,10 +151,17 @@ struct Finding {
     /// CycloneDX crypto functions. Empty when none could be told.
     functions: BTreeSet<&'static str>,
     paddings: BTreeSet<&'static str>,
-    /// The key exchanges a protocol offers.
+    /// The key exchanges a protocol offers when nothing else is set.
     groups: BTreeSet<&'static str>,
+    /// Those that a setting names.
+    set_groups: BTreeSet<&'static str>,
+    /// The cipher suites that a setting names, as IANA calls them.
+    suites: BTreeSet<&'static str>,
     /// The versions of a protocol that the code names.
     versions: BTreeSet<&'static str>,
+    /// The protocols whose own code uses it, and whether anything else does.
+    protocols: BTreeSet<&'static str>,
+    is_used_elsewhere: bool,
     places: Places,
 }
 
@@ -172,18 +182,27 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
+        // What is set takes the place of what a program does by itself.
+        let (groups, from) = match self.set_groups.is_empty() {
+            true => (&self.groups, "default"),
+            false => (&self.set_groups, "config"),
+        };
         for (key, values) in [
             ("functions", &self.functions),
             ("paddings", &self.paddings),
-            ("groups", &self.groups),
+            ("groups", groups),
+            ("suites", &self.suites),
             ("versions", &self.versions),
         ] {
             if !values.is_empty() {
                 out[key] = json!(values);
             }
         }
-        if !self.groups.is_empty() {
-            out["groups_from"] = json!("default");
+        if !self.protocols.is_empty() && !self.is_used_elsewhere {
+            out["part_of"] = json!(self.protocols);
+        }
+        if !groups.is_empty() {
+            out["groups_from"] = json!(from);
         }
         self.places.render(&mut out, named);
         out
@@ -191,6 +210,11 @@ impl Finding {
 }
 
 /// Finds the cryptography in one artifact at a time.
+/// Where a script is when it runs can't be told, so only its own name counts.
+fn script_name(path: &str) -> String {
+    name(path.rsplit('/').next().unwrap_or(path))
+}
+
 #[derive(Default)]
 pub struct Cryptography {
     findings: BTreeMap<Algorithm, Finding>,
@@ -208,6 +232,10 @@ pub struct Cryptography {
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
+    /// Scripts that others run, with the place that does, and the names of all
+    /// texts that were read.
+    scripts: BTreeMap<String, String>,
+    texts: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
     /// A checkout is read, and not something that was built.
@@ -245,6 +273,8 @@ enum Kind {
     },
     /// Text that might be, or hold, keys or settings.
     Text,
+    /// Settings or a script in a language that is known.
+    Settings(settings::Format),
     /// Bytes in no known format, unless they are a certificate or key.
     Unknown,
     /// Code that can't be read, by what it is.
@@ -285,12 +315,25 @@ impl Cryptography {
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
+        place: Occurrence,
+    ) -> &mut Finding {
+        self.found_in(algorithm, function, place, &BTreeSet::new())
+    }
+
+    /// The same for one that only the code of these protocols uses.
+    fn found_in(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
         mut place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
     ) -> &mut Finding {
         if self.is_source && place.evidence == Evidence::OwnCall {
             place.evidence = Evidence::Source;
         }
         let finding = self.findings.entry(algorithm).or_default();
+        finding.protocols.extend(protocols);
+        finding.is_used_elsewhere |= protocols.is_empty();
         finding
             .functions
             .extend(function.or(algorithm.only_function()));
@@ -305,6 +348,27 @@ impl Cryptography {
     fn keep(&mut self, size: usize) -> bool {
         self.kept += size + size_of::<String>();
         self.kept <= MAX_KEPT
+    }
+
+    /// A text with this path is read.
+    fn text(&mut self, path: &str) {
+        let name = script_name(path);
+        if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
+            self.texts.insert(name);
+        }
+    }
+
+    /// A script runs another one from this place.
+    fn runs(&mut self, path: &str, place: String) {
+        let name = script_name(path);
+        if self.scripts.contains_key(&name) {
+            return;
+        }
+        if self.keep(name.len() + place.len()) {
+            self.scripts.insert(name, place);
+        } else {
+            self.missed(&place, NO_SCRIPT);
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -334,7 +398,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "10"
+        "12"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -344,6 +408,9 @@ impl Detector for Cryptography {
             "android",
             "dotnet",
             "node",
+            "settings",
+            "shell",
+            "sql",
             "certificates",
             "keys",
         ]
@@ -390,7 +457,10 @@ impl Detector for Cryptography {
             kind => kind,
         };
         // They can be written into any file, also into one that is not read.
-        let is_text = matches!(kind, Kind::Text | Kind::Package);
+        let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
+        if is_text {
+            self.text(file.path);
+        }
         let marks = material::embedded(self, file, is_text);
         match kind {
             Kind::Go => go::read(self, file)?,
@@ -422,6 +492,12 @@ impl Detector for Cryptography {
                 settings::read(self, file, &marks);
                 return Ok(());
             }
+            Kind::Settings(format) => {
+                settings::known(self, file, format, &marks);
+                if !format.is_code() {
+                    return Ok(());
+                }
+            }
             Kind::Inert => return Ok(()),
         }
         self.read += 1;
@@ -436,6 +512,12 @@ impl Detector for Cryptography {
         java::finish(self);
         go::finish(self);
         node::finish(self);
+        let texts = std::mem::take(&mut self.texts);
+        for (script, place) in std::mem::take(&mut self.scripts) {
+            if !texts.contains(&script) {
+                self.missed(&place, NO_SCRIPT);
+            }
+        }
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -488,6 +570,7 @@ impl Detector for Cryptography {
     }
 }
 
+const NO_SCRIPT: &str = "runs a script that is not there";
 const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
 /// The path of a program or library without `.exe` or `.dll`.
@@ -543,6 +626,15 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+/// Lists of packages with a digest for each.
+const PACKAGES: &[&str] = &[
+    "package-lock.json",
+    ".package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+];
+
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
@@ -560,17 +652,16 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "changelog",
         "readme",
         "readme.txt",
-        // Lists of packages with a digest for each.
-        "package-lock.json",
-        ".package-lock.json",
-        "npm-shrinkwrap.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
+        // What Helm says once a chart is installed.
+        "notes.txt",
         "[content_types].xml",
         ".rels",
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || PACKAGES.contains(&name)
+        // With places that Helm's own tools fill in.
+        || name.ends_with(".md.gotmpl")
         || [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|end| name.ends_with(end))
@@ -646,6 +737,14 @@ fn kind(file: &File) -> Kind {
     if bytes.is_empty() {
         return Kind::Inert;
     }
+    let is_text = settings::is_text(bytes);
+    // Lists of packages set nothing, whatever is in their names, and what npm
+    // is told about one has a reader of its own.
+    let is_package = name == "package.json" || PACKAGES.contains(&name);
+    let is_package = is_package || name.ends_with(".deps.json");
+    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
+        return Kind::Settings(format);
+    }
     // Code comes first, since it can begin like anything else.
     let declares = [".d.ts", ".d.mts", ".d.cts"]
         .iter()
@@ -658,7 +757,6 @@ fn kind(file: &File) -> Kind {
             return Kind::Other(what);
         }
     }
-    let is_text = settings::is_text(bytes);
     if let Some(kind) = android::kind(bytes, name, is_text) {
         return Kind::AndroidPart(kind);
     }

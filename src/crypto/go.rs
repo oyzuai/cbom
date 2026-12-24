@@ -321,7 +321,39 @@ impl<'b> Near<'b> {
     }
 }
 
+/// The protocol that a package of Go is the code of.
+fn protocol(package: &str) -> Option<&'static str> {
+    let is_in = |whole: &str| {
+        let rest = package.strip_prefix(whole);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    [
+        ("crypto/tls", "TLS"),
+        ("crypto/internal/hpke", "HPKE"),
+        ("crypto/hpke", "HPKE"),
+        ("golang.org/x/crypto/ssh", "SSH"),
+    ]
+    .iter()
+    .find_map(|(whole, protocol)| is_in(whole).then_some(*protocol))
+}
+
 impl<'b> Seen<'_, 'b> {
+    /// The protocols whose own code has every use of a function. Empty when
+    /// anything else uses it, or can.
+    fn protocols_of(&self, index: usize) -> BTreeSet<&'static str> {
+        let packages = self.callers.get(&index).into_iter().flatten();
+        let packages = packages.map(|used| package(used.caller));
+        // Whoever reads a key names its curve, and exchanges nothing with it.
+        let reads_keys =
+            |package: &&str| *package == "crypto/x509" && WANTED[index].starts_with("crypto/ecdh.");
+        let all: Option<_> = packages
+            .filter(|package| !reads_keys(package))
+            .map(protocol)
+            .collect();
+        all.filter(|_| self.traced && !self.in_data[index])
+            .unwrap_or_default()
+    }
+
     /// The places a function is used from, best evidence only for each caller.
     /// One at a time, since there can be very many.
     fn places(&self, index: usize) -> impl Iterator<Item = (Occurrence, Option<&Use<'b>>)> {
@@ -373,6 +405,7 @@ impl<'b> Seen<'_, 'b> {
                 continue;
             }
             let algorithm = named(name).expect("the table names known algorithms");
+            let within = self.protocols_of(index);
             for (place, used) in self.places(index) {
                 let parameter = used.and_then(|used| match *symbol {
                     "crypto/rsa.GenerateKey" => {
@@ -392,7 +425,7 @@ impl<'b> Seen<'_, 'b> {
                 });
                 let own = parameter.filter(|_| *name == "HMAC").and_then(hmac);
                 let algorithm = own.unwrap_or_else(|| algorithm.with(parameter));
-                into.found(algorithm, *function, place);
+                into.found_in(algorithm, *function, place, &within);
             }
         }
         // A curve by itself is a key exchange when it comes from crypto/ecdh.
@@ -405,8 +438,9 @@ impl<'b> Seen<'_, 'b> {
                 Some(on) => named("ECDH").map(|ecdh| ecdh.with(Some(on))),
                 None => named(on),
             };
+            let within = self.protocols_of(index);
             for (place, _) in self.places(index) {
-                into.found(algorithm.expect("known curves"), None, place);
+                into.found_in(algorithm.expect("known curves"), None, place, &within);
             }
         }
     }
@@ -424,6 +458,7 @@ impl<'b> Seen<'_, 'b> {
             if !self.present[index] {
                 continue;
             }
+            let within = self.protocols_of(index);
             for (place, used) in self.places(index) {
                 let cipher =
                     used.and_then(|used| self.ciphers.belonging(used))
@@ -434,13 +469,13 @@ impl<'b> Seen<'_, 'b> {
                 let known: Option<Algorithm> = cipher.and_then(named);
                 match known {
                     Some(cipher) => {
-                        into.found(cipher.in_mode(mode), *function, place);
+                        into.found_in(cipher.in_mode(mode), *function, place, &within);
                     }
                     // The standard library's own use is that of TLS and keys.
                     None if place.evidence == Evidence::Linked => {}
                     None => {
                         let unknown = named("Unknown cipher").expect("it has a row");
-                        into.found(unknown.in_mode(mode), *function, place);
+                        into.found_in(unknown.in_mode(mode), *function, place, &within);
                     }
                 }
             }
