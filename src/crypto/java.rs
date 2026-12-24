@@ -634,7 +634,8 @@ fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
         ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
             "SSLServerSocketFactory.getDefault"
         }
-        // The address can be chosen when it runs. This is only for `https:`.
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
         ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
         _ => return None,
     })
