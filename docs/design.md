@@ -42,7 +42,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source and `Cargo.lock`, so any change to them is another version.
+source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -78,7 +78,7 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
@@ -96,6 +96,13 @@ A helper that asks any of Java's classes for the name it is given would mix them
 There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`, not
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
+
+Java opens an address with TLS if it starts with `https:`, and names nothing of
+cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
+itself and in well known libraries, and the address is followed to them like a name is,
+through `URL` and `URI` objects too. Only its start counts: `"https://" + host` is known.
+What a class loader or a file gives is on the machine already, and one that is only
+known when the program runs is reported.
 
 ![Two calls each give a cipher and a mode to the same two fields. The pieces that one call wrote are put together, and pieces of different calls are not](java-pieces.svg)
 
@@ -172,8 +179,16 @@ and the source map leads back.
 A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
 `LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
 scripts have a `connections.rs` each, with the libraries they know and where these take
-the address. An address that isn't known, and one with `https:` that goes to something
+the address, and the shell reader has `settings/web.rs` for `curl https://…` and other
+programs. An address that isn't known, and one with `https:` that goes to something
 unknown, are reported as not read.
+
+Whether it also checks who answers is a word on each place (`crypto/checks.rs`): `off`,
+or `hostname-off` where the certificate can be that of anyone. It comes from what is
+written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
+as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
+reaches isn't told. A value that is only known when the program runs is reported as
+not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes

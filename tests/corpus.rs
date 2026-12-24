@@ -12,11 +12,14 @@ use oyzu_cbom::{
     sarif,
     walk::{self, Limits},
 };
-use serde::Deserialize;
+use serde::{
+    de::{self, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
+    fmt::{self, Write},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -25,6 +28,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Corpus {
+    #[serde(deserialize_with = "each_once")]
     planted: BTreeMap<String, Vec<Planted>>,
     cases: Vec<Case>,
     joined: Vec<Joined>,
@@ -149,6 +153,33 @@ impl Planted {
         let default = if file { "certificate" } else { "own-call" };
         self.evidence.as_deref().unwrap_or(default)
     }
+}
+
+/// Two that are called the same come together from two branches without a word,
+/// and only the last would count.
+fn each_once<'de, D: Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, Vec<Planted>>, D::Error> {
+    struct Sets;
+    impl<'de> Visitor<'de> for Sets {
+        type Value = BTreeMap<String, Vec<Planted>>;
+        fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+            to.write_str("sets of what is planted")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut sets: A,
+        ) -> Result<BTreeMap<String, Vec<Planted>>, A::Error> {
+            let mut all = BTreeMap::new();
+            while let Some((name, set)) = sets.next_entry::<String, _>()? {
+                if all.insert(name.clone(), set).is_some() {
+                    return Err(de::Error::custom(format!("{name} is planted twice")));
+                }
+            }
+            Ok(all)
+        }
+    }
+    from.deserialize_map(Sets)
 }
 
 fn folder() -> PathBuf {
@@ -561,6 +592,15 @@ fn both_formats_follow_their_official_schemas() {
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", of[0].name);
         assert_eq!(invalid(&sarif, &sarif::log(of)), [""; 0], "{}", of[0].name);
         let components = bill["components"].as_array().unwrap().iter();
+        let covers = |part: &Value| {
+            let properties = part["properties"].as_array().unwrap().iter();
+            properties
+                .filter(|one| one["name"] == "oyzu-cbom:covers")
+                .count()
+        };
+        for part in components.clone().take(of.len()) {
+            assert!(covers(part) > 10, "{}", part["name"]);
+        }
         let references: Vec<_> = components.map(|part| text(&part["bom-ref"])).collect();
         let unique: BTreeSet<_> = references.iter().collect();
         assert_eq!(unique.len(), references.len(), "{}", of[0].name);
@@ -772,9 +812,14 @@ the lists under the table say what is known to go wrong.
          \x20 another is reported as chosen when the program runs.\n\
          - An address without its beginning, such as `/a` in the script of a page, is not\n\
          \x20 reported. It goes to where the page came from.\n\
-         - Connections go by lists of libraries. One that isn't in them is only reported\n\
-         \x20 if it is given an address with `https:` in a usual way.\n\
-         - `curl https://…` in a shell script is not reported as a use of TLS.\n\
+         - Connections go by lists of libraries and programs. One that isn't in them is\n\
+         \x20 only reported if it is given an address with `https:` in a usual way. What\n\
+         \x20 package managers and other programs connect to by themselves is not told.\n\
+         - That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,\n\
+         \x20 Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like\n\
+         \x20 have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and\n\
+         \x20 Git, it isn't told yet. A library that leaves the check out by itself isn't\n\
+         \x20 told either, nor what a Python function hands on with `**options`.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
@@ -788,6 +833,10 @@ the lists under the table say what is known to go wrong.
          \x20 is not seen.\n\
          - A Java method that is looked up by its name is reported if it can be one that\n\
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
+         - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
+         \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
+         \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
+         \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\
          \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
          \x20 that moved a library below a name of its own, can hide the library.\n\
@@ -795,6 +844,9 @@ the lists under the table say what is known to go wrong.
          \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Java that opens an address is known by a list of what does that in Java\n\
+         \x20 itself and in well known libraries. A library that isn't in it can connect\n\
+         \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

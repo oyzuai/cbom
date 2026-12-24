@@ -5,7 +5,7 @@
 use super::{Leaf, Thing, Tree};
 use crate::crypto::settings::{
     embedded, format,
-    meaning::{is_open, low, Reader, CHOSEN, KEYED, UNKNOWN},
+    meaning::{alone, is_open, low, Reader, Setting, CHOSEN, KEYED, UNKNOWN},
     names,
     powershell::schannel,
     size, Format,
@@ -264,6 +264,18 @@ impl Module {
                     let begin = url.get(..8).unwrap_or_default();
                     if begin.eq_ignore_ascii_case("https://") {
                         reader.tls(&self.name, line);
+                        if let Some((value, line)) = self.get(&["validate_certs"]) {
+                            reader.setting(&Setting {
+                                name: "validate_certs",
+                                shown: &format!("{}.validate_certs", self.name),
+                                value,
+                                line,
+                                tls: false,
+                                named: false,
+                                kind: "",
+                                beside: &alone,
+                            });
+                        }
                     }
                 }
                 if let Some((name, line)) = self.get(&["checksum_algorithm"]) {

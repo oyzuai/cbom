@@ -2363,6 +2363,85 @@
         "kind": "cipher"
       }
     ],
+    "azure": [
+      {
+        "name": "AES-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-2048",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "pulumi": [
+      {
+        "name": "AES-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "own-call"
+      }
+    ],
     "swift": [
       {
         "name": "AES-GCM",
@@ -3844,6 +3923,30 @@
       ]
     },
     {
+      "artifact": "azure.tar.gz",
+      "stack": "Azure templates",
+      "shape": "Bicep and JSON",
+      "planted": [
+        "azure"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
+      "artifact": "pulumi.tar.gz",
+      "stack": "Pulumi",
+      "shape": "Program and settings of a stack",
+      "planted": [
+        "pulumi"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
       "artifact": "lookup.jar",
       "stack": "Java",
       "shape": "Jar that asks by reflection",
@@ -4020,6 +4123,11 @@
       "stack": "Go",
       "source": "go",
       "artifact": "go-joined.zst"
+    },
+    {
+      "stack": "Java",
+      "source": "java",
+      "artifact": "joined.jar"
     },
     {
       "stack": "Node.js",

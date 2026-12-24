@@ -6,6 +6,7 @@
 
 mod apache;
 mod batch;
+mod bicep;
 mod docker;
 mod dotnet;
 mod haproxy;
@@ -20,6 +21,7 @@ mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod web;
 mod xml;
 mod yaml;
 
@@ -48,6 +50,7 @@ pub(super) enum Format {
     Shell,
     Powershell,
     Batch,
+    Bicep,
     /// What `reg export` writes.
     Registry,
     Sql,
@@ -118,6 +121,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return words.any(is_shell).then_some(Format::Shell);
     }
     let start = name.split('.').next().unwrap_or(name);
+    // Also `Dockerfile_windows`, but not `dockerfile-parse.js`.
+    let start = match name.contains('.') {
+        true => start,
+        false => start.split(['_', '-']).next().unwrap_or(start),
+    };
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }
@@ -146,6 +154,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     match extension {
         "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
+        "bicep" | "bicepparam" => Some(Format::Bicep),
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
         "ps1" | "psm1" | "psd1" => Some(Format::Powershell),
@@ -376,6 +385,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
     };
     match format {
         Format::Yaml => yaml::read(reader, &text),
+        Format::Bicep => bicep::read(reader, &text),
         Format::Terraform => terraform::read(reader, &text),
         Format::Docker => docker::read(reader, &text),
         Format::Nginx => nginx::read(reader, &text),

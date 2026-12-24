@@ -3,7 +3,9 @@
 //! told in one place.
 
 mod ansible;
+mod azure;
 mod cloudformation;
+pub(super) mod pulumi;
 
 pub(super) use cloudformation::function;
 
@@ -317,14 +319,19 @@ impl Tree {
             let level = &self.levels[leaf.level];
             let thing = &self.things[level.thing];
             // `kubernetes.io/tls` says what else is in it.
-            let is_type = thing.kind == "Secret" && &*leaf.name == "type";
+            let is_type = &*leaf.name == "type";
+            let is_type = is_type && (thing.kind == "Secret" || thing.kind == leaf.value);
             if thing.skip || level.is_label || is_type {
                 continue;
             }
             let before = reader.said;
             reader.caller = thing.caller().or_else(|| outer.clone());
             let is_words = list.len() > 1 || !level.is_task;
-            if &*leaf.name == "argv" && level.is_task
+            // Commands of cloud-init can be written as lists of words.
+            let is_list = matches!(&*leaf.name, "bootcmd" | "runcmd")
+                && self.levels[level.up].name == level.name;
+            if is_list
+                || &*leaf.name == "argv" && level.is_task
                 || matches!(&*leaf.name, "command" | "args" | "entrypoint") && is_words
             {
                 let words = list.iter().map(|leaf| leaf.value.clone()).collect();
@@ -436,7 +443,10 @@ impl Tree {
             }
             // `actions/github-script` has JavaScript there.
             "script" if &*level.name == "with" => None,
-            "script" | "beforescript" | "afterscript" => Some(Format::Shell),
+            "bootcmd" | "runcmd" => Some(Format::Shell),
+            "script" | "beforescript" | "afterscript" | "scriptcontent" | "commandtoexecute" => {
+                Some(super::powershell::guess(&leaf.value))
+            }
             _ => None,
         }
     }
@@ -447,6 +457,9 @@ impl Tree {
         } = *setting;
         // What encrypts the things that Kubernetes keeps is known by its name.
         if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
+            return;
+        }
+        if pulumi::secrets(reader, name, value, line) {
             return;
         }
         if value.starts_with("$ANSIBLE_VAULT;") {
@@ -462,6 +475,7 @@ impl Tree {
             }
             ("AWS::CloudFormation::Stack", "templateurl", _)
             | ("AWS::Serverless::Application", "location", _)
+            | (_, "uri" | "relativepath", "templateLink")
             // Envoy watches these.
             | (_, "path", "path_config_source") => return reader.includes(value, line),
             (_, "apitype", "ads_config") => {
@@ -562,7 +576,8 @@ impl Thing {
     /// Nothing in it said anything about cryptography.
     fn by_itself(&self, reader: &mut Reader) {
         let line = self.line;
-        match &*self.kind {
+        let same = pulumi::terraform(&self.kind);
+        match same.as_deref().unwrap_or(&self.kind) {
             // What Amazon makes when nothing else is said, by its documentation.
             "aws_kms_key"
             | "aws_kms_external_key"
@@ -585,7 +600,7 @@ impl Thing {
             | "tls_cert_request"
             | "tls_public_key"
             | "tls_certificate" => {}
-            kind if names_any(kind) => reader.missed(kind, line, UNKNOWN),
+            _ if names_any(&self.kind) => reader.missed(&self.kind, line, UNKNOWN),
             _ => {}
         }
     }

@@ -28,6 +28,8 @@ each result has `ships`, `matched_by` and `counterpart`.
 `not-found` is a claim, so it is only made when the artifact was read completely and
 has no use of the same algorithm that nothing explains. Otherwise the answer is
 `unknown`, and so it is for a place in the artifact that nothing in the source explains.
+An address that is only known when the program runs can hide a use of TLS and nothing
+else, so it only makes the answer `unknown` for TLS.
 A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
 because the program only has the number.
 With several artifacts, what is in any of them ships.
@@ -82,3 +84,32 @@ Each stack also plants the same program twice, in `tests/corpus/src/joined` and 
 built, with one use that the compiler or packager leaves out. A line that uses something
 ends with `ships: yes` or `ships: not-found`, and the entry in `joined` of `cases.json`
 has the test compare them.
+
+## How Java source is read
+
+![Each file is parsed by itself. When all are known, names are told apart, and the names of algorithms are followed by the same program that follows them in classes](java-source.svg)
+
+A file is parsed when it is seen (`src/crypto/java/parse.rs`). It has to be whole and
+valid: one that isn't is reported as not read. When all files are known, `source.rs`
+tells what each name stands for, by the rules of the language: a variable, a field, a
+type in the same file, an import, or something above the class. From there on names of
+algorithms are followed by the same `program.rs` that does it for classes, so constants,
+parameters, fields and what methods give back work alike in both.
+
+- The compiler puts constants where they are used, and so does this. The line is the one
+  that the class file has as well.
+- What a dependency's method gives back isn't known. A call on it can reach any method in
+  the checkout with that name. If all of those are one method and others in place of it,
+  its names are followed there. Otherwise what they are given is open.
+- Code that is made by tools before it is compiled isn't in the checkout. A call to it is
+  open, and is reported where an algorithm depends on it.
+- A name that is written into an array after the array was given away isn't followed.
+- Libraries that are only named in the source are not known by what they offer:
+  `DigestUtils.md5Hex`, `Hashing.md5()`. A file that uses one of a list of libraries for
+  cryptography is reported as read in part, and so is one that asks a provider by
+  `getService`, or has a class that is an algorithm itself.
+- Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is
+  said about these.
+
+Other languages for the Java machine can have a parser of their own that gives the same
+`Unit`, and share the rest.
