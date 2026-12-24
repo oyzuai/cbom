@@ -16,6 +16,7 @@ mod dotnet;
 mod go;
 mod java;
 mod material;
+mod scripts;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
@@ -203,6 +204,8 @@ pub struct Cryptography {
     names_all: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// What PHP, Ruby, Perl and Lua leave for the end.
+    scripts: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -220,6 +223,8 @@ enum Kind {
     Launcher {
         packed: bool,
     },
+    /// PHP, Ruby, Perl or Lua.
+    Script(scripts::Language, scripts::Form),
     /// Text that might be, or hold, keys or settings.
     Text,
     /// Bytes in no known format, unless they are a certificate or key.
@@ -311,11 +316,21 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "6"
+        "7"
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "certificates", "keys"]
+        &[
+            "go",
+            "java",
+            "dotnet",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "certificates",
+            "keys",
+        ]
     }
 
     fn context(&self) -> Value {
@@ -365,6 +380,7 @@ impl Detector for Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Script(language, form) => scripts::read(self, file, language, form)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -378,7 +394,11 @@ impl Detector for Cryptography {
             // These aren't what an answer rests on: a package of unread code
             // with a list of its files is not read.
             Kind::Text => {
-                settings::read(self, file, &marks);
+                let name = file.name().to_ascii_lowercase();
+                let name = name.strip_suffix(".gz").unwrap_or(&name);
+                if !scripts::package(self, file, name) {
+                    settings::read(self, file, &marks);
+                }
                 return Ok(());
             }
             Kind::Inert => return Ok(()),
@@ -394,6 +414,7 @@ impl Detector for Cryptography {
     fn finish(&mut self) -> Outcome {
         java::finish(self);
         go::finish(self);
+        scripts::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -545,12 +566,10 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
         "ts" | "tsx" | "mts" | "cts" => "TypeScript is not read yet",
         "py" | "pyw" | "pyc" => "Python is not read yet",
         "rs" => "Rust source is not read yet",
-        "rb" => "Ruby is not read yet",
-        "php" | "phtml" => "PHP is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
-        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
-        | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
-        | "cshtml" | "razor" | "vue" | "svelte" => "source code is not read yet",
+        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
+        | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
+        | "vue" | "svelte" => "source code is not read yet",
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -626,6 +645,12 @@ fn kind(file: &File) -> Kind {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     if bytes.is_empty() {
         return Kind::Inert;
+    }
+    if let Some(what) = scripts::compiled(bytes) {
+        return Kind::Other(what);
+    }
+    if let Some((language, form)) = scripts::language(bytes, name, extension) {
+        return Kind::Script(language, form);
     }
     // Code comes first, since it can begin like anything else.
     let declares = name.ends_with(".d.ts") && !bytes.starts_with(b"#!");

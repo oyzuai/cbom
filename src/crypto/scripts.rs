@@ -1,0 +1,1380 @@
+//! PHP, Ruby, Perl and Lua, which ship as their own source. The four are read
+//! the same way: [`code`] tells words, texts and brackets apart, [`shape`] finds
+//! functions and classes, [`program`] follows what each name stands for, and
+//! [`table`] says what the functions of the languages and of their libraries do.
+//! Nothing is run, and what an algorithm's name is made of when the program runs
+//! is reported as not known.
+
+mod code;
+mod lua;
+mod names;
+mod perl;
+mod php;
+mod program;
+mod ruby;
+mod shape;
+mod table;
+
+use super::{
+    algorithms::{size, ssh, tls, Algorithm},
+    settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+};
+use crate::{contains, Budget, Look, SPENT};
+use code::{Kind, HOLE};
+use names::Meaning;
+use program::{Program, Use, Value, Values};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
+use table::{Ask, Given, Row};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(super) enum Language {
+    Php,
+    Ruby,
+    Perl,
+    Lua,
+}
+
+impl Language {
+    fn damaged(self) -> &'static str {
+        match self {
+            Self::Php => "is PHP that could not be read",
+            Self::Ruby => "is Ruby that could not be read",
+            Self::Perl => "is Perl that could not be read",
+            Self::Lua => "is Lua that could not be read",
+        }
+    }
+}
+
+/// How the code is written in a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Form {
+    Code,
+    /// A page with code in it.
+    Page,
+    /// Laravel's templates, which become PHP before they run.
+    Blade,
+}
+
+const CHOSEN: &str = "an algorithm is chosen when it runs";
+const KEY_DECIDES: &str = "uses a key whose kind is not told";
+const SETTINGS: &str = "uses cryptography that its settings choose";
+const RUNS: &str = "puts code together and runs it, and what that does is not known";
+const HIDDEN: &str = "is encoded PHP, which is not read";
+
+/// Which of the languages a file is in, by the end of its name in small letters
+/// or by its first line.
+pub(super) fn language(bytes: &[u8], name: &str, extension: &str) -> Option<(Language, Form)> {
+    use Language::*;
+    if name.ends_with(".blade.php") {
+        return Some((Php, Form::Blade));
+    }
+    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(bytes);
+    let first = &first[..first.len().min(200)];
+    let runs = |program: &[u8]| first.starts_with(b"#!") && contains(first, program);
+    let is_php = bytes.trim_ascii_start().starts_with(b"<?php") || runs(b"php");
+    match extension {
+        "php" | "phtml" | "php3" | "php4" | "php5" | "php7" | "php8" | "phps" => {
+            return Some((Php, Form::Page));
+        }
+        "erb" | "rhtml" => return Some((Ruby, Form::Page)),
+        "rb" | "rbw" | "rake" | "gemspec" | "ru" | "podspec" | "jbuilder" | "rabl" => {
+            return Some((Ruby, Form::Code));
+        }
+        "pm" | "psgi" | "al" => return Some((Perl, Form::Code)),
+        // Prolog has the first of these too, and others the second.
+        "pl" | "t" | "cgi" | "fcgi" => {
+            let words: [&[u8]; 6] = [
+                b"use ",
+                b"my ",
+                b"sub ",
+                b"#!perl",
+                b"require ",
+                b"package ",
+            ];
+            let is_perl = !is_php
+                && !runs(b"python")
+                && !runs(b"sh")
+                && words.iter().any(|word| contains(bytes, word));
+            if is_perl {
+                return Some((Perl, Form::Code));
+            }
+        }
+        "lua" | "wlua" | "rockspec" | "luau" => return Some((Lua, Form::Code)),
+        _ => {}
+    }
+    if is_php {
+        return Some((Php, Form::Page));
+    }
+    let named = match name {
+        "rakefile" | "gemfile" | "guardfile" | "capfile" | "vagrantfile" | "podfile"
+        | "fastfile" | "brewfile" | "berksfile" | "dangerfile" | "appraisals" => Some(Ruby),
+        "cpanfile" => Some(Perl),
+        _ if runs(b"ruby") => Some(Ruby),
+        _ if runs(b"perl") => Some(Perl),
+        _ if runs(b"lua") => Some(Lua),
+        _ => None,
+    };
+    named.map(|language| (language, Form::Code))
+}
+
+/// What these languages are compiled to, which has none of the names above.
+pub(super) fn compiled(bytes: &[u8]) -> Option<&'static str> {
+    const MARKS: &[(&[u8], &str)] = &[
+        (b"\x1bLua", "is compiled Lua, which is not read yet"),
+        (b"\x1bLJ", "is compiled Lua, which is not read yet"),
+        (b"RITE", "is compiled Ruby, which is not read yet"),
+        (b"YARB", "is compiled Ruby, which is not read yet"),
+        (b"\x04\x08", "holds Ruby objects, which are not read"),
+    ];
+    let known = MARKS.iter().find(|(mark, _)| bytes.starts_with(mark))?;
+    // Two bytes are not much to go by.
+    (known.0.len() > 2 || !settings::is_text(bytes)).then_some(known.1)
+}
+
+/// What is asked for by a text.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum What {
+    Digest,
+    Mac,
+    Cipher,
+    Token,
+    Key,
+    Curve,
+    Password,
+    Padding,
+    Bare,
+    /// A cipher in this mode.
+    In(&'static str),
+    /// The mode of this cipher, and its number of bits.
+    Mode(&'static str, Option<&'static str>),
+    /// This with a digest.
+    With(&'static str),
+    /// The same, where both are found by themselves.
+    And(&'static str),
+    /// This with so many bits.
+    Bits(&'static str),
+}
+
+impl What {
+    fn meaning(self, name: &str) -> Meaning {
+        match self {
+            Self::Digest => names::digest(name),
+            Self::Mac => names::mac(name),
+            Self::Cipher => names::cipher(name),
+            Self::Token => names::token(name),
+            Self::Key => names::key(name),
+            Self::Curve => names::on_curve(name),
+            Self::Password => names::password(name),
+            Self::Padding => names::padding(name),
+            Self::Bare => names::bare_cipher(name).or_else(|| names::cipher(name)),
+            Self::In(mode) => names::bare_cipher(name).map(|all| {
+                let all = all.into_iter();
+                all.map(|cipher| cipher.in_mode(mode)).collect()
+            }),
+            Self::Mode(cipher, bits) => {
+                let mode = names::mode(name)?;
+                let all = names::bare_cipher(cipher)?.into_iter();
+                Some(all.map(|cipher| cipher.in_mode(mode).with(bits)).collect())
+            }
+            Self::With(of) => {
+                let known = names::digest(name)?;
+                let digest = known.first().map(|digest| digest.name);
+                Some(vec![one(of).with(digest)])
+            }
+            Self::And(of) => {
+                let mut known = names::digest(name)?;
+                known.insert(0, one(of));
+                Some(known)
+            }
+            Self::Bits(of) => {
+                let bits = name.parse().ok().and_then(size)?;
+                Some(vec![one(of).with(Some(bits))])
+            }
+        }
+    }
+
+    /// What is certain when the text isn't known.
+    fn at_least(self) -> Option<Algorithm> {
+        match self {
+            Self::With(of) | Self::And(of) | Self::Bits(of) => Some(one(of)),
+            Self::Mode(of, bits) => Some(names::bare_cipher(of)?.into_iter().next()?.with(bits)),
+            Self::Mac => Some(one("HMAC")),
+            _ => None,
+        }
+    }
+}
+
+fn one(name: &str) -> Algorithm {
+    super::algorithms::named(name).expect("the table names known algorithms")
+}
+
+/// What waits until all files are known: the constants of each, and who asks for
+/// one of another file.
+#[derive(Default)]
+pub(super) struct Later {
+    /// By language and whole name, and whether it can be something else.
+    constants: BTreeMap<(Language, String), (BTreeSet<String>, bool)>,
+    waiting: Vec<Waiting>,
+    /// What known libraries have and the tables don't, by language and library,
+    /// and the first file that uses any of it.
+    strange: BTreeMap<(Language, String), (BTreeSet<String>, String)>,
+}
+
+struct Waiting {
+    language: Language,
+    what: What,
+    name: String,
+    function: Option<&'static str>,
+    place: Occurrence,
+}
+
+pub(super) fn finish(into: &mut Cryptography) {
+    let later = std::mem::take(&mut into.scripts);
+    for (names, path) in later.strange.values() {
+        const SHOWN: usize = 6;
+        let more = names.len().saturating_sub(SHOWN);
+        let shown: Vec<_> = names.iter().take(SHOWN).map(String::as_str).collect();
+        let mut shown = shown.join(", ");
+        if more > 0 {
+            shown = format!("{shown} and {more} more");
+        }
+        into.missed(
+            path,
+            format!("uses {shown}, and what that does is not known"),
+        );
+    }
+    // Ruby and Perl name a constant without what is around it.
+    let mut short: HashMap<(Language, &str), Option<&String>> = HashMap::new();
+    let last = |name: &'_ str| -> usize { name.rfind([':', '\\', '.']).map_or(0, |at| at + 1) };
+    for (language, name) in later.constants.keys() {
+        let entry = short.entry((*language, &name[last(name)..]));
+        entry.and_modify(|one| *one = None).or_insert(Some(name));
+    }
+    for waiting in later.waiting {
+        let Waiting {
+            language,
+            what,
+            name,
+            function,
+            place,
+        } = waiting;
+        let exact = later.constants.get(&(language, name.clone()));
+        let found = exact.or_else(|| {
+            let whole = (*short.get(&(language, &name[last(&name)..]))?)?;
+            later.constants.get(&(language, whole.clone()))
+        });
+        let Some((texts, is_open)) = found else {
+            unknown(into, what, function, place);
+            continue;
+        };
+        if *is_open || texts.is_empty() {
+            unknown(into, what, function, place.clone());
+        }
+        for text in texts {
+            told(into, what, text, function, place.clone());
+        }
+    }
+}
+
+/// Reports what a text asks for.
+fn told(
+    into: &mut Cryptography,
+    what: What,
+    text: &str,
+    function: Option<&'static str>,
+    place: Occurrence,
+) {
+    match what.meaning(text) {
+        // Nothing at all is what the caller takes for the usual one.
+        _ if text.is_empty() => unknown(into, what, function, place),
+        Some(all) => {
+            for algorithm in all {
+                report(into, algorithm, function, place.clone());
+            }
+        }
+        None if text.contains(HOLE) => unknown(into, what, function, place),
+        None => {
+            into.missed(
+                &place.location,
+                format!("asks for {text}, which is not a known algorithm"),
+            );
+            least(into, what, function, place);
+        }
+    }
+}
+
+fn unknown(into: &mut Cryptography, what: What, function: Option<&'static str>, place: Occurrence) {
+    // Its padding or size alone changes little, and isn't one more algorithm.
+    if !matches!(what, What::Bits(_)) {
+        into.missed(&place.location, CHOSEN);
+    }
+    least(into, what, function, place);
+}
+
+fn least(into: &mut Cryptography, what: What, function: Option<&'static str>, place: Occurrence) {
+    if let Some(algorithm) = what.at_least() {
+        report(into, algorithm, function, place);
+    }
+}
+
+fn report(
+    into: &mut Cryptography,
+    algorithm: Algorithm,
+    function: Option<&'static str>,
+    place: Occurrence,
+) {
+    // A digest in a signature only digests.
+    let own = algorithm.only_function();
+    into.found(algorithm, own.or(function), place);
+}
+
+/// Where the packages of others are kept in finished apps.
+fn is_dependency(path: &str) -> bool {
+    const FOLDERS: &[&str] = &[
+        "/vendor/",
+        "/gems/",
+        "/node_modules/",
+        "/local/lib/perl5/",
+        "/share/perl5/",
+        "/share/perl/",
+        "/lib/perl5/",
+        "/lua_modules/",
+        "/share/lua/",
+        "/lualib/",
+    ];
+    FOLDERS.iter().any(|folder| path.contains(folder))
+}
+
+pub(super) fn read(into: &mut Cryptography, file: &File, language: Language, form: Form) -> Look {
+    if language == Language::Php && is_encoded(file.bytes) {
+        return Err(HIDDEN.into());
+    }
+    let bytes = match form {
+        Form::Blade => Cow::Owned(blade(file.bytes)),
+        _ => Cow::Borrowed(file.bytes),
+    };
+    code(
+        into,
+        file.path,
+        &bytes,
+        language,
+        form == Form::Page,
+        file.budget,
+    )
+}
+
+/// Programs that hide PHP begin with a call to what can read it.
+fn is_encoded(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(4096)];
+    let marks: [&[u8]; 4] = [b"ionCube Loader", b"_il_exec", b"@Zend;", b"sg_load("];
+    marks.iter().any(|mark| contains(start, mark))
+}
+
+/// The PHP in a template, at the lines where it is: `{{ a }}`, `{!! a !!}`,
+/// `@if (a)` and `@php … @endphp`.
+fn blade(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = b"<?php ".to_vec();
+    let blank = |from: usize, to: usize, out: &mut Vec<u8>| {
+        out.extend(bytes[from..to].iter().map(|byte| match byte {
+            b'\n' => b'\n',
+            _ => b' ',
+        }));
+    };
+    let find = |from: usize, end: &[u8]| {
+        let rest = &bytes[from..];
+        rest.windows(end.len()).position(|part| part == end)
+    };
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        const PAIRS: &[(&[u8], &[u8], bool)] = &[
+            (b"{{--", b"--}}", false),
+            (b"{{{", b"}}}", true),
+            (b"{{", b"}}", true),
+            (b"{!!", b"!!}", true),
+            (b"@php\n", b"@endphp", true),
+            (b"@php\r", b"@endphp", true),
+            (b"<?php", b"?>", true),
+        ];
+        let pair = PAIRS.iter().find(|(begin, ..)| rest.starts_with(begin));
+        if let Some((begin, end, is_code)) = pair {
+            let from = at + begin.len();
+            let length = find(from, end);
+            let to = length.map_or(bytes.len(), |length| from + length);
+            out.push(b';');
+            if *is_code && length.is_some() {
+                out.extend(&bytes[from..to]);
+            } else {
+                blank(from, to, &mut out);
+            }
+            out.push(b';');
+            at = (to + end.len()).min(bytes.len());
+            continue;
+        }
+        // The brackets of `@name(…)`, as far as they fit together.
+        let word = rest[1..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        if rest[0] == b'@' && word > 0 {
+            let space = rest[1 + word..].iter().take_while(|b| **b == b' ').count();
+            let open = at + 1 + word + space;
+            let mut depth = 0;
+            let end = bytes[open..].iter().take(5_000).position(|byte| {
+                depth += i32::from(*byte == b'(') - i32::from(*byte == b')');
+                depth <= 0
+            });
+            if let Some(length) = end.filter(|length| *length > 0) {
+                // `@foreach ($a as $b)` is no value by itself.
+                let is_loop = matches!(&rest[1..1 + word], b"foreach" | b"forelse" | b"for");
+                if is_loop {
+                    blank(open, open + length + 1, &mut out);
+                } else {
+                    out.extend(b";a");
+                    out.extend(&bytes[open..=open + length]);
+                    out.push(b';');
+                }
+                at = open + length + 1;
+                continue;
+            }
+        }
+        blank(at, at + 1, &mut out);
+        at += 1;
+    }
+    out
+}
+
+fn code(
+    into: &mut Cryptography,
+    path: &str,
+    bytes: &[u8],
+    language: Language,
+    is_page: bool,
+    budget: &Budget,
+) -> Look {
+    let code = code::read(bytes, language, is_page, budget)?;
+    for reason in &code.missed {
+        into.missed(path, reason);
+    }
+    let program = Program::new(bytes, &code, language, budget, table::is_library).ok_or(SPENT)?;
+    let evidence = match is_dependency(path) {
+        true => Evidence::DependencyCall,
+        false => Evidence::OwnCall,
+    };
+    let mut reader = Reader {
+        into,
+        path,
+        program: &program,
+        lines: bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\n')
+            .map(|(at, _)| at)
+            .collect(),
+        // A line in front was added to a template, but no more lines.
+        evidence,
+        imported: HashMap::new(),
+        used: BTreeSet::new(),
+    };
+    reader.imports();
+    for index in 0..program.count() {
+        if budget.spend(1).is_none() {
+            break;
+        }
+        let mut uses = Vec::new();
+        program.visit(index, &mut |found| uses.push(found));
+        for found in uses {
+            reader.used(&found);
+        }
+        reader.word(index);
+    }
+    reader.modules();
+    reader.constants();
+    if budget.is_spent() {
+        reader.into.missed(path, SPENT);
+    }
+    Ok(())
+}
+
+struct Reader<'a, 'b> {
+    into: &'a mut Cryptography,
+    path: &'a str,
+    program: &'a Program<'b>,
+    /// Where each line ends.
+    lines: Vec<usize>,
+    evidence: Evidence,
+    /// The functions that Perl takes from its modules by name.
+    imported: HashMap<&'a str, &'a str>,
+    /// The modules of which something was seen.
+    used: BTreeSet<String>,
+}
+
+impl Reader<'_, '_> {
+    fn place(&self, token: u32, symbol: String) -> Occurrence {
+        let line = self
+            .lines
+            .partition_point(|end| *end < self.program.start(token));
+        Occurrence {
+            evidence: self.evidence,
+            location: self.path.to_owned(),
+            line: Some(line as u32 + 1),
+            symbol,
+            caller: self.program.caller(token),
+            source: None,
+        }
+    }
+
+    /// `use Digest::MD5 qw(md5_hex);`
+    fn imports(&mut self) {
+        let program = self.program;
+        if program.language != Language::Perl {
+            return;
+        }
+        for (index, module) in &program.shape.modules {
+            let end = program.value_end(*index).max(index + 2);
+            let mut at = index + 2;
+            while at < end + 200 && at < program.count() && program.text(at) != b";" {
+                if program.budget.spend(1).is_none() {
+                    return;
+                }
+                if let Some(name) = program.fixed(at) {
+                    self.imported.insert(name, module);
+                }
+                at += 1;
+            }
+        }
+    }
+
+    /// Whether the file has a function or class of this name itself.
+    fn is_own(&self, class: &str, name: &str, token: u32) -> bool {
+        let program = self.program;
+        let shape = &program.shape;
+        match (class, program.language) {
+            // Only one in a namespace is another than that of the language.
+            ("", Language::Php) => {
+                program.has_function(name)
+                    && shape.functions.iter().any(|function| {
+                        program.budget.spend(1);
+                        function.name == name.as_bytes()
+                            && !function.full.contains("::")
+                            && function.full.contains('\\')
+                    })
+            }
+            ("", _) => program.has_function(name),
+            (class, Language::Ruby) => {
+                let first = class.split("::").next().unwrap_or(class);
+                // `::Digest` is the one outside of all.
+                let is_outer = program.before(token) == b"::";
+                let mut around = program.class(token).filter(|_| !is_outer);
+                while let Some(outer) = around {
+                    if shape.has_class(Language::Ruby, &format!("{outer}::{first}")) {
+                        return true;
+                    }
+                    around = outer.rsplit_once("::").map(|(outer, _)| outer);
+                }
+                // One that only adds to a library is not another.
+                shape.has_class(Language::Ruby, class) && !table::is_library(Language::Ruby, class)
+            }
+            (class, language) => shape.has_class(language, class),
+        }
+    }
+
+    /// The row for something that is called.
+    fn row(&mut self, found: &Use) -> Option<(String, &'static Row)> {
+        let language = self.program.language;
+        let name = &*found.name;
+        let Some(class) = &found.class else {
+            return Some((String::new(), table::find(language, "?", name)?));
+        };
+        if self.is_own(class, name, found.token) {
+            return None;
+        }
+        if !class.is_empty() {
+            // What is included is used without its name.
+            let included = (language == Language::Ruby).then(|| {
+                let modules = self.program.shape.modules.iter();
+                let names = modules.filter(|(_, name)| name.starts_with(char::is_uppercase));
+                names.map(|(_, module)| format!("{module}::{class}"))
+            });
+            let all = [class.clone()].into_iter();
+            for class in all.chain(included.into_iter().flatten()) {
+                let is_one = match class == *found.class.as_deref().unwrap_or_default() {
+                    true => table::is_library(language, &class),
+                    // Much that has nothing to do with it is asked for beside it.
+                    false => table::find(language, &class, name).is_some(),
+                };
+                if is_one {
+                    self.used.insert(class.clone());
+                    let row = table::find(language, &class, name);
+                    // What it does was said when it was made.
+                    if row.is_none() && !found.is_made {
+                        self.strange(&class, name);
+                    }
+                    return Some((class, row?));
+                }
+            }
+            return None;
+        }
+        if let Some(row) = table::find(language, "", name) {
+            return Some((String::new(), row));
+        }
+        match language {
+            Language::Perl => {
+                let row = match self.imported.get(name) {
+                    Some(module) => table::find(language, module, name).map(|row| (*module, row)),
+                    None => None,
+                };
+                let (module, row) = row.or_else(|| {
+                    self.program.shape.modules.iter().find_map(|(_, module)| {
+                        let row = table::find(language, module, name)?;
+                        let is_sure = !row.1.is_empty() || table::is_exported(module, name);
+                        is_sure.then_some((&**module, row))
+                    })
+                })?;
+                self.used.insert(module.to_owned());
+                Some((module.to_owned(), row))
+            }
+            Language::Php if is_start(name, "openssl_") => {
+                self.strange("", name);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Something of a known library that has no row.
+    fn strange(&mut self, class: &str, name: &str) {
+        let language = self.program.language;
+        if !class.is_empty() && !table::is_strange(language, class, name) {
+            return;
+        }
+        let symbol = self.symbol(class, name);
+        let library = class.split(['\\', ':', '.']).next().unwrap_or_default();
+        if !self.into.keep(symbol.len() + self.path.len()) {
+            return self
+                .into
+                .missed(self.path, "uses more of a library than is kept");
+        }
+        let all = &mut self.into.scripts.strange;
+        let entry = all.entry((language, library.to_owned()));
+        let (names, _) = entry.or_insert_with(|| (BTreeSet::new(), self.path.to_owned()));
+        names.insert(symbol);
+    }
+
+    fn symbol(&self, class: &str, name: &str) -> String {
+        match (class, self.program.language) {
+            ("", _) => name.to_owned(),
+            (class, Language::Php) if name == "new" => format!("new {class}"),
+            (class, Language::Php | Language::Perl) => format!("{class}::{name}"),
+            (class, _) => format!("{class}.{name}"),
+        }
+    }
+
+    fn used(&mut self, found: &Use) {
+        if self.program.budget.spend(64).is_none() {
+            return;
+        }
+        let Some((class, row)) = self.row(found) else {
+            return;
+        };
+        if table::reflects(&found.name) {
+            return;
+        }
+        // It was reported when it was made: `OpenSSL::Digest.new("SHA256").digest(a)`.
+        let is_same = match row.2 {
+            Ask::Is(_) | Ask::All(_) | Ask::Tls | Ask::Ssh | Ask::DigestByName => row.1.is_empty(),
+            Ask::Hash(..) | Ask::Hmac(..) | Ask::Cipher(..) => {
+                self.program.language != Language::Php
+            }
+            _ => false,
+        };
+        if found.is_made && is_same {
+            return;
+        }
+        let place = self.place(found.last, self.symbol(&class, &found.name));
+        // The last part of the name of a class can be that of an algorithm.
+        let by_name = match row.2 {
+            Ask::DigestByName => What::Digest,
+            Ask::CipherByName => What::Bare,
+            Ask::TokenByName => What::Token,
+            _ => return self.ask(row.2, row.3, found, 0, place),
+        };
+        let name = class.rsplit([':', '\\']).next().unwrap_or(&class);
+        told(self.into, by_name, name, row.3, place);
+    }
+
+    /// What is given at one place, or by one name.
+    fn argument(&self, given: Given, found: &Use, skip: usize) -> Option<(u32, u32)> {
+        let program = self.program;
+        let own = |(from, to): (u32, u32)| {
+            // `hash(algo: "md5", data: $a)`
+            let has_name = matches!(program.language, Language::Php | Language::Ruby)
+                && program.kind(from) == Some(Kind::Name)
+                && program.text(from + 1) == b":"
+                && from + 2 < to;
+            has_name.then(|| (program.text(from), (from + 2, to)))
+        };
+        match given {
+            Given::At(at) => {
+                let positional = found.arguments.get(at + skip).copied();
+                if let Some(range) = positional.filter(|range| own(*range).is_none()) {
+                    return Some(range);
+                }
+                if program.language != Language::Php {
+                    return None;
+                }
+                const NAMES: &[&[u8]] = &[
+                    b"algo",
+                    b"algorithm",
+                    b"cipher_algo",
+                    b"digest_algo",
+                    b"alg",
+                    b"options",
+                    b"padding",
+                    b"url",
+                    b"filename",
+                ];
+                let mut all = found.arguments.iter().filter_map(|range| own(*range));
+                all.find(|(name, _)| NAMES.contains(name))
+                    .map(|(_, range)| range)
+            }
+            Given::Key(key) => {
+                let (key, plural) = match key.strip_suffix('*') {
+                    Some(key) => (key, Some(format!("{key}s"))),
+                    None => (key, None),
+                };
+                let (from, to) = (found.arguments.first()?.0, found.arguments.last()?.1);
+                let keys = [Some(key.to_owned()), plural];
+                for key in keys.into_iter().flatten() {
+                    if let Some(range) = self.option(from, to, &key) {
+                        return Some(range);
+                    }
+                }
+                // All in one list: `new({ a = b })`.
+                for (from, to) in &found.arguments {
+                    for value in program.value_of(*from, *to).known {
+                        let Value::List(from, to) = value else {
+                            continue;
+                        };
+                        if let Some(range) = self.option(from, to, key) {
+                            return Some(range);
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether what is looked for by a name could be in options that the file
+    /// doesn't show: `JWT.decode(token, key, true, options)`, `new(**given)`.
+    fn has_options(&self, given: Given, found: &Use) -> bool {
+        let (Given::Key(_), Some((from, to))) = (given, found.arguments.last()) else {
+            return false;
+        };
+        let first = self.program.text(*from);
+        if matches!(first, b"**" | b"%" | b"@_") || first.starts_with(b"%") {
+            return true;
+        }
+        let names = (*from..*to).take(20).map(|at| self.program.text(at));
+        let is_like = |name: &[u8]| {
+            let small = name.to_ascii_lowercase();
+            let words: [&[u8]; 6] = [b"opt", b"param", b"arg", b"conf", b"setting", b"header"];
+            words.iter().any(|word| contains(&small, word))
+        };
+        let mut names = names;
+        names.any(is_like) && self.program.value_of(*from, *to).open
+    }
+
+    /// Keys of Perl can have a line in front.
+    fn option(&self, from: u32, to: u32, key: &str) -> Option<(u32, u32)> {
+        let found = self.program.option(from, to, key).0;
+        found.or_else(|| self.program.option(from, to, &format!("-{key}")).0)
+    }
+
+    fn ask(
+        &mut self,
+        ask: Ask,
+        function: Option<&'static str>,
+        found: &Use,
+        skip: usize,
+        place: Occurrence,
+    ) {
+        let mut look = |what: What, given: Given, usual: Option<&str>| {
+            let range = self.argument(given, found, skip);
+            // One in options that come from elsewhere isn't the usual one.
+            let is_hidden = range.is_none() && self.has_options(given, found);
+            let usual = usual.filter(|usual| usual.is_empty() || !is_hidden);
+            self.text(what, range, usual, function, place.clone());
+        };
+        match ask {
+            Ask::Nothing => {}
+            Ask::Is(name) => report(self.into, one(name), function, place),
+            Ask::All(names) => {
+                for name in names {
+                    report(self.into, one(name), function, place.clone());
+                }
+            }
+            Ask::Hash(given, usual) => look(What::Digest, given, usual),
+            Ask::Hmac(given, usual) => look(What::Mac, given, usual),
+            Ask::Cipher(given, usual) => look(What::Cipher, given, usual),
+            Ask::Derive(name, given, usual) => look(What::With(name), given, usual),
+            Ask::SignedBy(name, given, usual) => look(What::And(name), given, usual),
+            Ask::Signature(given, usual) => {
+                look(What::Digest, given, usual);
+                self.into.missed(self.path, KEY_DECIDES);
+            }
+            Ask::Token(given, usual) => look(What::Token, given, usual),
+            Ask::Kind(given) => self.kind(given, found, skip, function, place),
+            Ask::Curve(given) => {
+                // Without one it only holds a key that comes from elsewhere.
+                match self.argument(given, found, skip) {
+                    Some(range) if self.is_named(range) => {
+                        self.text(What::Curve, Some(range), None, function, place);
+                    }
+                    _ => report(self.into, one("EC"), function, place),
+                }
+            }
+            Ask::Sized(name, given) => look(What::Bits(name), given, Some("")),
+            Ask::Bytes(name, given) => {
+                let range = self.argument(given, found, skip);
+                let bits = range.and_then(|(from, _)| self.program.number(from));
+                let bits = bits.and_then(|bytes| i32::try_from(bytes.checked_mul(8)?).ok());
+                report(
+                    self.into,
+                    one(name).with(bits.and_then(size)),
+                    function,
+                    place,
+                );
+            }
+            Ask::Padding(given, usual) => {
+                let range = self.argument(given, found, skip);
+                if range.is_none() {
+                    report(self.into, one(usual), function, place);
+                } else {
+                    self.text(What::Padding, range, None, function, place);
+                }
+            }
+            Ask::Mode(cipher, given, usual) => {
+                let first = found.arguments.get(skip).copied();
+                let bits = first.and_then(|(from, _)| {
+                    let bits = self
+                        .program
+                        .number(from)
+                        .and_then(|n| i32::try_from(n).ok())?;
+                    size(bits)
+                });
+                let range = self.argument(given, found, skip);
+                self.text(What::Mode(cipher, bits), range, usual, function, place);
+            }
+            Ask::Bare(given, mode) => {
+                let mode = mode.map(|mode| self.argument(mode, found, skip));
+                let what = match mode {
+                    None => What::Bare,
+                    Some(range) => {
+                        let known = range.map(|(from, to)| self.program.value_of(from, to));
+                        let mut modes = known.iter().flat_map(|values| &values.known);
+                        let mode = modes.find_map(|value| match value {
+                            Value::Text(name) | Value::Name(name) => names::mode(name),
+                            _ => None,
+                        });
+                        mode.map_or(What::Bare, What::In)
+                    }
+                };
+                let range = self.argument(given, found, skip);
+                self.text(what, range, None, function, place);
+            }
+            Ask::In(given, mode) => {
+                let range = self.argument(given, found, skip);
+                self.text(What::In(mode), range, None, function, place);
+            }
+            Ask::DigestByName | Ask::TokenByName | Ask::CipherByName => {}
+            Ask::Password(given) => self.password(given, found, skip, place),
+            Ask::KeyOptions(given) => self.key_options(given, found, skip, function, place),
+            Ask::Tls => {
+                self.into.found(tls(), None, place);
+            }
+            Ask::Ssh => {
+                self.into.found(ssh(), None, place);
+            }
+            Ask::Address(given) => {
+                let Some((from, to)) = self.argument(given, found, skip) else {
+                    return;
+                };
+                let values = self.program.value_of(from, to);
+                let is_safe = values.known.iter().any(|value| {
+                    let starts = ["https:", "ssl:", "tls:", "ftps:", "wss:"];
+                    matches!(value, Value::Text(text)
+                        if starts.iter().any(|start| text.starts_with(start)))
+                });
+                if is_safe {
+                    self.into.found(tls(), None, place);
+                }
+            }
+            Ask::Call(given) => self.call(given, found, skip, place),
+            Ask::Sodium => {
+                let name = found.name.to_ascii_lowercase();
+                let name = name.strip_prefix("sodium_").unwrap_or(&name);
+                let name = name.strip_prefix("crypto_").unwrap_or(name);
+                match table::sodium(name) {
+                    Some((ask, function)) => self.ask(ask, function, found, skip, place),
+                    None => self.strange("", &found.name),
+                }
+            }
+            Ask::Later => self.into.missed(self.path, SETTINGS),
+            Ask::ByKey => {
+                // An empty one gets its key later.
+                if found.name != "new" || !found.arguments.is_empty() {
+                    self.into.missed(self.path, KEY_DECIDES);
+                }
+            }
+            Ask::Hidden => self.into.missed(self.path, HIDDEN),
+            Ask::Runs => {
+                // `eval { … }` of Perl only catches what goes wrong.
+                let first = self.argument(Given::At(0), found, skip);
+                let is_block = first.is_some_and(|(from, _)| self.program.is_open(from, b"{"))
+                    || self.program.is_open(found.last + 1, b"{");
+                let values = first.map(|(from, to)| self.program.value_of(from, to));
+                let is_plain = values.is_some_and(|values| {
+                    !values.open
+                        && values.known.iter().all(|value| {
+                            matches!(value, Value::Text(text)
+                                if is_harmless(text))
+                        })
+                });
+                if !is_block && !is_plain {
+                    self.into.missed(self.path, RUNS);
+                }
+            }
+        }
+    }
+
+    /// `{ type = "EC", curve = "prime256v1" }`
+    fn kind(
+        &mut self,
+        given: Given,
+        found: &Use,
+        skip: usize,
+        function: Option<&'static str>,
+        place: Occurrence,
+    ) {
+        let more = |keys: &[&'static str]| {
+            let mut keys = keys.iter();
+            keys.find_map(|key| self.argument(Given::Key(key), found, skip))
+        };
+        let curve = more(&["curve", "ec_paramgen_curve", "group"]);
+        let bits = more(&["bits", "rsa_keygen_bits"]);
+        let range = self.argument(given, found, skip);
+        let kinds = range.map(|(from, to)| self.program.value_of(from, to).known);
+        let kind = kinds.iter().flatten().find_map(|kind| match kind {
+            Value::Text(kind) => ["RSA", "EC", "DSA", "DH"]
+                .into_iter()
+                .find(|known| kind.eq_ignore_ascii_case(known)),
+            _ => None,
+        });
+        match kind {
+            Some("EC") if curve.is_some() => {
+                self.text(What::Curve, curve, None, function, place);
+            }
+            Some(kind) if kind != "EC" => {
+                self.text(What::Bits(kind), bits, Some(""), function, place);
+            }
+            // A key that is only read.
+            None if range.is_none() => {}
+            _ => self.text(What::Key, range, None, function, place),
+        }
+    }
+
+    /// Whether a value could be a name at all, and not only a key.
+    fn is_named(&self, (from, to): (u32, u32)) -> bool {
+        let values = self.program.value_of(from, to);
+        values.known.iter().any(|value| match value {
+            Value::Text(text) => What::Curve.meaning(text).is_some(),
+            _ => false,
+        })
+    }
+
+    /// Reports what the value between two tokens asks for.
+    fn text(
+        &mut self,
+        what: What,
+        range: Option<(u32, u32)>,
+        usual: Option<&str>,
+        function: Option<&'static str>,
+        place: Occurrence,
+    ) {
+        let values = match range {
+            Some((from, to)) => self.program.value_of(from, to),
+            None => Values::default(),
+        };
+        let mut is_usual = range.is_none();
+        let mut is_open = values.open;
+        for value in values.known {
+            is_open |= self.value(what, value, function, &place, &mut is_usual, 0);
+        }
+        if is_usual {
+            match usual {
+                Some("") => least(self.into, what, function, place.clone()),
+                Some(usual) => told(self.into, what, usual, function, place.clone()),
+                None => is_open = true,
+            }
+        }
+        if is_open {
+            unknown(self.into, what, function, place);
+        }
+    }
+
+    /// `true` if that value isn't known.
+    fn value(
+        &mut self,
+        what: What,
+        value: Value,
+        function: Option<&'static str>,
+        place: &Occurrence,
+        is_usual: &mut bool,
+        depth: usize,
+    ) -> bool {
+        match value {
+            Value::Text(text) => told(self.into, what, &text, function, place.clone()),
+            Value::Number(number) => {
+                told(
+                    self.into,
+                    what,
+                    &number.to_string(),
+                    function,
+                    place.clone(),
+                );
+            }
+            Value::Null => *is_usual = true,
+            // A class of a library says which one it is.
+            Value::Name(name) | Value::Object(name) if what.meaning(&name).is_some() => {
+                told(self.into, what, &name, function, place.clone());
+            }
+            Value::Made(_, text) => told(self.into, what, &text, function, place.clone()),
+            Value::Name(name) => {
+                if !self
+                    .into
+                    .keep(name.len() + place.location.len() + place.symbol.len())
+                {
+                    return true;
+                }
+                self.into.scripts.waiting.push(Waiting {
+                    language: self.program.language,
+                    what,
+                    name,
+                    function,
+                    place: place.clone(),
+                });
+            }
+            // `algorithms: ["HS256", "RS256"]`
+            Value::List(from, to) if depth == 0 => {
+                let parts = self.program.parts(from, to);
+                let mut is_open = parts.is_empty();
+                for (from, to) in parts.into_iter().take(50) {
+                    let sign = self.program.find_sign(from, to, b"=>");
+                    let from = sign.map_or(from, |sign| sign + 1);
+                    let values = self.program.value_of(from, to);
+                    is_open |= values.open;
+                    for value in values.known {
+                        is_open |= self.value(what, value, function, place, is_usual, 1);
+                    }
+                }
+                return is_open;
+            }
+            Value::Object(_) | Value::List(..) | Value::Code => return true,
+        }
+        false
+    }
+
+    /// PHP has a constant for what it takes for the best at the time.
+    fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
+        let range = self.argument(given, found, skip);
+        let values = range.map(|(from, to)| self.program.value_of(from, to));
+        let is_default = |value: &Value| {
+            matches!(value, Value::Null)
+                || matches!(value, Value::Name(name) if name.ends_with("PASSWORD_DEFAULT"))
+        };
+        let usual = values
+            .as_ref()
+            .is_none_or(|values| values.known.iter().any(is_default));
+        if usual {
+            // In every PHP that there is so far.
+            report(self.into, one("bcrypt"), None, place.clone());
+        }
+        let Some(values) = values else { return };
+        let (mut is_open, mut other) = (values.open, false);
+        for value in values.known.into_iter().filter(|value| !is_default(value)) {
+            is_open |= self.value(What::Password, value, None, &place, &mut other, 1);
+        }
+        if is_open {
+            self.into.missed(self.path, CHOSEN);
+        }
+    }
+
+    /// `['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']`
+    fn key_options(
+        &mut self,
+        given: Given,
+        found: &Use,
+        skip: usize,
+        function: Option<&'static str>,
+        place: Occurrence,
+    ) {
+        let range = self.argument(given, found, skip);
+        let values = range.map(|(from, to)| self.program.value_of(from, to));
+        let is_new = function == Some("keygen");
+        let list = values.and_then(|values| {
+            values.known.into_iter().find_map(|value| match value {
+                Value::List(from, to) => Some((from, to)),
+                _ => None,
+            })
+        });
+        let Some((from, to)) = list else {
+            // The settings of OpenSSL say it.
+            self.into.missed(self.path, SETTINGS);
+            return;
+        };
+        let option = |key: &str| self.program.option(from, to, key).0;
+        let (digest, bits) = (option("digest_alg"), option("private_key_bits"));
+        let (kind, curve) = (option("private_key_type"), option("curve_name"));
+        if is_new {
+            if curve.is_some() {
+                self.text(What::Curve, curve, None, function, place.clone());
+            } else {
+                let kind = kind.map(|(from, to)| self.program.value_of(from, to));
+                let named = kind
+                    .into_iter()
+                    .flat_map(|values| values.known)
+                    .find_map(|kind| {
+                        let Value::Name(name) = kind else { return None };
+                        ["RSA", "DSA", "DH", "EC"]
+                            .into_iter()
+                            .find(|kind| name.ends_with(&format!("_{kind}")))
+                    });
+                let what = What::Bits(named.unwrap_or("RSA"));
+                self.text(what, bits, Some(""), function, place.clone());
+            }
+        }
+        if digest.is_some() && !is_new {
+            self.text(What::Digest, digest, None, function, place);
+        }
+    }
+
+    /// `array_map("md5", $a)`
+    fn call(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
+        let Some((from, to)) = self.argument(given, found, skip) else {
+            return;
+        };
+        let values = self.program.value_of(from, to);
+        for value in values.known {
+            let Value::Text(name) = value else { continue };
+            let (class, name) = name.rsplit_once("::").unwrap_or(("", &name));
+            let row = table::find(self.program.language, class, name);
+            let Some((_, _, ask, function)) = row.filter(|row| !matches!(row.2, Ask::Call(_)))
+            else {
+                continue;
+            };
+            let symbol = self.symbol(class, name);
+            let place = Occurrence {
+                symbol,
+                ..place.clone()
+            };
+            // `array_map` gives it one after the other.
+            if found.name.starts_with("call") || matches!(ask, Ask::Is(_)) {
+                self.ask(*ask, *function, found, skip + 1, place);
+            } else {
+                self.into.missed(self.path, CHOSEN);
+            }
+        }
+    }
+
+    /// What says something wherever it stands: the versions of TLS, and the names
+    /// that only JSON Web Tokens have.
+    fn word(&mut self, index: u32) {
+        let program = self.program;
+        let kind = program.kind(index);
+        if !matches!(kind, Some(Kind::Name | Kind::Text)) {
+            return;
+        }
+        let word = match program.fixed(index) {
+            Some(text) => text.as_bytes(),
+            None => program.text(index),
+        };
+        if kind == Some(Kind::Name) {
+            if let Some(version) = tls_version(word) {
+                let symbol = String::from_utf8_lossy(word).into_owned();
+                let place = self.place(index, symbol);
+                self.into.found(tls(), None, place).versions.extend(version);
+                return;
+            }
+        }
+        if !matches!(
+            word,
+            b"alg" | b"algorithm" | b"algorithms" | b"enc" | b"use_ssl"
+        ) {
+            return;
+        }
+        // `:use_ssl => a`, `use_ssl: a`, `["alg"] = a`
+        let mut at = index + 1;
+        while matches!(program.text(at), b"]" | b"}" | b"=>" | b":" | b"=") && at < index + 4 {
+            at += 1;
+        }
+        if at == index + 1 {
+            return;
+        }
+        let symbol = String::from_utf8_lossy(word).into_owned();
+        if word == b"use_ssl" {
+            if !matches!(program.text(at), b"false" | b"nil" | b"0" | b"undef") {
+                let place = self.place(index, symbol);
+                self.into.found(tls(), None, place);
+            }
+            return;
+        }
+        let given = program.value_of(at, program.value_end(at));
+        for value in given.known {
+            let Value::Text(text) = value else { continue };
+            // Only as they are written, which few other words are.
+            let is_token = text.starts_with(|c: char| c.is_ascii_uppercase())
+                && !matches!(&*text, "RSA" | "EC")
+                && text.len() > 4;
+            if let Some(all) = names::token(&text).filter(|_| is_token) {
+                let place = self.place(index, symbol.clone());
+                for algorithm in all {
+                    report(self.into, algorithm, None, place.clone());
+                }
+            }
+        }
+    }
+
+    /// Modules that the file asks for, of which nothing was seen to be used.
+    fn modules(&mut self) {
+        let program = self.program;
+        if program.language != Language::Perl {
+            return;
+        }
+        for (index, module) in &program.shape.modules {
+            if self.used.contains(module) || self.is_own(module, "", *index) {
+                continue;
+            }
+            let Some(row) = table::find(program.language, module, "") else {
+                if table::is_library(program.language, module) {
+                    self.into.missed(
+                        self.path,
+                        format!("asks for {module}, and what it does with it was not seen"),
+                    );
+                }
+                continue;
+            };
+            let place = Occurrence {
+                evidence: Evidence::LibraryName,
+                ..self.place(*index, module.clone())
+            };
+            match row.2 {
+                Ask::Is(name) => report(self.into, one(name), row.3, place),
+                Ask::Tls => {
+                    self.into.found(tls(), None, place);
+                }
+                Ask::Ssh => {
+                    self.into.found(ssh(), None, place);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Keeps the constants that other files could ask for.
+    fn constants(&mut self) {
+        for (name, values) in self.program.constants() {
+            let texts = values.known.iter().filter_map(|value| match value {
+                Value::Text(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            });
+            let texts: BTreeSet<String> = texts.filter(|text| text.len() < 100).collect();
+            let size = name.len() + texts.iter().map(String::len).sum::<usize>();
+            if !self.into.keep(size + 64) {
+                self.into
+                    .missed(self.path, "has more constants than are kept");
+                return;
+            }
+            let is_open = values.open || texts.len() < values.known.len();
+            let key = (self.program.language, name);
+            let entry = self.into.scripts.constants.entry(key).or_default();
+            entry.0.extend(texts);
+            entry.1 |= is_open;
+        }
+    }
+}
+
+/// Whether code in a text does nothing that is looked for. One that only loads
+/// something has been put together from its name in many programs.
+fn is_harmless(code: &str) -> bool {
+    let loads = ["require ", "use "]
+        .iter()
+        .any(|start| code.starts_with(start));
+    let is_one = !code.contains(['(', '{']) && code.matches(';').count() < 3;
+    settings::word(code.as_bytes()).is_none() && (!code.contains(HOLE) || loads && is_one)
+}
+
+fn is_start(name: &str, start: &str) -> bool {
+    let name = name.get(..start.len());
+    name.is_some_and(|name| name.eq_ignore_ascii_case(start))
+}
+
+/// The version in the name of a constant: `TLS1_2_VERSION`,
+/// `STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT`, `CURL_SSLVERSION_TLSv1_2`. The outer is
+/// `None` for one that is no such constant.
+fn tls_version(word: &[u8]) -> Option<Option<&'static str>> {
+    let word = std::str::from_utf8(word).ok()?;
+    let rest = ["STREAM_CRYPTO_METHOD_", "CURL_SSLVERSION_"]
+        .iter()
+        .find_map(|start| word.strip_prefix(start))
+        .or_else(|| word.strip_suffix("_VERSION"))?;
+    let rest = rest.trim_end_matches("_CLIENT").trim_end_matches("_SERVER");
+    let version = match rest.replace(['v', '_'], "").as_str() {
+        "SSL3" | "SSLv3" => "SSL 3.0",
+        "TLS1" | "TLS10" => "1.0",
+        "TLS11" => "1.1",
+        "TLS12" => "1.2",
+        "TLS13" => "1.3",
+        "TLS" | "ANY" | "DEFAULT" => return Some(None),
+        _ => return None,
+    };
+    Some(Some(version))
+}
+
+/// The files in which packages say what they are and need. They name packages for
+/// cryptography, which uses none. `true` for one of these.
+pub(super) fn package(into: &mut Cryptography, file: &File, name: &str) -> bool {
+    let path = file.path;
+    // What `gem` writes beside the files of a package.
+    let is_gem = path.contains(".gem!/") && !path.contains("!/data.tar");
+    let text = String::from_utf8_lossy(file.bytes);
+    let value = |key: &str| {
+        let mut lines = text.lines().take(10_000);
+        lines.find_map(|line| Some(line.strip_prefix(key)?.trim().to_owned()))
+    };
+    let own = match name {
+        "checksums.yaml" if is_gem => None,
+        "metadata" if is_gem => value("name:"),
+        "composer.json" | "meta.json" | "mymeta.json" => {
+            let whole: Option<serde_json::Value> = serde_json::from_slice(file.bytes).ok();
+            let Some(whole) = whole.filter(serde_json::Value::is_object) else {
+                return false;
+            };
+            whole["name"].as_str().map(str::to_owned)
+        }
+        "meta.yml" | "mymeta.yml" => value("name:"),
+        "composer.lock" | "installed.json" | "gemfile.lock" => None,
+        _ => return false,
+    };
+    let own = own.unwrap_or_default();
+    let own = own.trim_matches(['"', '\'']);
+    if !is_dependency(path) && table::is_package(own) {
+        into.missed(path, LIBRARY);
+    }
+    true
+}

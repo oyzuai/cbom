@@ -298,7 +298,7 @@ const LONGEST: usize = 20;
 /// The first word for cryptography. It is written in many ways: `SHA-256`,
 /// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
-fn word(line: &[u8]) -> Option<&'static str> {
+pub(super) fn word(line: &[u8]) -> Option<&'static str> {
     let mut at = 0;
     while at < line.len() {
         let begins = line[at].is_ascii_alphanumeric()
