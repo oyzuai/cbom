@@ -21,6 +21,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -468,6 +469,54 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{program}, {at}: {answer}");
     }
+}
+
+/// A Go that came out after the last look at one isn't read as if it were known.
+#[test]
+fn a_newer_go_is_not_checked() {
+    let path = folder().join("corpus/built/go-linux-amd64.zst");
+    let mut program = Vec::new();
+    let packed = fs::File::open(path).unwrap();
+    let mut packed = ruzstd::decoding::StreamingDecoder::new(packed).unwrap();
+    packed.read_to_end(&mut program).unwrap();
+    let start = b"go1.";
+    let build = b"\xff Go buildinf:";
+    let build = program
+        .windows(build.len())
+        .position(|bytes| bytes == build);
+    let at = build.unwrap() + 33;
+    assert_eq!(&program[at..at + 4], start);
+    let length = usize::from(program[at - 1]);
+    let answer = |version: &str| {
+        let mut program = program.clone();
+        // What follows the version is no part of its number.
+        let version = format!("{version:length$}");
+        program[at..at + length].copy_from_slice(version.as_bytes());
+        let mut detector = Cryptography::new([]);
+        let limits = Limits::default();
+        let path = std::env::temp_dir().join(format!("{}-{}", std::process::id(), version.trim()));
+        fs::write(&path, program).unwrap();
+        let answer = walk::artifact(&path, "server", &mut [&mut detector], limits);
+        fs::remove_file(path).unwrap();
+        answer["detectors"][0].clone()
+    };
+    let known = answer("go1.27.5");
+    assert_eq!(
+        (text(&known["state"]), &known["reason"]),
+        ("covered", &Value::Null)
+    );
+    let patch = answer("go1.27.9");
+    assert_eq!(text(&patch["state"]), "covered");
+    assert!(
+        text(&patch["reason"]).contains("was built with Go 1.27.9"),
+        "{patch}"
+    );
+    let line = answer("go1.99.1");
+    assert_eq!(text(&line["state"]), "partial");
+    assert!(
+        text(&line["parts"][0]).contains("was built with Go 1.99.1"),
+        "{line}"
+    );
 }
 
 /// What only the code of a protocol uses says so, and what the program uses as

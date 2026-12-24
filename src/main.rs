@@ -222,6 +222,9 @@ fn summary(name: &str, answer: &Value) {
     };
     let count = findings.map_or(0, Vec::len);
     eprintln!("{}: {state}, {count} findings", printable(name));
+    if let Some(reason) = record["reason"].as_str() {
+        eprintln!("  note: {}", printable(reason));
+    }
     for part in record["parts"].as_array().into_iter().flatten() {
         eprintln!(
             "  not read: {}",
