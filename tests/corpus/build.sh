@@ -103,14 +103,10 @@ cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
 packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
+# `src/python/run.py` runs what is planted against the real libraries.
+python3 -I "$here/python.py" "$here/src/python" "$out"
+
 # What is not read yet.
-(cd "$here/src/python" && python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as wheel:
-    for name in ("planted.py", "planted-1.0.0.dist-info/METADATA"):
-        text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
-        wheel.writestr(zipfile.ZipInfo(name), text)
-' "$out/planted-1.0.0-py3-none-any.whl")
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
 pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
