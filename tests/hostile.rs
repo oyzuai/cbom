@@ -884,11 +884,11 @@ fn arrays_in_arrays_end_somewhere() {
 fn names_that_others_put_into_an_array_are_not_missed() {
     let bytes = built("arrays.jar");
     let answer = scan("arrays.jar", &bytes, Limits::default());
-    // A name from outside can get to the calls in two of these, and which call
-    // gets it can't be told in the third.
+    // A name from outside can get to the calls in seven of these, and which call
+    // gets it can't be told in the eighth.
     let parts = &answer["detectors"][0]["parts"];
-    assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
-    assert!(parts[0].as_str().unwrap().contains("3 times"), "{parts}");
+    assert_eq!(parts.as_array().unwrap().len(), 3, "{parts}");
+    assert!(parts.to_string().contains("8 times"), "{parts}");
     let one = |class: &str| {
         let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
         let mut class_bytes = Vec::new();
@@ -901,10 +901,19 @@ fn names_that_others_put_into_an_array_are_not_missed() {
             .unwrap();
         scan("A.class", &class_bytes, Limits::default())
     };
-    for class in ["Put", "Copied"] {
+    for class in ["Put", "Copied", "Looked"] {
         assert_eq!(state(&one(class)), "covered");
     }
-    for class in ["Handed", "Called", "Several"] {
+    let answer = one("Unknown");
+    for name in ["AES", "DES/ECB"] {
+        assert!(
+            unread(&answer).contains(&format!("for \\\"{name}\\\", which")),
+            "{answer}"
+        );
+    }
+    for class in [
+        "Handed", "Called", "Several", "Nested", "Listed", "Passed", "Shared", "Boxed",
+    ] {
         let answer = one(class);
         assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
@@ -1006,6 +1015,49 @@ fn many_names_through_many_fields_end_somewhere() {
     assert!(said.contains("not read"), "{said}");
 }
 
+/// Each text is put together from others that are, and some from themselves.
+#[test]
+fn texts_put_together_from_each_other_end_somewhere() {
+    const TEXT: &str = "Ljava/lang/String;";
+    let mut classes = Vec::new();
+    for file in 0..40 {
+        let mut class = Class::default();
+        let concat = class.call(
+            "java/lang/String",
+            "concat",
+            &format!("({TEXT}{TEXT}){TEXT}"),
+        );
+        let fields: Vec<_> = (0..1_000)
+            .map(|index| class.field("a/A", &format!("f{}", (file * 700 + index) % 20_000)))
+            .collect();
+        let mut code = Vec::new();
+        for index in 0..1_000 {
+            let (one, other) = (&fields[index][0], &fields[(index * 7 + 1) % 1_000][0]);
+            let to = &fields[(index * 3 + 2) % 1_000][1];
+            code.extend([&one[..], other, &concat, to].concat());
+        }
+        for (index, field) in fields.iter().enumerate() {
+            let name = class.load(&format!("AES/{file}/{index}"));
+            code.extend([&name[..], &field[1]].concat());
+        }
+        let ask = class.call(DIGEST, "getInstance", KIND);
+        code.extend([&fields[400][0][..], &ask].concat());
+        code.push(0xb1);
+        let name = if file == 0 {
+            "a/A".to_owned()
+        } else {
+            format!("a/A{file}")
+        };
+        classes.push((format!("A{file}.class"), class.build(&name, &[code])));
+    }
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    let said = is_cheap("texts.jar", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
+}
+
 #[test]
 fn long_names_in_many_files_cannot_fill_memory() {
     let long = "p".repeat(1_000_000);
@@ -1019,6 +1071,48 @@ fn long_names_in_many_files_cannot_fill_memory() {
     bytes.extend(END);
     let said = is_cheap("paths.tar.gz", &gzip(&bytes));
     assert!(said.contains("1 findings"), "{said}");
+}
+
+#[test]
+fn long_texts_that_a_program_uses_everywhere_end_somewhere() {
+    let long = "x".repeat(4 << 20);
+    let calls = made::CREATE[..5].repeat(200_000);
+    let kind = format!("Sha256`{long}");
+    let caller = Assembly {
+        method: &long,
+        code: &calls,
+        ..Assembly::default()
+    };
+    let member = Assembly {
+        member: &long,
+        code: &calls,
+        uses: ("System.Security.Cryptography", "Aes"),
+        ..Assembly::default()
+    };
+    // `new` of its own type.
+    let makes = [0x73, 1, 0, 0, 0x06].repeat(200_000);
+    let kind = Assembly {
+        kind: &kind,
+        method: ".ctor",
+        code: &makes,
+        ..Assembly::default()
+    };
+    let signature = Assembly {
+        uses: ("System.Security.Cryptography", "Rfc2898DeriveBytes"),
+        member: ".ctor",
+        signature: &[&[0x20, 2, 1][..], &vec![0x0e; 16 << 20]].concat(),
+        code: &calls,
+        ..Assembly::default()
+    };
+    for (name, assembly) in [
+        ("caller", caller),
+        ("member", member),
+        ("kind", kind),
+        ("signature", signature),
+    ] {
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        assert!(said.contains(" 1 findings"), "{name}: {said}");
+    }
 }
 
 #[test]
