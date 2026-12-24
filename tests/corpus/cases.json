@@ -463,6 +463,12 @@
         "kind": "protocol"
       }
     ],
+    "java-checks": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "image": [
       {
         "name": "CN=rsa.example",
@@ -2600,6 +2606,18 @@
       "coverage": "covered"
     },
     {
+      "artifact": "checks.jar",
+      "stack": "Java",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
       "artifact": "planted.jar",
       "stack": "Java",
       "shape": "Jar",
@@ -3842,6 +3860,18 @@
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
       }
+    },
+    {
+      "artifact": "checks.dex",
+      "stack": "Android",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "android-debug.apk",

@@ -52,6 +52,11 @@ cp "$work/release/classes.dex" "$work/bundle/base/dex"
 cp "$work/mapping.txt" "$work/bundle/BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
 zip_of "$out/android.aab" -C "$work/bundle" .
 
+# Connections with and without a check of the certificate, from a jar that build.sh made.
+mkdir "$work/checks"
+r8 D8 --min-api 26 --output "$work/checks" "$out/checks.jar" 2>/dev/null
+cp "$work/checks/classes.dex" "$out/checks.dex"
+
 # A library for apps.
 mkdir "$work/library"
 cp "$work/classes.jar" "$src/AndroidManifest.xml" "$work/library"
