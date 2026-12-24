@@ -1,0 +1,8 @@
+{
+  "name": "planted-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "esbuild src/main.ts --bundle --minify --sourcemap --platform=node" },
+  "dependencies": { "planted-library": "1.0.0" }
+}
