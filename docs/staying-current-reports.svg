@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="A report is a form. A program checks it, a sealed box tries it, and only the measurement goes on to the loop. Free text goes to a Claude without tools that can only fill in the same form">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .ai { fill: #ede9fe; stroke: #7c3aed } .person { fill: #fef3c7; stroke: #b45309 }
+    .area { fill: none; stroke-dasharray: 5 4; stroke: #94a3b8 }
+    .weak { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="330"/>
+  <rect class="area" x="12" y="12" width="640" height="226" rx="8"/>
+  <text class="small" x="24" y="32" text-anchor="start">Reads what strangers wrote. Can’t change anything.</text>
+  <rect class="person" x="28" y="50" width="150" height="68" rx="6"/>
+  <text x="103" y="71" text-anchor="middle">A report</text>
+  <text class="small" x="103" y="89" text-anchor="middle">a form, sent</text>
+  <text class="small" x="103" y="105" text-anchor="middle">by a person</text>
+  <rect x="250" y="50" width="150" height="68" rx="6"/>
+  <text x="325" y="71" text-anchor="middle">Intake</text>
+  <text class="small" x="325" y="89" text-anchor="middle">checks the form,</text>
+  <text class="small" x="325" y="105" text-anchor="middle">drops repeats</text>
+  <rect x="480" y="50" width="150" height="68" rx="6"/>
+  <text x="555" y="71" text-anchor="middle">Box</text>
+  <text class="small" x="555" y="89" text-anchor="middle">gets the package from</text>
+  <text class="small" x="555" y="105" text-anchor="middle">its registry, runs it</text>
+  <path d="M178 84H248"/>
+  <path d="M400 84H478"/>
+  <text class="small" x="439" y="76" text-anchor="middle">fields</text>
+  <rect class="ai" x="250" y="156" width="150" height="68" rx="6"/>
+  <text x="325" y="177" text-anchor="middle">Free-text reader</text>
+  <text class="small" x="325" y="195" text-anchor="middle">can only fill in</text>
+  <text class="small" x="325" y="211" text-anchor="middle">the same form</text>
+  <path d="M310 118V154"/>
+  <text class="small" x="302" y="141" text-anchor="end">only a text</text>
+  <path d="M345 156V120"/>
+  <text class="small" x="353" y="141" text-anchor="start">fields</text>
+  <rect class="area" x="676" y="12" width="192" height="226" rx="8"/>
+  <text class="small" x="688" y="32" text-anchor="start">Never sees the report</text>
+  <rect x="692" y="50" width="160" height="68" rx="6"/>
+  <text x="772" y="71" text-anchor="middle">The loop</text>
+  <text class="small" x="772" y="89" text-anchor="middle">draft, gate, review,</text>
+  <text class="small" x="772" y="105" text-anchor="middle">publish</text>
+  <path d="M630 84H690"/>
+  <text class="small" x="772" y="150" text-anchor="middle">gets only what the</text>
+  <text class="small" x="772" y="166" text-anchor="middle">box measured</text>
+  <path d="M555 118V262H105V120"/>
+  <text class="small" x="330" y="280" text-anchor="middle">a fixed answer: confirmed, couldn’t reproduce, or already known</text>
+  <rect x="20" y="298" width="16" height="16" rx="3"/>
+  <text class="small" x="44" y="310" text-anchor="start">a program</text>
+  <rect class="ai" x="130" y="298" width="16" height="16" rx="3"/>
+  <text class="small" x="154" y="310" text-anchor="start">Claude, without tools or secrets</text>
+  <rect class="person" x="360" y="298" width="16" height="16" rx="3"/>
+  <text class="small" x="384" y="310" text-anchor="start">a person</text>
+</svg>

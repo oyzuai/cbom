@@ -9,8 +9,8 @@ use crate::{
     archive::{self, Entry},
     bundle,
     contents::{self, Content, Contents, Hashed},
-    links::Links,
-    shortened,
+    links::{self, Links},
+    phar, shortened,
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
@@ -224,11 +224,11 @@ impl unpack::Out for Files<'_, '_, '_> {
     }
 
     fn empty(&mut self, name: &str) {
-        self.walk.links.there(self.path, name);
+        self.walk.there(self.path, name);
     }
 
     fn link(&mut self, name: &str, to: &str) {
-        self.walk.links.link(self.path, name, to);
+        self.walk.link(self.path, name, to);
     }
 
     /// Nothing more is read once there were too many files, so nothing more is done.
@@ -275,6 +275,29 @@ impl unpack::Out for Files<'_, '_, '_> {
 }
 
 impl Walk<'_, '_> {
+    /// Something is in an archive, which links can lead to.
+    fn there(&mut self, archive: &str, name: &str) {
+        if self.pay_for(archive, name) {
+            self.links.there(archive, name);
+        }
+    }
+
+    fn link(&mut self, archive: &str, name: &str, to: &str) {
+        if self.pay_for(archive, name) {
+            self.links.link(archive, name, to);
+        }
+    }
+
+    /// The first time that there is nothing left for it, that is said.
+    fn pay_for(&mut self, archive: &str, name: &str) -> bool {
+        let was_over = self.budget.is_over();
+        let is_paid = self.budget.unpack(links::work(archive, name)).is_some();
+        if !is_paid && !was_over {
+            self.unread(archive, SPENT);
+        }
+        is_paid
+    }
+
     /// Links can lead to what comes after them, so this is done at the end.
     fn follow(&mut self) {
         let budget = &self.budget;
@@ -456,8 +479,8 @@ impl Walk<'_, '_> {
                 return Ok(());
             };
             let needs = compress::needs(kind, &head);
-            self.held += needs;
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
+            self.held += needs;
             let read = self.stream(path, &mut inner, depth + 1);
             let rest = inner.rest();
             self.held -= needs;
@@ -486,8 +509,8 @@ impl Walk<'_, '_> {
                 Entry::Missed(reason) => {
                     self.inner(path, name, Some(reason), &mut io::empty(), depth);
                 }
-                Entry::Empty => self.links.there(path, name),
-                Entry::Link(to) => self.links.link(path, name, to),
+                Entry::Empty => self.there(path, name),
+                Entry::Link(to) => self.link(path, name, to),
             });
         }
         if head.starts_with(archive::AR) {
@@ -541,17 +564,17 @@ impl Walk<'_, '_> {
             self.unread(path, "has an archive in it that was not opened");
         }
         // The program that starts it is a file by itself, so it is shown too.
-        let (packed, wrong) = bundle::files(bytes);
-        for file in packed {
-            if file.compressed {
-                let mut content = flate2::read::DeflateDecoder::new(file.bytes);
-                self.inner(path, &file.name, None, &mut content, depth);
-            } else {
-                self.inner(path, &file.name, None, &mut Cursor::new(file.bytes), depth);
+        for (packed, wrong) in [bundle::files(bytes), phar::files(bytes)] {
+            for file in packed {
+                let mut content: Box<dyn Read> = match file.compressed {
+                    true => Box::new(flate2::read::DeflateDecoder::new(file.bytes)),
+                    false => Box::new(Cursor::new(file.bytes)),
+                };
+                self.inner(path, &file.name, file.skipped, &mut *content, depth);
             }
-        }
-        if let Some(wrong) = wrong {
-            self.unread(path, wrong);
+            if let Some(wrong) = wrong {
+                self.unread(path, wrong);
+            }
         }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
@@ -618,7 +641,7 @@ impl Walk<'_, '_> {
                     // A folder has no contents, whatever its name.
                     let empty = entry.size() == 0 && entry.compressed_size() <= 2;
                     if empty && entry.is_dir() {
-                        self.links.there(path, &name);
+                        self.there(path, &name);
                         continue;
                     }
                     if !entry.is_symlink() {
@@ -660,7 +683,7 @@ impl Walk<'_, '_> {
         depth: usize,
     ) {
         self.contents.inside += 1;
-        self.links.there(archive, name);
+        self.there(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = within(archive, name);
         if let Some(reason) = skipped {
