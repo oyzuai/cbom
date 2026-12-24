@@ -1,0 +1,48 @@
+# How it works
+
+![An artifact goes through the walk to the readers, and their findings to a document](design.svg)
+
+**The walk** (`src/walk.rs`) opens an artifact and everything in it: archives in
+archives, compressed layers, .NET programs with their assemblies behind them. It
+hands each file once to every *detector*, with its bytes and its path from the
+artifact's name on (`app.war!/WEB-INF/lib/a.jar!/a/B.class`). It is the only part
+that unpacks, so it is the only part that has to keep the limits: the size of a
+file, everything read, everything in memory, the number of files and the depth.
+Reaching one is reported as something that wasn't read.
+
+**A detector** (the `Detector` trait in `src/lib.rs`) looks for one kind of thing.
+It answers with findings, and with one of three states: covered, partial (and
+which parts were not read), or not covered. The same bytes give the same answer
+for the same versions of the walk and the detector, so answers can be kept by the
+digest of an artifact.
+
+**The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
+it is, and has a reader for each:
+
+- *Go* (`crypto/go.rs`): every Go program has the names of its functions for stack
+  traces, also when it was stripped. Its tables say which function each piece of
+  code came from, also after inlining, so calls are followed back to who makes them.
+- *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code is
+  read far enough to tell which text goes to which call.
+- *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
+  instructions of each method say which it uses, in which order.
+- *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
+  text inside any other file. Only the kind of a private key is ever kept.
+- *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
+  yet, and are reported as not read.
+
+**The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
+their standards. What has no place there is a property with the tool's name in
+front, which is the extension both standards provide.
+
+## Choices
+
+- Built files are read instead of source code, because they are what runs: they
+  have the dependencies, and what the linker left out is not in them.
+- Artifacts are hostile input. Nothing is run, unsafe code is forbidden, sizes and
+  counts are checked before memory is taken for them, and arithmetic stops at an
+  overflow in release builds too.
+- The parsers for class files, .NET metadata, DER and Go tables are written here.
+  Each reads only the small part that is needed, and a general library would bring
+  more code to trust.
+- `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

@@ -1,0 +1,361 @@
+//! Algorithms by one name each, whatever a language calls them. Families and
+//! primitives are the words of CycloneDX 1.7.
+
+/// One algorithm or protocol. Two uses with the same name are the same thing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Algorithm {
+    pub name: &'static str,
+    /// `None` for a protocol.
+    pub primitive: Option<&'static str>,
+    pub family: Option<&'static str>,
+    pub parameter: Option<&'static str>,
+    pub mode: Option<&'static str>,
+}
+
+impl Algorithm {
+    const fn new(
+        name: &'static str,
+        primitive: &'static str,
+        family: Option<&'static str>,
+        parameter: Option<&'static str>,
+    ) -> Self {
+        Self {
+            name,
+            primitive: Some(primitive),
+            family,
+            parameter,
+            mode: None,
+        }
+    }
+
+    /// The same algorithm with a size or curve that was seen.
+    pub(super) fn with(self, parameter: Option<&'static str>) -> Self {
+        Self {
+            parameter: self.parameter.or(parameter),
+            ..self
+        }
+    }
+
+    /// `RSA` with 2048 bits is `RSA-2048`; `SHA-256` says it already.
+    pub(super) fn full_name(self) -> String {
+        let mode = self.mode.map(str::to_ascii_uppercase);
+        let name = match mode {
+            Some(mode) if !self.name.contains(&mode) => format!("{}-{mode}", self.name),
+            _ => self.name.to_owned(),
+        };
+        match self.parameter {
+            Some(parameter) if !self.name.contains(parameter) => format!("{name}-{parameter}"),
+            _ => name,
+        }
+    }
+
+    /// The same cipher in a mode, by the name CycloneDX has for it.
+    pub(super) fn in_mode(self, mode: &str) -> Self {
+        // Known pairs have a name of their own.
+        if let Some(own) = named(&format!("{}-{}", self.name, mode.to_ascii_uppercase())) {
+            return own.with(self.parameter);
+        }
+        let mode = MODES.iter().find(|(_, known)| *known == mode);
+        Self {
+            mode: mode.map(|(_, known)| *known).or(self.mode),
+            ..self
+        }
+    }
+
+    /// What it can only be used for. A signature can be made or checked, and a
+    /// cipher can go either way, so those have to be seen.
+    pub(super) fn only_function(self) -> Option<&'static str> {
+        match self.primitive? {
+            "hash" => Some("digest"),
+            "mac" => Some("tag"),
+            "kdf" => Some("keyderive"),
+            _ => None,
+        }
+    }
+}
+
+/// Name, primitive, family, parameter set.
+type Row = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+const ALGORITHMS: &[Row] = &[
+    ("3DES", "block-cipher", Some("3DES"), None),
+    ("AES", "block-cipher", Some("AES"), None),
+    ("AES-CBC", "block-cipher", Some("AES"), None),
+    ("AES-CCM", "ae", Some("AES"), None),
+    ("AES-CFB", "block-cipher", Some("AES"), None),
+    ("AES-CTR", "block-cipher", Some("AES"), None),
+    ("AES-ECB", "block-cipher", Some("AES"), None),
+    ("AES-GCM", "ae", Some("AES"), None),
+    ("AES-KW", "key-wrap", Some("AES"), None),
+    ("AES-OFB", "block-cipher", Some("AES"), None),
+    ("ARIA", "block-cipher", Some("ARIA"), None),
+    ("Argon2", "kdf", Some("Argon2"), None),
+    ("BLAKE2b", "hash", Some("BLAKE2"), None),
+    ("BLAKE2s", "hash", Some("BLAKE2"), None),
+    ("BLAKE3", "hash", Some("BLAKE3"), None),
+    ("Blowfish", "block-cipher", Some("Blowfish"), None),
+    ("CAST5", "block-cipher", Some("CAST5"), None),
+    ("CMAC", "mac", Some("CMAC"), None),
+    ("Camellia", "block-cipher", Some("CAMELLIA"), None),
+    ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
+    ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    ("DES", "block-cipher", Some("DES"), None),
+    ("DH", "key-agree", Some("FFDH"), None),
+    ("DSA", "signature", Some("DSA"), None),
+    ("EC", "other", None, None),
+    ("ECDH", "key-agree", Some("ECDH"), None),
+    ("ECDSA", "signature", Some("ECDSA"), None),
+    (
+        "ECDSA-secp256k1",
+        "signature",
+        Some("ECDSA"),
+        Some("secp256k1"),
+    ),
+    ("Ed25519", "signature", Some("EdDSA"), Some("Ed25519")),
+    ("Ed448", "signature", Some("EdDSA"), Some("Ed448")),
+    ("EdDSA", "signature", Some("EdDSA"), None),
+    ("ElGamal", "pke", Some("ElGamal"), None),
+    ("HKDF", "kdf", Some("HKDF"), None),
+    ("HMAC", "mac", Some("HMAC"), None),
+    ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),
+    ("HMAC-SHA-1", "mac", Some("HMAC"), Some("SHA-1")),
+    ("HMAC-SHA-224", "mac", Some("HMAC"), Some("SHA-224")),
+    ("HMAC-SHA-256", "mac", Some("HMAC"), Some("SHA-256")),
+    ("HMAC-SHA-384", "mac", Some("HMAC"), Some("SHA-384")),
+    ("HMAC-SHA-512", "mac", Some("HMAC"), Some("SHA-512")),
+    ("HMAC-SHA3-256", "mac", Some("HMAC"), Some("SHA3-256")),
+    ("HMAC-SHA3-384", "mac", Some("HMAC"), Some("SHA3-384")),
+    ("HMAC-SHA3-512", "mac", Some("HMAC"), Some("SHA3-512")),
+    ("HPKE", "combiner", Some("HPKE"), None),
+    ("IDEA", "block-cipher", Some("IDEA"), None),
+    ("MD2", "hash", Some("MD2"), None),
+    ("MD4", "hash", Some("MD4"), None),
+    ("MD5", "hash", Some("MD5"), None),
+    ("ML-DSA", "signature", Some("ML-DSA"), None),
+    ("ML-DSA-44", "signature", Some("ML-DSA"), Some("44")),
+    ("ML-DSA-65", "signature", Some("ML-DSA"), Some("65")),
+    ("ML-DSA-87", "signature", Some("ML-DSA"), Some("87")),
+    ("ML-KEM", "kem", Some("ML-KEM"), None),
+    ("ML-KEM-1024", "kem", Some("ML-KEM"), Some("1024")),
+    ("ML-KEM-512", "kem", Some("ML-KEM"), Some("512")),
+    ("ML-KEM-768", "kem", Some("ML-KEM"), Some("768")),
+    ("PBES1", "other", Some("PBES1"), None),
+    ("PBES2", "other", Some("PBES2"), None),
+    ("PBKDF2", "kdf", Some("PBKDF2"), None),
+    ("Poly1305", "mac", Some("Poly1305"), None),
+    ("RC2", "block-cipher", Some("RC2"), None),
+    ("RC4", "stream-cipher", Some("RC4"), None),
+    ("RIPEMD-160", "hash", Some("RIPEMD"), Some("160")),
+    // A key alone doesn't say what it is for, and CycloneDX has no family for
+    // that.
+    ("RSA", "other", None, None),
+    ("RSAES-OAEP", "pke", Some("RSAES-OAEP"), None),
+    ("RSAES-PKCS1", "pke", Some("RSAES-PKCS1"), None),
+    ("RSASSA-PKCS1", "signature", Some("RSASSA-PKCS1"), None),
+    ("RSASSA-PSS", "signature", Some("RSASSA-PSS"), None),
+    ("SEED", "block-cipher", Some("SEED"), None),
+    ("SHA-1", "hash", Some("SHA-1"), None),
+    ("SHA-224", "hash", Some("SHA-2"), Some("224")),
+    ("SHA-256", "hash", Some("SHA-2"), Some("256")),
+    ("SHA-384", "hash", Some("SHA-2"), Some("384")),
+    ("SHA-512", "hash", Some("SHA-2"), Some("512")),
+    ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
+    ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    ("SHA3-224", "hash", Some("SHA-3"), Some("224")),
+    ("SHA3-256", "hash", Some("SHA-3"), Some("256")),
+    ("SHA3-384", "hash", Some("SHA-3"), Some("384")),
+    ("SHA3-512", "hash", Some("SHA-3"), Some("512")),
+    ("SHAKE128", "xof", Some("SHA-3"), Some("128")),
+    ("SHAKE256", "xof", Some("SHA-3"), Some("256")),
+    ("SLH-DSA", "signature", Some("SLH-DSA"), None),
+    ("SM2", "other", Some("SM2"), None),
+    ("SM3", "hash", Some("SM3"), None),
+    ("SM4", "block-cipher", Some("SM4"), None),
+    ("Keccak-256", "hash", Some("SHA-3"), None),
+    ("Serpent", "block-cipher", Some("Serpent"), None),
+    ("CAST6", "block-cipher", Some("CAST6"), None),
+    ("Kyber", "kem", Some("ML-KEM"), None),
+    ("XSalsa20-Poly1305", "ae", Some("Salsa20"), None),
+    ("Whirlpool", "hash", Some("Whirlpool"), None),
+    ("Salsa20", "stream-cipher", Some("Salsa20"), None),
+    ("Twofish", "block-cipher", Some("Twofish"), None),
+    // A mode was seen, and the cipher in it couldn't be told.
+    ("Unknown cipher", "block-cipher", None, None),
+    ("X-Wing", "kem", None, None),
+    ("X25519", "key-agree", Some("ECDH"), Some("X25519")),
+    ("X448", "key-agree", Some("ECDH"), Some("X448")),
+    ("XChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("scrypt", "kdf", Some("scrypt"), None),
+];
+
+const MODES: &[(&str, &str)] = &[
+    ("AES-CBC", "cbc"),
+    ("AES-CCM", "ccm"),
+    ("AES-CFB", "cfb"),
+    ("AES-CTR", "ctr"),
+    ("AES-ECB", "ecb"),
+    ("AES-GCM", "gcm"),
+    ("AES-OFB", "ofb"),
+];
+
+pub(super) fn tls() -> Algorithm {
+    protocol("TLS")
+}
+
+pub(super) fn ssh() -> Algorithm {
+    protocol("SSH")
+}
+
+fn protocol(name: &'static str) -> Algorithm {
+    Algorithm {
+        name,
+        primitive: None,
+        family: None,
+        parameter: None,
+        mode: None,
+    }
+}
+
+/// The algorithm with exactly this name.
+pub(super) fn named(name: &str) -> Option<Algorithm> {
+    let (name, primitive, family, parameter) = *ALGORITHMS.iter().find(|row| row.0 == name)?;
+    Some(Algorithm {
+        mode: MODES
+            .iter()
+            .find(|(of, _)| *of == name)
+            .map(|(_, mode)| *mode),
+        ..Algorithm::new(name, primitive, family, parameter)
+    })
+}
+
+/// The key sizes that are in use.
+pub(super) fn size(bits: i32) -> Option<&'static str> {
+    const SIZES: &[&str] = &[
+        "56", "112", "128", "160", "168", "192", "224", "256", "384", "512", "521", "768", "1024",
+        "1536", "2048", "2432", "3072", "3200", "4096", "6144", "7680", "8192", "15360", "16384",
+    ];
+    let bits = bits.to_string();
+    SIZES.iter().find(|size| **size == bits).copied()
+}
+
+/// A curve by any of its names.
+pub(super) fn curve(name: &str) -> Option<&'static str> {
+    Some(
+        match name.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+            "secp192r1" | "nistp192" | "p192" | "prime192v1" => "P-192",
+            "secp224r1" | "nistp224" | "p224" => "P-224",
+            "secp256r1" | "nistp256" | "p256" | "prime256v1" => "P-256",
+            "secp384r1" | "nistp384" | "p384" => "P-384",
+            "secp521r1" | "nistp521" | "p521" => "P-521",
+            "secp256k1" => "secp256k1",
+            "brainpoolp256r1" => "brainpoolP256r1",
+            "brainpoolp384r1" => "brainpoolP384r1",
+            "brainpoolp512r1" => "brainpoolP512r1",
+            _ => return None,
+        },
+    )
+}
+
+/// A hash by the many ways to write it: `SHA256`, `sha-256`, `SHA3_256`.
+pub(super) fn hash(name: &str) -> Option<Algorithm> {
+    let plain: String = name
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | '/' | '.'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    named(match plain.as_str() {
+        "MD2" => "MD2",
+        "MD4" => "MD4",
+        "MD5" => "MD5",
+        "SHA" | "SHA1" => "SHA-1",
+        "SHA224" => "SHA-224",
+        "SHA256" => "SHA-256",
+        "SHA384" => "SHA-384",
+        "SHA512" => "SHA-512",
+        "SHA512224" => "SHA-512/224",
+        "SHA512256" => "SHA-512/256",
+        "SHA3224" => "SHA3-224",
+        "SHA3256" => "SHA3-256",
+        "SHA3384" => "SHA3-384",
+        "SHA3512" => "SHA3-512",
+        "SHAKE128" => "SHAKE128",
+        "SHAKE256" => "SHAKE256",
+        "BLAKE2B" | "BLAKE2B256" | "BLAKE2B384" | "BLAKE2B512" => "BLAKE2b",
+        "BLAKE2S" | "BLAKE2S256" => "BLAKE2s",
+        "RIPEMD160" | "RMD160" => "RIPEMD-160",
+        "SM3" => "SM3",
+        _ => return None,
+    })
+}
+
+/// HMAC with this hash, by any spelling of the hash. An HMAC with a hash that
+/// has no row is still an HMAC.
+pub(super) fn hmac(hashed: &str) -> Option<Algorithm> {
+    let hash = hash(hashed.trim_start_matches('-'))?;
+    named(&format!("HMAC-{}", hash.name)).or_else(|| named("HMAC"))
+}
+
+/// The classes of Bouncy Castle, which has the same ones for Java and .NET.
+/// `None` for one that names no algorithm, such as a key or a padding.
+pub(super) fn bouncy_castle(class: &str) -> Option<(Algorithm, Option<&'static str>)> {
+    let class = class.to_ascii_lowercase();
+    if let Some(name) = class.strip_suffix("digest") {
+        return hash(name).map(|hash| (hash, None));
+    }
+    let (name, function) = match class.as_str() {
+        "aesengine" | "aeslightengine" | "aesfastengine" | "aesutilities" => ("AES", None),
+        "ariaengine" => ("ARIA", None),
+        "blowfishengine" => ("Blowfish", None),
+        "camelliaengine" => ("Camellia", None),
+        "cast5engine" => ("CAST5", None),
+        "chacha7539engine" | "chachaengine" => ("ChaCha20", None),
+        "chacha20poly1305" => ("ChaCha20-Poly1305", None),
+        "desengine" => ("DES", None),
+        "desedeengine" | "desedeengine2" => ("3DES", None),
+        "ideaengine" => ("IDEA", None),
+        "rc2engine" => ("RC2", None),
+        "rc4engine" => ("RC4", None),
+        "salsa20engine" => ("Salsa20", None),
+        "seedengine" => ("SEED", None),
+        "sm4engine" => ("SM4", None),
+        "twofishengine" => ("Twofish", None),
+        "rsaengine" | "rsablindedengine" => ("RSA", None),
+        "rsakeypairgenerator" => ("RSA", Some("keygen")),
+        "oaepencoding" => ("RSAES-OAEP", None),
+        "pkcs1encoding" => ("RSAES-PKCS1", None),
+        "psssigner" => ("RSASSA-PSS", None),
+        "rsadigestsigner" => ("RSASSA-PKCS1", None),
+        "dsasigner" => ("DSA", None),
+        "ecdsasigner" => ("ECDSA", None),
+        "ed25519signer" => ("Ed25519", None),
+        "ed448signer" => ("Ed448", None),
+        "eckeypairgenerator" => ("EC", Some("keygen")),
+        "ecdhbasicagreement" | "ecdhcbasicagreement" => ("ECDH", Some("keyderive")),
+        "x25519agreement" => ("X25519", Some("keyderive")),
+        "x448agreement" => ("X448", Some("keyderive")),
+        "dhbasicagreement" | "dhagreement" => ("DH", Some("keyderive")),
+        "elgamalengine" => ("ElGamal", None),
+        "hmac" => ("HMAC", None),
+        "cmac" => ("CMAC", None),
+        "poly1305" => ("Poly1305", None),
+        "hkdfbytesgenerator" => ("HKDF", None),
+        "pkcs5s2parametersgenerator" => ("PBKDF2", None),
+        "argon2bytesgenerator" => ("Argon2", None),
+        "bcrypt" | "openbsdbcrypt" => ("bcrypt", None),
+        "scrypt" => ("scrypt", None),
+        "mlkemgenerator" => ("ML-KEM", Some("encapsulate")),
+        "mlkemextractor" => ("ML-KEM", Some("decapsulate")),
+        "mlkemkeypairgenerator" => ("ML-KEM", Some("keygen")),
+        "mldsasigner" => ("ML-DSA", None),
+        "mldsakeypairgenerator" => ("ML-DSA", Some("keygen")),
+        "slhdsasigner" => ("SLH-DSA", None),
+        _ => return None,
+    };
+    Some((named(name)?, function))
+}

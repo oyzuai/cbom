@@ -1,0 +1,20 @@
+[package]
+name = "planted"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "planted"
+path = "main.rs"
+
+[dependencies]
+sha2 = "0.11"
+
+[profile.release]
+strip = true
+opt-level = "z"
+lto = true
+panic = "abort"
+
+[workspace]

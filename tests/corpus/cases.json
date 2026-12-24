@@ -1,0 +1,740 @@
+{
+  "planted": {
+    "go": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "RC4",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "ML-DSA-65",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "ML-KEM-768",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature"
+      }
+    ],
+    "java": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "RC4",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ML-DSA-65",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "library": [
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "dotnet": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "keys": [
+      {
+        "name": "CN=rsa.example",
+        "kind": "certificate",
+        "in": "rsa.crt"
+      },
+      {
+        "name": "CN=ec.example",
+        "kind": "certificate",
+        "in": "ec.crt"
+      },
+      {
+        "name": "CN=ed.example",
+        "kind": "certificate",
+        "in": "ed.crt"
+      },
+      {
+        "name": "CN=ec.example",
+        "kind": "certificate",
+        "in": "ec.der"
+      },
+      {
+        "name": "CN=ec.example",
+        "kind": "certificate",
+        "in": "store.jks"
+      },
+      {
+        "name": "CN=ec.example",
+        "kind": "certificate",
+        "in": "store.p12"
+      },
+      {
+        "name": "RSA-3072 private key",
+        "kind": "private key",
+        "in": "rsa.key"
+      },
+      {
+        "name": "EC-P-256 private key",
+        "kind": "private key",
+        "in": "ec.key"
+      },
+      {
+        "name": "Ed25519 private key",
+        "kind": "private key",
+        "in": "ed.key"
+      },
+      {
+        "name": "Ed25519 private key",
+        "kind": "private key",
+        "in": "ssh_key"
+      },
+      {
+        "name": "RSA-3072 private key",
+        "kind": "private key",
+        "in": "locked.key"
+      },
+      {
+        "name": "EC-P-256 private key",
+        "kind": "private key",
+        "in": "store.p12"
+      }
+    ],
+    "tls": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "image": [
+      {
+        "name": "CN=rsa.example",
+        "kind": "certificate"
+      }
+    ],
+    "md5": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "sha256": [
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "artifact": "go-linux-amd64.zst",
+      "stack": "Go",
+      "shape": "Program for Linux on x86-64",
+      "planted": [
+        "go"
+      ],
+      "coverage": "covered",
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "go-linux-arm64.zst",
+      "stack": "Go",
+      "shape": "Program for Linux on ARM",
+      "planted": [
+        "go"
+      ],
+      "coverage": "covered",
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "go-pie.zst",
+      "stack": "Go",
+      "shape": "Program that loads at any address (PIE)",
+      "planted": [
+        "go"
+      ],
+      "coverage": "covered",
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "go-darwin-arm64.zst",
+      "stack": "Go",
+      "shape": "Program for macOS on ARM",
+      "planted": [
+        "go"
+      ],
+      "coverage": "covered",
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "go-windows-amd64.exe.zst",
+      "stack": "Go",
+      "shape": "Program for Windows on x86-64",
+      "planted": [
+        "go"
+      ],
+      "coverage": "covered",
+      "partly": {
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "go-tls.zst",
+      "stack": "Go",
+      "shape": "TLS server",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "go-clean.zst",
+      "stack": "Go",
+      "shape": "Program without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted.jar",
+      "stack": "Java",
+      "shape": "Jar",
+      "planted": [
+        "java"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
+      },
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "shaded.jar",
+      "stack": "Java",
+      "shape": "Jar with its libraries merged in (shaded)",
+      "planted": [
+        "java",
+        "library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
+      },
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      },
+      "partly": {
+        "SHA-384": [
+          "SHA-384",
+          "A library's call is taken for the program's own"
+        ]
+      }
+    },
+    {
+      "artifact": "spring-boot.jar",
+      "stack": "Java",
+      "shape": "Jar with jars inside (Spring Boot)",
+      "planted": [
+        "java",
+        "library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
+      },
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "planted.war",
+      "stack": "Java",
+      "shape": "War",
+      "planted": [
+        "java",
+        "library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "SHA-1": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
+      },
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "clean.jar",
+      "stack": "Java",
+      "shape": "Jar without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "Planted.dll",
+      "stack": ".NET",
+      "shape": "Assembly",
+      "planted": [
+        "dotnet"
+      ],
+      "coverage": "covered",
+      "also": {
+        "AES": "The call beside the choice of CBC",
+        "RSA": "The calls that sign and encrypt, without the size"
+      }
+    },
+    {
+      "artifact": "planted.nupkg",
+      "stack": ".NET",
+      "shape": "NuGet package",
+      "planted": [
+        "dotnet"
+      ],
+      "coverage": "covered",
+      "also": {
+        "AES": "The call beside the choice of CBC",
+        "RSA": "The calls that sign and encrypt, without the size"
+      }
+    },
+    {
+      "artifact": "dotnet-single-file.zst",
+      "stack": ".NET",
+      "shape": "Single-file program",
+      "planted": [
+        "dotnet"
+      ],
+      "coverage": "covered",
+      "also": {
+        "AES": "The call beside the choice of CBC",
+        "RSA": "The calls that sign and encrypt, without the size"
+      }
+    },
+    {
+      "artifact": "Clean.dll",
+      "stack": ".NET",
+      "shape": "Assembly without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "keys.tar.gz",
+      "stack": "Certificates and keys",
+      "shape": "PEM, DER, OpenSSH, PKCS#12 and JKS files",
+      "planted": [
+        "keys"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has a private key behind a password",
+        "has certificates or keys behind a password"
+      ],
+      "partly": {
+        "RSA-3072 private key in locked.key": [
+          "Encrypted private key",
+          "What is behind a password can't be told"
+        ]
+      },
+      "misses": {
+        "CN=ec.example in store.p12": "It is behind a password",
+        "EC-P-256 private key in store.p12": "It is behind a password"
+      },
+      "also": {
+        "RSASSA-PKCS1": "It signs a certificate",
+        "ECDSA": "It signs a certificate",
+        "Ed25519": "It signs a certificate",
+        "SHA-256": "Part of the signatures",
+        "EC-P-256": "The key of a certificate",
+        "RSA-3072": "The key of a certificate",
+        "PBES2": "It protects the private key"
+      }
+    },
+    {
+      "artifact": "image.tar.zst",
+      "stack": "Container image",
+      "shape": "Go program, jar and certificate in gzip and zstd layers",
+      "planted": [
+        "go@server",
+        "java@app.jar",
+        "image"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "is text that names cryptography",
+        "native code is not read yet"
+      ],
+      "partly": {
+        "HMAC-SHA-256 in server": [
+          "HMAC",
+          "Which digest is used with it is not told"
+        ],
+        "ML-DSA-65 in server": [
+          "ML-DSA",
+          "The size is not told"
+        ]
+      },
+      "also": {
+        "AES": "Part of AES-GCM",
+        "3DES": "Part of 3DES-CBC",
+        "ECDH": "The call beside the choice of X25519",
+        "ECDSA": "The call that signs, without its curve",
+        "BLAKE2b": "Argon2 uses it",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate",
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar"
+      },
+      "misses": {
+        "SHA-1 in app.jar": "The name goes through a method of the program. It is listed as present, and the class as not fully read"
+      }
+    },
+    {
+      "artifact": "planted-1.0.0.tgz",
+      "stack": "Node.js",
+      "shape": "npm package",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "not-covered",
+      "unread": [
+        "JavaScript is not read yet"
+      ],
+      "misses": {
+        "MD5": "JavaScript is not read yet"
+      }
+    },
+    {
+      "artifact": "planted-1.0.0-py3-none-any.whl",
+      "stack": "Python",
+      "shape": "Wheel",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "not-covered",
+      "unread": [
+        "Python is not read yet"
+      ],
+      "misses": {
+        "MD5": "Python is not read yet"
+      }
+    },
+    {
+      "artifact": "rust-linux-amd64.zst",
+      "stack": "Rust",
+      "shape": "Program for Linux on x86-64",
+      "planted": [
+        "sha256"
+      ],
+      "coverage": "not-covered",
+      "unread": [
+        "native code is not read yet"
+      ],
+      "misses": {
+        "SHA-256": "Native code is not read yet"
+      }
+    },
+    {
+      "artifact": "native-openssl.zst",
+      "stack": "C and C++",
+      "shape": "Program for Linux that uses OpenSSL",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "not-covered",
+      "unread": [
+        "native code is not read yet"
+      ],
+      "misses": {
+        "MD5": "Native code is not read yet"
+      }
+    }
+  ]
+}
