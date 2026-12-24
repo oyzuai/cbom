@@ -16,9 +16,9 @@ use crate::SPENT;
 use class::{Class, Code, Constant, Member};
 use flow::{follow, types, Call, Flow, Source, Value};
 use names::{asked_of, choice, meaning, padding, says_enough};
-use program::{Name, Part, Place, Program, Written};
+use program::{Name, Part, Piece, Place, Program, Written};
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -30,6 +30,8 @@ const LIBRARIES: &[&str] = &[
 ];
 
 const DAMAGED: &str = "is not a class that can be read";
+const CURVE: &str = "Curve";
+const CHOSEN_CURVE: &str = "a curve is chosen when it runs";
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const TEXT: &str = "Ljava/lang/String;";
 const TEXTS: &str = "[Ljava/lang/String;";
@@ -44,6 +46,8 @@ pub(super) struct Later {
     files: Vec<String>,
     /// Where names of algorithms are written.
     origins: Vec<Occurrence>,
+    /// The call that the last one of these is for.
+    last_call: Option<u32>,
     /// Names of algorithms that each archive's code has, for whatever is asked
     /// for a name that can't be told.
     choices: BTreeMap<String, BTreeSet<(Algorithm, Name, u32)>>,
@@ -87,6 +91,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         class: &class,
         evidence,
         method: "",
+        depth: Cell::new(0),
         recipes: OnceCell::new(),
     };
     reader.declare(&mut into.java.program);
@@ -183,6 +188,18 @@ fn asks(call: &Call) -> Option<Asked> {
     // Others that take a name, by class and method.
     const OTHERS: &[(&str, &str, &str, &str)] = &[
         (
+            "java/security/spec/ECGenParameterSpec",
+            "<init>",
+            CURVE,
+            "ECGenParameterSpec",
+        ),
+        (
+            "java/security/spec/NamedParameterSpec",
+            "<init>",
+            CURVE,
+            "NamedParameterSpec",
+        ),
+        (
             "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
             "<init>",
             "Signature",
@@ -277,6 +294,36 @@ fn is_name(text: &str) -> bool {
         && (!choice(text).is_empty() || version(text).is_some() || matches!(text, "TLS" | "SSL"))
 }
 
+/// Whether a text can be a piece of such a name: `cipher + "/" + mode`.
+fn is_piece(text: &str) -> bool {
+    const PIECES: &[&str] = &[
+        "128",
+        "192",
+        "224",
+        "256",
+        "384",
+        "512",
+        "CBC",
+        "CCM",
+        "CFB",
+        "CFB8",
+        "CTR",
+        "EAX",
+        "ECB",
+        "GCM",
+        "None",
+        "NoPadding",
+        "OFB",
+        "PKCS1Padding",
+        "PKCS5Padding",
+        "PKCS7Padding",
+        "SIC",
+    ];
+    PIECES.contains(&text)
+        || curve(text).is_some()
+        || text.len() < 64 && !meaning("Cipher", text).is_empty()
+}
+
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
 fn passes(call: &Call) -> Option<(usize, bool)> {
@@ -307,8 +354,42 @@ struct Reading<'a, 'b> {
     evidence: Evidence,
     /// The method that is being read.
     method: &'a str,
+    /// How many texts are being put together out of each other.
+    depth: Cell<usize>,
     /// The parts of the class's texts that have marks for others in them.
     recipes: OnceCell<Vec<&'a str>>,
+}
+
+/// Texts that are put together out of others that are put together are followed
+/// this far.
+const MAX_DEPTH: usize = 4;
+/// Real ones have three or five pieces.
+const MAX_PIECES: usize = 32;
+
+/// A text that is put together, and the place that stands for it.
+struct Whole<'a> {
+    place: Place,
+    pieces: Vec<Section<'a>>,
+}
+
+/// A piece of such a text.
+enum Section<'a> {
+    Text(String),
+    From(From<'a>),
+}
+
+/// Where in a method a name is written.
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    line: Option<u32>,
+    /// The call it is for, where that gets more than one.
+    call: Option<u32>,
+}
+
+impl Spot {
+    fn of(line: Option<u32>) -> Self {
+        Self { line, call: None }
+    }
 }
 
 /// Where the texts of a value come from.
@@ -318,6 +399,10 @@ struct From<'a> {
     /// And whether each is an array.
     places: BTreeSet<(Place, bool)>,
     open: bool,
+    /// Those of the places that are put together here, and what their pieces
+    /// say by themselves.
+    wholes: Vec<Whole<'a>>,
+    parts: BTreeSet<&'a str>,
 }
 
 /// A method, and what is known of its arrays.
@@ -421,14 +506,61 @@ impl<'a> Reading<'a, '_> {
     /// Everything a value can be, seen from outside of its method.
     fn from(
         &self,
-        program: &mut Program,
+        into: &mut Cryptography,
         method: &Followed<'a, '_>,
         value: &Value<'a>,
+        spot: Spot,
     ) -> From<'a> {
+        let mut from = self.of(&mut into.java.program, method, value);
+        let parts = std::mem::take(&mut from.parts);
+        for whole in std::mem::take(&mut from.wholes) {
+            self.joins(into, whole, &parts, spot);
+        }
+        if from.open {
+            from.texts.extend(parts);
+        }
+        from
+    }
+
+    fn of(&self, program: &mut Program, method: &Followed<'a, '_>, value: &Value<'a>) -> From<'a> {
         let mut from = From::default();
         let whole = self.sources(program, method, value, &mut from);
         from.open |= whole.is_none();
         from
+    }
+
+    /// Have the program put a text together, with the texts of its pieces
+    /// written here.
+    fn joins(&self, into: &mut Cryptography, whole: Whole<'a>, parts: &BTreeSet<&str>, spot: Spot) {
+        if into.java.program.is_full() {
+            return;
+        }
+        let write = |into: &mut Cryptography, texts: &BTreeSet<&str>| {
+            let mut written = Vec::new();
+            for text in texts {
+                if let Some(origin) = self.origin(into, spot) {
+                    written.push((into.java.program.number(text), origin));
+                }
+            }
+            written
+        };
+        let mut pieces = Vec::new();
+        for piece in whole.pieces {
+            pieces.push(match piece {
+                Section::Text(text) => Piece::Text(text.into()),
+                Section::From(from) => {
+                    for inner in from.wholes {
+                        self.joins(into, inner, parts, spot);
+                    }
+                    let places = from.places.into_iter().map(|(place, _)| place);
+                    Piece::Any(write(into, &from.texts), places.collect())
+                }
+            });
+        }
+        // Something in it has to say where it is written.
+        pieces.push(Piece::Any(write(into, &BTreeSet::from([""])), Vec::new()));
+        let otherwise = write(into, parts);
+        into.java.program.joins(whole.place, pieces, otherwise);
     }
 
     /// `None` when that is too much work.
@@ -471,8 +603,14 @@ impl<'a> Reading<'a, '_> {
                         continue;
                     };
                     if let Some(known) = self.put_together(method.flow, call) {
-                        from.open = true;
-                        from.texts.extend(known);
+                        from.parts.extend(known);
+                        match self.whole(program, method, at, call) {
+                            Some(whole) => {
+                                from.places.insert((whole.place, false));
+                                from.wholes.push(whole);
+                            }
+                            None => from.open = true,
+                        }
                         continue;
                     }
                     if call.owner.is_empty() {
@@ -493,6 +631,150 @@ impl<'a> Reading<'a, '_> {
         Some(())
     }
 
+    /// A text that is put together out of pieces that can all be followed.
+    fn whole(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        at: u32,
+        call: &Call<'a>,
+    ) -> Option<Whole<'a>> {
+        if self.depth.get() >= MAX_DEPTH {
+            return None;
+        }
+        let pieces = if call.owner.is_empty() {
+            self.recipe(call)?
+        } else if call.name == "concat" {
+            call.arguments.iter().cloned().map(Err).collect()
+        } else {
+            self.builder(method.flow, at, call)?
+        };
+        if pieces.len() > MAX_PIECES {
+            return None;
+        }
+        self.depth.set(self.depth.get() + 1);
+        let pieces = pieces.into_iter().map(|piece| match piece {
+            Ok(text) => Some(Section::Text(text)),
+            Err(value) => {
+                if let Value::One(Source::Number(number)) = value {
+                    return Some(Section::Text(number.to_string()));
+                }
+                let from = self.of(program, method, &value);
+                (!from.open).then_some(Section::From(from))
+            }
+        });
+        let pieces: Option<Vec<_>> = pieces.collect();
+        self.depth.set(self.depth.get() - 1);
+        let own = format!("{}+{at}", method.of.kind);
+        let place = self.place(
+            program,
+            (self.class.name, method.of.name, &own),
+            Part::Returned,
+        )?;
+        Some(Whole {
+            place,
+            pieces: pieces?,
+        })
+    }
+
+    /// The pieces that newer compilers write as one text with marks in it.
+    fn recipe(&self, call: &Call<'a>) -> Option<Vec<Result<String, Value<'a>>>> {
+        if call.name != "makeConcatWithConstants" {
+            return None;
+        }
+        let mut given = self.class.binding(call.index)?.iter().map(|constant| {
+            match self.class.get(*constant) {
+                Constant::String(text) => self.class.text(text),
+                _ => None,
+            }
+        });
+        let recipe = given.next()??;
+        let mut arguments = call.arguments.iter();
+        let mut pieces = Vec::new();
+        let mut text = String::new();
+        for c in recipe.chars() {
+            match c {
+                '\u{1}' => {
+                    if !text.is_empty() {
+                        pieces.push(Ok(std::mem::take(&mut text)));
+                    }
+                    pieces.push(Err(arguments.next()?.clone()));
+                }
+                '\u{2}' => text.push_str(given.next()??),
+                _ => text.push(c),
+            }
+        }
+        pieces.push(Ok(text));
+        Some(pieces)
+    }
+
+    /// The pieces that a `StringBuilder` was given one after the other. `None`
+    /// if something else could have been done with it.
+    fn builder(
+        &self,
+        flow: &Flow<'a>,
+        at: u32,
+        call: &Call<'a>,
+    ) -> Option<Vec<Result<String, Value<'a>>>> {
+        self.file.budget.spend(flow.calls.len())?;
+        let only = |value: &Value<'a>| match value {
+            Value::One(source) => Some(*source),
+            Value::Many(_) => None,
+        };
+        let mut chain = BTreeSet::from([at]);
+        let mut pieces = Vec::new();
+        let mut on = only(call.arguments.first()?)?;
+        loop {
+            let Source::Made(place) = on else {
+                return None;
+            };
+            if !chain.insert(place) || chain.len() > MAX_PIECES + 2 {
+                return None;
+            }
+            let Some(earlier) = flow.calls.get(&place) else {
+                break;
+            };
+            if !is_builder(earlier) || earlier.name != "append" {
+                return None;
+            }
+            let part = earlier.arguments.get(1)?;
+            let kind = &earlier.kind[..earlier.kind.find(')')?];
+            pieces.push(match (kind, part) {
+                ("(C", Value::One(Source::Number(number))) => {
+                    Ok(char::from_u32(u32::try_from(*number).ok()?)?.to_string())
+                }
+                ("(I" | "(Ljava/lang/String;" | "(Ljava/lang/Object;", _)
+                | ("(Ljava/lang/CharSequence;", _) => Err(part.clone()),
+                _ => return None,
+            });
+            on = only(earlier.arguments.first()?)?;
+        }
+        // Whatever else has it could change it, except for what makes it.
+        for (place, other) in &flow.calls {
+            for (index, value) in other.arguments.iter().enumerate() {
+                self.file.budget.spend(1)?;
+                let has = value.sources().any(|source| match source {
+                    // The text itself is anyone's.
+                    Source::Made(made) => made != at && chain.contains(&made),
+                    _ => false,
+                });
+                if !has || chain.contains(place) {
+                    continue;
+                }
+                if index > 0 || !is_builder(other) || other.name != "<init>" {
+                    return None;
+                }
+                match other.kind {
+                    "()V" | "(I)V" => {}
+                    "(Ljava/lang/String;)V" => pieces.push(Err(other.arguments.get(1)?.clone())),
+                    _ => return None,
+                }
+            }
+        }
+        pieces.reverse();
+        Some(pieces)
+    }
+
     /// The parts of a text that is put together when it runs which say by
     /// themselves what it names. `None` if it is another call.
     fn put_together(&self, flow: &Flow<'a>, call: &Call<'a>) -> Option<Vec<&'a str>> {
@@ -506,12 +788,9 @@ impl<'a> Reading<'a, '_> {
                 recipes.iter().copied().filter(|_| is_paid).collect()
             });
         }
-        let is_builder = |call: &Call| {
-            matches!(
-                call.owner,
-                "java/lang/StringBuilder" | "java/lang/StringBuffer"
-            )
-        };
+        if (call.owner, call.name) == ("java/lang/String", "concat") {
+            return Some(Vec::new());
+        }
         if !is_builder(call) || call.name != "toString" {
             return None;
         }
@@ -640,7 +919,14 @@ impl<'a> Reading<'a, '_> {
             }
             if let Some(asked) = asks(call) {
                 let value = &call.arguments[asked.argument];
-                let from = self.from(&mut into.java.program, &method, value);
+                let from = self.from(into, &method, value, Spot::of(line(*at)));
+                // One that is written here is told with what it is for.
+                if asked.on == CURVE && from.places.is_empty() && !from.open {
+                    let is_curve = |text: &&str| curve(text).is_some();
+                    if from.texts.iter().all(is_curve) {
+                        continue;
+                    }
+                }
                 let parameters = parameters.get(at).cloned().unwrap_or_default();
                 self.ask(into, &asked, from, parameters, line(*at));
                 continue;
@@ -648,9 +934,14 @@ impl<'a> Reading<'a, '_> {
             if is_platform(call.owner) {
                 continue;
             }
-            for (index, to, is_array) in self.given(&mut into.java.program, call)? {
+            let given = self.given(&mut into.java.program, call)?;
+            let spot = Spot {
+                line: line(*at),
+                call: (given.len() > 1).then_some(*at),
+            };
+            for (index, to, is_array) in given {
                 let value = &call.arguments[index];
-                self.flows(into, &method, value, (to, is_array), line(*at));
+                self.flows(into, &method, value, (to, is_array), spot);
             }
         }
         for ((class, name, kind), value) in &flow.fields {
@@ -660,14 +951,14 @@ impl<'a> Reading<'a, '_> {
                 let Some(to) = self.place(program, (class, name, kind), Part::Field) else {
                     break;
                 };
-                self.flows(into, &method, value, (to, *kind == TEXTS), None);
+                self.flows(into, &method, value, (to, *kind == TEXTS), Spot::default());
             }
         }
         self.puts(into, &method);
         if let Some(value) = flow.returned.as_ref().filter(|_| is_text(back)) {
             let own = (self.class.name, of.name, of.kind);
             if let Some(to) = self.place(&mut into.java.program, own, Part::Returned) {
-                self.flows(into, &method, value, (to, back == TEXTS), None);
+                self.flows(into, &method, value, (to, back == TEXTS), Spot::default());
             }
         }
         (!budget.is_spent()).then_some(())
@@ -687,8 +978,26 @@ impl<'a> Reading<'a, '_> {
             Some(())
         };
         let mut loose = Vec::new();
-        for call in flow.calls.values() {
-            if call.owner.is_empty() || is_platform(call.owner) || program.is_full() {
+        // An array in another array, or in anything else that isn't known for one,
+        // is where others can find it.
+        loose.extend(&flow.inside);
+        let returns = types(method.of.kind).map_or("", |(_, back)| back);
+        loose.extend(flow.returned.iter().filter(|_| hides_array(returns)));
+        let others = flow.fields.iter();
+        loose.extend(
+            others
+                .filter(|((.., kind), _)| hides_array(kind))
+                .map(|(_, value)| value),
+        );
+        let views = self.views(flow)?;
+        for (at, call) in &flow.calls {
+            if call.owner.is_empty() || program.is_full() {
+                continue;
+            }
+            if is_platform(call.owner) {
+                if !only_reads(call) && !views.contains(at) {
+                    loose.extend(&call.arguments);
+                }
                 continue;
             }
             for (index, place, is_array) in self.given(program, call)? {
@@ -700,7 +1009,7 @@ impl<'a> Reading<'a, '_> {
             let kinds = types(call.kind).map_or(Vec::new(), |(kinds, _)| kinds);
             let own = call.arguments.len() - kinds.len();
             for (kind, value) in kinds.iter().zip(&call.arguments[own..]) {
-                if matches!(*kind, "Ljava/lang/Object;" | "[Ljava/lang/Object;") {
+                if hides_array(kind) {
                     loose.push(value);
                 }
             }
@@ -721,7 +1030,11 @@ impl<'a> Reading<'a, '_> {
             for source in value.sources() {
                 match source {
                     Source::Made(at) => {
-                        method.loose.insert(at);
+                        // What a call gives back is a text, unless it says so.
+                        let call = flow.calls.get(&at);
+                        if call.is_none_or(|call| call.kind.contains(")[")) {
+                            method.loose.insert(at);
+                        }
                     }
                     Source::Parameter(_) | Source::Field(..) if !program.is_full() => {
                         let (place, is_array) = self.held(program, method, source)?;
@@ -737,6 +1050,44 @@ impl<'a> Reading<'a, '_> {
         Some(())
     }
 
+    /// Lists that are made of an array and only read. What is written into any
+    /// other is written into its array.
+    fn views(&self, flow: &Flow<'a>) -> Option<BTreeSet<u32>> {
+        let made = flow
+            .calls
+            .iter()
+            .filter(|(_, call)| (call.owner, call.name) == ("java/util/Arrays", "asList"));
+        let mut views: BTreeSet<u32> = made.map(|(at, _)| *at).collect();
+        if views.is_empty() {
+            return Some(views);
+        }
+        let mut lose = |value: &Value| {
+            self.file.budget.spend(value.sources().count())?;
+            for source in value.sources() {
+                if let Source::Made(at) = source {
+                    views.remove(&at);
+                }
+            }
+            Some(())
+        };
+        for call in flow.calls.values() {
+            for (index, value) in call.arguments.iter().enumerate() {
+                if !reads_list(call, index) {
+                    lose(value)?;
+                }
+            }
+        }
+        for value in flow
+            .fields
+            .values()
+            .chain(&flow.inside)
+            .chain(&flow.returned)
+        {
+            lose(value)?;
+        }
+        Some(views)
+    }
+
     /// What the method puts into arrays that others have too.
     fn puts(&self, into: &mut Cryptography, method: &Followed<'a, '_>) {
         let mut puts = Vec::new();
@@ -748,26 +1099,28 @@ impl<'a> Reading<'a, '_> {
             let Some(call) = method.flow.calls.get(at) else {
                 continue;
             };
-            let program = &mut into.java.program;
             match passes(call) {
                 // It has the array that it gives back from somewhere else.
                 Some((index, _)) if call.name != "clone" => {
-                    let from = self.from(program, method, &call.arguments[index]);
+                    let from = self.from(into, method, &call.arguments[index], Spot::default());
                     puts.extend(from.places.into_iter().map(|to| (to, value)));
                 }
                 Some(_) => {}
                 None if is_platform(call.owner) => {}
-                None => puts.extend(self.returned(program, call).map(|to| (to, value))),
+                None => {
+                    let to = self.returned(&mut into.java.program, call);
+                    puts.extend(to.map(|to| (to, value)));
+                }
             }
         }
         for ((place, is_array), value) in puts {
             if is_array {
-                self.flows(into, method, value, (place, false), None);
-                self.flows(into, method, value, (place.put(), false), None);
+                self.flows(into, method, value, (place, false), Spot::default());
+                self.flows(into, method, value, (place.put(), false), Spot::default());
             }
         }
         if let Some(value) = &method.flow.lost {
-            let from = self.from(&mut into.java.program, method, value);
+            let from = self.from(into, method, value, Spot::default());
             if from.texts.iter().any(|text| is_name(text)) {
                 self.chosen(into);
             }
@@ -781,12 +1134,12 @@ impl<'a> Reading<'a, '_> {
         method: &Followed<'a, '_>,
         value: &Value<'a>,
         (to, is_array): (Place, bool),
-        line: Option<u32>,
+        spot: Spot,
     ) {
         if into.java.program.is_full() {
             return;
         }
-        let from = self.from(&mut into.java.program, method, value);
+        let from = self.from(into, method, value, spot);
         for (place, was_array) in from.places {
             let program = &mut into.java.program;
             program.flows(place, to);
@@ -798,11 +1151,11 @@ impl<'a> Reading<'a, '_> {
         }
         let mut open = from.open;
         for text in from.texts {
-            if !is_name(text) {
+            if !is_name(text) && !is_piece(text) {
                 open = true;
                 continue;
             }
-            if let Some(origin) = self.origin(into, line) {
+            if let Some(origin) = self.origin(into, spot) {
                 let text = into.java.program.number(text);
                 into.java.program.writes((text, origin), to);
             }
@@ -813,15 +1166,18 @@ impl<'a> Reading<'a, '_> {
     }
 
     /// A number for where the names in this method are written.
-    fn origin(&self, into: &mut Cryptography, line: Option<u32>) -> Option<u32> {
-        let seen = self.seen("", line);
-        if into.java.origins.last() != Some(&seen) {
+    fn origin(&self, into: &mut Cryptography, spot: Spot) -> Option<u32> {
+        let seen = self.seen("", spot.line);
+        // Names in one line that are for different calls don't belong together.
+        let is_other = spot.call.is_some() && spot.call != into.java.last_call;
+        if is_other || into.java.origins.last() != Some(&seen) {
             let size = seen.location.len() + seen.caller.as_ref().map_or(0, String::len);
             if !into.keep(size + size_of::<Occurrence>()) {
                 into.missed(self.file.path, super::MORE_PLACES);
                 return None;
             }
             into.java.origins.push(seen);
+            into.java.last_call = spot.call;
         }
         u32::try_from(into.java.origins.len() - 1).ok()
     }
@@ -855,7 +1211,10 @@ impl<'a> Reading<'a, '_> {
         }
         let is_kept = !from.places.is_empty() && into.keep(size);
         if from.open || !is_kept {
-            self.chosen(into);
+            match asked.on {
+                CURVE => into.missed(self.file.path, CHOSEN_CURVE),
+                _ => self.chosen(into),
+            }
         }
         if !is_kept {
             return;
@@ -897,7 +1256,7 @@ impl<'a> Reading<'a, '_> {
                     into.missed(self.file.path, "names more algorithms than are listed");
                     return;
                 }
-                if let Some(origin) = self.origin(into, None) {
+                if let Some(origin) = self.origin(into, Spot::default()) {
                     let text = into.java.program.number(text);
                     let choices = into.java.choices.entry(archive.to_owned()).or_default();
                     choices.insert((algorithm, text, origin));
@@ -941,11 +1300,79 @@ fn is_text(kind: &str) -> bool {
     )
 }
 
+fn is_builder(call: &Call) -> bool {
+    matches!(
+        call.owner,
+        "java/lang/StringBuilder" | "java/lang/StringBuffer"
+    )
+}
+
 /// The parameters that are texts, by their place among all.
 fn texts_of(kind: &str) -> Vec<(u16, &str)> {
     let parameters = types(kind).map(|(parameters, _)| parameters);
     let all = (0..).zip(parameters.into_iter().flatten());
     all.filter(|(_, kind)| is_text(kind)).collect()
+}
+
+/// Whether something of this type can be an array of texts without saying so.
+fn hides_array(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Ljava/lang/Object;" | "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;"
+    ) || kind.starts_with('[') && kind != TEXTS
+}
+
+/// The platform's methods that don't write into an array they are given, or
+/// whose writing is followed (`Run::puts_into`), and that don't keep it. What
+/// isn't here is taken to do anything with it.
+fn only_reads(call: &Call) -> bool {
+    if call.owner.starts_with("java/util/")
+        && matches!(call.name, "of" | "ofEntries" | "equals" | "deepEquals")
+    {
+        return true;
+    }
+    if call.owner.starts_with("javax/net/ssl/") || call.name == "getInstance" {
+        return true;
+    }
+    match call.owner {
+        "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" => true,
+        "java/lang/System" => matches!(call.name, "arraycopy" | "identityHashCode"),
+        "java/lang/reflect/Array" => matches!(call.name, "get" | "getLength" | "set"),
+        "java/util/Arrays" => call.name != "asList",
+        "java/util/Objects" => true,
+        "java/util/stream/Stream" => call.name == "of",
+        "java/util/Collections" => call.name == "addAll",
+        "java/io/PrintStream" => matches!(call.name, "print" | "println" | "printf" | "format"),
+        "java/lang/Object" => matches!(call.name, "clone" | "equals" | "hashCode" | "getClass"),
+        TEXTS => call.name == "clone",
+        _ => matches!(call.name, "toArray" | "copyInto"),
+    }
+}
+
+/// Whether a call only reads the list that it has as this argument.
+fn reads_list(call: &Call, index: usize) -> bool {
+    if index == 0 {
+        return is_platform(call.owner)
+            && matches!(
+                call.name,
+                "contains"
+                    | "containsAll"
+                    | "equals"
+                    | "forEach"
+                    | "get"
+                    | "hashCode"
+                    | "indexOf"
+                    | "isEmpty"
+                    | "lastIndexOf"
+                    | "size"
+                    | "stream"
+                    | "toArray"
+                    | "toString"
+            );
+    }
+    // These copy it.
+    call.owner.starts_with("java/util/")
+        && matches!(call.name, "<init>" | "addAll" | "containsAll" | "copyOf")
 }
 
 /// Nothing of the platform keeps a name and gives it back later.
@@ -1057,7 +1484,8 @@ pub(super) fn finish(into: &mut Cryptography) {
                     symbol: ask.symbol.to_owned(),
                     ..origin.clone()
                 };
-                let name = later.program.name(text);
+                let name = followed.name(text).to_owned();
+                let name = &*name;
                 match asked.get(&written) {
                     None => uses(into, ask.on, name, &ask.parameters, &at),
                     Some(classes) => {
@@ -1083,9 +1511,14 @@ pub(super) fn finish(into: &mut Cryptography) {
             }
         }
         if is_open || is_unclear {
-            into.missed(file, CHOSEN);
+            let reason = if ask.on == CURVE {
+                CHOSEN_CURVE
+            } else {
+                CHOSEN
+            };
+            into.missed(file, reason);
         }
-        if is_open {
+        if is_open && ask.on != CURVE {
             open.insert(archive(file).to_owned());
         }
     }
