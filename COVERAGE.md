@@ -80,3 +80,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
+- A program put behind the end of a picture is taken for a part of the picture.
+- The small program that starts a .NET one is known by what it says of itself.
+  Whether its own native code was changed is not looked at.

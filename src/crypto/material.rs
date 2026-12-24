@@ -7,6 +7,7 @@ use super::{
     settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
     MAX_NAME, MORE_PLACES,
 };
+use crate::finder;
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -625,16 +626,34 @@ fn java_store(into: &mut Cryptography, file: &File) -> Option<()> {
 }
 
 static MARKS: LazyLock<AhoCorasick> =
-    LazyLock::new(|| AhoCorasick::new(["-----BEGIN ", "-----END "]).expect("two fixed texts"));
+    LazyLock::new(|| finder(&["-----BEGIN ", "-----END ", "ssh-", "ecdsa-"]));
+
+/// What is anywhere in a file, so that nobody has to look for it again.
+#[derive(Default)]
+pub(super) struct Marks {
+    /// The beginning of a certificate or key.
+    pub pem: bool,
+    /// The beginning of an algorithm's name in SSH.
+    pub ssh: bool,
+}
 
 /// Certificates and keys in PEM, wherever they are written. Programs that read
 /// PEM contain its first line without anything after it, which is no key.
-pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) {
+pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> Marks {
     let mut begun: Option<usize> = None;
+    let mut marks = Marks::default();
     for found in MARKS.find_iter(file.bytes) {
-        if found.pattern().as_usize() == 0 {
-            begun = Some(found.end());
-            continue;
+        match found.pattern().as_usize() {
+            0 => {
+                marks.pem = true;
+                begun = Some(found.end());
+                continue;
+            }
+            1 => {}
+            _ => {
+                marks.ssh = true;
+                continue;
+            }
         }
         let Some(start) = begun
             .take()
@@ -651,6 +670,7 @@ pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) {
             block(into, file, label, &rest[end + 5..], is_text);
         }
     }
+    marks
 }
 
 fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text: bool) {
@@ -837,6 +857,10 @@ fn open_ssh(into: &mut Cryptography, file: &File, content: &[u8]) -> Option<()> 
 
 /// A line of `authorized_keys` or a `.pub` file: its algorithm and comment.
 pub(super) fn ssh_key(line: &[u8]) -> Option<(Algorithm, String)> {
+    // No key is as short as most lines.
+    if line.len() < 40 {
+        return None;
+    }
     let line = std::str::from_utf8(line).ok()?;
     let mut words = line.split_ascii_whitespace();
     words.find(|word| {

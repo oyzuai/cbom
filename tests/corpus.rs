@@ -452,7 +452,10 @@ the lists under the table say what is known to go wrong.
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
-         \x20 artifact, are not looked for.\n",
+         \x20 artifact, are not looked for.\n\
+         - A program put behind the end of a picture is taken for a part of the picture.\n\
+         - The small program that starts a .NET one is known by what it says of itself.\n\
+         \x20 Whether its own native code was changed is not looked at.\n",
     );
     out
 }

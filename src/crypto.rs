@@ -19,9 +19,13 @@ mod material;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
+use aho_corasick::AhoCorasick;
 use algorithms::Algorithm;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 /// How many places of one finding are named. `seen` counts them all.
 const MAX_OCCURRENCES: usize = 20;
@@ -290,7 +294,7 @@ impl Detector for Cryptography {
     fn file(&mut self, file: &File) -> Look {
         let kind = kind(file);
         // They can be written into any file, also into one that is not read.
-        material::embedded(self, file, matches!(kind, Kind::Text));
+        let marks = material::embedded(self, file, matches!(kind, Kind::Text));
         match kind {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
@@ -308,7 +312,7 @@ impl Detector for Cryptography {
             // These aren't what an answer rests on: a package of unread code
             // with a list of its files is not read.
             Kind::Text => {
-                settings::read(self, file);
+                settings::read(self, file, &marks);
                 return Ok(());
             }
             Kind::Inert => return Ok(()),
@@ -480,12 +484,33 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
         // Pages and drawings can have code in them.
-        "html" | "htm" | "xhtml" | "svg"
-            if crate::contains(bytes, b"<script") || crate::contains(bytes, b"<SCRIPT") =>
-        {
+        "html" | "htm" | "xhtml" | "svg" if has_script(bytes) => {
             "has JavaScript in it, which is not read yet"
         }
         _ => return None,
+    })
+}
+
+/// Whether a page has code of its own, or links to some: as an element, as an
+/// address, or as what to do when something happens to an element (`onload=`).
+fn has_script(page: &[u8]) -> bool {
+    static CODE: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(["<script", ":script", "javascript:", "on"])
+            .expect("a few fixed words")
+    });
+    CODE.find_iter(page).any(|found| {
+        let is_event = || {
+            let rest = &page[found.end()..];
+            let name = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+            let starts = found
+                .start()
+                .checked_sub(1)
+                .is_some_and(|before| b" \t\r\n\x0c/\"'".contains(&page[before]));
+            starts && name > 1 && name < 40 && rest[name..].trim_ascii_start().starts_with(b"=")
+        };
+        found.pattern().as_usize() < 3 || is_event()
     })
 }
 
@@ -522,16 +547,28 @@ fn kind(file: &File) -> Kind {
         return Kind::Other("WebAssembly is not read yet");
     }
     let name = file.name().to_ascii_lowercase();
+    // One that is compressed by itself was unpacked, and goes by the name before.
+    let name = [".gz", ".zst"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    if bytes.is_empty() || is_media(bytes, extension) || is_about_code(bytes, extension) {
+    if bytes.is_empty() {
         return Kind::Inert;
+    }
+    // Code comes first, since it can begin like anything else.
+    let declares = name.ends_with(".d.ts") && !bytes.starts_with(b"#!");
+    if let Some(what) = script(bytes, extension).filter(|_| !declares) {
+        return Kind::Other(what);
     }
     let is_text = settings::is_text(bytes);
-    if is_text && is_prose(bytes, &name, extension) {
+    let is_inert = if is_text {
+        is_prose(bytes, name, extension)
+    } else {
+        is_media(bytes, extension) || is_about_code(bytes, extension)
+    };
+    if is_inert {
         return Kind::Inert;
-    }
-    if let Some(what) = script(bytes, extension) {
-        return Kind::Other(what);
     }
     match extension {
         "class" => Kind::Other("is not a class that can be read"),

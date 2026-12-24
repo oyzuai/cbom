@@ -4,7 +4,8 @@
 //! it are found as in any other file.
 
 use super::{material, Cryptography, Evidence, File, Occurrence};
-use std::{collections::HashMap, sync::LazyLock};
+use aho_corasick::AhoCorasick;
+use std::sync::LazyLock;
 
 /// Words that are only used for cryptography, also with more behind them:
 /// `sha256sum`, `hmacsha1`, `aes256gcm`.
@@ -161,18 +162,40 @@ const WHOLE: &[&str] = &[
     "x509",
 ];
 
-/// All words by their first letter or digit, and whether more may follow.
-static WORDS: LazyLock<HashMap<u8, Vec<(&str, bool)>>> = LazyLock::new(|| {
-    let mut words: HashMap<_, Vec<_>> = HashMap::new();
+/// All words by their first two letters or digits, and whether more may follow.
+static WORDS: LazyLock<Vec<Vec<(&str, bool)>>> = LazyLock::new(|| {
+    let mut words = vec![Vec::new(); LETTERS * LETTERS];
     let whole = WHOLE.iter().map(|word| (*word, false));
     for (word, longer) in STARTS.iter().map(|word| (*word, true)).chain(whole) {
-        words
-            .entry(word.as_bytes()[0])
-            .or_default()
-            .push((word, longer));
+        let (first, second) = (word.as_bytes()[0], word.as_bytes()[1]);
+        words[pair(first, second).expect("words have letters and digits")].push((word, longer));
     }
     words
 });
+
+const LETTERS: usize = 36;
+
+/// The number of each letter and digit, or one that is too high.
+const NUMBERS: [u8; 256] = {
+    let mut numbers = [u8::MAX; 256];
+    let mut byte = 0;
+    while byte < 128 {
+        numbers[byte] = match byte as u8 {
+            digit @ b'0'..=b'9' => digit - b'0',
+            letter @ b'a'..=b'z' => letter - b'a' + 10,
+            letter @ b'A'..=b'Z' => letter - b'A' + 10,
+            _ => u8::MAX,
+        };
+        byte += 1;
+    }
+    numbers
+};
+
+fn pair(first: u8, second: u8) -> Option<usize> {
+    let number = |byte: u8| usize::from(NUMBERS[usize::from(byte)]);
+    let (first, second) = (number(first), number(second));
+    (first < LETTERS && second < LETTERS).then_some(first * LETTERS + second)
+}
 
 /// Text to its end, in any of the ways to write letters that are not ASCII.
 pub(super) fn is_text(bytes: &[u8]) -> bool {
@@ -184,12 +207,17 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
         || bytes.iter().filter(|byte| !byte.is_ascii()).count() < bytes.len() / 8
 }
 
-pub(super) fn read(into: &mut Cryptography, file: &File) {
+pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
     let mut named = None;
     // The body of a key can spell a word by chance.
     let mut inside = false;
     for line in file.bytes.split(|byte| *byte == b'\n') {
-        if let Some((algorithm, comment)) = material::ssh_key(line) {
+        // The shortest word has three letters.
+        if line.len() < 3 && !inside {
+            continue;
+        }
+        let key = marks.ssh.then(|| material::ssh_key(line)).flatten();
+        if let Some((algorithm, comment)) = key {
             into.found(
                 algorithm,
                 None,
@@ -202,8 +230,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
                 },
             );
             material::key(into, file, &algorithm.full_name(), "public-key", false);
-        } else if named.is_none() {
-            named = outside(line, &mut inside).into_iter().find_map(word);
+        } else if named.is_some() {
+            if !marks.ssh {
+                break;
+            }
+        } else if !marks.pem {
+            named = word(line);
+        } else {
+            outside(line, &mut inside, |part| {
+                named = named.or_else(|| word(part))
+            });
         }
     }
     if named.is_some() {
@@ -216,29 +252,29 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
 
 /// What of a line is not part of a certificate or key. They can begin and end
 /// in the middle of one, and one that never ends must not hide what follows.
-fn outside<'a>(line: &'a [u8], inside: &mut bool) -> Vec<&'a [u8]> {
-    const DASHES: &[u8] = b"-----";
-    let find = |rest: &[u8], wanted: &[u8]| rest.windows(wanted.len()).position(|w| w == wanted);
-    let mut parts = Vec::new();
+fn outside(line: &[u8], inside: &mut bool, mut part: impl FnMut(&[u8])) {
+    // Most lines are short or have no such mark.
+    static FIND: LazyLock<[AhoCorasick; 3]> =
+        LazyLock::new(|| ["-----BEGIN ", "-----END ", "-----"].map(|text| crate::finder(&[text])));
+    let [begin, end, dashes] = &*FIND;
+    let find = |text: &AhoCorasick, rest: &[u8]| {
+        let found = (rest.len() >= 5).then(|| text.find(rest))?;
+        found.map(|found| (found.start(), found.end()))
+    };
     let mut rest = line;
     loop {
-        let mark: &[u8] = if *inside {
-            b"-----END "
-        } else {
-            b"-----BEGIN "
-        };
-        let Some(at) = find(rest, mark) else {
+        let Some((at, behind)) = find(if *inside { end } else { begin }, rest) else {
             *inside &= is_body(rest);
             if !*inside {
-                parts.push(rest);
+                part(rest);
             }
-            return parts;
+            return;
         };
         if !*inside {
-            parts.push(&rest[..at]);
+            part(&rest[..at]);
         }
-        rest = &rest[at + mark.len()..];
-        let label = find(rest, DASHES).map_or(0, |end| end + DASHES.len());
+        rest = &rest[behind..];
+        let label = find(dashes, rest).map_or(0, |(_, behind)| behind);
         rest = &rest[label..];
         *inside = !*inside;
     }
@@ -289,7 +325,15 @@ fn is_hump(line: &[u8], at: usize) -> bool {
 
 /// The word that starts here, and where it ends in the line.
 fn word_at(line: &[u8], start: usize) -> Option<(&'static str, usize)> {
-    let words = WORDS.get(&line[start].to_ascii_lowercase())?;
+    let is_between = |byte: &u8| matches!(byte, b'-' | b'_' | b' ' | b'.' | b'/');
+    let second = match line.get(start + 1)? {
+        between if is_between(between) => line.get(start + 2)?,
+        letter => letter,
+    };
+    let words = &WORDS[pair(line[start], *second)?];
+    if words.is_empty() {
+        return None;
+    }
     let mut letters = [0; LONGEST];
     // Where in the line each letter ends, and whether the word may end there.
     let mut ends = [(0, false); LONGEST];
@@ -303,7 +347,7 @@ fn word_at(line: &[u8], start: usize) -> Option<(&'static str, usize)> {
             !next.is_ascii_alphanumeric() || number || is_hump(line, at.min(line.len() - 1));
         ends[count] = (at, ends_here);
         count += 1;
-        if matches!(next, b'-' | b'_' | b' ' | b'.' | b'/') {
+        if is_between(&next) {
             at += 1;
         }
         if !line.get(at).is_some_and(u8::is_ascii_alphanumeric) {

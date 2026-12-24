@@ -27,7 +27,7 @@ use std::{borrow::Cow, cell::Cell};
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
 /// Changes when the walk reaches more files. Together with each detector's
 /// version and context it decides whether an earlier answer still holds.
-pub const WALKER: &str = "3";
+pub const WALKER: &str = "4";
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
@@ -66,6 +66,11 @@ impl Budget {
     fn begin(&self, bytes: usize) {
         let more = (bytes as u64).saturating_mul(WORK_PER_BYTE);
         self.file.set(more.saturating_add(WORK_PER_FILE));
+    }
+
+    /// More of the artifact was opened.
+    fn allow(&self, work: u64) {
+        self.scan.set(self.scan.get().saturating_add(work));
     }
 
     /// `None` once there is nothing left, and from then on.
@@ -174,6 +179,16 @@ pub fn printable(text: &str) -> String {
         }
         out
     })
+}
+
+/// Finds texts at the same speed in anything. Looking for a rare letter first is
+/// faster in most files, and many times slower in one that is made of it.
+pub(crate) fn finder(texts: &[&str]) -> aho_corasick::AhoCorasick {
+    aho_corasick::AhoCorasick::builder()
+        .kind(Some(aho_corasick::AhoCorasickKind::DFA))
+        .prefilter(false)
+        .build(texts)
+        .expect("a few fixed texts")
 }
 
 /// Whether the bytes are anywhere in these.
