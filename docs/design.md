@@ -33,6 +33,10 @@ it is, and has a reader for each:
   then followed through the whole program (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order.
+- *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
+  with every name made short. Each file is taken apart into its words, and names are
+  followed to the module or text they stand for, also through what bundlers put
+  around a module (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -47,6 +51,17 @@ arrives. A name that reaches a call is used there. What can't be told is open, a
 is all that it reaches: the names that are known are still listed, and the class is
 reported as one where an algorithm is chosen when it runs. A call on an object can
 mean the method of any class below it, so more names can be listed than one run uses.
+
+![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
+
+JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
+texts, patterns and markup, and `crypto/node/program.rs` finds what each name was
+given. A name that can be something else too is open. An open name for the algorithm
+is reported as chosen when the program runs, and code that can't be taken apart is
+reported as not read. There is no full parser: only calls, names and values matter,
+so new syntax seldom gets in the way. A library bundled into an app loses its name
+when it is made small, and then only its fixed numbers show it, such as the first
+ones of SHA-256. That is listed as weaker evidence than a call.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

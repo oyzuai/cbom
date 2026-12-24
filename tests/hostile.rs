@@ -539,7 +539,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         ("a.bat", "certutil -hashfile x\n"),
         (
             "page.html",
-            "<script>crypto.subtle.digest('SHA-1', x)</script>",
+            "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
         ),
     ] {
         is_reported(name, text.as_bytes(), "not read");
@@ -833,5 +833,268 @@ fn names_stay_plain_text_in_sarif() {
         let place = &result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
         let place = place.as_str().unwrap();
         assert!(place.split('/').all(|part| part != ".."), "{place}");
+    }
+}
+
+#[test]
+fn damaged_scripts() {
+    survives("node-esbuild.mjs", 1500);
+    survives("node-webpack.js", 1500);
+    survives("web.ts", 1500);
+    survives("page.html", 500);
+}
+
+/// What is found in one file with this code: names, and what isn't read.
+fn script(name: &str, code: &str) -> (Vec<String>, String) {
+    let answer = scan(name, code.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let used = found.iter().filter(|finding| {
+        let places = finding["occurrences"].as_array().unwrap();
+        places
+            .iter()
+            .any(|place| place["evidence"] != "library-name")
+    });
+    let names = used.map(|finding| finding["name"].as_str().unwrap().to_owned());
+    (names.collect(), unread(&answer))
+}
+
+#[test]
+fn names_in_scripts_are_followed_to_what_they_stand_for() {
+    for (code, expected) in [
+        // Every way to get to the module.
+        ("import {createHash as a} from 'crypto'; a('md5')", "MD5"),
+        ("import a from 'node:crypto'; a.createHash('md5')", "MD5"),
+        ("import * as a from 'crypto'; a.hash('md5', b)", "MD5"),
+        ("(await import('crypto')).createHash('md5')", "MD5"),
+        (
+            "const a = __importStar(require('crypto')); a.hash('md5', b)",
+            "MD5",
+        ),
+        ("var a = require('crypto'); (0, a.createHash)('md5')", "MD5"),
+        (
+            "var a = require('crypto'); Object(a.createHash)('md5')",
+            "MD5",
+        ),
+        (
+            "process.getBuiltinModule('crypto').createHash('md5')",
+            "MD5",
+        ),
+        (
+            "const a = b ? require('crypto') : c; a['createHash']('md5')",
+            "MD5",
+        ),
+        (
+            "const a = require('util').promisify(require('crypto').scrypt); a(b)",
+            "scrypt",
+        ),
+        (
+            "({7(e){e.exports=require('crypto')},8(e,t,n){const{hash:r}=n(7);r('md5',t)}})",
+            "MD5",
+        ),
+        (
+            "({7:function(e){e.exports=require('bcrypt')},8:(e,t,n)=>{n(7).hash(t)}})",
+            "bcrypt",
+        ),
+        (
+            "const {subtle: a} = window.crypto; a.digest('SHA-1', b)",
+            "SHA-1",
+        ),
+        // Every way to write a name.
+        ("const a = 'md'; crypto.createHash(a + 5)", "MD5"),
+        ("const a = 5; crypto.createHash(`md${a}`)", "MD5"),
+        ("crypto.createHash('\\x6dd5')", "MD5"),
+        ("const a = {b: ['md5']}; crypto.createHash(a.b[0])", "MD5"),
+        (
+            "const {a = 'md5'} = {}; crypto.createHash('MD5'.toLowerCase())",
+            "MD5",
+        ),
+        (
+            "function a(b, c) { return crypto.createHash(c) } a(1, 'md5')",
+            "MD5",
+        ),
+        ("const a = (b) => crypto.createHash(b); a('md5')", "MD5"),
+        (
+            "const a = async function (b) { crypto.createHash(b) }; a('md5')",
+            "MD5",
+        ),
+        (
+            "class A { b = 'md5'; c() { crypto.createHash(this.b) } }",
+            "MD5",
+        ),
+        ("exports.a = 'md5'; crypto.createHash(exports.a)", "MD5"),
+        ("let a\na = 'md5'\ncrypto.createHash(a)", "MD5"),
+        ("eval('crypto.createHash(\"md5\")')", "MD5"),
+        // What stands beside it.
+        (
+            "const a = <p title='it\\'>don't {crypto.createHash('md5')}</p>",
+            "MD5",
+        ),
+        (
+            "a = b / c; crypto.createHash('md5') / /['\"]/.exec(d)",
+            "MD5",
+        ),
+        ("jwt.sign(a, b, {algorithm: 'HS256'})", "HMAC-SHA-256"),
+        ("require('jsonwebtoken').sign(a, b)", "HMAC-SHA-256"),
+        ("require('crypto-js').AES.encrypt(a, b)", "AES-CBC"),
+        ("require('crypto-js/hmac-sha1')(a, b)", "HMAC-SHA-1"),
+        (
+            "new (require('elliptic').ec)('secp256k1')",
+            "ECDSA-secp256k1",
+        ),
+        (
+            "import {sha256} from '@noble/hashes/sha2.js'; sha256(a)",
+            "SHA-256",
+        ),
+        ("require('tls').connect(a)", "TLS"),
+    ] {
+        let (found, missed) = script("a.js", code);
+        assert!(found.contains(&expected.to_owned()), "{code}: {found:?}");
+        assert_eq!(missed, "null", "{code}");
+    }
+    let (found, missed) = script(
+        "a.ts",
+        "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
+    );
+    assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+}
+
+#[test]
+fn a_script_that_is_not_understood_says_so() {
+    for (code, reason) in [
+        ("a = (", "is not JavaScript"),
+        ("<%= a %>", "is not JavaScript"),
+        ("cr\\u0079pto.createHash('md5')", "written as numbers"),
+        ("crypto.createHash(a)", "chosen when it runs"),
+        (
+            "exports.a = (b) => crypto.createHash(b)",
+            "chosen when it runs",
+        ),
+        (
+            "export function a(b) { crypto.createHash(b) } a('md5')",
+            "chosen when it runs",
+        ),
+        ("crypto[a]('md5')", "is not known"),
+        ("crypto.createHash('md55')", "md55"),
+        ("a(crypto.createHash)", "chosen when it runs"),
+        ("a(crypto)", "hands on crypto"),
+        ("a(crypto.subtle)", "hands on crypto.subtle"),
+        ("a(require('crypto'))", "asks for"),
+        ("module.exports = require('bcrypt')", "asks for"),
+        ("crypto.sign(null, a, b)", "its kind is not told"),
+        ("eval(a)", "puts together"),
+        ("new Function('a', b)", "puts together"),
+        ("eval('(')", "could not be read"),
+        ("a = 'AGFzbQEAAAA'", "WebAssembly"),
+        (
+            "require('tls').connect({ciphers: 'RC4'})",
+            "what TLS may use",
+        ),
+        (
+            "require('jsonwebtoken').verify(a, b)",
+            "chosen when it runs",
+        ),
+        ("require('node-forge').ssh.a(b)", "is not known"),
+    ] {
+        let (_, missed) = script("a.js", code);
+        assert!(missed.contains(reason), "{code}: {missed}");
+    }
+    let page = "<script>a = (</script>";
+    assert!(script("a.html", page).1.contains("could not be read"));
+    let package = r#"{"name": "crypto-js", "scripts": {"a": "openssl rand 8"}}"#;
+    let (_, missed) = script("package.json", package);
+    assert!(missed.contains("is a cryptography library"), "{missed}");
+    assert!(missed.contains("names cryptography"), "{missed}");
+}
+
+#[test]
+fn a_name_that_looks_like_cryptography_is_not_enough() {
+    for code in [
+        "const crypto = {createHash(a) { return a }}; b(crypto.createHash)",
+        "function createHash(a) { return a } createHash('md5')",
+        "function a(crypto) { return crypto.sign(1) }",
+        "math.sign(-1); a.verify('md5'); a.hash('sha1'); a.scrypt(b)",
+        "// crypto.createHash('md5')\n'crypto.createHash(\"md5\")'",
+        "/crypto.createHash('md5')/.test(a)",
+        "if (typeof crypto === 'object' && crypto.randomUUID) a()",
+        "const id = require('crypto').randomBytes(8).toString('hex')",
+    ] {
+        let (found, missed) = script("a.js", code);
+        assert_eq!((found, &*missed), (Vec::new(), "null"), "{code}");
+    }
+}
+
+#[test]
+fn numbers_show_an_algorithm_without_its_name() {
+    let code = "a=[-680876936,-389564586,606105819];b=[99,124,119,123,242,107,111,197,48]";
+    let answer = scan("a.js", code.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = found.iter().map(|finding| &finding["name"]).collect();
+    assert_eq!(names, ["AES", "MD5"]);
+    for finding in found {
+        assert_eq!(finding["occurrences"][0]["evidence"], "library-name");
+    }
+}
+
+#[test]
+fn scripts_that_ask_for_much_work_end_soon() {
+    let twice = |n: usize| {
+        let names = (1..n).map(|i| format!("let a{i}=a{0}+a{0};", i - 1));
+        format!(
+            "let a0='x';{}crypto.createHash(a{})",
+            names.collect::<String>(),
+            n - 1
+        )
+    };
+    let circle: String = (0..2000)
+        .map(|i| {
+            let (next, other) = ((i + 1) % 2000, i * 7 % 2000);
+            format!("function f{i}(a){{f{next}(a);f{other}(a)}}f{i}('md5');")
+        })
+        .collect();
+    let values: String = (0..100_000).map(|i| format!("a='h{i}';")).collect();
+    let uses = "crypto.createHash(a);".repeat(100_000);
+    let names: Vec<_> = (0..500_000).map(|i| format!("a{i}=1")).collect();
+    for (name, code) in [
+        (
+            "brackets.js",
+            "(".repeat(2_000_000) + &")".repeat(2_000_000),
+        ),
+        ("arrows.js", "a=>".repeat(1_000_000) + "1"),
+        (
+            "templates.js",
+            "`${".repeat(500_000) + "1" + &"}`".repeat(500_000),
+        ),
+        (
+            "elements.jsx",
+            "<a>".repeat(500_000) + &"</a>".repeat(500_000),
+        ),
+        ("small.js", "a;".repeat(11_900_000)),
+        ("same.js", "a=".repeat(2_000_000) + "1"),
+        (
+            "choice.js",
+            format!("crypto.createHash({}1)", "a?'md5':".repeat(500_000)),
+        ),
+        (
+            "parts.js",
+            "let ".to_owned() + &"{a:".repeat(100_000) + "b" + &"}".repeat(100_000) + "=c",
+        ),
+        ("twice.js", twice(60)),
+        (
+            "circle.js",
+            circle + "function g(a){crypto.createHash(a)}g(f1)",
+        ),
+        ("values.js", format!("let a;{values}{uses}")),
+        ("names.js", format!("let {}", names.join(","))),
+        ("typed.ts", "(a):b".repeat(1_000_000)),
+        (
+            "classes.js",
+            "class A{".repeat(500_000) + &"}".repeat(500_000),
+        ),
+        (
+            "uses.js",
+            "let c=crypto;".to_owned() + &"c;".repeat(1_000_000),
+        ),
+    ] {
+        is_cheap(name, code.as_bytes());
     }
 }

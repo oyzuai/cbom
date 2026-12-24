@@ -452,7 +452,10 @@ the lists under the table say what is known to go wrong.
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
-         \x20 artifact, are not looked for.\n",
+         \x20 artifact, are not looked for.\n\
+         - JavaScript is followed inside each file. A name that one file hands to\n\
+         \x20 another is reported as chosen when the program runs, and an address that\n\
+         \x20 begins with `https:` is not reported as a use of TLS.\n",
     );
     out
 }
