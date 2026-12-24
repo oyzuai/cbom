@@ -16,6 +16,7 @@ mod dotnet;
 mod go;
 mod java;
 mod material;
+mod native;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
@@ -189,6 +190,8 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    /// The libraries that programs need, until all files are known.
+    native: native::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -206,6 +209,8 @@ enum Kind {
     Go,
     Java,
     Dotnet,
+    /// Compiled, and none of the others.
+    Native,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -285,7 +290,7 @@ impl Detector for Cryptography {
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "certificates", "keys"]
+        &["go", "java", "dotnet", "native", "certificates", "keys"]
     }
 
     fn context(&self) -> Value {
@@ -308,6 +313,7 @@ impl Detector for Cryptography {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Native => native::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -336,6 +342,7 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        native::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -536,17 +543,13 @@ fn kind(file: &File) -> Kind {
     if class && word(6).is_some_and(|major| major >= 45) {
         return Kind::Java;
     }
-    let native = class
-        || bytes.starts_with(b"\x7fELF")
-        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-        || bytes.starts_with(&[0xce, 0xfa, 0xed, 0xfe]);
-    if native || bytes.starts_with(b"MZ") {
+    if native::is_program(bytes) {
         return if dotnet::is_assembly(bytes) {
             Kind::Dotnet
         } else if go::is_program(bytes) {
             Kind::Go
         } else {
-            launcher(file).unwrap_or(Kind::Other("native code is not read yet"))
+            launcher(file).unwrap_or(Kind::Native)
         };
     }
     if bytes.starts_with(b"dex\n") {
