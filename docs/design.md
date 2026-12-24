@@ -94,6 +94,9 @@ it is, and has a reader for each:
   (`crypto/python/libraries.rs`) says what each call uses.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+- *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
+  are native ones, with calls and a signature that only Apple's systems have (see
+  below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
@@ -295,6 +298,31 @@ Libraries that a program needs and that aren't in the artifact are named, and so
 those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads.
+
+![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
+
+An app for iPhones (`ipa`) or Macs is a folder with native programs and frameworks,
+and most of them ask the system for cryptography. What is Apple's own is read on top
+of what is said above:
+
+- Swift writes the module and the types of a function into its name, so a call to
+  CryptoKit says by itself what it is for. `native/swift.rs` reads as much of such a
+  name as it takes to know the function, and shows it as `Vault.Keys.seal`.
+- The Security framework gets its algorithm as a constant with a name, such as
+  `kSecKeyAlgorithmECDSASignatureMessageX962SHA512`. The program names those it uses,
+  but which call gets which isn't followed.
+- Methods of Objective-C are called by a text, and not through the linker. Only the
+  functions that they call are found, with the method that does so.
+- A program can have one part for each processor. All are read, and what is the same
+  in each is told once.
+- An app store encrypts the code of an app that it sells. The names of what it asks
+  the system for stay, so these are told, without who calls them and with what. The
+  app is always reported as read in part.
+- The signature of a person or a company is read with its certificates. One that only
+  the linker made has nobody's key, and nothing is said about it.
+- An app can loosen how its connections are secured (`NSAppTransportSecurity`). That
+  isn't understood yet, and is reported as not read. So is a connection for which the
+  system chooses.
 
 ![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
 

@@ -123,6 +123,7 @@ zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c
 zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
+"$here/apple.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release

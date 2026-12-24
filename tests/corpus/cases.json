@@ -1258,6 +1258,22 @@
       {
         "name": "HMAC-SHA-512",
         "kind": "digest"
+      },
+      {
+        "name": "AES-ECB",
+        "kind": "cipher"
+      },
+      {
+        "name": "Blowfish-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "ANSI X9.63 KDF",
+        "kind": "password"
       }
     ],
     "node-app": [
@@ -2835,6 +2851,149 @@
         "name": "TLS",
         "kind": "protocol",
         "evidence": "config"
+      }
+    ],
+    "swift": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC",
+        "kind": "digest"
+      }
+    ],
+    "swift-library": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "HMAC",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "store": [
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "dependency-call"
+      }
+    ],
+    "signer": [
+      {
+        "name": "CN=signer.example",
+        "kind": "certificate",
+        "evidence": "certificate"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "certificate"
       }
     ]
   },
@@ -4906,6 +5065,74 @@
       ],
       "coverage": "covered",
       "source": true
+    },
+    {
+      "artifact": "Vault.ipa",
+      "stack": "iOS",
+      "shape": "App in Swift with a framework in Objective-C (ipa)",
+      "planted": [
+        "swift@Vault",
+        "store@Store",
+        "signer@Vault"
+      ],
+      "coverage": "partial",
+      "also": {
+        "EC-P-256": "The key of who signed it"
+      },
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "VaultFromStore.ipa",
+      "stack": "iOS",
+      "shape": "The same as an app store encrypts it",
+      "planted": [
+        "swift@Vault",
+        "store@Store",
+        "signer@Vault"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is encrypted by an app store",
+        "chooses an algorithm when it runs",
+        "sets the versions of TLS when it runs"
+      ],
+      "also": {
+        "EC-P-256": "The key of who signed it"
+      },
+      "misses": {
+        "3DES-CBC in Store": "The call that names it is in the encrypted code"
+      }
+    },
+    {
+      "artifact": "Vault-mac.zip",
+      "stack": "Mac",
+      "shape": "App in Swift for both processors",
+      "planted": [
+        "swift",
+        "signer"
+      ],
+      "coverage": "partial",
+      "also": {
+        "EC-P-256": "The key of who signed it",
+        "ECDSA": "The signature of the certificate"
+      },
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "Vault.xcframework.zip",
+      "stack": "Mac",
+      "shape": "Static library in Swift for both processors (xcframework)",
+      "planted": [
+        "swift-library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
     }
   ],
   "joined": [
