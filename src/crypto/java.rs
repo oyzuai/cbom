@@ -10,6 +10,7 @@ mod mapping;
 mod names;
 mod parse;
 mod program;
+pub(super) mod runtime;
 mod source;
 
 pub(super) use source::read as source;
@@ -175,6 +176,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     } else {
         Evidence::OwnCall
     };
+    runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
     for method in &class.methods {

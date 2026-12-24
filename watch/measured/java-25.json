@@ -17,7 +17,19 @@
     "ffdhe6144",
     "ffdhe8192"
    ],
-   "reader": null
+   "reader": [
+    "P-256",
+    "P-384",
+    "P-521",
+    "X25519",
+    "X25519MLKEM768",
+    "X448",
+    "ffdhe2048",
+    "ffdhe3072",
+    "ffdhe4096",
+    "ffdhe6144",
+    "ffdhe8192"
+   ]
   }
  },
  "defaults": {
@@ -950,10 +962,5 @@
  "untried": {},
  "new": [],
  "since": null,
- "gaps": [
-  "silent about SecureRandom: NativePRNG",
-  "silent about SecureRandom: NativePRNGBlocking",
-  "silent about SecureRandom: NativePRNGNonBlocking",
-  "doesn't say what TLS offers with nothing set"
- ]
+ "gaps": []
 }

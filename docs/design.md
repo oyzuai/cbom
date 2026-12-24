@@ -68,6 +68,9 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  What TLS offers is up to the Java that runs them, so that is told by the file
+  `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
+  answer says that it isn't known.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
