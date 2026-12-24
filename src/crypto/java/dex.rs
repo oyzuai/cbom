@@ -14,6 +14,7 @@ pub(super) use flow::follow;
 
 /// All types of methods as Java writes them, in bytes. Large apps have a tenth.
 const MAX_KINDS: usize = 64 << 20;
+const MANY: &str = "has more types of methods than can be kept";
 /// The lines of one method. No real one has a tenth of that.
 const MAX_LINES: usize = 1 << 18;
 /// No name that means anything here is longer.
@@ -149,10 +150,11 @@ impl<'a> Tables<'a> {
         if head(0x20)? != bytes.len() {
             return Err(Some("does not end where it says it does"));
         }
-        Self::lists(bytes, budget).ok_or(None)
+        let mut why = None;
+        Self::lists(bytes, budget, &mut why).ok_or(why)
     }
 
-    fn lists(bytes: &'a [u8], budget: &'a Budget) -> Option<Self> {
+    fn lists(bytes: &'a [u8], budget: &'a Budget, why: &mut Option<&'static str>) -> Option<Self> {
         let mut reader = Reader::new(bytes, 0x28);
         if reader.u4()? != 0x1234_5678 {
             return None;
@@ -218,12 +220,14 @@ impl<'a> Tables<'a> {
                 let one = tables.descriptor(of.into())?;
                 kept += one.len();
                 if kept > MAX_KINDS {
+                    *why = Some(MANY);
                     return None;
                 }
                 kind.push_str(one);
             }
             kept += back.len() + 32;
             if kept > MAX_KINDS {
+                *why = Some(MANY);
                 return None;
             }
             kind.push(')');

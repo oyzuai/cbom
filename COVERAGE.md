@@ -197,8 +197,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
-  gives an algorithm. If neither its name nor its class is written in the code,
-  nothing is said, since many programs do that for other things.
+  gives an algorithm. That is said for each file, and not which algorithm it is.
+- A list of shortened names is believed if it has the number that the Android app
+  says, or its classes with their methods. One that was changed by hand, or an app
+  that moved a library below a name of its own, can hide the library.
 - Android code in the assets of an app, which the app may load by itself, is
   taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not

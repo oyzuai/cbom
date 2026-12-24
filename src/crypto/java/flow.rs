@@ -20,6 +20,8 @@ pub(super) enum Source<'a> {
     Nothing,
     Text(&'a str),
     Number(i32),
+    /// `Cipher.class`.
+    Class(&'a str),
     /// Counted from zero, and an object's own methods have it as the first.
     Parameter(u16),
     /// Its class, name and type.
@@ -194,7 +196,7 @@ impl<'a> Flow<'a> {
                     merge(&mut self.puts, array, value, room)?;
                 }
                 Source::Unknown => merge_one(&mut self.lost, value, room)?,
-                Source::Nothing | Source::Text(_) | Source::Number(_) => {}
+                Source::Nothing | Source::Text(_) | Source::Number(_) | Source::Class(_) => {}
             }
         }
         Some(())
@@ -549,6 +551,9 @@ impl<'a> Run<'a, '_> {
                         self.class.text(text).map_or(Source::Unknown, Source::Text)
                     }
                     Constant::Int(number) => Source::Number(number),
+                    Constant::Class(name) => {
+                        self.class.text(name).map_or(Source::Unknown, Source::Class)
+                    }
                     _ => Source::Unknown,
                 });
             }

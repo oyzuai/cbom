@@ -2617,7 +2617,8 @@
       "coverage": "partial",
       "unread": [
         "is a cryptography library",
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -2632,7 +2633,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"

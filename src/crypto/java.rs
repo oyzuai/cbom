@@ -26,7 +26,8 @@ use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    rc::Rc,
 };
 
 /// These contain every algorithm they offer, which says nothing about use.
@@ -271,9 +272,9 @@ fn gaps(into: &mut Cryptography, dexes: &[Dex]) {
 
 /// Read the Android files that waited, and say which mapping each has.
 fn read_waiting<'a>(into: &mut Cryptography, mappings: &'a mapping::Mappings) -> Known<'a> {
-    let mut known = Known::new(mappings, Budget::new(into.java.left));
+    let budget = Rc::new(Budget::new(into.java.left));
+    let mut known = Known::new(mappings, Rc::clone(&budget));
     let dexes = std::mem::take(&mut into.java.dexes);
-    let budget = Budget::new(into.java.left);
     gaps(into, &dexes);
     for dex in dexes {
         let bytes = dex.bytes.unwrap_or_default();
@@ -285,8 +286,11 @@ fn read_waiting<'a>(into: &mut Cryptography, mappings: &'a mapping::Mappings) ->
         };
         let ids: Vec<&str> = dex.ids.iter().map(String::as_str).collect();
         if bytes.is_empty() {
-            let short = Vec::new();
-            known.choose(into, file.path, &About { ids, short });
+            let about = About {
+                ids,
+                ..About::default()
+            };
+            known.choose(into, file.path, &about);
             continue;
         }
         let read = read_shortened(into, file, &mut known, ids);
@@ -307,11 +311,33 @@ fn read_shortened(
     let tables = &tables(file)?;
     let names = tables.names().ok_or_else(|| no_dex(file))?;
     let count = names.len();
-    let short = short(names);
+    let short = short(names.clone());
     // No source has short names for a third of its classes, and no large one for
     // some of a hundred.
     let is_shortened = short.len() > count / 3 || short.len() >= 20 && short.len() > count / 20;
-    let chosen = known.choose(into, file.path, &About { ids, short });
+    // Without a number, what is in some of them tells whose names they are.
+    let mut methods = Vec::new();
+    if ids.is_empty() {
+        let is_short: HashSet<&str> = short.iter().copied().collect();
+        let some = (0..)
+            .zip(&names)
+            .filter(|(_, name)| is_short.contains(*name));
+        for (index, _) in some.take(mapping::SAMPLE) {
+            let (class, _) = tables.read_class(index).ok_or_else(|| no_dex(file))?;
+            let of = class
+                .methods
+                .iter()
+                .map(|method| (method.name, method.kind));
+            methods.push((class.name, of.collect()));
+        }
+    }
+    let about = About {
+        ids,
+        short,
+        methods,
+    };
+    let chosen = known.choose(into, file.path, &about);
+    file.budget.begin(file.bytes.len());
     match &chosen {
         Match::None if is_shortened => into.missed(file.path, SHORT),
         Match::Other if is_shortened => into.missed(file.path, OTHER),
@@ -418,6 +444,7 @@ fn archive(path: &str) -> &str {
 }
 
 /// What a call does with the name it is given.
+#[derive(Clone)]
 struct Asked {
     on: &'static str,
     /// Which of its arguments the name is, with the object itself as the first.
@@ -698,12 +725,14 @@ const MAX_DEPTH: usize = 4;
 const MAX_PIECES: usize = 32;
 
 /// A text that is put together, and the place that stands for it.
+#[derive(Clone)]
 struct Whole<'a> {
     place: Place,
     pieces: Vec<Section<'a>>,
 }
 
 /// A piece of such a text.
+#[derive(Clone)]
 enum Section<'a> {
     Text(String),
     From(From<'a>),
@@ -724,7 +753,7 @@ impl Spot {
 }
 
 /// Where the texts of a value come from.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct From<'a> {
     texts: BTreeSet<&'a str>,
     /// And whether each is an array.
@@ -942,7 +971,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             match source {
                 Source::Nothing => {}
-                Source::Unknown | Source::Number(_) => from.open = true,
+                Source::Unknown | Source::Number(_) | Source::Class(_) => from.open = true,
                 Source::Text(text) => {
                     from.texts.insert(text);
                 }
@@ -1295,17 +1324,24 @@ impl<'a, 'b> Reading<'a, 'b> {
             let known = self
                 .libraries
                 .and_then(|known| known.method(call.owner, call.name));
-            if reflects(flow, call, budget) {
-                self.chosen(into);
+            match looked_up(flow, call, budget) {
+                Some(LookedUp::Algorithm) => self.chosen(into),
+                Some(LookedUp::Anything) => into.missed(self.file.path, LOOKED_UP),
+                None => {}
             }
             if let Some(mut asked) = asks(call, &owner, known.unwrap_or(call.name)) {
+                let mut others = Vec::new();
                 if asked.on == UNTOLD {
-                    match parameters.kinds.get(at) {
-                        // Android wants one for these too, and it says nothing.
-                        Some(KeyKind::Pair) => continue,
-                        Some(KeyKind::Aes) => asked.on = BLOCK,
-                        Some(KeyKind::Triple) => asked.on = TRIPLE,
-                        None => {}
+                    if let Some(kinds) = parameters.kinds.get(at) {
+                        // Android wants one for pairs too, and it says nothing.
+                        others.extend(kinds.iter().filter_map(|kind| match kind {
+                            Some(KeyKind::Pair) => None,
+                            Some(KeyKind::Aes) => Some(BLOCK),
+                            Some(KeyKind::Triple) => Some(TRIPLE),
+                            None => Some(UNTOLD),
+                        }));
+                        let Some(on) = others.pop() else { continue };
+                        asked.on = on;
                     }
                 }
                 let value = &call.arguments[asked.argument];
@@ -1321,6 +1357,13 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.missed(self.file.path, CHOSEN_SIZE);
                 }
                 let parameters = parameters.found.get(at).cloned().unwrap_or_default();
+                for on in others {
+                    let asked = Asked {
+                        on,
+                        ..asked.clone()
+                    };
+                    self.ask(into, &asked, from.clone(), parameters.clone(), line(*at));
+                }
                 self.ask(into, &asked, from, parameters, line(*at));
                 continue;
             }
@@ -1816,19 +1859,32 @@ fn line(code: &Code, at: u32) -> Option<u32> {
 /// The parts of a class that decide which algorithm its method gives.
 const CRYPTOGRAPHY: &[&str] = &["javax/crypto", "java/security", "javax/net/ssl"];
 
-/// Whether an algorithm can be asked for by way of a method that is looked up by
-/// its name: `Class.forName("javax.crypto.Cipher").getMethod("getInstance", ..)`.
-/// Looking up any other method says nothing of that kind, and many programs do.
-fn reflects(flow: &Flow, call: &Call, budget: &Budget) -> bool {
+/// A method that is looked up by its name can be one that gives an algorithm.
+enum LookedUp {
+    /// `Class.forName("javax.crypto.Cipher").getMethod("getInstance", ..)`
+    Algorithm,
+    /// Neither its name nor its class is written here.
+    Anything,
+}
+
+const LOOKED_UP: &str = "looks up a method by a name that is chosen when it runs, so an \
+    algorithm that it asks for can't be told";
+
+/// `None` for a method that has nothing to do with it.
+fn looked_up(flow: &Flow, call: &Call, budget: &Budget) -> Option<LookedUp> {
+    if let ("java/lang/Class", "getMethods" | "getDeclaredMethods") = (call.owner, call.name) {
+        return match class_named(flow, call.arguments.first()?, budget) {
+            Some(true) => Some(LookedUp::Algorithm),
+            Some(false) => None,
+            None => Some(LookedUp::Anything),
+        };
+    }
     let (class, method) = match (call.owner, call.name) {
         ("java/lang/Class", "getMethod" | "getDeclaredMethod") => (0, 1),
         ("java/lang/invoke/MethodHandles$Lookup", "findStatic") => (1, 2),
-        _ => return false,
+        _ => return None,
     };
-    let (Some(class), Some(method)) = (call.arguments.get(class), call.arguments.get(method))
-    else {
-        return false;
-    };
+    let (class, method) = (call.arguments.get(class)?, call.arguments.get(method)?);
     // One without parameters is given no name.
     let takes_none = call.arguments.get(method_types(call)).is_some_and(|types| {
         types.sources().all(|source| match source {
@@ -1838,7 +1894,7 @@ fn reflects(flow: &Flow, call: &Call, budget: &Budget) -> bool {
         })
     });
     if takes_none {
-        return false;
+        return None;
     }
     let mut names = method.sources();
     let is_factory = names.any(|name| name == Source::Text("getInstance"));
@@ -1846,9 +1902,10 @@ fn reflects(flow: &Flow, call: &Call, budget: &Budget) -> bool {
         .sources()
         .any(|name| !matches!(name, Source::Text(_)));
     match class_named(flow, class, budget) {
-        Some(true) => is_factory || is_open,
-        Some(false) => false,
-        None => is_factory,
+        Some(true) if is_factory || is_open => Some(LookedUp::Algorithm),
+        None if is_factory => Some(LookedUp::Algorithm),
+        None if is_open => Some(LookedUp::Anything),
+        _ => None,
     }
 }
 
@@ -1868,7 +1925,7 @@ fn class_named(flow: &Flow, class: &Value, budget: &Budget) -> Option<bool> {
     let mut look = |value: &Value| {
         for source in value.sources() {
             match source {
-                Source::Text(text) => {
+                Source::Text(text) | Source::Class(text) => {
                     budget.spend(1 + text.len())?;
                     let text = text.replace('.', "/");
                     is_crypto |= CRYPTOGRAPHY.iter().any(|group| text.starts_with(group));
@@ -1892,7 +1949,11 @@ fn class_named(flow: &Flow, class: &Value, budget: &Budget) -> Option<bool> {
             (_, "loadClass" | "findClass") => made.arguments.get(1),
             _ => None,
         });
-        look(name.unwrap_or(&Value::One(Source::Unknown)))?;
+        let itself = match source {
+            Source::Class(_) => source,
+            _ => Source::Unknown,
+        };
+        look(name.unwrap_or(&Value::One(itself)))?;
         // One that is put together, with its first part written in the code.
         for source in name.into_iter().flat_map(Value::sources) {
             let Source::Made(mut at) = source else {
@@ -1921,7 +1982,7 @@ fn class_named(flow: &Flow, class: &Value, budget: &Budget) -> Option<bool> {
 }
 
 /// What a key in Android's store is for.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum KeyKind {
     Aes,
     Triple,
@@ -1937,8 +1998,9 @@ struct Parameters {
     found: BTreeMap<u32, BTreeSet<&'static str>>,
     /// Those whose size isn't told.
     open: BTreeSet<u32>,
-    /// For the calls that set the mode of a key.
-    kinds: BTreeMap<u32, KeyKind>,
+    /// For the calls that set the mode of a key, which can be given to several
+    /// that make one. `None` is one that isn't told.
+    kinds: BTreeMap<u32, BTreeSet<Option<KeyKind>>>,
 }
 
 /// The places that something was made at.
@@ -2013,8 +2075,11 @@ fn kind_of(flow: &Flow, call: &Call) -> Option<KeyKind> {
         return Some(KeyKind::Pair);
     }
     let mut kinds = made(&call.arguments[0]).into_iter().map(|at| {
-        let name = flow.calls.get(&at)?.arguments.first()?;
-        match name {
+        let maker = flow.calls.get(&at)?;
+        if (maker.owner, maker.name) != ("javax/crypto/KeyGenerator", "getInstance") {
+            return None;
+        }
+        match maker.arguments.first()? {
             Value::One(Source::Text(name)) if name.eq_ignore_ascii_case("AES") => {
                 Some(KeyKind::Aes)
             }
@@ -2044,7 +2109,8 @@ fn keys(
     let mut builders: BTreeMap<u32, u32> = BTreeMap::new();
     let mut sizes: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
     let mut open: BTreeSet<u32> = BTreeSet::new();
-    let mut kinds: BTreeMap<u32, KeyKind> = BTreeMap::new();
+    let mut pairs: BTreeSet<u32> = BTreeSet::new();
+    let mut kinds: BTreeMap<u32, BTreeSet<Option<KeyKind>>> = BTreeMap::new();
     for (at, call) in calls() {
         let on = made(&call.arguments[0]).first().copied();
         let Some(on) = on else { continue };
@@ -2055,7 +2121,7 @@ fn keys(
             call.name,
             "setSignaturePaddings" | "setAlgorithmParameterSpec"
         ) {
-            kinds.insert(builder, KeyKind::Pair);
+            pairs.insert(builder);
         }
         let Some(value) = call.arguments.get(1) else {
             continue;
@@ -2078,11 +2144,10 @@ fn keys(
     let of = |at: &u32| builders.get(at).copied();
     // The key is known by what the finished object is given to.
     for call in flow.calls.values().filter(|call| takes_key(call)) {
-        let Some(kind) = kind_of(flow, call) else {
-            continue;
-        };
-        let given = made(&call.arguments[1]);
-        kinds.extend(given.iter().filter_map(of).map(|builder| (builder, kind)));
+        let kind = kind_of(flow, call);
+        for builder in made(&call.arguments[1]).iter().filter_map(of) {
+            kinds.entry(builder).or_default().insert(kind);
+        }
     }
     let mut opens = BTreeSet::new();
     for (at, call) in calls() {
@@ -2097,8 +2162,11 @@ fn keys(
             }
             "setBlockModes" => {
                 all.found.entry(*at).or_default().extend(sizes);
-                all.kinds
-                    .extend(kinds.get(&builder).map(|kind| (*at, *kind)));
+                let known = match pairs.contains(&builder) {
+                    true => Some(BTreeSet::from([Some(KeyKind::Pair)])),
+                    false => kinds.get(&builder).cloned(),
+                };
+                all.kinds.extend(known.map(|known| (*at, known)));
             }
             _ => {}
         }

@@ -1877,8 +1877,8 @@ fn long_names_in_an_android_file_end_somewhere() {
         ..Dex::default()
     };
     for (name, dex, why) in [
-        ("types", types, "is not an Android file"),
-        ("back", back, "is not an Android file"),
+        ("types", types, "more types of methods"),
+        ("back", back, "more types of methods"),
         ("text", text, "too much work"),
     ] {
         let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
@@ -1888,8 +1888,18 @@ fn long_names_in_an_android_file_end_somewhere() {
 
 /// An app with a library in it whose classes have other names now.
 fn hidden(map: Option<&[u8]>) -> Vec<u8> {
+    hidden_with(map, true)
+}
+
+/// Some shrinkers don't say in the app which list of names they made.
+fn hidden_with(map: Option<&[u8]>, has_id: bool) -> Vec<u8> {
     let app = within("android-hidden.zip", "app.apk");
-    let dex = within_bytes(&app, "classes.dex");
+    let mut dex = within_bytes(&app, "classes.dex");
+    if !has_id {
+        let id = b"pg-map-id";
+        let at = dex.windows(id.len()).position(|part| part == id).unwrap();
+        dex[at] = b'x';
+    }
     let mut files: Vec<(&str, &[u8])> = vec![("classes.dex", &dex)];
     files.extend(map.map(|map| ("mapping.txt", map)));
     zip(&files)
@@ -1937,14 +1947,39 @@ fn a_mapping_of_something_else_is_none() {
         .map(|line| line.to_owned() + "\n")
         .collect();
     let other = map.replace(id, "# pg_map_id: 0000000");
-    for map in ["other.Thing -> a:\n", &few, &other] {
-        let answer = scan("a.apk", &hidden(Some(map.as_bytes())), Limits::default());
+    // Every app has classes called `a` and `b`, but not with the same methods.
+    let classes = |line: &&str| !line.starts_with(' ');
+    let short: Vec<_> = same.lines().filter(classes).collect();
+    let short = short.iter().map(|line| line.split_once(" -> ").unwrap().1);
+    let mut next = short.clone().skip(1).chain(short.take(1));
+    let moved: String = same
+        .lines()
+        .map(|line| match line.split_once(" -> ") {
+            Some((name, _)) if classes(&line) => format!("{name} -> {}\n", next.next().unwrap()),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    for (map, has_id) in [
+        ("other.Thing -> a:\n", true),
+        (&few, true),
+        (&other, true),
+        // A shrinker that gives a number writes it to both.
+        (&same, true),
+        ("other.Thing -> a:\n", false),
+        (&few, false),
+        (&moved, false),
+    ] {
+        let app = hidden_with(Some(map.as_bytes()), has_id);
+        let answer = scan("a.apk", &app, Limits::default());
         let said = unread(&answer);
         assert!(said.contains("is about something else"), "{answer}");
+        assert!(!said.contains("is a cryptography library"), "{answer}");
     }
-    // Some shrinkers give no number, and then the names have to do.
-    let answer = scan("a.apk", &hidden(Some(same.as_bytes())), Limits::default());
+    // Some give no number, and then the names and what has them have to do.
+    let app = hidden_with(Some(same.as_bytes()), false);
+    let answer = scan("a.apk", &app, Limits::default());
     assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    assert!(unread(&answer).contains("is a cryptography library"));
     // A text can have any name.
     for text in [
         "algorithm: MD5\ncipher: DES-ECB\n",
@@ -2097,6 +2132,155 @@ fn many_names_of_a_shrinker_end_somewhere() {
     let mut files: Vec<(&str, &[u8])> = names.iter().map(|name| (&**name, map)).collect();
     files.push(("classes.dex", &dex));
     is_cheap("maps.apk", &zip(&files));
+}
+
+#[test]
+fn one_mapping_for_many_files_is_read_once() {
+    let dex = Dex {
+        name: b"La;",
+        ..Dex::default()
+    };
+    let dex = dex.build();
+    let names: Vec<_> = (2..302).map(|n| format!("classes{n}.dex")).collect();
+    for (name, line) in [
+        ("classes", "ex.Thing -> a:\n"),
+        ("methods", "    void m() -> a\n"),
+    ] {
+        let map = format!("ex.Thing -> a:\n{}", line.repeat((60 << 20) / line.len()));
+        let mut files: Vec<(&str, &[u8])> = vec![("mapping.txt", map.as_bytes())];
+        files.push(("classes.dex", &dex));
+        files.extend(names.iter().map(|name| (&**name, &*dex)));
+        let start = Instant::now();
+        is_cheap("maps.apk", &zip(&files));
+        assert!(start.elapsed() < Duration::from_secs(15), "{name}");
+    }
+}
+
+#[test]
+fn a_method_that_is_looked_up_in_any_way_is_not_silent() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const CLASS: &str = "Ljava/lang/Class;";
+    // The class, and the name if one method is looked up.
+    let look = |class: Option<&str>, is_written: bool, name: Option<Option<&str>>| {
+        let mut made = Class::default();
+        let anything = made.call("a/B", "n", &format!("(){TEXT}"));
+        let mut code = match class {
+            Some(class) if is_written => made.load_class(class),
+            Some(class) => made.load(class),
+            None => anything.clone(),
+        };
+        if !is_written {
+            code.extend(made.call("java/lang/Class", "forName", &format!("({TEXT}){CLASS}")));
+        }
+        if let Some(name) = name {
+            code.extend(name.map_or(anything, |name| made.load(name)));
+            code.extend(made.call("a/B", "types", &format!("()[{CLASS}")));
+            let kind = format!("({CLASS}{TEXT}[{CLASS})Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getMethod", &kind));
+        } else {
+            let kind = format!("({CLASS})[Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getDeclaredMethods", &kind));
+        }
+        code.extend([0x57, 0xb1]);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        unread(&answer)
+    };
+    let (cipher, asks) = (Some("javax.crypto.Cipher"), Some("getInstance"));
+    let (chosen, looked) = ("an algorithm is chosen", "looks up a method by a name");
+    for (class, is_written, name, says) in [
+        (cipher, false, Some(None), chosen),
+        (cipher, false, None, chosen),
+        (Some("javax/crypto/Cipher"), true, Some(None), chosen),
+        (Some("javax/crypto/Cipher"), true, Some(asks), chosen),
+        (None, false, Some(asks), chosen),
+        (None, false, Some(None), looked),
+        (None, false, None, looked),
+    ] {
+        let said = look(class, is_written, name);
+        assert!(said.contains(says), "{class:?} {name:?}: {said}");
+    }
+    // These can't be one.
+    for (class, is_written, name) in [
+        (None, false, Some(Some("toString"))),
+        (Some("a.B"), false, Some(None)),
+        (Some("a/B"), true, Some(None)),
+        (Some("a/B"), true, None),
+        (cipher, false, Some(Some("doFinal"))),
+    ] {
+        let said = look(class, is_written, name);
+        assert_eq!(said, "null", "{class:?} {name:?}");
+    }
+}
+
+#[test]
+fn a_block_mode_goes_to_each_key_that_gets_it() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const SPEC: &str = "Ljava/security/spec/AlgorithmParameterSpec;";
+    let builder = "android/security/keystore/KeyGenParameterSpec$Builder";
+    let answer = |makers: &[(&str, &str, &str, &str)]| {
+        let mut made = Class::default();
+        let (array, mode) = (made.array(), made.load("ECB"));
+        let start = made.call("a/B", "start", &format!("()L{builder};"));
+        let kind = format!("([{TEXT})L{builder};");
+        let modes = made.call_on(builder, "setBlockModes", &kind);
+        let build = made.call_on(builder, "build", &format!("(){SPEC}"));
+        let mut code = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &mode,
+            &[0x53, 0x4c],
+            &start,
+            &[0x2b],
+            &modes,
+            &build,
+            &[0x4d],
+        ]
+        .concat();
+        for (owner, name, algorithm, class) in makers {
+            code.extend(made.load(algorithm));
+            code.extend(made.call(owner, name, &format!("({TEXT})L{class};")));
+            code.push(0x2c);
+            let init = match class.ends_with("KeyGenerator") {
+                true => "init",
+                false => "initialize",
+            };
+            code.extend(made.call_on(class, init, &format!("({SPEC})V")));
+        }
+        code.push(0xb1);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        let all = answer["findings"]["cryptography"].as_array().unwrap();
+        let names = all
+            .iter()
+            .map(|one| one["name"].as_str().unwrap().to_owned());
+        (names.collect::<Vec<_>>(), unread(&answer))
+    };
+    let (one, two) = (
+        "javax/crypto/KeyGenerator",
+        "java/security/KeyPairGenerator",
+    );
+    let aes = (one, "getInstance", "AES", one);
+    let triple = (one, "getInstance", "DESede", one);
+    let pair = (two, "getInstance", "RSA", two);
+    // The name is not for the generator that this one gives.
+    let other = ("a/B", "make", "AES", one);
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB"][..], true),
+        (&[pair], &["RSA"], true),
+        (&[aes, pair], &["AES", "AES-ECB", "RSA"], true),
+        (&[pair, aes], &["AES", "AES-ECB", "RSA"], true),
+        (
+            &[aes, triple],
+            &["3DES", "3DES-ECB", "AES", "AES-ECB"],
+            true,
+        ),
+        (&[other], &[], false),
+        (&[aes, other], &["AES", "AES-ECB"], false),
+    ] {
+        let (found, said) = answer(makers);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
 }
 
 #[test]
