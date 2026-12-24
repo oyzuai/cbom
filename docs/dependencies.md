@@ -18,6 +18,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | equivalent v1.0.3 | Apache-2.0 OR MIT |
 | flate2 v1.1.11 | MIT OR Apache-2.0 |
 | getrandom v0.4.4 | MIT OR Apache-2.0 |
+| gimli v0.34.1 | MIT OR Apache-2.0 |
 | hashbrown v0.17.2 | MIT OR Apache-2.0 |
 | hybrid-array v0.4.16 | MIT OR Apache-2.0 |
 | indexmap v2.15.0 | Apache-2.0 OR MIT |

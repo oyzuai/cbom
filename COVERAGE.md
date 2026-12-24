@@ -42,6 +42,8 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| C and C++ | Program with the lines of its source | Yes | 1 of 1 | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -94,8 +96,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
-| Rust | Programs, libraries, crates | Not yet | Not yet |
-| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| Rust | Programs, libraries, crates | **Started** | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar | Not yet | Not yet |
@@ -154,6 +156,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   only where they are put in place right before the call.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
+- The source of C and C++ is read without the headers of others and without
+  knowing how it is built: both sides of an `#ifdef` count, and a constant or
+  macro is followed only within its own file.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

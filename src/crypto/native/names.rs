@@ -305,6 +305,8 @@ const STARTS: &[Row] = &[
     ("wc_InitSha224", &["SHA-224"], None),
     ("wc_InitSha256", &["SHA-256"], None),
     ("wc_InitSha384", &["SHA-384"], None),
+    ("wc_InitSha512_224", &["SHA-512/224"], None),
+    ("wc_InitSha512_256", &["SHA-512/256"], None),
     ("wc_InitSha512", &["SHA-512"], None),
     ("wc_InitSha3_256", &["SHA3-256"], None),
     ("wc_InitSha3_384", &["SHA3-384"], None),
@@ -1003,6 +1005,49 @@ pub(super) fn windows(text: &str) -> Vec<Known> {
     sized(name).map(|one| (one, None)).into_iter().collect()
 }
 
+/// A function of C++ as its source has it: `app::Auth::login` instead of
+/// `_ZN3app4Auth5loginEv`. Those with templates stay as they are.
+pub(super) fn readable(name: &str) -> String {
+    let parts = || {
+        let rest = name.strip_prefix("_Z")?;
+        let (mut rest, nested) = match rest.strip_prefix('N') {
+            Some(rest) => (rest.trim_start_matches(['K', 'V', 'r', 'R', 'O']), true),
+            None => (rest.strip_prefix('L').unwrap_or(rest), false),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        loop {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                break;
+            }
+            let length: usize = rest[..digits].parse().ok()?;
+            let (part, behind) = rest[digits..].split_at_checked(length)?;
+            parts.push(match part {
+                "_GLOBAL__N_1" => "(anonymous namespace)",
+                _ => part,
+            });
+            rest = behind.strip_prefix('L').unwrap_or(behind);
+            if !nested {
+                break;
+            }
+        }
+        let class = *parts.last()?;
+        let destroys = format!("~{class}");
+        let ends = match rest.as_bytes() {
+            // What makes and what destroys an object.
+            [b'C', _, b'E', ..] if nested => [class].to_vec(),
+            [b'D', _, b'E', ..] if nested => [&*destroys].to_vec(),
+            [b'E', ..] if nested => Vec::new(),
+            [b'I' | b'S', ..] => return None,
+            _ if nested => return None,
+            _ => Vec::new(),
+        };
+        parts.extend(ends);
+        Some(parts.join("::"))
+    };
+    parts().unwrap_or_else(|| name.to_owned())
+}
+
 /// A program's own functions, by names like `sha256_transform`, `MD5Update` or
 /// `aes_encrypt_block`: an algorithm, and what a part of one does.
 pub(super) fn implementation(name: &str) -> Option<Algorithm> {
@@ -1197,6 +1242,24 @@ mod tests {
             ("hash", &[]),
         ] {
             assert_eq!(names(&spelled(text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn functions_of_cpp_are_told_as_written() {
+        for (name, expected) in [
+            ("main", "main"),
+            ("_Z5loginPKc", "login"),
+            ("_ZL5loginv", "login"),
+            ("_ZN3app4Auth5loginEv", "app::Auth::login"),
+            ("_ZNK3app4AuthC2Ev", "app::Auth::Auth"),
+            ("_ZN3app4AuthD1Ev", "app::Auth::~Auth"),
+            ("_ZN12_GLOBAL__N_15loginEv", "(anonymous namespace)::login"),
+            ("_Z5loginIiEvT_", "_Z5loginIiEvT_"),
+            ("_ZN99x", "_ZN99x"),
+            ("_ZN3\u{e9}\u{e9}", "_ZN3\u{e9}\u{e9}"),
+        ] {
+            assert_eq!(readable(name), expected);
         }
     }
 

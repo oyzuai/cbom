@@ -71,7 +71,14 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, so a
 program without names is always reported as read in part. Libraries that a program
-needs and that aren't in the artifact are named.
+needs and that aren't in the artifact are named. Where a program still has what a
+debugger needs, `native/lines.rs` gives each call the file and line of its source.
+
+*The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
+same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
+their names. Which side of an `#ifdef` is built can't be known, so both are read, and
+each side starts with the braces that were open before it. Functions are named as in
+the program, `app::Auth::login`, so that the two can be matched.
 
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each

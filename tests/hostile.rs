@@ -116,6 +116,8 @@ fn damaged_programs_of_c() {
     survives("c-darwin-arm64.zst", 3000);
     survives("c-windows-amd64.exe.zst", 1000);
     survives("libown.a", 2000);
+    survives("c-shipped.zst", 3000);
+    survives("c-source.tar", 3000);
 }
 
 #[test]
@@ -1248,5 +1250,119 @@ fn data_of_a_system_is_known_by_more_than_its_name() {
         let bytes = tar(&[(&format!("usr/share/{path}"), b'0', bytes)]);
         let answer = scan("root.tar", &bytes, Limits::default());
         assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
+    }
+}
+
+/// The names of what a source file asks for, with the function that does.
+fn asked(name: &str, source: &str) -> Vec<String> {
+    let answer = scan(name, source.as_bytes(), Limits::default());
+    let mut out = Vec::new();
+    for finding in answer["findings"]["cryptography"].as_array().unwrap() {
+        for place in finding["occurrences"].as_array().unwrap() {
+            if place["evidence"] == "source" {
+                let caller = place["caller"].as_str().unwrap_or("-");
+                let name = finding["name"].as_str().unwrap();
+                out.push(format!("{name} {caller} {}", place["line"]));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn source_of_c_is_read_as_a_compiler_would() {
+    for (source, expected) in [
+        ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        // Not code.
+        ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
+        ("const EVP_MD *EVP_md5(void);", &[]),
+        ("#if 0\nint f() { EVP_md5(); }\n#endif\nint x;", &[]),
+        ("#if 0\n#else\nint f() { EVP_md5(); }\n#endif", &["MD5 f 3"]),
+        // A type, a size and a name of the project's own.
+        ("int f() { MD5_CTX c; use(MD5_DIGEST_LENGTH, sha256sum); }", &[]),
+        // Handed on, and in a table.
+        ("int f() { return use(EVP_md5); }", &["MD5 f 1"]),
+        ("struct a b[] = {\n{ 1, EVP_md5 } };", &["MD5 - 2"]),
+        // Both sides of a choice, whose braces only fit one at a time.
+        (
+            "void f() {\n#ifdef A\nif (a) { EVP_md5();\n#else\nif (b) { EVP_sha1();\n#endif\n} }\nvoid g() { EVP_sha256(); }",
+            &["MD5 f 3", "SHA-1 f 5", "SHA-256 g 8"],
+        ),
+        // Names and values that come from elsewhere in the file.
+        (
+            "#define NAME \\\n \"aes-128\" /* */ \"-cbc\"\nint f() { EVP_get_cipherbyname(NAME); }",
+            &["AES-CBC-128 f 3"],
+        ),
+        (
+            "static const char name[] = \"sha256\";\nint f() { EVP_get_digestbyname(name); }",
+            &["SHA-256 f 2"],
+        ),
+        (
+            "int f(int a) { EVP_get_digestbyname(a ? \"md5\" : \"sha1\"); }",
+            &["MD5 f 1", "SHA-1 f 1"],
+        ),
+        ("int f() { gcry_md_open(&h, GCRY_MD_SHA256, 0); }", &["SHA-256 f 1"]),
+        ("int f() { EVP_PKEY_Q_keygen(0, 0, \"EC\", \"P-256\"); }", &["EC-P-256 f 1"]),
+        ("int f() { EC_KEY_new_by_curve_name(NID_X9_62_prime256v1); }", &["EC-P-256 f 1"]),
+        ("#include <nettle/sha2.h>\nint f() { sha256_init(&c); }", &["SHA-256 f 2"]),
+        // Names of functions, however they are declared.
+        (
+            "namespace a { struct B { int c() { EVP_md5(); } }; }",
+            &["MD5 a::B::c 1"],
+        ),
+        (
+            "a::B::~B() noexcept(true) { EVP_md5(); }",
+            &["MD5 a::B::~B 1"],
+        ),
+        (
+            "extern \"C\" { __attribute__((used)) API(int) f(int a) { EVP_md5(); } }",
+            &["MD5 f 1"],
+        ),
+        // The project's own.
+        (
+            "void sha256_transform(int *a) {\n}",
+            &["SHA-256 sha256_transform 1"],
+        ),
+        (
+            "int k[] = {\n0x428a2f98, 0x71374491,\n0xb5c0fbcf, 0xe9b5dba5 };",
+            &["SHA-256 - 2"],
+        ),
+        ("auto a = R\"x(\" EVP_md5() )\" )x\"; int f() { EVP_sha1(); }", &["SHA-1 f 1"]),
+    ] {
+        assert_eq!(asked("a.cpp", source), expected, "{source}");
+    }
+    for (source, reason) in [
+        (
+            "int f(char *a) { EVP_get_digestbyname(a); }",
+            "when it runs",
+        ),
+        ("int f() { /* EVP_md5(); }", "ends in the middle"),
+        ("CryptoPP::SHA256 hash;", "Crypto++"),
+    ] {
+        let answer = scan("a.cpp", source.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    // Another language with the same ending.
+    let answer = scan("a.m", b"x = md5('a');", Limits::default());
+    assert_eq!(state(&answer), "not-covered", "{answer}");
+}
+
+#[test]
+fn source_that_never_ends_ends_somewhere() {
+    let many = 300_000;
+    for text in [
+        "EVP_get_digestbyname(".repeat(many),
+        "{".repeat(many),
+        "void f() {".repeat(many),
+        "#if 1\n{".repeat(many),
+        "#if 0\n".repeat(many),
+        "a(".repeat(many) + "{",
+        "API(a) ".repeat(many) + "{",
+        "#define A B B B B B B B B\n#define B A A A A A A A A\n".to_owned()
+            + &"void f() { EVP_get_digestbyname(A); }\n".repeat(many / 4),
+        "0x428a2f98,".repeat(many),
+        "x = ".repeat(many),
+    ] {
+        is_cheap("a.c", text.as_bytes());
     }
 }

@@ -7,7 +7,9 @@
 //! them, and then only that it is there can be told.
 
 mod calls;
+mod lines;
 mod names;
+pub(super) mod source;
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
@@ -250,13 +252,16 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         true => Evidence::DependencyCall,
         false => Evidence::OwnCall,
     };
-    let place = |evidence, symbol: &str, caller: Option<&str>| Occurrence {
+    // Who asks, and where that is in the source.
+    type Site = (Option<String>, Option<String>);
+    let nobody: Site = (None, None);
+    let place = |evidence, symbol: &str, (caller, source): &Site| Occurrence {
         evidence,
         location: file.path.to_owned(),
         line: None,
         symbol: symbol.to_owned(),
-        caller: caller.map(str::to_owned),
-        source: None,
+        caller: caller.clone(),
+        source: source.clone(),
     };
     let mut reasons = BTreeSet::new();
     let mut any = false;
@@ -291,35 +296,39 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
+    let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
+    let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
-        let caller = |call: &calls::Call| code.as_ref().and_then(|code| code.function(call.at));
-        let mut callers: BTreeSet<Option<&str>> = calls.iter().map(caller).collect();
+        let caller = |call: &calls::Call| -> Site {
+            let function = code.as_ref().and_then(|code| code.function(call.at));
+            (function.map(names::readable), lines.get(&call.at).cloned())
+        };
+        let mut callers: BTreeSet<Site> = calls.iter().map(caller).collect();
         if callers.is_empty() || callers.len() > 1 {
             // Those that have a name say more than one that has none.
-            callers.remove(&None);
+            callers.remove(&nobody);
         }
         if callers.is_empty() {
-            callers.insert(None);
+            callers.insert(nobody.clone());
         }
-        let mut uses =
-            |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Option<&str>>| {
-                for (algorithm, function) in all {
-                    if *evidence == Evidence::Linked {
-                        own.push(*algorithm);
-                    }
-                    for caller in callers {
-                        into.found(*algorithm, *function, place(*evidence, name, *caller));
-                    }
+        let mut uses = |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Site>| {
+            for (algorithm, function) in all {
+                if *evidence == Evidence::Linked {
+                    own.push(*algorithm);
                 }
-            };
+                for caller in callers {
+                    into.found(*algorithm, *function, place(*evidence, name, caller));
+                }
+            }
+        };
         match meaning {
             Meaning::Uses(all) => uses(into, all, &callers),
             Meaning::Tls(version) => {
                 for caller in &callers {
-                    let finding = into.found(tls(), None, place(*evidence, name, *caller));
+                    let finding = into.found(tls(), None, place(*evidence, name, caller));
                     finding.versions.extend(version);
                 }
             }
@@ -340,7 +349,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                         continue;
                     };
                     if let Some(version) = names::version(number) {
-                        let place = place(*evidence, name, caller(call));
+                        let place = place(*evidence, name, &caller(call));
                         into.found(tls(), None, place).versions.insert(version);
                     }
                 }
@@ -374,12 +383,12 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
             Some(Meaning::Uses(all)) => {
                 for (algorithm, _) in all {
                     own.push(algorithm);
-                    into.found(algorithm, None, place(Evidence::LibraryName, name, None));
+                    into.found(algorithm, None, place(Evidence::LibraryName, name, &nobody));
                 }
                 any = true;
             }
             Some(Meaning::Tls(version)) => {
-                let finding = into.found(tls(), None, place(Evidence::LibraryName, name, None));
+                let finding = into.found(tls(), None, place(Evidence::LibraryName, name, &nobody));
                 finding.versions.extend(version);
                 any = true;
             }
@@ -394,13 +403,17 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     for name in names.offers.iter().chain(names.has.keys()) {
         if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
-            into.found(algorithm, None, place(Evidence::Linked, name, None));
+            into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
         }
     }
     match unnamed(object, file, &own) {
         Some((all, by_processor)) => {
             for algorithm in all {
-                into.found(algorithm, None, place(Evidence::Linked, "constants", None));
+                into.found(
+                    algorithm,
+                    None,
+                    place(Evidence::Linked, "constants", &nobody),
+                );
                 any = true;
             }
             if by_processor {
@@ -416,7 +429,11 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     if chooses {
         for (text, all) in candidates(object, file) {
             for (algorithm, _) in all {
-                into.found(algorithm, None, place(Evidence::LibraryName, &text, None));
+                into.found(
+                    algorithm,
+                    None,
+                    place(Evidence::LibraryName, &text, &nobody),
+                );
             }
         }
     }

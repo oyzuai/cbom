@@ -320,6 +320,26 @@ fn a_find_names_its_line() {
 }
 
 #[test]
+fn a_native_program_and_its_source_name_the_same_line() {
+    let answers = ["c-source.tar", "c-shipped.zst"].map(scan);
+    let place = |answer: &Value, name: &str, key: &str| {
+        let all = findings(answer).iter();
+        let mut all = all.filter(|finding| finding["name"] == name);
+        Some(all.next()?["occurrences"][0][key].clone())
+    };
+    for name in ["AES-GCM-256", "SHA-384"] {
+        let file = place(&answers[0], name, "location").unwrap();
+        let file = text(&file).strip_prefix("c-source.tar!/").unwrap();
+        let line = place(&answers[0], name, "line").unwrap();
+        let shipped = place(&answers[1], name, "source").unwrap();
+        assert_eq!(shipped, format!("{file}:{line}"));
+    }
+    // The linker left it out.
+    assert!(place(&answers[0], "MD5", "line").is_some());
+    assert!(place(&answers[1], "MD5", "line").is_none());
+}
+
+#[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";
     let answer = scan(artifact);
@@ -463,7 +483,15 @@ fn planned(out: &mut String) {
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let source = if planned.source { "Not yet" } else { "–" };
+            let has_source = CORPUS.cases.iter().any(|case| {
+                let mut all = crate::planted(case).into_iter();
+                Some(&*case.stack) == of && all.any(|planted| planted.evidence() == "source")
+            });
+            let source = match (planned.source, has_source) {
+                (true, true) => "**Started**",
+                (true, false) => "Not yet",
+                (false, _) => "–",
+            };
             let (name, forms) = (
                 &planned.name,
                 if planned.forms == "-" {
@@ -584,6 +612,9 @@ the lists under the table say what is known to go wrong.
          \x20 only where they are put in place right before the call.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
+         - The source of C and C++ is read without the headers of others and without\n\
+         \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
+         \x20 macro is followed only within its own file.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",

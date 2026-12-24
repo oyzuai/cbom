@@ -520,6 +520,33 @@
         "name": "MD5",
         "kind": "digest"
       }
+    ],
+    "c-shipped": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
+    "c-source": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "source"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "source"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "source"
+      }
     ]
   },
   "cases": [
@@ -1043,6 +1070,24 @@
       "stack": "C and C++",
       "shape": "Program without cryptography",
       "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "c-shipped.zst",
+      "stack": "C and C++",
+      "shape": "Program with the lines of its source",
+      "planted": [
+        "c-shipped"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "c-source.tar",
+      "stack": "C and C++",
+      "shape": "Source of the same program",
+      "planted": [
+        "c-source"
+      ],
       "coverage": "covered"
     }
   ]

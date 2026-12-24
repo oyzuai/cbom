@@ -217,6 +217,8 @@ enum Kind {
     Dotnet,
     /// Compiled, and none of the others.
     Native,
+    /// The source of one of those.
+    NativeSource,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -304,7 +306,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "6"
+        "7"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -337,6 +339,7 @@ impl Detector for Cryptography {
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::NativeSource => native::source::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -604,6 +607,9 @@ fn kind(file: &File) -> Kind {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     if bytes.is_empty() {
         return Kind::Inert;
+    }
+    if native::source::is_source(bytes, extension) && settings::is_text(bytes) {
+        return Kind::NativeSource;
     }
     // Code comes first, since it can begin like anything else.
     let declares = name.ends_with(".d.ts") && !bytes.starts_with(b"#!");
