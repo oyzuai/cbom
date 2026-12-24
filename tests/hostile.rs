@@ -257,6 +257,53 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "a long command, many times",
+            format!(
+                "import os\na=\"{}\"\n{}",
+                "openssl md5 x;".repeat(200_000),
+                "os.system(a)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "many words, many times",
+            format!(
+                "import os,subprocess\na=[{}]\n{}",
+                "\"openssl\",".repeat(60_000),
+                "subprocess.run(a)\nsubprocess.run(a+a)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "commands of commands",
+            format!(
+                "import os\na0=\"md5sum \"\n{}{}",
+                each(30, &|n| format!(
+                    "a{}={}x\n",
+                    n + 1,
+                    format!("a{n}+").repeat(100)
+                )),
+                "os.system(a30+x)\nos.system(f\"{a8}{x}\")\n".repeat(20_000)
+            ),
+        ),
+        (
+            "every word can be many",
+            format!(
+                "import subprocess\n{}{}",
+                each(16, &|n| format!("a=\"md{n}\"\n")),
+                format!("subprocess.run([{}])\n", "a,".repeat(50)).repeat(20_000)
+            ),
+        ),
+        (
+            "lists that add each other",
+            format!(
+                "import subprocess\n{}subprocess.run(a0)\n",
+                each(3_000, &|n| format!(
+                    "a{n}=[\"openssl\"]\na{n}+=a{}\na{n}.extend(a{})\nsubprocess.run(a{n})\n",
+                    (n + 1) % 3_000,
+                    n * 7 % 3_000
+                ))
+            ),
+        ),
+        (
             "many reasons",
             format!(
                 "{import}{}",

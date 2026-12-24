@@ -1,0 +1,42 @@
+# Made for the tests of oyzu-cbom.
+- name: Set up a server that speaks MD5, says this text
+  hosts: web
+  tasks:
+    - name: Key for the certificate
+      community.crypto.openssl_privatekey:
+        path: /etc/planted/tls.key
+        type: ECC
+        curve: secp384r1
+    - name: Key with the module's own size
+      community.crypto.openssl_privatekey:
+        path: /etc/planted/old.key
+    - name: Certificate
+      community.crypto.x509_certificate:
+        path: /etc/planted/tls.crt
+        privatekey_path: /etc/planted/tls.key
+        provider: selfsigned
+        selfsigned_digest: sha512
+    - name: Group for Diffie-Hellman
+      community.crypto.openssl_dhparam:
+        path: /etc/planted/dh.pem
+        size: 3072
+    - name: An older group that is taken away
+      community.crypto.openssl_dhparam:
+        path: /etc/planted/old.pem
+        size: 1024
+        state: absent
+    - name: Settings of the server
+      ansible.builtin.template:
+        src: nginx.conf.j2
+        dest: /etc/nginx/nginx.conf
+    - name: One line for SSH
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: "^Ciphers"
+        line: Ciphers aes256-ctr
+    - name: Account
+      ansible.builtin.user:
+        name: planted
+        password: "{{ planted_password | password_hash('sha256') }}"
+    - name: A sum
+      ansible.builtin.shell: openssl dgst -sha3-256 /etc/planted/tls.crt
