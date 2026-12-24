@@ -4,7 +4,7 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22, python3 and bcprov.jar
+# gcc, cargo, node 22 with npm (which fetches the bundlers), python3 and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -68,6 +68,26 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+# JavaScript as it is published, installed and bundled.
+node_src=$here/src/node
+packed() { tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=u+rw,go+r "$@"; }
+packed --transform 's,^\.,package,' -czf "$out/planted-1.0.0.tgz" -C "$node_src/planted" .
+packed --transform 's,^\.,package,' -czf "$out/clean-1.0.0.tgz" -C "$node_src/clean" .
+cp -r "$node_src/planted" "$work/app"
+mkdir "$work/app/node_modules"
+cp -r "$node_src/library" "$work/app/node_modules/planted-library"
+packed --transform 's,^\.,app,' -czf "$out/node-app.tar.gz" -C "$work/app" .
+npm install --silent --prefix "$work/tools" esbuild@0.28.2 webpack@5.114.2 webpack-cli@7.3.3
+tool() { (cd "$work/app" && "$work/tools/node_modules/.bin/$1" "${@:2}"); }
+tool esbuild index.js --log-level=error --bundle --minify --platform=node --format=esm \
+  --external:bcryptjs --external:jsonwebtoken --outfile="$out/node-esbuild.mjs"
+tool webpack --mode production --target node --entry ./index.js --output-library-type commonjs2 \
+  --externals-type commonjs --externals bcryptjs --externals jsonwebtoken \
+  -o "$work/webpack" --output-filename node-webpack.js > /dev/null
+cp "$work/webpack/node-webpack.js" "$out"
+tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
+cp "$node_src/web.ts" "$node_src/page.html" "$out"
+
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '
 import sys, zipfile
@@ -76,8 +96,6 @@ with zipfile.ZipFile(sys.argv[1], "w") as wheel:
         text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
         wheel.writestr(zipfile.ZipInfo(name), text)
 ' "$out/planted-1.0.0-py3-none-any.whl")
-tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --transform 's,^\.,package,' \
-  -czf "$out/planted-1.0.0.tgz" -C "$here/src/node" ./index.js ./package.json
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
 pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
