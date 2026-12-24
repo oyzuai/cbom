@@ -20,6 +20,7 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 | Java (Eclipse Temurin) | 25.0.5.1+2 | 852 | 466 | 383 | 0 | yes |
 | Java (Eclipse Temurin) | 21.0.13.1+2 | 849 | 463 | 383 | 0 | yes |
 | Java (Eclipse Temurin) | 17.0.21.1+2 | 816 | 446 | 367 | 0 | yes |
+| Java (Eclipse Temurin) | 11.0.33.1+1 | 625 | 363 | 259 | 0 | yes |
 | Node.js | 26.15.1 | 437 | 251 | 155 | 26 | no |
 | Node.js | 25.9.0 | 372 | 208 | 134 | 25 | no |
 | Node.js | 24.24.0 | 437 | 251 | 155 | 26 | no |
@@ -120,6 +121,14 @@ New since 17.0.21.1+2: `AlgorithmParameters: 1.2.840.113549.1.1.7`, `AlgorithmPa
 | nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
 
 ## Java (Eclipse Temurin) 17.0.21.1+2
+
+New since 11.0.33.1+1: `AlgorithmParameters: PSS`, `Cipher: 2.16.840.1.101.3.4.1.28`, `Cipher: 2.16.840.1.101.3.4.1.48`, `Cipher: 2.16.840.1.101.3.4.1.8`, `Cipher: AES/KW/NoPadding`, `Cipher: AES/KW/PKCS5Padding`, `Cipher: AES/KWP/NoPadding`, `Cipher: AESWrapPad`, `Cipher: AESWrapPad_128`, `Cipher: AESWrapPad_192`, `Cipher: AESWrapPad_256`, `Cipher: AES_128/KW/NoPadding`, `Cipher: AES_128/KW/PKCS5Padding`, `Cipher: AES_128/KWP/NoPadding`, `Cipher: AES_192/KW/NoPadding` and 183 more. No longer there: `AlgorithmParameters: Rijndael`, `Cipher: AESWrap/ECB/NoPadding`, `Cipher: AESWrap_128/ECB/NoPadding`, `Cipher: AESWrap_192/ECB/NoPadding`, `Cipher: AESWrap_256/ECB/NoPadding`, `Cipher: Rijndael`, `KeyGenerator: Rijndael`.
+
+| With this set | TLS offers | Our program says |
+| --- | --- | --- |
+| nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
+
+## Java (Eclipse Temurin) 11.0.33.1+1
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |

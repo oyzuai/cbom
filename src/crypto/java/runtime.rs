@@ -138,6 +138,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                 path,
                 format!("is {version}, and only {newest} and older were checked"),
             ),
+            (None, _) => into.note(path, format!("is {version}, and that line isn't checked")),
             _ => {}
         }
     }
