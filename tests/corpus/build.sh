@@ -5,7 +5,7 @@
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
 # gcc, cargo, node 22 with npm (which fetches the bundlers, bun and deno), python3, helm 3,
-# terraform and bcprov.jar
+# terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -126,6 +126,7 @@ python3 -I "$here/cut.py" bun "$work/bun" "$out/node-bun"
 python3 -I "$here/cut.py" deno "$work/deno" "$out/node-deno"
 python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
 
+"$here/scripts.sh" "$out"
 # `src/python/run.py` runs what is planted against the real libraries.
 python3 -I "$here/python.py" "$here/src/python" "$out"
 
