@@ -13,7 +13,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -398,6 +398,21 @@ fn a_find_names_its_line() {
     }
 }
 
+/// What only the code of a protocol uses says so, and what the program uses as
+/// well doesn't.
+#[test]
+fn a_part_of_a_protocol_says_so() {
+    let part_of = |artifact: &str, name: &str| {
+        let answer = scan(artifact);
+        let findings = findings(&answer).iter();
+        let mut found = findings.filter(|finding| text(&finding["name"]) == name);
+        found.next().unwrap()["part_of"].clone()
+    };
+    assert_eq!(part_of("go-tls.zst", "RC4"), json!(["TLS"]));
+    assert_eq!(part_of("go-tls.zst", "X25519"), json!(["HPKE", "TLS"]));
+    assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
+}
+
 #[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
@@ -656,6 +671,8 @@ the lists under the table say what is known to go wrong.
          \x20 not read.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is not recognised.\n\
+         - A name that Java code puts into a field by reflection, by the field's name,\n\
+         \x20 is not seen.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
