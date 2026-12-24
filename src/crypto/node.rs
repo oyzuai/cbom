@@ -1,0 +1,1661 @@
+//! JavaScript and TypeScript: npm packages, bundles, and the programs and pages
+//! that use them. Everything there is text, and asks for cryptography by name:
+//! `crypto.createHash("md5")`, `crypto.subtle.sign({name: "ECDSA"}, …)`,
+//! `jwt.sign(…, {algorithm: "RS256"})`. Tools that make the code short change the
+//! names of its variables, and never those of functions in other modules.
+
+mod program;
+mod table;
+mod tokens;
+
+use super::{
+    algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    material::Marks as Marked,
+    settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+};
+use crate::{shortened, Budget, SPENT};
+use aho_corasick::AhoCorasick;
+use program::{is_asking, Marks, Program, Use, Value, Values, HOLE};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::LazyLock,
+};
+use table::{
+    Ask, CONSTANTS, CRYPTO, CURVES, FAMILIES, LIBRARIES, NOBLE, PACKAGES, SAME, TLS, TOKEN_KEYS,
+};
+use tokens::{Dialect, Kind};
+
+const MARKS: Marks = Marks {
+    is_module: |name| is_known(&canonical(name).0),
+    is_member: |name| {
+        matches!(name, b"subtle" | b"webcrypto" | b"getBuiltinModule")
+            || CRYPTO
+                .iter()
+                .any(|function| function.3 && function.0.as_bytes() == name)
+    },
+};
+
+/// Whether a module does something that is looked for here.
+fn is_known(module: &str) -> bool {
+    module == "crypto"
+        || is_library(module)
+        || PACKAGES.iter().any(|package| package.0 == module)
+        || TLS.iter().any(|(tls, _)| *tls == module)
+}
+
+/// What waits until all files are known.
+#[derive(Default)]
+pub(super) struct Later {
+    /// Packages with code that is given the name of an algorithm.
+    open: BTreeSet<String>,
+    /// The names of algorithms in the code of each package.
+    choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
+}
+
+const CHOSEN: &str = "an algorithm is chosen when it runs";
+const BY_KEY: &str = "signs, agrees or encapsulates with a key, and its kind is not told";
+const MADE: &str = "runs code that it puts together when it runs";
+const WASM: &str = "has WebAssembly in it, which is not read yet";
+/// How many uses and names are kept of one file.
+const MAX_FOUND: usize = 100_000;
+const MAX_CHOICES: usize = 10_000;
+/// Code in texts in code.
+const MAX_NESTED: usize = 3;
+
+pub(super) fn is_script(bytes: &[u8], extension: &str) -> bool {
+    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(b"");
+    let runs =
+        |name: &[u8]| first.ends_with(name) || crate::contains(first, &[name, b" "].concat());
+    matches!(
+        extension,
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts"
+    ) || first.starts_with(b"#!")
+        && [&b"node"[..], b"nodejs", b"bun", b"deno", b"tsx", b"ts-node"]
+            .iter()
+            .any(|name| runs(name))
+}
+
+pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let name = file.name().to_ascii_lowercase();
+    // One that was compressed by itself still has the end of that in its name.
+    let mut ends = name.rsplit('.');
+    let dialect = match ends.find(|end| !matches!(*end, "gz" | "zst")) {
+        Some("ts" | "mts" | "cts") => Dialect::Typed,
+        Some("tsx") => Dialect::TypedMarkup,
+        _ => Dialect::Script,
+    };
+    let evidence = if file.path.contains("/node_modules/") {
+        Evidence::DependencyCall
+    } else {
+        Evidence::OwnCall
+    };
+    let from = From {
+        evidence,
+        line: 1,
+        nested: 0,
+    };
+    code(into, file, file.bytes, dialect, from)
+}
+
+/// Where a piece of code stands.
+#[derive(Clone, Copy)]
+struct From {
+    evidence: Evidence,
+    /// The line of the file that it begins in.
+    line: usize,
+    nested: usize,
+}
+
+const UNREAD: &str = "has a script in it that could not be read";
+const ELSEWHERE: &str = "loads a script from another place, which is not read";
+
+/// The scripts in a page: as elements, as addresses (`javascript:`), and as what
+/// to do when something happens to an element (`onload=`).
+pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    static MARKS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(["<script", "</script", "javascript:", ":script", "on"])
+            .expect("a few fixed words")
+    });
+    let mut page = Page {
+        into,
+        file,
+        counted: (0, 1),
+    };
+    // Where the element begins, and what is in it.
+    let mut begun: Option<(usize, usize)> = None;
+    for found in MARKS.find_iter(file.bytes) {
+        let at = found.end();
+        match (found.pattern().as_usize(), begun) {
+            (0, None) => {
+                let head = file.bytes[at..].iter().position(|byte| *byte == b'>');
+                begun = Some((at, at + head.ok_or(UNREAD)? + 1));
+            }
+            (1, Some((start, body))) => {
+                begun = None;
+                if found.start() < body {
+                    return Err(UNREAD);
+                }
+                page.element(start, body, found.start())?;
+            }
+            (0 | 1, _) => {}
+            // In a script these are code and texts.
+            (_, Some((_, body))) if at > body => {}
+            (2, _) => {
+                let quote = found.start().checked_sub(1).map(|at| file.bytes[at]);
+                page.attribute(at, quote)?;
+            }
+            (3, _) => page.into.missed(file.path, UNREAD),
+            _ => {
+                if let Some(at) = event(file.bytes, found.start(), at) {
+                    page.attribute(at + 1, file.bytes.get(at).copied())?;
+                }
+            }
+        }
+    }
+    begun.map_or(Ok(()), |_| Err(UNREAD))
+}
+
+/// Where the value of `onload=` begins.
+fn event(page: &[u8], start: usize, end: usize) -> Option<usize> {
+    let before = page[start.checked_sub(1)?];
+    let name = page[end..]
+        .iter()
+        .take(40)
+        .take_while(|byte| byte.is_ascii_alphabetic())
+        .count();
+    if !b" \t\r\n\x0c/\"'".contains(&before) || !(2..40).contains(&name) {
+        return None;
+    }
+    let spaces = |at: usize| {
+        let rest = page[at..].iter();
+        at + rest.take_while(|byte| byte.is_ascii_whitespace()).count()
+    };
+    let sign = spaces(end + name);
+    (page.get(sign) == Some(&b'=')).then(|| spaces(sign + 1))
+}
+
+struct Page<'a, 'b> {
+    into: &'a mut Cryptography,
+    file: &'a File<'b>,
+    /// How far lines were counted, and the line that is there.
+    counted: (usize, usize),
+}
+
+impl Page<'_, '_> {
+    fn element(&mut self, start: usize, body: usize, end: usize) -> Result<(), &'static str> {
+        let head = String::from_utf8_lossy(&self.file.bytes[start..body]).to_ascii_lowercase();
+        if head.contains("//") && head.contains("src") || head.contains("href") {
+            self.into.missed(self.file.path, ELSEWHERE);
+        }
+        let code = self.file.bytes[body..end].trim_ascii();
+        // Data that a script reads, which does nothing by itself.
+        if head.contains("json") || head.contains("importmap") || code.is_empty() {
+            return Ok(());
+        }
+        if head.contains("vbscript") {
+            let what = "has a script in it, and VBScript is not read";
+            self.into.missed(self.file.path, what);
+            return Ok(());
+        }
+        let code = code.strip_prefix(b"<![CDATA[").unwrap_or(code);
+        self.code(body, code.strip_suffix(b"]]>").unwrap_or(code))
+    }
+
+    /// Code between quotes.
+    fn attribute(&mut self, start: usize, quote: Option<u8>) -> Result<(), &'static str> {
+        let rest = self.file.bytes.get(start..).unwrap_or_default();
+        let end = quote
+            .filter(|quote| matches!(quote, b'"' | b'\''))
+            .and_then(|quote| rest.iter().position(|byte| *byte == quote));
+        let code = end.and_then(|end| std::str::from_utf8(&rest[..end]).ok());
+        let mut code = code.unwrap_or("&;").to_owned();
+        for (written, sign) in [
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&amp;", "&"),
+        ] {
+            if code.contains(written) {
+                code = code.replace(written, sign);
+            }
+        }
+        // Other ways to write a letter can hide a name.
+        let hides = code.split('&').skip(1).any(|rest| {
+            let is_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '#';
+            rest.trim_start_matches(is_name).starts_with(';')
+        });
+        if hides || code.contains('%') {
+            self.into.missed(self.file.path, UNREAD);
+            return Ok(());
+        }
+        self.code(start, code.as_bytes())
+    }
+
+    fn code(&mut self, start: usize, bytes: &[u8]) -> Result<(), &'static str> {
+        let (from, line) = self.counted;
+        if start > from {
+            let lines = self.file.bytes[from..start].iter();
+            let lines = lines.filter(|byte| **byte == b'\n').count();
+            self.counted = (start, line + lines);
+        }
+        let from = From {
+            evidence: Evidence::OwnCall,
+            line: self.counted.1,
+            nested: 0,
+        };
+        self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        if code(self.into, self.file, bytes, Dialect::Script, from).is_err() {
+            self.into.missed(self.file.path, UNREAD);
+        }
+        Ok(())
+    }
+}
+
+/// What a package says of itself. The names of others in it are no use of them,
+/// and the commands it can run are.
+pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
+    let Ok(about) = serde_json::from_slice::<serde_json::Value>(file.bytes) else {
+        return settings::read(into, file, marks);
+    };
+    if about["name"].as_str().is_some_and(is_library) {
+        into.missed(file.path, LIBRARY);
+    }
+    if let Some(commands) = about["scripts"].as_object() {
+        let commands = commands.values().filter_map(|command| command.as_str());
+        let text = commands.collect::<Vec<_>>().join("\n");
+        settings::read(
+            into,
+            &File {
+                bytes: text.as_bytes(),
+                ..*file
+            },
+            marks,
+        );
+    }
+}
+
+fn is_library(name: &str) -> bool {
+    LIBRARIES
+        .iter()
+        .any(|library| match library.strip_suffix('/') {
+            Some(_) => name.starts_with(library),
+            None => {
+                let rest = name.strip_prefix(library);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }
+        })
+}
+
+/// The package a file belongs to, as far as its path says it.
+fn package_of(path: &str) -> &str {
+    const FOLDER: &str = "/node_modules/";
+    if let Some(at) = path.rfind(FOLDER) {
+        let name = at + FOLDER.len();
+        let parts = if path[name..].starts_with('@') { 2 } else { 1 };
+        let end = path[name..].match_indices('/').nth(parts - 1);
+        return &path[..end.map_or(path.len(), |(end, _)| name + end)];
+    }
+    match path.rsplit_once("!/") {
+        Some((archive, _)) => archive,
+        None => path.split('/').next().unwrap_or(path),
+    }
+}
+
+fn code(
+    into: &mut Cryptography,
+    file: &File,
+    bytes: &[u8],
+    dialect: Dialect,
+    from: From,
+) -> Result<(), &'static str> {
+    let read = tokens::read(bytes, dialect, file.budget)?;
+    let program = Program::new(bytes, &read.all, dialect, file.budget, MARKS).ok_or(SPENT)?;
+    let mut reader = Reader {
+        program,
+        budget: file.budget,
+        origins: read.origins,
+        found: Vec::new(),
+        missed: BTreeSet::new(),
+        open: false,
+        asked: BTreeMap::new(),
+        used: BTreeSet::new(),
+        nested: Vec::new(),
+        choices: Vec::new(),
+    };
+    reader.all();
+    if file.budget.is_spent() {
+        return Err(SPENT);
+    }
+    let Reader {
+        program,
+        found,
+        missed,
+        open,
+        nested,
+        choices,
+        origins,
+        ..
+    } = reader;
+    let ends: Vec<_> = (0..bytes.len()).filter(|at| bytes[*at] == b'\n').collect();
+    let line = |token: u32| {
+        let line = from.line + ends.partition_point(|end| *end < program.start(token));
+        u32::try_from(line).ok()
+    };
+    let evidence = |token: u32| {
+        let origin = origins.partition_point(|origin| origin.0 <= token);
+        match origin.checked_sub(1).map(|origin| origins[origin].1) {
+            Some(true) => Evidence::DependencyCall,
+            _ => from.evidence,
+        }
+    };
+    let place = |token: u32, symbol: String| Occurrence {
+        evidence: evidence(token),
+        location: file.path.to_owned(),
+        line: line(token),
+        symbol,
+        caller: program.caller(token),
+        source: None,
+    };
+    if found.len() >= MAX_FOUND {
+        into.missed(file.path, MORE_PLACES);
+    }
+    for found in found {
+        let mut place = place(found.token, found.symbol);
+        if found.is_present {
+            place.evidence = Evidence::LibraryName;
+        }
+        let finding = into.found(found.algorithm, found.function, place);
+        finding.paddings.extend(found.padding);
+        finding.versions.extend(found.version);
+    }
+    for reason in missed {
+        into.missed(file.path, reason);
+    }
+    let package = package_of(file.path);
+    if open && into.keep(package.len()) {
+        into.node.open.insert(package.to_owned());
+    }
+    for (algorithm, name, token) in choices {
+        let known = into.node.choices.get(package).map_or(0, BTreeSet::len);
+        let size = file.path.len() + size_of::<Occurrence>() + 64;
+        if known >= MAX_CHOICES || !into.keep(size + package.len()) {
+            into.missed(file.path, "names more algorithms than are listed");
+            break;
+        }
+        let choice = Occurrence {
+            evidence: Evidence::LibraryName,
+            ..place(token, format!("\"{name}\""))
+        };
+        let choices = into.node.choices.entry(package.to_owned()).or_default();
+        choices.insert((algorithm, choice));
+    }
+    for (token, text) in nested {
+        let from = From {
+            evidence: evidence(token),
+            line: line(token).map_or(1, |line| line as usize),
+            nested: from.nested + 1,
+        };
+        let is_read =
+            from.nested <= MAX_NESTED && code(into, file, &text, Dialect::Script, from).is_ok();
+        if !is_read {
+            into.missed(file.path, "runs code in a text that could not be read");
+        }
+    }
+    Ok(())
+}
+
+/// Where a package asks for whatever name it is given, the names in its code are
+/// what it can be given. They are there, and their use isn't shown.
+pub(super) fn finish(into: &mut Cryptography) {
+    let mut later = std::mem::take(&mut into.node);
+    for package in later.open {
+        for (algorithm, place) in later.choices.remove(&package).into_iter().flatten() {
+            into.found(algorithm, None, place);
+        }
+    }
+}
+
+struct Found {
+    algorithm: Algorithm,
+    function: Option<&'static str>,
+    padding: Option<&'static str>,
+    version: Option<&'static str>,
+    symbol: String,
+    token: u32,
+    /// Nothing shows that it is used.
+    is_present: bool,
+}
+
+struct Reader<'a> {
+    program: Program<'a>,
+    budget: &'a Budget,
+    origins: Vec<(u32, bool)>,
+    found: Vec<Found>,
+    missed: BTreeSet<String>,
+    open: bool,
+    /// Modules of cryptography that the file asks for, and those that were seen
+    /// in use.
+    asked: BTreeMap<String, u32>,
+    used: BTreeSet<String>,
+    /// Texts that are run as code.
+    nested: Vec<(u32, Vec<u8>)>,
+    choices: Vec<(Algorithm, String, u32)>,
+}
+
+/// One use with all that is known of it.
+struct Asked<'u> {
+    symbol: String,
+    function: Option<&'static str>,
+    arguments: Option<&'u [(u32, u32)]>,
+    token: u32,
+    last: u32,
+    /// It could be something else, so what isn't known says nothing.
+    is_open: bool,
+}
+
+impl Asked<'_> {
+    /// Where an argument is written.
+    fn place(&self, index: usize) -> Option<(u32, u32)> {
+        self.arguments?.get(index).copied()
+    }
+}
+
+impl Reader<'_> {
+    fn all(&mut self) {
+        let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        for index in 0..self.program.count() {
+            if self.budget.spend(1).is_none() {
+                return;
+            }
+            match self.program.kind(index) {
+                Some(Kind::Name) => {
+                    let mut uses = Vec::new();
+                    self.program.visit(index, &mut |found| uses.push(found));
+                    for found in &uses {
+                        self.used(found);
+                    }
+                    self.code(index);
+                    self.key(index);
+                }
+                Some(Kind::Text) => {
+                    self.text(index, &mut numbers);
+                    self.key(index);
+                }
+                Some(Kind::Number) => self.number(index, &mut numbers),
+                _ => {}
+            }
+        }
+        self.origins.sort_unstable();
+        self.constants(&numbers);
+        for (module, token) in std::mem::take(&mut self.asked) {
+            if self.used.contains(&module) {
+                continue;
+            }
+            if TLS.iter().any(|(tls, _)| *tls == module) {
+                self.add(tls(), None, format!("\"{module}\""), token);
+                if let Some(found) = self.found.last_mut() {
+                    found.is_present = true;
+                }
+            } else {
+                let module = shortened(&module, 200);
+                self.missed
+                    .insert(format!("asks for {module:?}, and what for is not told"));
+            }
+        }
+    }
+
+    fn add(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        symbol: String,
+        token: u32,
+    ) {
+        if self.found.len() < MAX_FOUND {
+            self.found.push(Found {
+                algorithm,
+                function,
+                padding: None,
+                version: None,
+                symbol,
+                token,
+                is_present: false,
+            });
+        }
+    }
+
+    fn later(&mut self) {
+        self.open = true;
+        self.missed.insert(CHOSEN.to_owned());
+    }
+
+    fn unknown(&mut self, name: &str) {
+        let name = shortened(name, 200);
+        self.missed
+            .insert(format!("asks for {name:?}, which is not a known algorithm"));
+    }
+
+    /// Texts can be the names of modules, of algorithms, or of source files.
+    fn text(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
+        let text = self.program.quoted(index);
+        let before = self.program.before(index);
+        if text.starts_with(b"AGFzbQ") || text.starts_with(b"data:application/wasm") {
+            self.missed.insert(WASM.to_owned());
+        }
+        if self.program.text(index + 1) == b":" {
+            if let Some(dependency) = tokens::origin(text) {
+                self.origins.push((index, dependency));
+            }
+        }
+        if text.len() > 300 {
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(text) else {
+            return;
+        };
+        let is_asked = matches!(before, b"from" | b"import")
+            || before == b"("
+                && index > 1
+                && (is_asking(self.program.text(index - 2))
+                    || text.starts_with("node:")
+                    || self.program.is_helper(index - 2));
+        if is_asked {
+            let name = text.strip_prefix("node:").unwrap_or(text);
+            let (module, _) = canonical(name.strip_suffix(".js").unwrap_or(name));
+            // `require("a");` takes nothing from it, and only makes it run.
+            let is_alone = index > 2
+                && matches!(self.program.text(index + 2), b";" | b"}")
+                && matches!(self.program.before(index - 2), b";" | b"{" | b"}");
+            if is_known(&module) && !is_alone {
+                self.asked.entry(module).or_insert(index);
+            }
+            return;
+        }
+        if let Some(digits) = text.strip_prefix("0x").filter(|digits| digits.len() == 16) {
+            if let Ok(number) = u64::from_str_radix(digits, 16) {
+                count(numbers, number, index);
+            }
+        }
+        self.order(text, index);
+        if text.len() < 40 && self.choices.len() < MAX_CHOICES {
+            for algorithm in choice(text) {
+                self.choices.push((algorithm, text.to_owned(), index));
+            }
+        }
+    }
+
+    /// The order of a curve.
+    fn order(&mut self, text: &str, index: u32) {
+        if text.len() < 60 {
+            return;
+        }
+        let digits: String = text.split_whitespace().collect::<String>().to_lowercase();
+        for (name, end) in CURVES {
+            if digits.trim_end_matches('n').ends_with(end) {
+                if let Some(curve) = named("EC").map(|curve| curve.with(self::curve(name))) {
+                    self.present(curve, index);
+                }
+            }
+        }
+    }
+
+    fn present(&mut self, algorithm: Algorithm, token: u32) {
+        self.add(algorithm, None, "(its constants)".to_owned(), token);
+        if let Some(found) = self.found.last_mut() {
+            found.is_present = true;
+        }
+    }
+
+    fn number(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
+        let text = self.program.text(index);
+        if let Some(number) = self.program.number(index) {
+            count(numbers, number as u64, index);
+            // The table that AES replaces bytes with, in the form of a list.
+            if number == 99 {
+                let rest = [124, 119, 123, 242, 107, 111, 197];
+                let is_table = (1..)
+                    .zip(rest)
+                    .all(|(at, wanted)| self.program.number(index + at * 2) == Some(wanted));
+                if let Some(aes) = named("AES").filter(|_| is_table) {
+                    self.present(aes, index);
+                }
+            }
+        } else if let Ok(text) = std::str::from_utf8(text) {
+            self.order(text, index);
+        }
+    }
+
+    /// Code that does the work itself has numbers in it that nothing else has.
+    fn constants(&mut self, numbers: &HashMap<u32, (u32, u32)>) {
+        let first = |wanted: &[u32]| {
+            let all = wanted.iter().all(|number| numbers.contains_key(number));
+            all.then(|| numbers[&wanted[0]].1)
+        };
+        for (name, wanted) in CONSTANTS {
+            let Some(token) = first(wanted) else { continue };
+            // SHA-512 has all numbers of SHA-256 as the first halves of its own.
+            let is_half = *name == "SHA-256"
+                && numbers.contains_key(&0xd728_ae22)
+                && numbers[&wanted[0]].0 < 2;
+            if let Some(algorithm) = named(name).filter(|_| !is_half) {
+                self.present(algorithm, token);
+            }
+        }
+        for (names, wanted) in FAMILIES {
+            if first(wanted).is_some() {
+                self.missed.insert(format!(
+                    "has code of its own for {names}, and which is not told"
+                ));
+            }
+        }
+    }
+
+    /// A property that names algorithms, whatever takes it.
+    fn key(&mut self, index: u32) {
+        let program = &self.program;
+        if program.text(index + 1) != b":" || !matches!(program.before(index), b"{" | b",") {
+            return;
+        }
+        let name = match program.kind(index) {
+            Some(Kind::Text) => program.quoted(index),
+            _ => program.text(index),
+        };
+        let start = index + 2;
+        let symbol = |value: &str| {
+            let name = String::from_utf8_lossy(name);
+            format!("{name}: {:?}", shortened(value, 100))
+        };
+        match name {
+            b"padding" => {
+                let end = program.value_end(start);
+                let padding = program.text(end.saturating_sub(1));
+                let algorithm = match padding {
+                    b"RSA_PKCS1_PSS_PADDING" => "RSASSA-PSS",
+                    b"RSA_PKCS1_OAEP_PADDING" => "RSAES-OAEP",
+                    _ => return,
+                };
+                let symbol = String::from_utf8_lossy(padding).into_owned();
+                if let Some(algorithm) = named(algorithm) {
+                    self.add(algorithm, None, symbol, index);
+                }
+            }
+            b"minVersion" | b"maxVersion" => {
+                let values = program.value_of(start, program.value_end(start));
+                for text in texts(&values) {
+                    let version = match text {
+                        "TLSv1" => "1.0",
+                        "TLSv1.1" => "1.1",
+                        "TLSv1.2" => "1.2",
+                        "TLSv1.3" => "1.3",
+                        _ => continue,
+                    };
+                    let symbol = symbol(text);
+                    self.add(tls(), None, symbol, index);
+                    if let Some(found) = self.found.last_mut() {
+                        found.version = Some(version);
+                    }
+                }
+            }
+            b"ciphers" | b"cipherSuites" | b"secureProtocol" | b"sigalgs" | b"ecdhCurve" => {
+                let values = program.value_of(start, program.value_end(start));
+                if texts(&values).next().is_some() {
+                    self.missed
+                        .insert("sets what TLS may use, and that is not listed yet".to_owned());
+                }
+            }
+            _ if TOKEN_KEYS.contains(&name) => {
+                let values = program.value_of(start, program.value_end(start));
+                let mut all = Vec::new();
+                for value in &values.known {
+                    match value {
+                        Value::Text(text) => all.push(text.clone()),
+                        Value::Array(open) => {
+                            all.extend(texts(&program.listed(*open)).map(Into::into));
+                        }
+                        _ => {}
+                    }
+                }
+                for text in all {
+                    let symbol = symbol(&text);
+                    for algorithm in token(&text) {
+                        self.add(algorithm, None, symbol.clone(), index);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn used(&mut self, found: &Use) {
+        let (callee, name) = (&found.callee, found.name);
+        let (token, last) = (found.token, found.last);
+        let arguments = found.arguments.as_deref();
+        let mut asked = Asked {
+            symbol: String::new(),
+            function: None,
+            arguments,
+            token,
+            last,
+            is_open: callee.open,
+        };
+        let is_free = token == last && callee.open && callee.known.is_empty();
+        if let Some(arguments) = arguments.filter(|_| is_free) {
+            if name == b"Function" {
+                return self.runs(arguments.last(), token);
+            }
+        }
+        for (module, path) in callee.modules() {
+            self.module(module, path, &mut asked);
+        }
+        // A function that is there without being declared.
+        if !is_free || arguments.is_none_or(<[_]>::is_empty) {
+            return;
+        }
+        let known = CRYPTO
+            .iter()
+            .find(|function| function.3 && function.0.as_bytes() == name);
+        if let Some((name, ask, function, _)) = known {
+            asked.symbol = (*name).to_owned();
+            asked.function = *function;
+            self.ask(*ask, &asked);
+        }
+    }
+
+    /// `eval("code")`, `window.eval("code")`, `setTimeout("code")` and those of the
+    /// module `vm`.
+    fn code(&mut self, index: u32) {
+        let program = &self.program;
+        let Some(arguments) = program.called_with(index) else {
+            return;
+        };
+        let of = match program.is_member(index) {
+            true => program.text(index.saturating_sub(2)),
+            false => b"",
+        };
+        let is_global = matches!(
+            of,
+            b"" | b"window" | b"self" | b"globalThis" | b"global" | b"top" | b"parent"
+        );
+        let Some(first) = arguments.first().copied() else {
+            return;
+        };
+        match program.text(index) {
+            b"eval" | b"execScript" if is_global => {}
+            b"runInThisContext" | b"runInNewContext" | b"runInContext" | b"compileFunction" => {}
+            // Mostly these are given a function.
+            b"setTimeout" | b"setInterval" | b"setImmediate" if is_global => {
+                let is_text = program.kind(first.0) == Some(Kind::Text)
+                    || texts(&program.value_of(first.0, first.1)).next().is_some();
+                if !is_text {
+                    return;
+                }
+            }
+            b"Script" if of == b"vm" || program.kind(first.0) == Some(Kind::Text) => {}
+            _ => return,
+        }
+        self.runs(Some(&first), index);
+    }
+
+    /// Code in a text, as in `new Function("a", "code")`.
+    fn runs(&mut self, code: Option<&(u32, u32)>, token: u32) {
+        let Some((start, end)) = code else {
+            return;
+        };
+        let program = &self.program;
+        if program.kind(*start) == Some(Kind::Text) && end - start == 1 {
+            if let Some(text) = tokens::unescaped(program.quoted(*start)) {
+                return self.nested.push((token, text));
+            }
+        }
+        let values = program.value_of(*start, *end);
+        let all: Vec<_> = texts(&values).filter(|text| !text.contains(HOLE)).collect();
+        if values.open || all.is_empty() || all.len() < values.known.len() {
+            self.missed.insert(MADE.to_owned());
+        }
+        let all = all
+            .into_iter()
+            .map(|text| (token, text.as_bytes().to_vec()));
+        self.nested.extend(all);
+    }
+
+    /// Something of a module that may be one for cryptography.
+    fn module(&mut self, module: &str, path: &[std::rc::Rc<str>], asked: &mut Asked) {
+        let (module, part) = canonical(module);
+        let mut path: Vec<&str> = part
+            .as_deref()
+            .into_iter()
+            .chain(path.iter().map(|part| &**part))
+            .collect();
+        // The same functions again, and those that give back promises.
+        while path.len() > 1 && matches!(path[0], "default" | "webcrypto" | "promises") {
+            path.remove(0);
+        }
+        let known = [&[&*module], &path[..]].concat().join(".");
+        asked.symbol = match path.last() {
+            Some(name) if asked.is_open && module == "crypto" && path[0] != "subtle" => {
+                (*name).to_owned()
+            }
+            _ => shortened(&known, 200).into_owned(),
+        };
+        asked.function = None;
+        if let Some((_, members)) = TLS.iter().find(|(name, _)| *name == module) {
+            let Some(name) = path.first() else { return };
+            if members.contains(name) {
+                self.used.insert(module);
+                self.ask(Ask::Tls, asked);
+            } else if !asked.is_open {
+                self.used.insert(module);
+            }
+            return;
+        }
+        if module == "crypto" {
+            if asked.arguments.is_none() && matches!(path[..], [] | ["subtle"]) {
+                return self.handed_on(&module, asked);
+            }
+            let Some(name) = path.first() else { return };
+            if let ("subtle", Some(method)) = (*name, path.get(1)) {
+                self.used.insert(module.clone());
+                return self.subtle(&module, method, asked);
+            }
+            match CRYPTO.iter().find(|function| function.0 == *name) {
+                // What follows the function belongs to its result.
+                Some((_, ask, function, _)) => {
+                    self.used.insert(module);
+                    asked.function = *function;
+                    self.ask(*ask, asked);
+                }
+                None => self.not_known(&module, asked),
+            }
+            return;
+        }
+        if module.starts_with("@noble/") {
+            let Some(name) = path.first() else { return };
+            if module.ends_with("/utils") {
+                self.used.insert(module);
+                return;
+            }
+            match NOBLE.iter().find(|(known, _)| known == name) {
+                Some((name, algorithm)) => {
+                    self.used.insert(module);
+                    self.noble(name, algorithm, asked);
+                }
+                None => self.not_known(&module, asked),
+            }
+            return;
+        }
+        let known = PACKAGES.iter().filter(|package| package.0 == module);
+        let mut known = known.peekable();
+        if known.peek().is_none() && !is_library(&module) {
+            return;
+        }
+        // The module by itself, which is only something if it can be called.
+        if path.is_empty() && asked.arguments.is_none() {
+            return;
+        }
+        let path = path.join(".").to_lowercase();
+        let ask = known.find(|(_, member, ..)| {
+            let rest = path.strip_prefix(member);
+            member.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
+        match ask {
+            // `__importDefault(a)` is no use of `a`.
+            Some((_, "", ..)) if path.is_empty() && self.is_wrapped(asked) => {}
+            Some((_, _, ask, function)) => {
+                self.used.insert(module.clone());
+                asked.function = *function;
+                self.ask(*ask, asked);
+            }
+            None if path.is_empty() => {}
+            None => self.not_known(&module, asked),
+        }
+    }
+
+    /// Whether what is called is what gave the module, and not the module.
+    fn is_wrapped(&self, asked: &Asked) -> bool {
+        asked.arguments.is_some_and(<[_]>::is_empty)
+    }
+
+    /// Something with many functions goes to where it isn't followed.
+    fn handed_on(&mut self, module: &str, asked: &Asked) {
+        if !asked.is_open && !self.program.is_followed(asked.token, asked.last) {
+            self.used.insert(module.to_owned());
+            let what = &asked.symbol;
+            self.missed
+                .insert(format!("hands on {what}, and what for is not told"));
+        }
+    }
+
+    fn not_known(&mut self, module: &str, asked: &Asked) {
+        if asked.is_open {
+            return;
+        }
+        self.used.insert(module.to_owned());
+        if asked.arguments.is_some() || !self.program.is_followed(asked.token, asked.last) {
+            let what = &asked.symbol;
+            self.missed
+                .insert(format!("uses {what}, and what that does is not known"));
+        }
+    }
+
+    fn noble(&mut self, name: &str, algorithm: &str, asked: &Asked) {
+        let on = match name {
+            "p256" => curve("P-256"),
+            "p384" => curve("P-384"),
+            "p521" => curve("P-521"),
+            _ => None,
+        };
+        // `hmac(sha256, …)` is given the function.
+        let given = asked.arguments.and_then(|arguments| arguments.first());
+        let hashes = given.filter(|_| matches!(algorithm, "HMAC" | "HKDF" | "PBKDF2"));
+        let mut digests = Vec::new();
+        if let Some((start, end)) = hashes {
+            let values = self.program.value_of(*start, *end);
+            for (_, path) in values.modules() {
+                let known = NOBLE
+                    .iter()
+                    .find(|(name, _)| Some(*name) == path.first().map(|p| &**p));
+                digests.extend(known.and_then(|(_, hash)| hmac(hash)));
+            }
+        }
+        for digest in digests.iter().copied() {
+            self.hit(digest, asked);
+        }
+        if algorithm != "HMAC" || digests.is_empty() {
+            if let Some(algorithm) = named(algorithm) {
+                self.hit(algorithm.with(on), asked);
+            }
+        }
+    }
+
+    fn hit(&mut self, algorithm: Algorithm, asked: &Asked) {
+        self.add(algorithm, asked.function, asked.symbol.clone(), asked.token);
+    }
+
+    /// The values of an argument, or none if it isn't there.
+    fn argument(&self, asked: &Asked, index: usize) -> Option<Values> {
+        let (start, end) = *asked.arguments?.get(index)?;
+        Some(self.program.value_of(start, end))
+    }
+
+    /// Finds what the texts of an argument mean, and says so if that isn't told.
+    fn names(
+        &mut self,
+        asked: &Asked,
+        index: usize,
+        mean: impl Fn(&str) -> Vec<Algorithm>,
+    ) -> Vec<Algorithm> {
+        let Some(values) = self.argument(asked, index) else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        let mut is_open = values.open;
+        for value in &values.known {
+            let Value::Text(text) = value else {
+                is_open = true;
+                continue;
+            };
+            let known = mean(text);
+            if known.is_empty() {
+                if text.contains(HOLE) {
+                    is_open = true;
+                } else {
+                    self.unknown(text);
+                }
+            }
+            all.extend(known);
+        }
+        if is_open {
+            self.later();
+        }
+        all
+    }
+
+    fn ask(&mut self, ask: Ask, asked: &Asked) {
+        let is_plain = matches!(ask, Ask::Is(_) | Ask::Nothing | Ask::Tls);
+        if asked.arguments.is_none() && !is_plain {
+            if !self.program.is_followed(asked.token, asked.last) {
+                self.later();
+            }
+            return;
+        }
+        match ask {
+            Ask::Nothing => {}
+            Ask::Tls => self.hit(tls(), asked),
+            Ask::Is(name) => {
+                if asked.arguments.is_none() && self.program.is_followed(asked.token, asked.last) {
+                    return;
+                }
+                if let Some(algorithm) = named(name) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::Hash(index) => {
+                for algorithm in self.names(asked, index, digest) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::Hmac(index) => {
+                for algorithm in self.names(asked, index, |name| hmac(name).into_iter().collect()) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::Cipher(index) => {
+                for algorithm in self.names(asked, index, cipher) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::Signature(index) => self.signature(index, asked),
+            Ask::Pbkdf2(index) => self.derived("PBKDF2", index, asked),
+            Ask::Hkdf(index) => self.derived("HKDF", index, asked),
+            Ask::Argon2(index) => {
+                for algorithm in self.names(asked, index, |name| {
+                    let known = name.to_ascii_lowercase().starts_with("argon2");
+                    named("Argon2").filter(|_| known).into_iter().collect()
+                }) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::KeyPair(index) | Ask::Key(index) => self.key_of(index, asked),
+            Ask::Curve(index) => {
+                let kind = if asked.symbol.starts_with("elliptic") {
+                    "ECDSA"
+                } else {
+                    "ECDH"
+                };
+                for algorithm in self.names(asked, index, |name| on_curve(kind, name)) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::PrimeSize(index) => {
+                let bits = self.argument(asked, index);
+                let bits = bits.as_ref().and_then(number).and_then(size);
+                if let Some(algorithm) = named("DH") {
+                    self.hit(algorithm.with(bits), asked);
+                }
+            }
+            Ask::PrimeGroup(index) => {
+                for algorithm in self.names(asked, index, group) {
+                    self.hit(algorithm, asked);
+                }
+            }
+            Ask::Rsa => self.rsa(asked),
+            Ask::ByKey => {
+                self.missed.insert(BY_KEY.to_owned());
+            }
+            Ask::MakeToken(index) | Ask::CheckToken(index) => {
+                self.token_options(ask, index, asked);
+            }
+            Ask::CryptoJs(name) => self.crypto_js(name, asked),
+        }
+    }
+
+    fn signature(&mut self, index: usize, asked: &Asked) {
+        // `sign(null, …)` leaves the digest to the key too.
+        let values = self.argument(asked, index).unwrap_or_default();
+        let is_left = values.known.contains(&Value::Null);
+        let mut is_told = false;
+        if values.known.len() > usize::from(is_left) || !is_left {
+            for algorithm in self.names(asked, index, digest) {
+                self.hit(algorithm, asked);
+            }
+        }
+        for text in texts(&values) {
+            if text.to_ascii_uppercase().starts_with("RSA-") {
+                is_told = true;
+                if let Some(algorithm) = named("RSASSA-PKCS1") {
+                    self.hit(algorithm, asked);
+                }
+            }
+        }
+        if !is_told {
+            self.missed.insert(BY_KEY.to_owned());
+        }
+    }
+
+    fn derived(&mut self, name: &str, index: usize, asked: &Asked) {
+        if let Some(algorithm) = named(name) {
+            self.hit(algorithm, asked);
+        }
+        for algorithm in self.names(asked, index, |name| hmac(name).into_iter().collect()) {
+            self.hit(algorithm, asked);
+        }
+    }
+
+    /// The property of an object that an argument is.
+    fn option(&self, values: &Values, name: &str, here: Option<(u32, u32)>) -> Option<Values> {
+        let mut all: Option<Values> = None;
+        for value in &values.known {
+            let Value::Object(open) = value else { continue };
+            let found = self
+                .program
+                .option(*open, name.as_bytes(), here, Program::DEPTH);
+            if let Some(found) = found {
+                let all = all.get_or_insert_with(Values::default);
+                all.known.extend(found.known);
+                all.open |= found.open;
+            }
+        }
+        all
+    }
+
+    fn key_of(&mut self, index: usize, asked: &Asked) {
+        let options = self.argument(asked, index + 1).unwrap_or_default();
+        let here = asked.place(index + 1);
+        let bits = ["modulusLength", "length"].iter().find_map(|name| {
+            let given = self.option(&options, name, here)?;
+            number(&given).and_then(size)
+        });
+        let on = self.option(&options, "namedCurve", here);
+        let on = on.as_ref().and_then(|on| texts(on).find_map(curve));
+        for algorithm in self.names(asked, index, key_kind) {
+            let detail = match algorithm.name {
+                "EC" => on,
+                "RSA" | "RSASSA-PSS" | "DSA" | "AES" => bits,
+                _ => None,
+            };
+            self.hit(algorithm.with(detail), asked);
+        }
+    }
+
+    fn rsa(&mut self, asked: &Asked) {
+        let Some(key) = self.argument(asked, 0) else {
+            return;
+        };
+        let mut is_told = false;
+        for value in &key.known {
+            let Value::Object(open) = value else { continue };
+            let (padding, mut others) = self.program.property(*open, b"padding");
+            others |= self.program.is_changed(*open, b"padding", asked.place(0));
+            let name = match padding.map(|(_, end)| self.program.text(end - 1)) {
+                None if !others => "RSAES-OAEP",
+                _ if others => continue,
+                Some(b"RSA_PKCS1_OAEP_PADDING") => "RSAES-OAEP",
+                Some(b"RSA_PKCS1_PADDING") => "RSAES-PKCS1",
+                _ => continue,
+            };
+            is_told = true;
+            if let Some(algorithm) = named(name) {
+                self.hit(algorithm, asked);
+            }
+        }
+        // It can be the key by itself, or an object with a padding.
+        if !is_told || key.open {
+            if let Some(algorithm) = named("RSA") {
+                self.hit(algorithm, asked);
+            }
+        }
+    }
+
+    fn token_options(&mut self, ask: Ask, index: usize, asked: &Asked) {
+        let is_made = matches!(ask, Ask::MakeToken(_));
+        let name = if is_made { "algorithm" } else { "algorithms" };
+        let options = self.argument(asked, index);
+        // A function to call with the result can stand in its place.
+        let is_given = options.as_ref().is_some_and(|options| {
+            options.open
+                || options
+                    .known
+                    .iter()
+                    .any(|value| !matches!(value, Value::Function(_) | Value::Null))
+        });
+        let named_there = options
+            .as_ref()
+            .and_then(|options| self.option(options, name, asked.place(index)));
+        // Those that are set later, `options.algorithm = "HS256"`, are no part of it.
+        let is_changed = options
+            .iter()
+            .flat_map(|options| &options.known)
+            .any(|value| {
+                let Value::Object(open) = value else {
+                    return false;
+                };
+                self.program
+                    .is_changed(*open, name.as_bytes(), asked.place(index))
+            });
+        if let Some(given) = named_there.as_ref().filter(|_| is_changed) {
+            let all: Vec<_> = texts(given).flat_map(token).collect();
+            for algorithm in all {
+                self.hit(algorithm, asked);
+            }
+        }
+        match named_there {
+            // The property is read by itself.
+            Some(given) if !given.open => {}
+            Some(_) => self.later(),
+            None if is_given && options.as_ref().is_some_and(|options| options.open) => {
+                self.later();
+            }
+            // What jsonwebtoken takes when nothing is said.
+            None if is_made => {
+                if let Some(algorithm) = hmac("SHA256") {
+                    self.hit(algorithm, asked);
+                }
+            }
+            None => self.later(),
+        }
+    }
+
+    fn crypto_js(&mut self, name: &str, asked: &Asked) {
+        let options = self.argument(asked, 2);
+        let mode = options
+            .as_ref()
+            .and_then(|options| self.option(options, "mode", asked.place(2)));
+        let mode = match (&mode, &options) {
+            (Some(mode), _) => mode.modules().find_map(|(_, path)| path.last().cloned()),
+            (None, Some(options)) if options.open => None,
+            _ => Some("cbc".into()),
+        };
+        let Some(algorithm) = named(name) else { return };
+        match mode {
+            Some(mode) => self.hit(algorithm.in_mode(&mode.to_lowercase()), asked),
+            None => self.hit(algorithm, asked),
+        }
+    }
+
+    /// The cryptography of browsers, which Node.js has too.
+    fn subtle(&mut self, module: &str, method: &str, asked: &mut Asked) {
+        let (function, given): (_, &[usize]) = match method {
+            "digest" => (None, &[0]),
+            "encrypt" => (Some("encrypt"), &[0]),
+            "decrypt" => (Some("decrypt"), &[0]),
+            "sign" => (Some("sign"), &[0]),
+            "verify" => (Some("verify"), &[0]),
+            "generateKey" => (Some("keygen"), &[0]),
+            "deriveBits" => (Some("keyderive"), &[0]),
+            "deriveKey" => (Some("keyderive"), &[0, 2]),
+            "importKey" => (None, &[2]),
+            "wrapKey" => (None, &[3]),
+            "unwrapKey" => (None, &[3, 4]),
+            "encapsulateBits" | "encapsulateKey" => (Some("encapsulate"), &[0]),
+            "decapsulateBits" | "decapsulateKey" => (Some("decapsulate"), &[0]),
+            "exportKey" | "getPublicKey" => return,
+            _ => return self.not_known(module, asked),
+        };
+        if asked.arguments.is_none() {
+            if !self.program.is_followed(asked.token, asked.last) {
+                self.later();
+            }
+            return;
+        }
+        for index in given {
+            asked.function = function.filter(|_| *index == 0);
+            self.web(*index, asked);
+        }
+    }
+
+    /// `"SHA-256"` or `{name: "HMAC", hash: "SHA-256"}`
+    fn web(&mut self, index: usize, asked: &Asked) {
+        let Some(values) = self.argument(asked, index) else {
+            return;
+        };
+        let here = asked.place(index);
+        let mut is_open = values.open;
+        for value in &values.known {
+            let whole = Values {
+                known: [value.clone()].into(),
+                open: false,
+            };
+            let name = match value {
+                Value::Text(_) => Some(whole.clone()),
+                _ => self.option(&whole, "name", here),
+            };
+            let Some(name) = name else {
+                is_open = true;
+                continue;
+            };
+            is_open |= name.open;
+            let hashes = self.option(&whole, "hash", here).unwrap_or_default();
+            let mut digests: Vec<String> = texts(&hashes).map(str::to_owned).collect();
+            if let Some(inner) = self.option(&hashes, "name", here) {
+                digests.extend(texts(&inner).map(str::to_owned));
+                is_open |= inner.open;
+            }
+            is_open |= hashes.open;
+            let bits = ["modulusLength", "length"].iter().find_map(|name| {
+                let given = self.option(&whole, name, here)?;
+                number(&given).and_then(size)
+            });
+            let on = self.option(&whole, "namedCurve", here).unwrap_or_default();
+            is_open |= on.open;
+            let on = texts(&on).find_map(curve);
+            for name in texts(&name) {
+                let known = web(name, bits, on, &digests);
+                if known.is_empty() && !name.contains(HOLE) {
+                    self.unknown(name);
+                }
+                is_open |= name.contains(HOLE);
+                for algorithm in known {
+                    self.hit(algorithm, asked);
+                }
+            }
+        }
+        if is_open {
+            self.later();
+        }
+    }
+}
+
+/// How often each number is there, and where first. JavaScript often has them as
+/// negative ones, and those of 64 bits in halves.
+fn count(numbers: &mut HashMap<u32, (u32, u32)>, number: u64, index: u32) {
+    let mut add = |half: u32| {
+        if half > 0xffff {
+            numbers.entry(half).or_insert((0, index)).0 += 1;
+        }
+    };
+    let (high, low) = ((number >> 32) as u32, number as u32);
+    add(low);
+    if high == 0 {
+        // Not one that is its own opposite.
+        if low != low.wrapping_neg() {
+            add(low.wrapping_neg());
+        }
+    } else {
+        add(high);
+    }
+}
+
+fn texts(values: &Values) -> impl Iterator<Item = &str> {
+    values.known.iter().filter_map(|value| match value {
+        Value::Text(text) => Some(&**text),
+        _ => None,
+    })
+}
+
+fn number(values: &Values) -> Option<i32> {
+    values.known.iter().find_map(|value| match value {
+        Value::Number(number) => i32::try_from(*number).ok(),
+        _ => None,
+    })
+}
+
+/// The package that a module belongs to, and which part of it, where that says
+/// what it does.
+fn canonical(module: &str) -> (String, Option<String>) {
+    if let Some((_, same)) = SAME.iter().find(|(name, _)| *name == module) {
+        return ((*same).to_owned(), None);
+    }
+    if let Some(part) = module.strip_prefix("crypto-js/") {
+        // `hmac-sha256` is the function `HmacSHA256`, and `enc-hex` one of `enc`.
+        let part = match part.split_once('-') {
+            Some((group @ ("enc" | "mode" | "pad" | "format" | "lib"), _)) => group.to_owned(),
+            _ if part.ends_with("core") => "lib".to_owned(),
+            _ if part == "crypto-js" || part == "index" => {
+                return ("crypto-js".to_owned(), None);
+            }
+            _ => part.replace('-', ""),
+        };
+        return ("crypto-js".to_owned(), Some(part));
+    }
+    if module.starts_with("@noble/") {
+        return (module.to_owned(), None);
+    }
+    let parts = if module.starts_with('@') { 2 } else { 1 };
+    let name = module.match_indices('/').nth(parts - 1);
+    let name = &module[..name.map_or(module.len(), |(end, _)| end)];
+    let is_ours = is_library(name) || PACKAGES.iter().any(|package| package.0 == name);
+    let same = SAME.iter().find(|(known, _)| *known == name);
+    let name = match same {
+        Some((_, same)) => same,
+        None if is_ours => name,
+        None => module,
+    };
+    (name.to_owned(), None)
+}
+
+/// A digest by the names OpenSSL has for it, some of which name a signature.
+fn digest(name: &str) -> Vec<Algorithm> {
+    let upper = name.to_ascii_uppercase();
+    let name = upper.strip_prefix("RSA-").unwrap_or(&upper);
+    let name = name.strip_suffix("WITHRSAENCRYPTION").unwrap_or(name);
+    let known = match name {
+        "WHIRLPOOL" => named("Whirlpool"),
+        "RIPEMD" => named("RIPEMD-160"),
+        "KECCAK256" => named("Keccak-256"),
+        _ => hash(name),
+    };
+    known.into_iter().collect()
+}
+
+/// A cipher by the names OpenSSL has for it, with what isn't known left out:
+/// `aes-?-gcm`.
+fn cipher(name: &str) -> Vec<Algorithm> {
+    let lower = name.to_ascii_lowercase();
+    let name = lower.strip_prefix("id-").unwrap_or(&lower);
+    // In the order that the longer of two comes first. Without a mode OpenSSL
+    // takes CBC, except where it says something else.
+    const FAMILIES: &[(&str, &str, &str)] = &[
+        ("chacha20-poly1305", "ChaCha20-Poly1305", ""),
+        ("chacha20", "ChaCha20", ""),
+        ("des-ede3", "3DES", "ecb"),
+        ("des-ede", "3DES", "ecb"),
+        ("des3", "3DES", "cbc"),
+        ("3des", "3DES", "cbc"),
+        ("des", "DES", "cbc"),
+        ("aes", "AES", "cbc"),
+        ("aria", "ARIA", "cbc"),
+        ("camellia", "Camellia", "cbc"),
+        ("blowfish", "Blowfish", "cbc"),
+        ("bf", "Blowfish", "cbc"),
+        ("cast5", "CAST5", "cbc"),
+        ("cast", "CAST5", "cbc"),
+        ("idea", "IDEA", "cbc"),
+        ("rc2", "RC2", "cbc"),
+        ("rc4", "RC4", ""),
+        ("seed", "SEED", "cbc"),
+        ("sm4", "SM4", "cbc"),
+    ];
+    let known = FAMILIES
+        .iter()
+        .find_map(|(start, family, mode)| Some((name.strip_prefix(start)?, family, mode)));
+    let Some((rest, family, usual)) = known else {
+        return Vec::new();
+    };
+    let Some(algorithm) = named(family) else {
+        return Vec::new();
+    };
+    let mut parts = rest.split('-').filter(|part| !part.is_empty()).peekable();
+    let bits =
+        parts.next_if(|part| part.bytes().all(|b| b.is_ascii_digit()) || part.contains(HOLE));
+    let bits_given = bits;
+    let bits = bits.and_then(|bits| bits.parse().ok()).and_then(size);
+    // RC4 and ChaCha20 have none.
+    if usual.is_empty() {
+        let algorithm = algorithm.with(bits.filter(|_| *family == "RC4"));
+        return if parts.next().is_none_or(|part| part.starts_with("hmac")) {
+            vec![algorithm]
+        } else {
+            Vec::new()
+        };
+    }
+    let rest_is_open = bits_given.is_some_and(|bits| bits.contains(HOLE));
+    let mode = match parts.next() {
+        Some(mode) => mode,
+        // The part that isn't known can say it, and `aes` alone is no name.
+        None if rest_is_open => return vec![algorithm],
+        None if *family == "AES" && bits.is_none() => return Vec::new(),
+        None => usual,
+    };
+    let mode = mode.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    let found = match mode {
+        "wrap" | "kw" | "kwp" if *family == "AES" => named("AES-KW"),
+        "gcm" | "ccm" | "cbc" | "ctr" | "cfb" | "ofb" | "ecb" => Some(algorithm.in_mode(mode)),
+        // These have no word of their own in CycloneDX.
+        "ocb" | "xts" | "siv" | "wrap" | "cts" => Some(algorithm),
+        // The name isn't known to its end.
+        _ if mode.contains(HOLE) => Some(algorithm),
+        _ => None,
+    };
+    let mut all: Vec<_> = found.map(|found| found.with(bits)).into_iter().collect();
+    // `aes-128-cbc-hmac-sha256`
+    let rest: Vec<_> = parts.collect();
+    if let ["hmac", hash] = rest[..] {
+        all.extend(hmac(hash));
+    }
+    all
+}
+
+fn on_curve(kind: &str, name: &str) -> Vec<Algorithm> {
+    let special = match name.to_ascii_lowercase().as_str() {
+        "x25519" | "curve25519" => named("X25519"),
+        "x448" => named("X448"),
+        "ed25519" => named("Ed25519"),
+        _ => None,
+    };
+    let on = || Some(named(kind)?.with(Some(curve(name)?)));
+    special.or_else(on).into_iter().collect()
+}
+
+/// The groups of RFC 2409 and 3526.
+fn group(name: &str) -> Vec<Algorithm> {
+    let bits = match name {
+        "modp1" => 768,
+        "modp2" => 1024,
+        "modp5" => 1536,
+        "modp14" => 2048,
+        "modp15" => 3072,
+        "modp16" => 4096,
+        "modp17" => 6144,
+        "modp18" => 8192,
+        _ => return Vec::new(),
+    };
+    named("DH")
+        .map(|dh| dh.with(size(bits)))
+        .into_iter()
+        .collect()
+}
+
+/// The kinds of keys that Node.js makes.
+fn key_kind(name: &str) -> Vec<Algorithm> {
+    let known = match name {
+        "rsa" => named("RSA"),
+        "rsa-pss" => named("RSASSA-PSS"),
+        "dsa" => named("DSA"),
+        "ec" => named("EC"),
+        "dh" => named("DH"),
+        "aes" => named("AES"),
+        "hmac" => named("HMAC"),
+        "ed25519" => named("Ed25519"),
+        "ed448" => named("Ed448"),
+        "x25519" => named("X25519"),
+        "x448" => named("X448"),
+        _ if name.starts_with("slh-dsa") => named("SLH-DSA"),
+        _ if name.starts_with("ml-") => named(&name.to_ascii_uppercase()),
+        _ => return token(name),
+    };
+    known.into_iter().collect()
+}
+
+/// The names of JSON Web Tokens, from RFC 7518 and those after it.
+fn token(name: &str) -> Vec<Algorithm> {
+    let with = |name: &str, detail: &str| {
+        let detail = curve(detail).or_else(|| detail.parse().ok().and_then(size));
+        named(name).map(|algorithm| algorithm.with(detail))
+    };
+    let plain = |name| named(name);
+    let all = match name {
+        "HS256" => [hmac("SHA256"), None],
+        "HS384" => [hmac("SHA384"), None],
+        "HS512" => [hmac("SHA512"), None],
+        "RS256" => [plain("RSASSA-PKCS1"), plain("SHA-256")],
+        "RS384" => [plain("RSASSA-PKCS1"), plain("SHA-384")],
+        "RS512" => [plain("RSASSA-PKCS1"), plain("SHA-512")],
+        "PS256" => [plain("RSASSA-PSS"), plain("SHA-256")],
+        "PS384" => [plain("RSASSA-PSS"), plain("SHA-384")],
+        "PS512" => [plain("RSASSA-PSS"), plain("SHA-512")],
+        "ES256" => [with("ECDSA", "P-256"), plain("SHA-256")],
+        "ES256K" => [plain("ECDSA-secp256k1"), plain("SHA-256")],
+        "ES384" => [with("ECDSA", "P-384"), plain("SHA-384")],
+        "ES512" => [with("ECDSA", "P-521"), plain("SHA-512")],
+        "EdDSA" => [plain("EdDSA"), None],
+        "Ed25519" => [plain("Ed25519"), None],
+        "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => [plain(name), None],
+        "RSA1_5" => [plain("RSAES-PKCS1"), None],
+        "RSA-OAEP" | "RSA-OAEP-256" | "RSA-OAEP-384" | "RSA-OAEP-512" => {
+            [plain("RSAES-OAEP"), None]
+        }
+        "ECDH-ES" => [plain("ECDH"), None],
+        "ECDH-ES+A128KW" => [plain("ECDH"), with("AES-KW", "128")],
+        "ECDH-ES+A192KW" => [plain("ECDH"), with("AES-KW", "192")],
+        "ECDH-ES+A256KW" => [plain("ECDH"), with("AES-KW", "256")],
+        "A128KW" => [with("AES-KW", "128"), None],
+        "A192KW" => [with("AES-KW", "192"), None],
+        "A256KW" => [with("AES-KW", "256"), None],
+        "A128GCM" | "A128GCMKW" => [with("AES-GCM", "128"), None],
+        "A192GCM" | "A192GCMKW" => [with("AES-GCM", "192"), None],
+        "A256GCM" | "A256GCMKW" => [with("AES-GCM", "256"), None],
+        "A128CBC-HS256" => [with("AES-CBC", "128"), hmac("SHA256")],
+        "A192CBC-HS384" => [with("AES-CBC", "192"), hmac("SHA384")],
+        "A256CBC-HS512" => [with("AES-CBC", "256"), hmac("SHA512")],
+        "PBES2-HS256+A128KW" => [plain("PBKDF2"), with("AES-KW", "128")],
+        "PBES2-HS384+A192KW" => [plain("PBKDF2"), with("AES-KW", "192")],
+        "PBES2-HS512+A256KW" => [plain("PBKDF2"), with("AES-KW", "256")],
+        _ => [None, None],
+    };
+    all.into_iter().flatten().collect()
+}
+
+/// The names of the Web Cryptography API, with what the object beside them says.
+fn web(
+    name: &str,
+    bits: Option<&'static str>,
+    on: Option<&'static str>,
+    digests: &[String],
+) -> Vec<Algorithm> {
+    let upper = name.to_ascii_uppercase();
+    let hashes = || digests.iter().filter_map(|name| hash(name));
+    let macs = || digests.iter().filter_map(|name| hmac(name));
+    let one = |name: &str, detail| named(name).map(|algorithm| algorithm.with(detail));
+    let known = match upper.as_str() {
+        "AES-GCM" | "AES-CBC" | "AES-CTR" | "AES-KW" => one(&upper, bits),
+        "AES-OCB" => one("AES", bits),
+        "CHACHA20-POLY1305" => one("ChaCha20-Poly1305", None),
+        "RSASSA-PKCS1-V1_5" => one("RSASSA-PKCS1", bits),
+        "RSA-PSS" => one("RSASSA-PSS", bits),
+        "RSA-OAEP" => one("RSAES-OAEP", bits),
+        "ECDSA" | "ECDH" => one(&upper, on),
+        "ED25519" => one("Ed25519", None),
+        "ED448" => one("Ed448", None),
+        "X25519" | "X448" => one(&upper, None),
+        "HMAC" => {
+            let all: Vec<_> = macs().collect();
+            return if all.is_empty() {
+                one("HMAC", None).into_iter().collect()
+            } else {
+                all
+            };
+        }
+        "HKDF" | "PBKDF2" => return one(&upper, None).into_iter().chain(macs()).collect(),
+        "ARGON2D" | "ARGON2I" | "ARGON2ID" => one("Argon2", None),
+        _ if upper.starts_with("ML-") => one(&upper, None),
+        _ => hash(name),
+    };
+    // The digest of a key for signatures.
+    known.into_iter().chain(hashes()).collect()
+}
+
+/// A text that can only be meant for one of the functions that take a name.
+fn choice(name: &str) -> Vec<Algorithm> {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        let is_web = name.starts_with("SHA-") || name.starts_with("AES-");
+        return if is_web {
+            web(name, None, None, &[])
+        } else {
+            token(name)
+        };
+    }
+    let is_cipher =
+        name.contains('-') && !name.ends_with('-') || name.starts_with("aes") || name == "des3";
+    if is_cipher && cipher(name).iter().any(|cipher| cipher.name != "DES") {
+        return cipher(name);
+    }
+    match name {
+        // Words that are more often something else.
+        "sha" | "md2" | "md4" => Vec::new(),
+        _ => digest(name),
+    }
+}
