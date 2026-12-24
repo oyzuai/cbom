@@ -42,6 +42,7 @@ pub(super) fn algorithms(name: &str) -> Option<Algorithms> {
     let plain = plain(name);
     let found = token(&plain)
         .or_else(|| cipher(&plain))
+        .or_else(|| super::java::password(&plain))
         .or_else(|| code(&plain))
         .or_else(|| signature(&plain))
         .or_else(|| password(&plain))
