@@ -68,10 +68,11 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Is("DES"),
         Words(&[0x0101_0400, 0x0001_0000, 0x0101_0404, 0x0101_0004], 24),
     ),
-    // The first numbers of pi, which Blowfish and bcrypt start from.
+    // The start of its second S-box, also of bcrypt. It begins with the first
+    // digits of pi, but so do the numbers that maps with fast hashes start from.
     (
         Is("Blowfish"),
-        Words(&[0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344], NEAR),
+        Words(&[0x4b7a_70e9, 0xb5b3_2944, 0xdb75_092e, 0xc419_2623], NEAR),
     ),
     (Is("ChaCha"), Bytes(b"expand 32-byte k")),
     (
@@ -387,6 +388,13 @@ mod tests {
         let big: Vec<_> = ROUNDS.iter().flat_map(|word| word.to_be_bytes()).collect();
         assert_eq!(names(&big), ["SHA-256"]);
         assert!(names(&words(&ROUNDS[..3])).is_empty());
+    }
+
+    #[test]
+    fn the_digits_of_pi_are_no_blowfish() {
+        // The numbers that the maps of foldhash and ahash start from.
+        let pi = words(&[0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344]);
+        assert!(names(&pi).is_empty());
     }
 
     #[test]

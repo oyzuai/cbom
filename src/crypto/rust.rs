@@ -654,15 +654,6 @@ impl<'a> Reader<'a> {
     /// Names what sounds like cryptography and isn't known.
     fn unknown(&self, into: &mut Cryptography, whole: &Whole, has_names: bool) {
         let has = |name: &str| self.crates.others.contains(name);
-        const IN_C: &[&str] = &[
-            "aws_lc_sys",
-            "aws_lc_fips_sys",
-            "boring_sys",
-            "libsodium_sys",
-            "mbedtls",
-            "openssl_sys",
-            "wolfssl_sys",
-        ];
         if IN_C.iter().any(|name| has(name)) || is_c_text(self.bytes) {
             into.missed(self.file.path, C_LIBRARY);
         } else if whole
@@ -813,7 +804,10 @@ fn best(places: Option<&Vec<(Option<&'static str>, Occurrence)>>) -> Option<Evid
 }
 
 fn is_known(name: &str) -> bool {
-    NAMES.crates.contains(name) || PLUMBING.contains(&name) || STANDARD.contains(&name)
+    NAMES.crates.contains(name)
+        || [PLUMBING, STANDARD, HELPERS, IN_C]
+            .iter()
+            .any(|list| list.contains(&name))
 }
 
 /// The only size of a key among these numbers.
@@ -858,6 +852,31 @@ fn is_c_text(bytes: &[u8]) -> bool {
     });
     TEXTS.is_match(bytes)
 }
+
+/// Crates that bring a library in C.
+const IN_C: &[&str] = &[
+    "aws_lc_sys",
+    "aws_lc_fips_sys",
+    "boring_sys",
+    "libsodium_sys",
+    "mbedtls",
+    "openssl_sys",
+    "wolfssl_sys",
+];
+
+/// Crates with such a word in their name that only join others together, find a
+/// file, or have the assembly of a crate that is known.
+const HELPERS: &[&str] = &[
+    "curve25519_dalek_derive",
+    "hyper_openssl",
+    "md5_asm",
+    "openssl",
+    "openssl_probe",
+    "postgres_openssl",
+    "sha1_asm",
+    "sha2_asm",
+    "tokio_openssl",
+];
 
 /// Words in the name of a crate that brings cryptography of its own.
 const TELLING: &[&str] = &[
