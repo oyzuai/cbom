@@ -821,10 +821,10 @@ impl<'a> Parser<'a, '_> {
         loop {
             self.annotations()?;
             if self.takes(b'?')? {
-                if self.takes_word("extends")? || self.takes_word("super")? {
-                    if self.deeper(Self::kind)?.is_none() {
-                        return Ok(false);
-                    }
+                if (self.takes_word("extends")? || self.takes_word("super")?)
+                    && self.deeper(Self::kind)?.is_none()
+                {
+                    return Ok(false);
                 }
             } else if self.deeper(Self::kind)?.is_none() {
                 return Ok(false);

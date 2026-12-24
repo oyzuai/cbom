@@ -1201,6 +1201,253 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+/// The answer for one file of Java in a checkout.
+fn java_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "A.java", detectors, Limits::default())
+}
+
+/// The names of what is used, and not only named.
+fn used(answer: &Value) -> Vec<String> {
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    all.iter()
+        .filter(|finding| {
+            let mut places = finding["occurrences"].as_array().unwrap().iter();
+            places.any(|place| place["evidence"] != "library-name")
+        })
+        .map(|finding| finding["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn java_source_is_read_as_java_reads_it() {
+    let program = |members: &str| {
+        let imports = "import java.security.*;\nimport javax.crypto.Cipher;";
+        let answer = java_source(&format!(
+            "package a;\n{imports}\nclass A {{\n{members}\n}}\n"
+        ));
+        (used(&answer), state(&answer).to_owned())
+    };
+    let get = |name: &str| format!("Object f() {{ return MessageDigest.getInstance({name}); }}");
+    let is = |name: &str| (vec![name.to_owned()], "covered".to_owned());
+    for (name, others, found) in [
+        (r#""MD5""#, "", "MD5"),
+        ("\"\"\"\n    MD5\"\"\"", "", "MD5"),
+        (r#""\u004dD\65""#, "", "MD5"),
+        (r#"(String) ("SHA-" + 256)"#, "", "SHA-256"),
+        (
+            "N",
+            r#"static final String N = P + 1, P = "SHA-";"#,
+            "SHA-1",
+        ),
+        ("A.B.N", r#"interface B { String N = "MD5"; }"#, "MD5"),
+        (
+            "n()",
+            r#"String n() { String n; n = "MD5"; return n; }"#,
+            "MD5",
+        ),
+        ("n[0]", r#"String[] n = {"MD5"};"#, "MD5"),
+        (r#""md5".toUpperCase().trim()"#, "", "MD5"),
+        (
+            r#"new StringBuilder("SHA").append('-').append(1).toString()"#,
+            "",
+            "SHA-1",
+        ),
+    ] {
+        let members = get(name) + others;
+        assert_eq!(program(&members), is(found), "{members}");
+    }
+    for members in [
+        // A class in a method has a name of its own, and not the method's.
+        r#"void f(String n) { new Object() { String n = "MD5";
+            Object g() { return MessageDigest.getInstance(n); } }; }"#,
+        // `make(int)` isn't meant.
+        r#"void f() { make("MD5"); } void make(int n) { make("" + n, 1); }
+            void make(String n, int i) {}
+            void make(String n) { MessageDigest.getInstance(n); }"#,
+        r#"<T extends Comparable<T>> void f(Map.Entry<T, T[]>[] e) {
+            boolean b = 1 < 2 && e.length > (3 >> 1);
+            var d = java.security.MessageDigest.<String>getInstance("MD5"); }"#,
+    ] {
+        assert_eq!(program(members), is("MD5"), "{members}");
+    }
+    // None of these calls it.
+    for members in [
+        r#"// MessageDigest.getInstance("MD5")"#,
+        r#"/* MessageDigest.getInstance("MD5") */"#,
+        r#"class MessageDigest { static Object getInstance(String n) { return n; } }
+            Object f() { return MessageDigest.getInstance("MD5"); }"#,
+        r#"Object f() { return new MessageDigest("MD5") {}; }"#,
+    ] {
+        assert!(program(members).0.is_empty(), "{members}");
+    }
+    // What can't be told is said.
+    for name in [
+        r#"System.getenv("N")"#,
+        "n",
+        r#"names.get("MD5")"#,
+        "switch (n) { default -> { yield g(); } }",
+        r#"String.format("SHA-%d", 1)"#,
+        r#"(String) c.getMethod("getInstance", String.class).invoke(null, "MD5")"#,
+    ] {
+        let members = get(name) + "public String n; Map names;";
+        assert_eq!(program(&members).1, "partial", "{members}");
+    }
+    let keys = r#"static final int BITS = 1024 * 3; void f() {
+        KeyPairGenerator k = KeyPairGenerator.getInstance("RSA"); k.initialize(BITS); }"#;
+    assert_eq!(program(keys), is("RSA-3072"));
+}
+
+#[test]
+fn broken_java_source_is_not_said_to_be_read() {
+    for text in [
+        "class A { /*",
+        "class A { String a = \"",
+        "class A { String a = \"\"\"",
+        "class A { void f() { a( } }",
+        "class A { void f() { a b c; } }",
+        "class A { } }",
+        "\\u0063lass A { }",
+        "int main() { }",
+    ] {
+        let answer = java_source(text);
+        assert_eq!(state(&answer), "not-covered", "{text}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    let whole = include_str!("corpus/src/joined/java/src/main/java/com/example/shop/Auth.java");
+    for end in (0..whole.len()).step_by(5) {
+        let said = unread(&java_source(&whole[..end]));
+        assert!(!said.contains("broke this tool"), "{end}: {said}");
+    }
+}
+
+#[test]
+fn java_syntax_that_never_ends_does() {
+    let body = |body: &str| format!("class A {{ void f() {{\n{body}\n}} }}\n");
+    let pairs = |open: &str, close: &str| open.repeat(100_000) + &close.repeat(100_000);
+    for (name, text) in [
+        ("signs.java", ";".repeat(40 << 20)),
+        ("deep.java", body(&"(".repeat(1 << 20))),
+        ("calls.java", body(&pairs("a(", ")"))),
+        ("blocks.java", body(&pairs("{", "}"))),
+        ("classes.java", pairs("class A { ", "}")),
+        ("chain.java", body(&format!("a{};", ".a()".repeat(500_000)))),
+        ("path.java", body(&format!("a{};", ".a".repeat(500_000)))),
+        (
+            "less.java",
+            body(&format!("x = a{};", " < a".repeat(500_000))),
+        ),
+        ("types.java", body(&format!("a{};", "<a".repeat(500_000)))),
+        (
+            "maps.java",
+            body(&format!("x = a.b{};", "<a".repeat(500_000))),
+        ),
+        ("else.java", body(&"if (a) ; else ".repeat(200_000))),
+        (
+            "choice.java",
+            body(&format!("x = {}a;", "a ? b : ".repeat(200_000))),
+        ),
+        ("lambdas.java", body(&"a = b -> ".repeat(100_000))),
+        (
+            "sum.java",
+            body(&format!("k = 1{};", " + 1".repeat(1 << 20))),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn java_names_that_lead_everywhere_end_somewhere() {
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let class = |members: &str| format!("class A {{\n{members}\n}}\n");
+    let body = |body: &str| class(&format!("void f() {{\n{body}\n}}"));
+    let get = |name: &str| format!("java.security.MessageDigest.getInstance({name});");
+    let next = |start: &str, value: &dyn Fn(usize) -> String| {
+        many(20_000, &|index| {
+            format!("{start}{} = {};\n", index + 1, value(index))
+        })
+    };
+    let locals = next("String a", &|index| format!("a{index}"));
+    let sums = next("static final String a", &|index| {
+        format!("a{index} + a{index}")
+    });
+    let long = "n".repeat(1 << 20);
+    let same = many(20_000, &|index| {
+        format!("static String g(String a, int b) {{ return g(a, {index}); }}\n")
+    });
+    let interfaces = many(3_000, &|index| {
+        format!("interface I{index} {{ void f(String a); }}\n")
+    });
+    let all = many(3_000, &|index| format!("I{index}, "));
+    let classes = many(5_000, &|index| {
+        format!("class A{index} {{ void g(String a) {{}} }}\n")
+    });
+    for (name, text) in [
+        (
+            "above.java",
+            many(20_000, &|index| {
+                format!("class A{index} extends A{} {{}}\n", index + 1)
+            }),
+        ),
+        (
+            "same.java",
+            class(&format!(
+                "{same} void f() {{ {} }}",
+                "g(a, 1);".repeat(20_000)
+            )),
+        ),
+        (
+            "locals.java",
+            body(&format!(
+                "String a0 = \"MD5\"; {locals} {}",
+                get("a20000").repeat(2_000)
+            )),
+        ),
+        (
+            "values.java",
+            body(&format!(
+                "String a; {}",
+                format!("a = \"MD5\"; {}", get("a")).repeat(50_000)
+            )),
+        ),
+        (
+            "sums.java",
+            class(&format!(
+                "static final String a0 = \"MD5\"; {sums} void f() {{ {} }}",
+                get("a20000").repeat(2_000)
+            )),
+        ),
+        (
+            "names.java",
+            format!(
+                "class {long} {{ void {long}() {{ {} }} }}",
+                get("\"MD5\"").repeat(20_000)
+            ),
+        ),
+        (
+            "imports.java",
+            many(20_000, &|index| format!("import static p{index}.B.*;\n"))
+                + &body(&"a = b;".repeat(20_000)),
+        ),
+        (
+            "interfaces.java",
+            format!(
+                "{interfaces} interface J extends {all} K {{}} {}",
+                body(&"J a = x -> {};".repeat(20_000))
+            ),
+        ),
+        (
+            "anything.java",
+            classes + &body(&"a.b().g(\"MD5\");".repeat(20_000)),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
 /// The answer for one file of Go in a checkout.
 fn go_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);

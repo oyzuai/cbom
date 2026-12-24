@@ -8,7 +8,8 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, choice, curve, is_key_builder, is_name, is_piece, library, parse,
+    archive, ask, asks, by_class, choice, chosen, curve, is_key_builder, is_name, is_piece,
+    library, parse,
     parse::{Id, Node, Type, Unit},
     passes,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -93,6 +94,8 @@ struct Index<'a> {
     above: HashMap<Name, Vec<Name>>,
     fields: HashMap<(Name, Name), At>,
     methods: HashMap<(Name, Name), Vec<At>>,
+    /// The methods of each class that have no code.
+    missing: HashMap<Name, Vec<Name>>,
 }
 
 /// What is known of the values of one file.
@@ -116,6 +119,8 @@ struct Follower<'a> {
     /// they are given.
     anything: BTreeSet<(Name, Name)>,
     joined: HashSet<Place>,
+    /// It is known what is above each class.
+    is_placed: bool,
     last: Option<Spot>,
 }
 
@@ -263,6 +268,7 @@ impl<'a> Index<'a> {
             above: HashMap::new(),
             fields: HashMap::new(),
             methods: HashMap::new(),
+            missing: HashMap::new(),
         };
         for (file, Source { unit, .. }) in files.iter().enumerate() {
             let path = |class: u32| unit.classes[class as usize].path;
@@ -277,6 +283,10 @@ impl<'a> Index<'a> {
                 if !method.is_made_up {
                     let methods = all.methods.entry((path(method.class), method.name));
                     methods.or_default().push((file, at));
+                }
+                if !method.has_code {
+                    let missing = all.missing.entry(path(method.class));
+                    missing.or_default().push(method.name);
                 }
             }
         }
@@ -326,6 +336,7 @@ pub(super) fn follow(into: &mut Cryptography) {
         signatures: Vec::new(),
         anything: BTreeSet::new(),
         joined: HashSet::new(),
+        is_placed: false,
         last: None,
     };
     // Each step needs what the one before found in all files.
@@ -336,6 +347,7 @@ pub(super) fn follow(into: &mut Cryptography) {
         Follower::know,
         Follower::uses,
     ] {
+        follower.is_placed = !follower.all.above.is_empty();
         for (at, file) in files.iter().enumerate() {
             follower.budget.begin(file.unit.size());
             step(&mut follower, into, at);
@@ -355,6 +367,7 @@ impl<'a> Follower<'a> {
     /// The path of a type that is named in a class.
     fn resolve(&self, program: &mut Program, (file, class): At, name: Name) -> Option<Name> {
         let key = (file, class, name);
+        self.budget.spend(8)?;
         if let Some(known) = self.types.borrow().get(&key) {
             return *known;
         }
@@ -464,7 +477,7 @@ impl<'a> Follower<'a> {
         let is_paid = self.budget.spend(line.len() * 8).is_some();
         let line = Rc::new(line);
         // While classes are still being told, there is more to come.
-        if is_paid && !self.signatures.is_empty() {
+        if is_paid && self.is_placed {
             self.lines.borrow_mut().insert(class, line.clone());
         }
         line
@@ -1290,15 +1303,9 @@ impl<'a> Follower<'a> {
             return;
         };
         for class in self.line(kind).iter() {
-            let Some((file, number)) = self.all.classes.get(class) else {
-                continue;
-            };
-            let methods = &self.unit(*file).methods;
-            self.budget.spend(methods.len());
-            for method in methods {
-                if method.class == *number && !method.has_code {
-                    into.java.program.made_later(*class, method.name);
-                }
+            for name in self.all.missing.get(class).into_iter().flatten() {
+                self.budget.spend(1);
+                into.java.program.made_later(*class, *name);
             }
         }
     }
@@ -1446,6 +1453,9 @@ impl<'a> Follower<'a> {
             call: None,
             is_class: false,
         };
+        if !matches!(target, Target::Methods(_)) {
+            self.reflects(into, file, call);
+        }
         match target {
             Target::Outside(owner) => {
                 let program = &into.java.program;
@@ -1546,6 +1556,27 @@ impl<'a> Follower<'a> {
         let at = self.seen(&into.java.program, asked.symbol, spot);
         let places = from.places.into_iter().collect();
         ask(into, asked, (&texts, places, from.open), parameters, &at);
+    }
+
+    /// `Class.forName(name).getMethod("getInstance", String.class)` asks for an
+    /// algorithm that can't be told.
+    fn reflects(&self, into: &mut Cryptography, file: usize, call: u32) {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let program = &into.java.program;
+        let looks = matches!(
+            program.name(about.name),
+            "getMethod" | "getDeclaredMethod" | "findStatic"
+        );
+        // The name comes first, or after the class.
+        let mut arguments = unit.list(about.arguments).iter().take(2);
+        let is_factory = arguments.any(|id| match self.constant(program, (file, *id), 4) {
+            Some(Constant::Text(name)) => name == "getInstance",
+            _ => false,
+        });
+        if looks && is_factory {
+            chosen(into, &self.all.files[file].path);
+        }
     }
 
     /// The sizes and curves that are set on what a call made.

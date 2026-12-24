@@ -2015,6 +2015,11 @@
       "stack": "Go",
       "source": "go",
       "artifact": "go-joined.zst"
+    },
+    {
+      "stack": "Java",
+      "source": "java",
+      "artifact": "joined.jar"
     }
   ]
 }

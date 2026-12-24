@@ -258,7 +258,8 @@ impl Followed<'_> {
             }
             at += 1;
         }
-        self.spend(line.len())?;
+        // Each is looked up several times.
+        self.spend(line.len() * 8)?;
         Some(line)
     }
 
