@@ -16,15 +16,18 @@ use super::{
     algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
+    native::wasm,
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
+use flate2::read::{GzDecoder, ZlibDecoder};
 use program::{is_asking, Marks, Program, Use, Value, Values, HOLE};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     rc::Rc,
     sync::LazyLock,
 };
@@ -92,7 +95,11 @@ const MAX_MAPPED: usize = 64 << 20;
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const BY_KEY: &str = "signs, agrees or encapsulates with a key, and its kind is not told";
 const MADE: &str = "runs code that it puts together when it runs";
-const WASM: &str = "has WebAssembly in it, which is not read yet";
+const PACKED: &str = "has WebAssembly in it, in a form that could not be read";
+const ELSEWHERE_WASM: &str = "runs WebAssembly, and where that comes from is not told";
+/// A module that is smaller only asks if something is supported, or joins others.
+const MIN_MODULE: usize = 256;
+const MAX_MODULE: usize = 64 << 20;
 /// How many uses and names are kept of one file.
 const MAX_FOUND: usize = 100_000;
 const MAX_CHOICES: usize = 10_000;
@@ -498,9 +505,83 @@ fn starts(name: &str, library: &str) -> bool {
     }
 }
 
+/// WebAssembly in a text: `None` for any other text, and nothing in it for one
+/// that is packed in a way that can't be read.
+fn packed(text: &[u8], budget: &Budget) -> Option<Option<Vec<u8>>> {
+    // Each byte as a letter, which can be written in several ways.
+    let is_zero = [&b"\0"[..], b"\\0", b"\\x00", b"\\u0000", b"\\u{0"]
+        .iter()
+        .any(|zero| text.starts_with(zero));
+    if is_zero
+        && (4..=text.len().min(32))
+            .any(|end| tokens::unescaped(&text[..end]).as_deref() == Some(b"\0asm"))
+    {
+        let letters = tokens::unescaped(text).and_then(|text| String::from_utf8(text).ok());
+        let byte = |letter| u8::try_from(u32::from(letter)).ok();
+        return Some(letters.and_then(|letters| letters.chars().map(byte).collect()));
+    }
+    if text.starts_with(b"0061736d") || text.starts_with(b"0061736D") {
+        let digit = |digit: u8| char::from(digit).to_digit(16);
+        let byte = |[high, low]: &[u8; 2]| u8::try_from(digit(*high)? << 4 | digit(*low)?).ok();
+        return Some(text.as_chunks::<2>().0.iter().map(byte).collect());
+    }
+    let body = match text.starts_with(b"data:") {
+        true => {
+            let head = &text[..text.len().min(100)];
+            let start = head.windows(7).position(|window| window == b"base64,");
+            start.map_or(&b""[..], |start| &text[start + 7..])
+        }
+        false => text,
+    };
+    if body.starts_with(b"AGFzbQ") {
+        return Some(material::base64(body));
+    }
+    if text.starts_with(b"data:application/wasm") {
+        return Some(None);
+    }
+    // zlib with any of its levels, and gzip.
+    let is_compressed = [
+        &b"eAE"[..],
+        b"eF4",
+        b"eJ",
+        b"eNo",
+        b"eNp",
+        b"eNq",
+        b"eNr",
+        b"H4sI",
+    ]
+    .iter()
+    .any(|start| body.starts_with(start));
+    if !is_compressed || body.len() < MIN_MODULE {
+        return None;
+    }
+    let bytes = material::base64(body)?;
+    let mut from: Box<dyn Read> = match bytes.starts_with(&[0x1f, 0x8b]) {
+        true => Box::new(GzDecoder::new(&*bytes)),
+        false => Box::new(ZlibDecoder::new(&*bytes)),
+    };
+    let mut module = vec![0; 4];
+    from.read_exact(&mut module).ok()?;
+    if !wasm::is_wasm(&module) {
+        return None;
+    }
+    let mut piece = [0; 8 << 10];
+    loop {
+        let read = match from.read(&mut piece) {
+            Ok(0) => return Some(Some(module)),
+            Ok(read) => read,
+            Err(_) => return Some(None),
+        };
+        if module.len() + read > MAX_MODULE || budget.spend(read * 4).is_none() {
+            return Some(None);
+        }
+        module.extend_from_slice(&piece[..read]);
+    }
+}
+
 /// Whether a file came with a package. Deno keeps what it loaded by its address,
 /// and has another name for the folder.
-fn is_of_others(path: &str) -> bool {
+pub(super) fn is_of_others(path: &str) -> bool {
     path.contains("node_modules/") || path.contains(LOADED)
 }
 
@@ -547,6 +628,9 @@ fn code(
         used: BTreeSet::new(),
         nested: Vec::new(),
         choices: Vec::new(),
+        modules: Vec::new(),
+        runs_module: false,
+        listed: 0,
     };
     reader.all();
     if file.budget.is_spent() {
@@ -560,6 +644,8 @@ fn code(
         nested,
         choices,
         origins,
+        modules,
+        runs_module,
         ..
     } = reader;
     let ends: Vec<_> = (0..bytes.len()).filter(|at| bytes[*at] == b'\n').collect();
@@ -672,6 +758,25 @@ fn code(
         let choices = into.node.choices.entry(package.to_owned()).or_default();
         choices.insert((algorithm, choice));
     }
+    // One that is a file by itself is read there.
+    static NAMED: LazyLock<AhoCorasick> =
+        LazyLock::new(|| crate::finder(&[".wasm", "-wasm", "_wasm", "wasm/"]));
+    let is_told = modules.iter().any(|module| module.1.len() >= MIN_MODULE);
+    if runs_module && !is_told && !NAMED.is_match(bytes) {
+        into.missed(file.path, ELSEWHERE_WASM);
+    }
+    for (token, module) in modules {
+        let module = File {
+            bytes: &module,
+            ..*file
+        };
+        material::embedded(into, &module, false);
+        let from = wasm::From {
+            used: evidence(token),
+            line: line(token),
+        };
+        wasm::read(into, &module, from);
+    }
     for (token, text) in nested {
         let from = From {
             evidence: evidence(token),
@@ -763,6 +868,11 @@ struct Reader<'a> {
     /// Texts that are run as code.
     nested: Vec<(u32, Vec<u8>)>,
     choices: Vec<(Algorithm, String, u32)>,
+    /// WebAssembly that is packed into the file, and whether any is run.
+    modules: Vec<(u32, Vec<u8>)>,
+    runs_module: bool,
+    /// Where the last list of bytes ended.
+    listed: u32,
 }
 
 /// One use with all that is known of it.
@@ -798,6 +908,7 @@ impl Reader<'_> {
                         self.used(found);
                     }
                     self.code(index);
+                    self.runs_wasm(index);
                     self.key(index);
                     self.checks(index);
                 }
@@ -890,8 +1001,8 @@ impl Reader<'_> {
     fn text(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
         let text = self.program.quoted(index);
         let before = self.program.before(index);
-        if text.starts_with(b"AGFzbQ") || text.starts_with(b"data:application/wasm") {
-            self.missed.insert(WASM.to_owned());
+        if let Some(module) = packed(text, self.budget) {
+            self.packed(index, module);
         }
         if self.program.text(index + 1) == b":" {
             if let Some(dependency) = tokens::origin(text) {
@@ -964,6 +1075,9 @@ impl Reader<'_> {
         let text = self.program.text(index);
         if let Some(number) = self.program.number(index) {
             count(numbers, number as u64, index);
+            if number == 0 && self.program.number(index + 2) == Some(97) {
+                self.listed(index);
+            }
             // The table that AES replaces bytes with, in the form of a list.
             if number == 99 {
                 let rest = [124, 119, 123, 242, 107, 111, 197];
@@ -977,6 +1091,57 @@ impl Reader<'_> {
         } else if let Ok(text) = std::str::from_utf8(text) {
             self.order(text, index);
         }
+    }
+
+    /// WebAssembly as a list of its bytes.
+    fn listed(&mut self, index: u32) {
+        // The rest of one that was read.
+        if index < self.listed {
+            return;
+        }
+        let mut module = Vec::new();
+        let mut at = index;
+        while let Some(byte) = self.program.number(at) {
+            let Ok(byte) = u8::try_from(byte) else {
+                return;
+            };
+            module.push(byte);
+            if module.len() == 4 && !wasm::is_wasm(&module) || self.budget.spend(1).is_none() {
+                return;
+            }
+            at += 2;
+            if self.program.text(at - 1) != b"," {
+                break;
+            }
+        }
+        self.listed = at;
+        // Code that puts a module together begins with such a list, too.
+        if module.len() >= MIN_MODULE {
+            self.packed(index, Some(module));
+        }
+    }
+
+    fn packed(&mut self, index: u32, module: Option<Vec<u8>>) {
+        match module {
+            Some(module) => self.modules.push((index, module)),
+            None => {
+                self.missed.insert(PACKED.to_owned());
+            }
+        }
+    }
+
+    /// Whether code here runs WebAssembly.
+    fn runs_wasm(&mut self, index: u32) {
+        self.runs_module |= self.program.text(index) == b"WebAssembly"
+            && matches!(self.program.text(index + 1), b"." | b"?.")
+            && matches!(
+                self.program.text(index + 2),
+                b"Module"
+                    | b"compile"
+                    | b"compileStreaming"
+                    | b"instantiate"
+                    | b"instantiateStreaming"
+            );
     }
 
     /// Code that does the work itself has numbers in it that nothing else has.

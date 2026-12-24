@@ -7,6 +7,7 @@
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use std::{
     collections::{BTreeMap, HashMap},
+    ops::Range,
     sync::LazyLock,
 };
 
@@ -116,6 +117,16 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Start512,
         Longs(&[0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b], NEAR),
     ),
+    // GB/T 32905: how SM3 starts.
+    (
+        Is("SM3"),
+        Words(&[0x7380_166f, 0x4914_b2b9, 0x1724_42d7, 0xda8a_0600], NEAR),
+    ),
+    // ISO/IEC 10118-3: the start of the table of Whirlpool.
+    (
+        Is("Whirlpool"),
+        Longs(&[0x1818_6018_c078_30d8, 0x2323_8c23_05af_4626], NEAR),
+    ),
     // FIPS 202: two of the round constants of Keccak.
     (
         Is("SHA-3"),
@@ -143,6 +154,28 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Is("EC-secp256k1"),
         Longs(&[0xbfd2_5e8c_d036_4141, 0xbaae_dce6_af48_a03b], NEAR),
     ),
+    // The same in the pieces of 62 and of 30 bits that libsecp256k1 divides by.
+    (
+        Is("EC-secp256k1"),
+        Longs(&[0x3fd2_5e8c_d036_4141, 0x2abb_739a_bd22_80ee], NEAR),
+    ),
+    (
+        Is("EC-secp256k1"),
+        Words(&[0x1036_4141, 0x3f49_7a33, 0x348a_03bb, 0x2bb7_39ab], NEAR),
+    ),
+    // The orders in the code of processors with 32 bits.
+    (
+        Is("EC-secp256k1"),
+        Words(&[0xd036_4141, 0xbfd2_5e8c, 0xaf48_a03b, 0xbaae_dce6], NEAR),
+    ),
+    (
+        Is("EC-P-256"),
+        Words(&[0xfc63_2551, 0xf3b9_cac2, 0xa717_9e84, 0xbce6_faad], NEAR),
+    ),
+    (
+        Is("Ed25519"),
+        Words(&[0x5cf5_d3ed, 0x5812_631a, 0xa2f7_9cd6, 0x14de_f9de], NEAR),
+    ),
     // RFC 8032: the order of the group, in numbers of 64 and of 52 bits.
     // Only signatures count in it, not X25519.
     (
@@ -160,8 +193,19 @@ const SIGNS: &[(Sign, Numbers)] = &[
             0xc1, 0x06, 0x14, 0x0a, 0xd9, 0x0c, 0x52, 0x0a, 0x76, 0x02, 0x75, 0x02,
         ]),
     ),
+    // Four of them times 65536, as they are after the same three in every form of
+    // the first implementation.
+    (
+        Is("ML-KEM"),
+        Bytes(&[0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01, 0xca, 0x00]),
+    ),
     // FIPS 204: powers of 1753 modulo 8380417.
     (Is("ML-DSA"), Words(&[25847, 5_771_523, 7_861_508], NEAR)),
+    // The same from -4190208 to 4190208.
+    (
+        Is("ML-DSA"),
+        Words(&[25847, 0xffd8_3102, 0xfff8_1503, 0x0003_9e44], NEAR),
+    ),
 ];
 
 /// One algorithm whose code is there.
@@ -314,17 +358,31 @@ impl Tracker {
 
 /// The marks in a whole file, by name and then by place. `arm64` is where it has
 /// code for 64-bit ARM, whose instructions hold a number only in pieces.
-pub(super) fn find(bytes: &[u8], arm64: &[std::ops::Range<usize>]) -> Vec<Mark> {
+pub(super) fn find(bytes: &[u8], arm64: &[Range<usize>]) -> Vec<Mark> {
+    search(bytes, arm64, pieces)
+}
+
+/// The same for WebAssembly, whose code writes numbers in groups of seven bits.
+pub(super) fn find_in_wasm(bytes: &[u8], code: &[Range<usize>]) -> Vec<Mark> {
+    search(bytes, code, groups)
+}
+
+/// `numbers` says which numbers the code has, and where.
+fn search(
+    bytes: &[u8],
+    code: &[Range<usize>],
+    numbers: fn(&[u8], &mut dyn FnMut(usize, u64)),
+) -> Vec<Mark> {
     let mut tracker = Tracker::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
         tracker.number(SEARCH.parts[found.pattern().as_usize()], found.start());
     }
-    for range in arm64 {
+    for range in code {
         // Places have to come in order, so the code is followed by itself.
         tracker.last.fill([None; 4]);
         tracker.pieces = true;
         let code = bytes.get(range.clone()).unwrap_or_default();
-        pieces(code, |at, value| {
+        numbers(code, &mut |at, value| {
             if let Some(part) = SEARCH.values.get(&value) {
                 tracker.number(*part, range.start + at);
             }
@@ -333,8 +391,51 @@ pub(super) fn find(bytes: &[u8], arm64: &[std::ops::Range<usize>]) -> Vec<Mark> 
     tracker.marks()
 }
 
+/// The numbers in the code of WebAssembly. Any byte that could be the instruction
+/// for one is taken for it: what is wrong by that is never the numbers of a mark.
+fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
+    for (at, instruction) in code.iter().enumerate() {
+        // i32.const and i64.const
+        let (bits, most) = match instruction {
+            0x41 => (32, 5),
+            0x42 => (64, 10),
+            _ => continue,
+        };
+        let (mut value, mut shift) = (0_u64, 0);
+        let mut last = 0x80;
+        for byte in code[at + 1..].iter().take(most) {
+            last = *byte;
+            value |= u64::from(last & 0x7f) << shift;
+            shift += 7;
+            if last < 0x80 {
+                break;
+            }
+        }
+        if last >= 0x80 {
+            continue;
+        }
+        if last & 0x40 != 0 && shift < 64 {
+            value |= u64::MAX << shift;
+        }
+        let low = value & 0xffff_ffff;
+        if bits == 32 {
+            each(at, low);
+            // The bytes of HMAC, four at once.
+            if [0x3636_3636, 0x5c5c_5c5c, 0x6a6a_6a6a].contains(&low) {
+                each(at, low << 32 | low);
+            }
+        } else if SEARCH.values.contains_key(&value) {
+            each(at, value);
+        } else {
+            // Two numbers that are written to memory at once.
+            each(at, low);
+            each(at, value >> 32);
+        }
+    }
+}
+
 /// The numbers that ARM code puts into its registers, after each piece.
-fn pieces(code: &[u8], mut each: impl FnMut(usize, u64)) {
+fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
     let mut registers = [0_u64; 32];
     for (index, word) in code.as_chunks::<4>().0.iter().enumerate() {
         let word = u32::from_le_bytes(*word);
@@ -434,6 +535,52 @@ mod tests {
         assert!(find(&code, &[]).is_empty());
         let all = 0..code.len();
         assert_eq!(find(&code, &[all])[0].name, "SHA-256");
+    }
+
+    #[test]
+    fn numbers_in_groups_of_bits_are_put_together() {
+        fn number(code: &mut Vec<u8>, instruction: u8, mut value: i64) {
+            code.push(instruction);
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 && byte & 0x40 == 0 || value == -1 && byte & 0x40 != 0 {
+                    return code.push(byte);
+                }
+                code.push(byte | 0x80);
+            }
+        }
+        let find = |code: &[u8]| -> Vec<_> {
+            let all = 0..code.len();
+            let found = find_in_wasm(code, &[all]);
+            found.iter().map(|mark| mark.name).collect()
+        };
+        let mut code = Vec::new();
+        for word in ROUNDS {
+            number(&mut code, 0x41, (word as i32).into());
+        }
+        assert_eq!(find(&code), ["SHA-256"]);
+        assert!(find_in_wasm(&code, &[]).is_empty());
+        // Two at once.
+        let mut code = Vec::new();
+        for pair in ROUNDS.chunks(2) {
+            number(
+                &mut code,
+                0x42,
+                (u64::from(pair[1]) << 32 | u64::from(pair[0])) as i64,
+            );
+        }
+        assert_eq!(find(&code), ["SHA-256"]);
+        let mut code = Vec::new();
+        for long in [0x428a_2f98_d728_ae22_u64, 0x7137_4491_23ef_65cd] {
+            number(&mut code, 0x42, long as i64);
+        }
+        assert_eq!(find(&code), ["SHA-512"]);
+        let mut code = Vec::new();
+        for pad in [0x3636_3636, 0x5c5c_5c5c] {
+            number(&mut code, 0x41, pad);
+        }
+        assert_eq!(find(&code), ["HMAC"]);
     }
 
     #[test]

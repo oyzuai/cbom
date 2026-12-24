@@ -22,7 +22,7 @@
     {"name": "Perl", "forms": "CPAN packages", "artifact": "Perl", "source": true},
     {"name": "Lua", "forms": "Rocks, OpenResty apps", "artifact": "Lua", "source": true},
     {"name": "R, Julia", "forms": "Packages", "artifact": null, "source": true},
-    {"name": "WebAssembly", "forms": "Modules and components", "artifact": null, "source": false},
+    {"name": "WebAssembly", "forms": "Modules, components, modules packed into JavaScript", "artifact": "WebAssembly", "source": false},
     {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
     {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
     {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
