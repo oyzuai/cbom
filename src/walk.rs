@@ -8,7 +8,7 @@
 use crate::{
     archive, bundle,
     contents::{self, Content, Contents, Hashed},
-    phar, shortened, Budget, Detector, File, State, SPENT,
+    packed, phar, shortened, Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
 use std::{
@@ -347,6 +347,15 @@ impl Walk<'_, '_> {
             }
             return;
         }
+        // The files that an Electron archive leaves out are in a folder beside it.
+        let is_alone = !path.contains('/');
+        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
+            if let Some(wrong) = wrong {
+                self.unread(path, wrong);
+            }
+            return;
+        }
         if !ends.is_empty() {
             self.unread(path, "has an archive in it that was not opened");
         }
@@ -363,7 +372,25 @@ impl Walk<'_, '_> {
                 self.unread(path, wrong);
             }
         }
+        let wrong = packed::program(bytes, &mut |name, file| {
+            self.packed(path, name, file, depth)
+        });
+        for wrong in wrong {
+            self.unread(path, wrong);
+        }
         self.show(path, bytes);
+    }
+
+    /// Returns whether more files may follow.
+    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
+        let skipped = file.err();
+        let mut bytes = Cursor::new(file.unwrap_or_default());
+        self.inner(path, name, skipped, &mut bytes, depth);
+        if self.files < self.limits.files && self.left.get() > 0 {
+            return true;
+        }
+        self.unread(path, PAST_LIMIT);
+        false
     }
 
     /// A file for the detectors. None of them has read it unless it says so.

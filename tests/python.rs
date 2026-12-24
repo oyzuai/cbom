@@ -347,27 +347,165 @@ fn a_program_that_a_shell_starts_is_read() {
 }
 
 #[test]
-fn that_other_programs_are_run_is_said() {
+fn commands_are_read_as_in_a_script() {
+    let run = "import subprocess, os, shlex, sys\n";
+    for md5 in [
+        "subprocess.run(['openssl', 'md5', 'x'])",
+        "subprocess.run(['openssl', 'md5', x], check=True)",
+        "subprocess.run(args=['/usr/bin/openssl', 'md5'])",
+        "subprocess.run('openssl md5 x', shell=True)",
+        "subprocess.run(['sh', '-c', 'cat x | openssl md5'])",
+        "subprocess.run(['sudo', 'md5sum', x])",
+        "subprocess.run(f'openssl md5 {x}', shell=True)",
+        "subprocess.run('openssl md5 {}'.format(x), shell=True)",
+        "subprocess.run('openssl md5 x'.split())",
+        "subprocess.run(shlex.split('openssl md5 x'))",
+        "subprocess.run(shlex.split(f'openssl md5 {x}'))",
+        "c = ['openssl']\nc.append('md5')\nc.append(x)\nsubprocess.run(c)",
+        "c = ['openssl']\nc += ['md5']\nsubprocess.run(c)",
+        "c = ['openssl', 'md5']\nsubprocess.run(c + [x])",
+        "c = ['openssl', *['md5', x]]\nsubprocess.run(c)",
+        "c = ['openssl', 'md5']\nsubprocess.run(' '.join(c), shell=True)",
+        "c = f'openssl md5 {x}'\nos.system(c)",
+        "def f(c): subprocess.run(c)\nf(['openssl', 'md5'])",
+        "def f():\n  c = 'md5sum ' + x\n  return subprocess.check_output(c, shell=True)",
+        "TOOL = 'openssl'\nsubprocess.Popen([TOOL, 'md5'])",
+        "from subprocess import check_output as c\nc('md5sum x', shell=True)",
+        "run = os.system\nrun('md5sum x')",
+        "os.popen('md5sum x').read()",
+        "os.execvp('openssl', ['openssl', 'md5'])",
+        "os.execlp('openssl', 'openssl', 'md5', x)",
+        "os.execle('/bin/openssl', 'openssl', 'md5', os.environ)",
+        "os.spawnlp(os.P_WAIT, 'md5sum', 'md5sum', x)",
+        "os.spawnv(os.P_WAIT, '/bin/openssl', ['openssl', 'md5'])",
+        "os.posix_spawn('/bin/openssl', ['openssl', 'md5'], os.environ)",
+        "import asyncio\nasyncio.create_subprocess_exec('openssl', 'md5', x)",
+        "import asyncio.subprocess as p\np.create_subprocess_shell('openssl md5')",
+        "import pty\npty.spawn(['openssl', 'md5'])",
+    ] {
+        is(&format!("{run}{md5}"), &["MD5"]);
+    }
+    for md5 in [
+        "c = ['openssl', 'md5'] if x else ['openssl', 'sha256']\nsubprocess.run(c)",
+        "if x: c = 'openssl md5'\nelse: c = 'openssl sha256'\nos.system(c)",
+        "for h in ['md5', 'sha256']: subprocess.run(['openssl', h])",
+        "def f(h): subprocess.run(['openssl', 'dgst', '-' + h])\nf('md5')\nf('sha256')",
+    ] {
+        is(&format!("{run}{md5}"), &["MD5", "SHA-256"]);
+    }
+    is(
+        &format!("{run}subprocess.run(['openssl', 'genrsa', '-out', x, '2048'])"),
+        &["RSA-2048"],
+    );
+    for nothing in [
+        "subprocess.run(['ls', '-l', x])",
+        "subprocess.run(['ls', *x])",
+        "os.system('ls')",
+        "subprocess.PIPE",
+        "os.path.join(a, b)\nself.system(x)",
+        "import platform\nplatform.system()",
+    ] {
+        is(&format!("{run}{nothing}"), &[]);
+    }
+}
+
+#[test]
+fn commands_that_cannot_be_told_are_said() {
+    let run = "import subprocess, os, shlex, sys\n";
+    for program in [
+        "subprocess.run(x)",
+        "subprocess.run(*x)",
+        "subprocess.run(**x)",
+        "subprocess.run()",
+        "subprocess.run([x, 'md5'])",
+        "subprocess.run([])",
+        "subprocess.run(['tool' + x])",
+        "subprocess.run(['openssl', *x])",
+        "subprocess.run(['openssl', 'md5'] + x)",
+        "subprocess.run(x + ['md5'])",
+        "c = ['openssl', 'md5']\nfrom tool import t\nt(c)\nsubprocess.run(c)",
+        "c = ['openssl']\nc.extend(x)\nsubprocess.run(c)",
+        "subprocess.run([sys.executable, '-m', x])",
+        "subprocess.run(['sh'], input=x)",
+        "subprocess.run(['sh', '-c', x])",
+        "subprocess.run(['ls'], executable=x)",
+        "subprocess.run('openssl %s' % x, shell=True)",
+        "subprocess.run(shlex.split(x))",
+        "def f(c): subprocess.run(c)",
+        "class A(subprocess.Popen): pass\nA('x')",
+        "map(os.system, x)",
+        "os.popen(x)",
+        "os.execvp(x, ['a'])",
+        "os.execvp('openssl', x)",
+        "os.execlp('openssl', *x)",
+        "os.spawnlp(os.P_WAIT, x)",
+    ] {
+        is_open(&format!("{run}{program}"), "runs ");
+    }
+    // What is chosen for `openssl` is said by what reads its commands.
+    for program in [
+        "subprocess.run(['openssl', x])",
+        "subprocess.run(['openssl', 'dgst', '-' + x])",
+        "subprocess.run(f'openssl dgst -{x}', shell=True)",
+        "subprocess.run(['openssl', 'dgst', md5_option])",
+    ] {
+        is_open(&format!("{run}{program}"), "cryptography");
+    }
+}
+
+#[test]
+fn python_itself_can_be_in_the_artifact() {
+    let own = "def run(*a, **k): pass\ndef system(a): pass\ndef split(a): pass\nclass partial: pass\ndef import_module(a): pass\n";
+    let names = [
+        "subprocess",
+        "os",
+        "shlex",
+        "functools",
+        "importlib/__init__",
+    ];
+    let names = names.map(|name| format!("usr/lib/python3.13/{name}.py"));
+    let answer = |program: &str| {
+        let mut files: Vec<_> = names
+            .iter()
+            .map(|name| (&name[..], own.as_bytes()))
+            .collect();
+        files.push(("app/main.py", program.as_bytes()));
+        scan("a.zip", &zip(&files))
+    };
     for program in [
         "import subprocess\nsubprocess.run(['openssl', 'md5'])",
-        "from subprocess import check_output as c\nc('md5sum x', shell=True)",
-        "import subprocess as s\nclass A(s.Popen): pass\nA('x')",
-        "import os\nos.system('md5sum x')",
-        "from os import popen\npopen(x)",
-        "import os\nos.execvp('openssl', x)",
-        "import os\nos.spawnlp(os.P_WAIT, 'openssl')",
-        "import os\nos.posix_spawn('/bin/openssl', x, y)",
-        "import os\nrun = os.system\nrun(x)",
-        "import os\nmap(os.system, x)",
-        "import asyncio\nasyncio.create_subprocess_exec('openssl')",
-        "import asyncio.subprocess as p\np.create_subprocess_shell('openssl')",
-        "import pty\npty.spawn('openssl')",
+        "import subprocess, shlex\nsubprocess.run(shlex.split('openssl md5'))",
+        "import os\nos.system('openssl md5')",
+        "import functools, hashlib\nfunctools.partial(hashlib.new, 'md5')()",
     ] {
-        is_open(program, "runs other programs");
+        let answer = answer(program);
+        assert_eq!(used(&answer), BTreeSet::from(["MD5"]), "{program} {answer}");
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
     }
-    is("import platform\nplatform.system()", &[]);
-    is("import subprocess\nsubprocess.PIPE", &[]);
-    is("import os\nos.path.join(a, b)\nself.system(x)", &[]);
+    let answer = answer("import importlib\nimportlib.import_module(x)");
+    assert!(
+        unread(&answer).contains("modules that it chooses"),
+        "{answer}"
+    );
+    // One of the program's own is no part of Python.
+    let files = [
+        ("app/main.py", "import shlex\nshlex.run(x)"),
+        ("app/shlex.py", "import hashlib\ndef run(a): hashlib.md5(a)"),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    assert_eq!(used(&scan("a.zip", &zip(&files))), BTreeSet::from(["MD5"]));
+}
+
+#[test]
+fn a_command_has_the_place_of_its_call() {
+    let program = "import os\n\ndef f():\n  os.system('''\n  ls\n  md5sum x\n  ''')\n";
+    let answer = scan("a.py", program.as_bytes());
+    let place = &findings(&answer)[0]["occurrences"][0];
+    assert_eq!(place["line"], 4, "{answer}");
+    assert_eq!(place["caller"], "a.f", "{answer}");
+    let installed = scan("a.zip", &zip(&[("site-packages/a.py", program.as_bytes())]));
+    let place = &findings(&installed)[0]["occurrences"][0];
+    assert_eq!(place["evidence"], "dependency-call", "{installed}");
 }
 
 #[test]

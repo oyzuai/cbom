@@ -3,6 +3,8 @@
 //! Those that are kept as a tar or a zip are opened as such.
 
 use crate::bundle::Packed;
+use aho_corasick::AhoCorasick;
+use std::sync::LazyLock;
 
 /// PHP takes what is behind this for the list of files.
 const END: &[u8] = b"__HALT_COMPILER();";
@@ -28,9 +30,11 @@ pub fn program(bytes: &[u8]) -> &[u8] {
 }
 
 fn parts(bytes: &[u8]) -> (&[u8], Vec<Packed<'_>>, Option<&'static str>) {
-    let search = aho_corasick::AhoCorasick::new([END]).expect("one fixed word");
+    // Made once, since an artifact can have a million files in it.
+    static SEARCH: LazyLock<AhoCorasick> =
+        LazyLock::new(|| AhoCorasick::new([END]).expect("one fixed word"));
     let mut wrong = None;
-    for found in search.find_iter(bytes).take(MAX_ENDS) {
+    for found in SEARCH.find_iter(bytes).take(MAX_ENDS) {
         let behind = &bytes[found.end()..];
         match list(behind) {
             Some(files) => return (&bytes[..found.end()], files, None),

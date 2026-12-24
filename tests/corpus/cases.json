@@ -2108,6 +2108,63 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "ansible": [
+      {
+        "name": "AES-CTR-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-3072",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SSH",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -2766,6 +2823,58 @@
       "source": true
     },
     {
+      "artifact": "node-electron.asar",
+      "stack": "Node.js",
+      "shape": "Archive of an Electron app",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "node-bun",
+      "stack": "Node.js",
+      "shape": "Program made by Bun",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "native code"
+      ]
+    },
+    {
+      "artifact": "node-deno",
+      "stack": "Node.js",
+      "shape": "Program made by Deno",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "also": {
+        "MD5": "Deno keeps the source of a module of which only a type is used"
+      },
+      "unread": [
+        "native code"
+      ]
+    },
+    {
+      "artifact": "node-sea",
+      "stack": "Node.js",
+      "shape": "Node with a script in it",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "native code"
+      ]
+    },
+    {
       "artifact": "clean-1.0.0.tgz",
       "stack": "Node.js",
       "shape": "npm package without cryptography",
@@ -3060,6 +3169,19 @@
       ],
       "coverage": "partial",
       "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
+      "artifact": "ansible.tar.gz",
+      "stack": "Ansible",
+      "shape": "Playbook and templates",
+      "planted": [
+        "ansible"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is encrypted",
         "a variable or template chooses"
       ]
     },
