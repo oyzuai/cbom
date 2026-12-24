@@ -649,7 +649,10 @@ impl<'a> Program<'a> {
                     if word >> 10 != 0x39 << 14 | unchecked || from == 31 || object == 31 {
                         continue;
                     }
-                    let value = number_in(&code[..at], from);
+                    let (value, steps) = number_in(&code[..at], from);
+                    if self.budget.spend(steps).is_none() {
+                        break;
+                    }
                     if value != Some(0) {
                         found.push(Put { at, object, value });
                     }
@@ -854,29 +857,32 @@ impl<'a> Program<'a> {
 }
 
 /// The number that code for Arm has in a register at its end, if it puts one in
-/// it not far before.
-fn number_in(code: &[u8], register: u32) -> Option<i32> {
-    for word in code.as_chunks::<4>().0.iter().rev().take(256) {
+/// it not far before, and how many instructions were looked at.
+fn number_in(code: &[u8], register: u32) -> (Option<i32>, usize) {
+    const FAR: usize = 256;
+    let near = code.as_chunks::<4>().0.iter().rev().take(FAR);
+    for (steps, word) in near.enumerate() {
         let word = u32::from_le_bytes(*word);
         let (is_branch, is_memory) = (word >> 26 & 7 == 5, word >> 25 & 5 == 4);
         // Whoever is called can use every register.
         if word >> 26 == 0x25 || word >> 10 == 0xd63f_0000 >> 10 {
-            return None;
+            return (None, steps);
         }
         // One that is only read from, and put into memory.
         let is_kept = is_memory && word >> 22 & 1 == 0;
         if is_branch || is_kept || word & 31 != register {
             continue;
         }
-        return match word {
+        let value = match word {
             // movz register, number
             _ if word & 0xffe0_0000 == 0xd280_0000 => Some((word >> 5 & 0xffff) as i32),
             // orr register, zero, 1
             _ if word & 0xffff_ffe0 == 0xb240_03e0 => Some(1),
             _ => None,
         };
+        return (value, steps);
     }
-    None
+    (None, FAR)
 }
 
 /// Where each stretch of a function's code ends, and a value for it.

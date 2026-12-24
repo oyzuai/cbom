@@ -976,6 +976,21 @@ const ADDRESS_BUILDERS: &[&str] = &[
     "org/springframework/web/util/UriComponentsBuilder",
 ];
 
+/// The classes of libraries that open addresses or put them together, except for
+/// Apache's requests.
+fn connecting() -> impl Iterator<Item = &'static str> {
+    const MORE: &[&str] = &[
+        "android/net/Uri",
+        "javax/net/ssl/HttpsURLConnection",
+        "okhttp3/HttpUrl",
+        "okhttp3/HttpUrl$Companion",
+        "org/springframework/web/util/UriComponents",
+        "org/springframework/web/reactive/function/client/WebClient",
+    ];
+    let all = OPEN.iter().map(|(class, ..)| class);
+    all.chain(ADDRESS_BUILDERS).chain(MORE).copied()
+}
+
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
 fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {

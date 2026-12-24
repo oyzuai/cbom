@@ -1242,58 +1242,74 @@ impl<'a> Parser<'a, '_> {
         };
         let within = (open + 1, self.closes[open] as usize);
         let body = body::read(asked, &self.tokens, &self.closes, within, self.budget);
-        self.tells(number, asked, open + 1, &body.ok_or(SPENT)?);
+        self.tells(number, asked, open + 1, &body.ok_or(SPENT)?, true);
         Ok(())
     }
 
-    fn tells(&mut self, method: u32, asked: Asked, at: usize, body: &Body) {
+    fn tells(&mut self, method: u32, asked: Asked, at: usize, body: &Body, is_only: bool) {
         if let Some(is_certain) = asked.verdict(body) {
             let line = self.tokens.get(at).map_or(0, |token| token.line);
+            let is_certain = is_certain && is_only;
             self.unit.unchecked.push((method, line, asked, is_certain));
         }
     }
 
     /// What the function without a name that starts here is for, if that can be
-    /// told from what is in front of it.
-    fn is_asked(&self) -> Result<Option<Asked>> {
-        const FAR: usize = 32;
+    /// told from what is in front of it, and whether it is always the one that is
+    /// used there.
+    fn is_asked(&self) -> Result<Option<(Asked, bool)>> {
+        const FAR: usize = 128;
         let before = |back: usize| self.at.checked_sub(back).map(|at| self.tokens[at].what);
-        let name = |what: Option<What<'a>>| match what {
+        let name = |back: usize| match before(back) {
             Some(What::Name(name)) => Some(name),
             _ => None,
         };
-        let kind = match before(1) {
-            // `HostnameVerifier all = `
-            Some(What::Sign(b'=')) => name(before(3)),
-            Some(What::Name("return")) if self.lambdas == 0 => {
-                let method = &self.unit.methods[self.method as usize];
-                let returns = self.program.name(method.returns.name);
-                returns.rsplit('/').next()
-            }
-            // `(HostnameVerifier) `
-            Some(What::Sign(b')')) => name(before(2)),
-            Some(What::Sign(b'(')) => name(before(2)),
-            Some(What::Sign(b',')) => {
-                let mut depth = 0_usize;
-                let mut found = None;
-                for back in 2..FAR {
-                    self.budget.spend(1).ok_or(SPENT)?;
-                    match before(back) {
-                        Some(What::Sign(b')' | b']' | b'}')) => depth += 1,
-                        Some(What::Sign(b'(' | b'[' | b'{')) if depth > 0 => depth -= 1,
-                        Some(What::Sign(b'(')) => {
-                            found = name(before(back + 1));
-                            break;
-                        }
-                        Some(What::Sign(b'[' | b'{' | b';')) | None => break,
-                        _ => {}
+        // `(HostnameVerifier) `
+        if before(1) == Some(What::Sign(b')')) {
+            return Ok(name(2)
+                .and_then(checks::asked_of)
+                .map(|asked| (asked, true)));
+        }
+        let (mut depth, mut is_only, mut is_given) = (0_usize, true, false);
+        let mut kind = None;
+        for back in 1..FAR {
+            self.budget.spend(1).ok_or(SPENT)?;
+            match before(back) {
+                Some(What::Sign(b')' | b']' | b'}')) => depth += 1,
+                Some(What::Sign(b'(' | b'[' | b'{')) if depth > 0 => depth -= 1,
+                _ if depth > 0 => {}
+                Some(What::Sign(b'(')) => {
+                    // Or it is only in brackets.
+                    kind = name(back + 1);
+                    if kind.is_some() {
+                        break;
                     }
                 }
-                found
+                Some(What::Sign(b',')) => is_given = true,
+                // `strict ? null : `
+                Some(What::Sign(b'?' | b':')) => is_only = false,
+                // `HostnameVerifier all = `
+                Some(What::Sign(b'=')) if !is_given => {
+                    kind = name(back + 2);
+                    break;
+                }
+                Some(What::Name("return")) if !is_given => {
+                    if self.lambdas == 0 {
+                        let method = &self.unit.methods[self.method as usize];
+                        let returns = self.program.name(method.returns.name);
+                        kind = returns.rsplit('/').next();
+                    }
+                    break;
+                }
+                Some(What::Sign(b'[' | b'{' | b';' | ARROW)) | None => break,
+                // Something else than what is given or chosen begins with it.
+                _ if back == 1 => break,
+                _ => {}
             }
-            _ => None,
-        };
-        Ok(kind.and_then(checks::asked_of))
+        }
+        Ok(kind
+            .and_then(checks::asked_of)
+            .map(|asked| (asked, is_only)))
     }
 
     fn parameters(&mut self, method: u32) -> Result<()> {
@@ -1731,7 +1747,9 @@ impl<'a> Parser<'a, '_> {
             } else {
                 parser.expression()?;
             }
-            let Some(asked) = asked else { return Ok(()) };
+            let Some((asked, is_only)) = asked else {
+                return Ok(());
+            };
             let (tokens, closes) = (&parser.tokens, &parser.closes);
             let first = from + usize::from(is_block);
             let body = if is_block {
@@ -1740,7 +1758,7 @@ impl<'a> Parser<'a, '_> {
             } else {
                 body::answer(asked, tokens, closes, (from, parser.at), parser.budget)
             };
-            parser.tells(parser.method, asked, first, &body.ok_or(SPENT)?);
+            parser.tells(parser.method, asked, first, &body.ok_or(SPENT)?, is_only);
             Ok(())
         });
         self.yields = before;

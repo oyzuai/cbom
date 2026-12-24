@@ -359,6 +359,10 @@ struct Source<'a> {
     tokens: Vec<Token<'a>>,
     /// The path of every import.
     paths: Vec<&'a str>,
+    /// One of them is `crypto/tls`.
+    has_tls: bool,
+    /// Names of types that are `tls.Config`.
+    configs: HashSet<&'a str>,
     /// Each package by the name it has here.
     imports: HashMap<&'a str, Import<'a>>,
     /// Known ones whose names need nothing in front.
@@ -377,6 +381,8 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let mut source = Source {
         tokens: tokens(text.trim_start_matches('\u{feff}'))?,
         paths: Vec::new(),
+        has_tls: false,
+        configs: HashSet::new(),
         imports: HashMap::new(),
         open: Vec::new(),
         unnamed: Vec::new(),
@@ -407,6 +413,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     source.methods();
     source.numbers();
+    source.configs();
     let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
     let mut room = |found: &Found| {
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
@@ -754,20 +761,30 @@ impl<'a> Source<'a> {
         let mut brackets: Vec<bool> = Vec::new();
         // Where the settings of a connection with TLS begin, and how deep.
         let mut configs: Vec<(usize, usize)> = Vec::new();
+        // How deep the items of lists of them are.
+        let mut lists: Vec<usize> = Vec::new();
         let (mut caller, mut start) = (None, 0);
         for at in 0..self.tokens.len() {
             file.budget.spend(self.price(at)).ok_or(SPENT)?;
             match self.tokens[at].what {
                 What::Sign(b'(') => brackets.push(self.is_call(at)),
                 What::Sign(sign @ (b'[' | b'{')) => {
-                    if sign == b'{' && self.is_config(at) {
-                        configs.push((at, brackets.len()));
+                    if sign == b'{' {
+                        // `{` or `"name": {` in a list of them.
+                        let is_item = lists.last() == Some(&brackets.len());
+                        let is_config = self.is_config(at);
+                        if is_config && self.is_list(at) {
+                            lists.push(brackets.len() + 1);
+                        } else if is_config || is_item {
+                            configs.push((at, brackets.len()));
+                        }
                     }
                     brackets.push(false);
                 }
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
                     configs.pop_if(|(_, depth)| *depth >= brackets.len());
+                    lists.pop_if(|depth| *depth > brackets.len());
                 }
                 What::Name("InsecureSkipVerify") => {
                     let inside = configs
@@ -859,8 +876,46 @@ impl<'a> Source<'a> {
         Ok(out)
     }
 
-    /// Whether `tls.Config{` begins with the bracket here.
+    /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
+    fn configs(&mut self) {
+        self.has_tls = self.paths.contains(&"crypto/tls");
+        for at in 1..self.tokens.len() {
+            if self.what(at) != Some(What::Name("Config")) || !self.names_config(at + 1) {
+                continue;
+            }
+            let from = if self.is(at - 1, b'.') { at - 2 } else { at };
+            let is_same = from > 0 && self.is(from - 1, b'=');
+            let name = from.checked_sub(1 + usize::from(is_same));
+            if let Some(What::Name(name)) = name.and_then(|name| self.what(name)) {
+                self.configs.insert(name);
+            }
+        }
+    }
+
+    /// Whether the settings of a connection begin with the bracket here.
     fn is_config(&self, at: usize) -> bool {
+        self.names_config(at) || {
+            let is_own = at < 2 || !self.is(at - 2, b'.');
+            let name = at.checked_sub(1).and_then(|name| self.what(name));
+            matches!(name, Some(What::Name(name)) if is_own && self.configs.contains(name))
+        }
+    }
+
+    /// Whether they are items of the list or map that begins with the bracket
+    /// here, as in `[]*tls.Config{{…}}`.
+    fn is_list(&self, at: usize) -> bool {
+        let mut from = at.saturating_sub(1);
+        if from > 1 && self.is(from - 1, b'.') {
+            from -= 2;
+        }
+        if from > 0 && self.is(from - 1, b'*') {
+            from -= 1;
+        }
+        from > 0 && self.is(from - 1, b']')
+    }
+
+    /// Whether what is before this place is `tls.Config`.
+    fn names_config(&self, at: usize) -> bool {
         let [Some(of), Some(dot), Some(name)] = [3, 2, 1].map(|back| at.checked_sub(back)) else {
             return false;
         };
@@ -899,7 +954,7 @@ impl<'a> Source<'a> {
                 && self.is(at - 1, b'.')
                 && self.is(at + 1, b'=')
                 && !self.is(at + 2, b'=')
-                && (self.paths.contains(&"crypto/tls")
+                && (self.has_tls
                     || matches!(
                         self.what(at - 2),
                         Some(What::Name("TLSClientConfig" | "TLSConfig"))

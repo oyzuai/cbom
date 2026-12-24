@@ -357,6 +357,36 @@ fn go() {
             "c := []*tls.Config{{ServerName: a}}; c[0].InsecureSkipVerify = true",
             "off",
         ),
+        ("c := []*tls.Config{{InsecureSkipVerify: true}}", "off"),
+        (
+            "c := []tls.Config{{ServerName: a}, {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := map[string]tls.Config{\"a\": {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := []*tls.Config{{InsecureSkipVerify: true, VerifyConnection: check}}",
+            "maybe",
+        ),
+        ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
+        (
+            "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
+            "none",
+        ),
+        (
+            "type C = tls.Config\nc := C{InsecureSkipVerify: true}",
+            "off",
+        ),
+        (
+            "type C tls.Config\nc := []C{{InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "type C = tls.Config\nc := b.C{InsecureSkipVerify: true}",
+            "none",
+        ),
         ("c.InsecureSkipVerify = true", "off"),
         ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
         ("c.InsecureSkipVerify = true\ngo f()", "off"),
@@ -513,6 +543,24 @@ fn java() {
         ("void f()", "a.loadTrustMaterial(f(1, 2), (chain, type) -> all);", "maybe"),
         ("void f()", "a.setHostnameVerifier((host, session) -> false);", "none"),
         ("void f()", "a.filter((host, session) -> true);", "none"),
+        ("void f()", "g(b, x = (host, session) -> true);", "none"),
+        ("void f()", "g(b ? null : (host, session) -> true);", "none"),
+        (
+            "void f()",
+            "Object a = new SSLConnectionSocketFactory(context, (host, session) -> true);",
+            "hostname-off",
+        ),
+        (
+            "void f()",
+            "a(new SSLConnectionSocketFactory(b, new String[] {\"TLSv1.2\"}, null, (host, session) -> true));",
+            "hostname-off",
+        ),
+        ("void f()", "a.setHostnameVerifier(((host, session) -> true));", "hostname-off"),
+        ("void f()", "a.setHostnameVerifier(b ? (host, session) -> true : null);", "maybe"),
+        ("void f()", "a.setHostnameVerifier(b.c(1) ? null : (host, session) -> true);", "maybe"),
+        ("void f()", "HostnameVerifier a = b == 1 ? null : (host, session) -> true;", "maybe"),
+        ("HostnameVerifier f()", "return b ? (host, session) -> true : null;", "maybe"),
+        ("void f()", "a.b(InsecureTrustManagerFactory.INSTANCE);", "off"),
         // Settings of libraries.
         ("void f()", "new NetClientOptions().setTrustAll(true);", "off"),
         ("void f()", "new NetClientOptions().setTrustAll(false);", "none"),
@@ -542,6 +590,7 @@ fn java() {
             "package a;\nimport io.vertx.core.net.NetClientOptions;\nimport org.apache.hc.client5.http.ssl.*;\n\
              import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;\n\
              import org.apache.hc.client5.http.ssl.TrustAllStrategy;\n\
+             import io.netty.handler.ssl.util.*;\n\
              class A {{ {method} {{ {body} }} }}\n"
         );
         check("a.java", &[(&text, expected)]);
@@ -630,6 +679,16 @@ fn many_settings_take_no_long_time() {
             format!(
                 "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
                 "InsecureSkipVerify: x,\n".repeat(100_000)
+            ),
+        ),
+        (
+            "b.go",
+            format!(
+                "package a\nimport (\n{}\n)\nfunc f() {{\n{}}}",
+                (0..100_000)
+                    .map(|at| format!("\"a/{at}\"\n"))
+                    .collect::<String>(),
+                "a.InsecureSkipVerify = true\n".repeat(50_000)
             ),
         ),
         (
