@@ -222,6 +222,8 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    /// Where each place of a bundle came from.
+    Map,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -309,7 +311,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "6"
+        "7"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -343,7 +345,7 @@ impl Detector for Cryptography {
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
-            Kind::Page => node::page(self, file)?,
+            Kind::Page => node::page(self, file, &marks)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -362,6 +364,10 @@ impl Detector for Cryptography {
             }
             Kind::Text => {
                 settings::read(self, file, &marks);
+                return Ok(());
+            }
+            Kind::Map => {
+                node::map(self, file);
                 return Ok(());
             }
             Kind::Inert => return Ok(()),
@@ -533,7 +539,7 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
         | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
-        | "cshtml" | "razor" | "vue" | "svelte" => "source code is not read yet",
+        | "cshtml" | "razor" | "astro" => "source code is not read yet",
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -602,7 +608,11 @@ fn kind(file: &File) -> Kind {
         is_media(bytes, extension) || is_about_code(bytes, extension)
     };
     if is_inert {
-        return Kind::Inert;
+        let is_map = [".js.map", ".mjs.map", ".cjs.map"];
+        return match is_text && is_map.iter().any(|end| name.ends_with(end)) {
+            true => Kind::Map,
+            false => Kind::Inert,
+        };
     }
     if name == "package.json" && is_text {
         return Kind::Package;
@@ -614,7 +624,7 @@ fn kind(file: &File) -> Kind {
         | "dylib" | "tar" | "gz" | "tgz" | "zst" | "deb" | "rpm" => {
             Kind::Other("is not what its name says it is")
         }
-        "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Page,
+        "html" | "htm" | "xhtml" | "svg" | "vue" | "svelte" if is_text => Kind::Page,
         "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,

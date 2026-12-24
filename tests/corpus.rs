@@ -76,6 +76,9 @@ struct Case {
     /// where the same things are in several: `go@server`.
     planted: Vec<String>,
     coverage: String,
+    /// It is a checkout, and not something that was built.
+    #[serde(default)]
+    source: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -137,12 +140,17 @@ static CORPUS: LazyLock<Corpus> = LazyLock::new(|| {
 });
 static ANSWERS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let cases = CORPUS.cases.iter();
-    cases.map(|case| scan(&case.artifact)).collect()
+    cases
+        .map(|case| scan(&case.artifact, case.source))
+        .collect()
 });
 
-fn scan(artifact: &str) -> Value {
+fn scan(artifact: &str, is_source: bool) -> Value {
     let path = folder().join("corpus/built").join(artifact);
-    let mut detector = Cryptography::new([]);
+    let mut detector = match is_source {
+        true => Cryptography::of_source([]),
+        false => Cryptography::new([]),
+    };
     walk::artifact(&path, artifact, &mut [&mut detector], Limits::default())
 }
 
@@ -179,6 +187,10 @@ fn planted(case: &Case) -> Vec<Planted> {
         };
         all.extend(CORPUS.planted[list].iter().cloned().map(|planted| Planted {
             r#in: file.clone().or(planted.r#in),
+            evidence: match case.source {
+                true => Some("source".to_owned()),
+                false => planted.evidence,
+            },
             ..planted
         }));
     }
@@ -287,7 +299,7 @@ fn a_program_without_cryptography_has_none() {
 #[test]
 fn a_find_names_its_line() {
     let source = include_str!("corpus/src/java/planted/ex/Planted.java");
-    let answer = scan("planted.jar");
+    let answer = scan("planted.jar", false);
     for (name, code) in [
         ("SHA-1", "digest(\"SHA-1\")"),
         ("RC4", "getInstance(\"RC4\")"),
@@ -305,7 +317,7 @@ fn a_find_names_its_line() {
         .position(|line| line.contains("hmac.New(sha256.New"))
         .unwrap();
     for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
-        let answer = scan(program);
+        let answer = scan(program, false);
         let at = format!("main.go:{line}\"");
         let found = findings(&answer).iter().any(|finding| {
             text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
@@ -317,7 +329,12 @@ fn a_find_names_its_line() {
 #[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
-        assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);
+        assert_eq!(
+            &scan(&case.artifact, case.source),
+            answer,
+            "{}",
+            case.artifact
+        );
     }
 }
 
@@ -552,6 +569,44 @@ the lists under the table say what is known to go wrong.
          \x20 Whether its own native code was changed is not looked at.\n",
     );
     out
+}
+
+/// The name, function, file and line of what a program does by itself.
+fn places(answer: &Value, evidence: &str) -> BTreeSet<[String; 4]> {
+    let mut all = BTreeSet::new();
+    for finding in findings(answer) {
+        for place in finding["occurrences"].as_array().unwrap() {
+            if place["evidence"] != evidence {
+                continue;
+            }
+            // The bundle says where it came from.
+            let (file, line) = match place["source"].as_str() {
+                Some(source) => source.rsplit_once(':').unwrap(),
+                None => {
+                    let file = text(&place["location"]).split_once("!/checkout/").unwrap();
+                    (file.1, &*place["line"].to_string())
+                }
+            };
+            let caller = place["caller"].as_str().unwrap_or("-");
+            all.insert([text(&finding["name"]), caller, file, line].map(str::to_owned));
+        }
+    }
+    all
+}
+
+#[test]
+fn a_bundle_leads_to_the_lines_of_its_source() {
+    let source = places(&scan("node-checkout.tar.gz", true), "source");
+    let shipped = places(&scan("node-shipped.tar.gz", false), "own-call");
+    assert!(
+        shipped.len() >= 3 && shipped.is_subset(&source),
+        "{shipped:?} {source:?}"
+    );
+    let left_out: BTreeSet<_> = source
+        .difference(&shipped)
+        .map(|place| &*place[0])
+        .collect();
+    assert_eq!(left_out, ["MD5", "RSA-2048"].into());
 }
 
 #[test]
