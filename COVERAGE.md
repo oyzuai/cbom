@@ -103,6 +103,8 @@ the lists under the table say what is known to go wrong.
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Azure templates | Bicep and JSON | In part, and it says so | 2 of 2 | 1 of 1 | 2 of 2 | 2 of 2 | – | 1 of 1 | – | – |
+| Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
@@ -208,7 +210,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |
-| Pulumi, Bicep | Templates | Not yet | Not yet |
+| Bicep, Azure Resource Manager | Templates and their parameters | **Started** | **Started** |
+| Pulumi | Programs in YAML, settings of stacks | **Started** | **Started** |
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
 | Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |

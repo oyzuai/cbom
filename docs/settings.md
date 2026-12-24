@@ -10,6 +10,7 @@ and the folder beside it.
 | Language | Files |
 | --- | --- |
 | YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, Ansible, any other |
+| Bicep | `.bicep`, `.bicepparam`; Azure's templates in JSON and Pulumi's in YAML are read with those |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
@@ -127,6 +128,25 @@ setting is then the module that does the work.
 
 A template of Puppet or Chef (`.erb`, `.epp`) is read as the settings around what Ruby
 puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an `if` are read, as in Helm.
+
+## Azure and Pulumi
+
+- Parameters of a template are what someone chooses when it is used. What is allowed for
+  one, and its default, is no use of it, so a setting that takes one is reported as
+  chosen. The same goes for `config` of Pulumi. Values in `.bicepparam`, in a parameter
+  file and in `Pulumi.<stack>.yaml` are chosen, and they are read.
+- An expression such as `"[concat('TLS', '1_2')]"` is put together if all of it is
+  written there. What `parameters()`, `reference()` or `${key.arn}` stand for isn't
+  followed.
+- A resource that is only pointed to (`existing`) isn't made by the file. A module in
+  the same files is read, and one from a registry is reported.
+- Azure writes the parts of a VPN in its own way: `GCMAES256`, `DHGroup14`, `PFS2048`.
+- Most of Pulumi's kinds are Terraform's (`aws:ebs/volume:Volume` is `aws_ebs_volume`),
+  and mean the same here.
+- `encryptionsalt` in the settings of a stack says that Pulumi keeps its secrets with a
+  passphrase: AES-256 in GCM, with a key from PBKDF2 with SHA-256. With
+  `secretsprovider` another service has the key, and that is reported.
+- Programs for Pulumi in other languages are read as programs in those.
 
 ## Scripts of Windows
 
