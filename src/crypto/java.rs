@@ -106,8 +106,8 @@ const TRIPLE: &str = "TripleBlockMode";
 const UNTOLD: &str = "UntoldBlockMode";
 const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
-const ADDRESS: &str = "Address";
-const CHOSEN_ADDRESS: &str = "connects to an address that is only known when it runs, maybe with \
+const CONNECTION: &str = "Address";
+const ADDRESS: &str = "connects to an address that is only known when it runs, maybe with \
     TLS";
 const TEXTS: &str = "[Ljava/lang/String;";
 
@@ -937,7 +937,7 @@ fn opens(owner: &str, name: &str, call: &Call) -> Option<Asked> {
         return None;
     }
     Some(Asked {
-        on: ADDRESS,
+        on: CONNECTION,
         argument,
         symbol,
     })
@@ -2107,7 +2107,7 @@ fn ask(
     at: &Occurrence,
 ) {
     let path = &at.location;
-    let is_address = asked.on == ADDRESS;
+    let is_address = asked.on == CONNECTION;
     // Without a start, whoever opens it adds one.
     let is_rest = is_address
         && places.is_empty()
@@ -2137,7 +2137,7 @@ fn ask(
     if open || !is_kept {
         match asked.on {
             CURVE => into.missed(path, CHOSEN_CURVE),
-            ADDRESS => into.missed(path, CHOSEN_ADDRESS),
+            CONNECTION => into.missed(path, ADDRESS),
             _ => chosen(into, path),
         }
     }
@@ -2670,7 +2670,7 @@ pub(super) fn finish(into: &mut Cryptography) {
                     is_open = true;
                     break;
                 }
-                is_rest |= ask.on == ADDRESS && !names::is_address(name) && !has_base(ask.symbol);
+                is_rest |= ask.on == CONNECTION && !names::is_address(name) && !has_base(ask.symbol);
                 match asked.get(&written) {
                     None if names::is_nothing(ask.on, name) => {}
                     None if is_unknown(ask.on, name) => into.missed(file, not_known(ask.on, name)),
@@ -2709,12 +2709,12 @@ pub(super) fn finish(into: &mut Cryptography) {
         if is_open || is_unclear {
             let reason = match ask.on {
                 CURVE => CHOSEN_CURVE,
-                ADDRESS => CHOSEN_ADDRESS,
+                CONNECTION => ADDRESS,
                 _ => CHOSEN,
             };
             into.missed(file, reason);
         }
-        if is_open && !matches!(ask.on, ADDRESS | CURVE) {
+        if is_open && !matches!(ask.on, CONNECTION | CURVE) {
             open.insert(archive(file).to_owned());
         }
     }

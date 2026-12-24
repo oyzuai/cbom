@@ -3,7 +3,7 @@
 
 use super::{
     super::algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
-    ADDRESS,
+    CONNECTION,
 };
 
 /// A name that can only be meant for Java's cryptography.
@@ -123,8 +123,8 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     match on {
-        ADDRESS if is_by_tls(name) => vec![tls()],
-        ADDRESS => Vec::new(),
+        CONNECTION if is_by_tls(name) => vec![tls()],
+        CONNECTION => Vec::new(),
         "BlockMode" => one(&format!("AES-{upper}")),
         "TripleBlockMode" => cipher(&format!("DESEDE/{upper}")),
         // Only AES has these.
@@ -222,12 +222,12 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
 /// A name that a call can be given and that asks for no algorithm.
 pub(super) fn is_nothing(on: &str, name: &str) -> bool {
     // Pieces of both can be in the same class.
-    if (on == ADDRESS) != is_address(name) {
+    if (on == CONNECTION) != is_address(name) {
         return true;
     }
     match on {
         // By any other way than TLS.
-        ADDRESS => !is_by_tls(name),
+        CONNECTION => !is_by_tls(name),
         "Digest" | "SignaturePadding" => name == "NONE",
         // They are those of the system.
         "SecureRandom" => name.starts_with("NativePRNG") || name == "Windows-PRNG",
@@ -413,12 +413,12 @@ mod tests {
     fn the_names_java_uses_are_understood() {
         for (on, name, expected) in [
             ("Cipher", "AES/GCM/NoPadding", &["AES-GCM"][..]),
-            (ADDRESS, "https://example.com", &["TLS"]),
-            (ADDRESS, "WSS://example.com", &["TLS"]),
-            (ADDRESS, "jar:https://example.com/a.jar!/", &["TLS"]),
-            (ADDRESS, "https", &["TLS"]),
-            (ADDRESS, "http://example.com?to=https://example.com", &[]),
-            (ADDRESS, "httpsx://example.com", &[]),
+            (CONNECTION, "https://example.com", &["TLS"]),
+            (CONNECTION, "WSS://example.com", &["TLS"]),
+            (CONNECTION, "jar:https://example.com/a.jar!/", &["TLS"]),
+            (CONNECTION, "https", &["TLS"]),
+            (CONNECTION, "http://example.com?to=https://example.com", &[]),
+            (CONNECTION, "httpsx://example.com", &[]),
             ("Cipher", "AES_256/GCM/NoPadding", &["AES-GCM-256"]),
             ("Cipher", "AES", &["AES-ECB"]),
             (

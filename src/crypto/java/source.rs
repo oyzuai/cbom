@@ -13,7 +13,7 @@ use super::{
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
+    says_enough, size, Asked, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
     TEXT, TEXTS,
 };
 use crate::{
@@ -1767,7 +1767,7 @@ impl<'a> Follower<'a> {
                 if let Some((index, symbol)) = opened(path, name) {
                     if let Some(address) = self.address(program, path, (file, call), index) {
                         let asked = Asked {
-                            on: ADDRESS,
+                            on: CONNECTION,
                             argument: index,
                             symbol,
                         };
