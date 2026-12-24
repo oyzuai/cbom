@@ -493,6 +493,7 @@ dependencies = [
  "object",
  "ruzstd",
  "serde",
+ "serde_core",
  "serde_json",
  "sha2",
  "unicode-normalization",

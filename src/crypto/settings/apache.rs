@@ -16,21 +16,44 @@ use super::{
 pub(super) fn is_apache(text: &str, is_named: bool) -> bool {
     const STARTS: &[&str] = &[
         "<directory",
+        "<elseif",
         "<files",
+        "<if",
         "<ifdefine",
         "<ifmodule",
         "<limit",
         "<location",
         "<macro",
+        "<mdomain",
+        "<mdomainset",
         "<proxy",
         "<virtualhost",
+        "authdigestalgorithm",
+        "authldapurl",
         "authtype",
+        "gnutlsenable",
+        "gnutlspriorities",
         "loadmodule",
+        "mdomain",
+        "mdprivatekeys",
+        "nssciphersuite",
+        "nssengine",
+        "nssprotocol",
+        "requestheader",
+        "rewritecond",
+        "secrule",
         "serverroot",
+        "sessioncryptopassphrase",
         "sslcertificatefile",
         "sslciphersuite",
         "sslengine",
+        "sslopensslconfcmd",
         "sslprotocol",
+        "sslproxyciphersuite",
+        "sslproxyengine",
+        "sslproxyprotocol",
+        "tlsengine",
+        "tlsprotocol",
     ];
     text.lines().any(|line| {
         let mut words = line.split_ascii_whitespace();
@@ -83,7 +106,15 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let (mut domain, mut has_keys) = (None, false);
     for (line, row) in joined(text) {
         let row = row.trim();
-        if row.is_empty() || row.starts_with(['#', '<']) {
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        expression(reader, row, line);
+        if let Some(group) = row.strip_prefix('<') {
+            let name = group.split_ascii_whitespace().next().unwrap_or_default();
+            if ["mdomain", "mdomainset"].contains(&&*name.to_ascii_lowercase()) {
+                domain.get_or_insert(line);
+            }
             continue;
         }
         let words = words(row);
@@ -110,6 +141,31 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     }
     if let Some(line) = domain.filter(|_| !has_keys) {
         reader.missed("MDomain", line, KEYED);
+    }
+}
+
+/// Functions of an expression: `<If "md5(%{REQUEST_URI}) == 'a'">`, and
+/// `%{sha1:a}` where a text can have one in it.
+fn expression(reader: &mut Reader, row: &str, line: u32) {
+    if !row.contains(['(', ':']) {
+        return;
+    }
+    let row = row.to_ascii_lowercase();
+    let is_expression = ["<if ", "<elseif ", "require ", "setenvifexpr "]
+        .iter()
+        .any(|start| row.starts_with(start))
+        || row.contains("expr");
+    for (name, algorithm) in [("md5", "MD5"), ("sha1", "SHA-1")] {
+        let is_used = row.match_indices(name).any(|(at, _)| {
+            let (before, behind) = (&row[..at], &row[at + name.len()..]);
+            let is_apart = !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            is_apart && is_expression && behind.trim_start().starts_with('(')
+                || before.ends_with("%{") && behind.starts_with(':')
+        });
+        if is_used {
+            let found = names::algorithms(algorithm).unwrap_or_default();
+            reader.set(&found, name, line);
+        }
     }
 }
 

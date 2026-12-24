@@ -404,10 +404,10 @@ pub fn ends(bytes: &[u8]) -> Vec<usize> {
         long(at + 16).is_some()
             && (starts(20, b"PK\x06\x07") || list > 0 && starts(list, b"PK\x01\x02"))
     };
-    // Every file is looked through, and there can be a million.
-    static END: LazyLock<AhoCorasick> =
+    // Made once, since an artifact can have a million files in it.
+    static SEARCH: LazyLock<AhoCorasick> =
         LazyLock::new(|| AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark"));
-    let found = END.find_iter(bytes).map(|found| found.start());
+    let found = SEARCH.find_iter(bytes).map(|found| found.start());
     found.filter(is_right).collect()
 }
 
