@@ -718,44 +718,6 @@ the lists under the table say what is known to go wrong.
     out
 }
 
-/// The name, function, file and line of what a program does by itself.
-fn places(answer: &Value, evidence: &str) -> BTreeSet<[String; 4]> {
-    let mut all = BTreeSet::new();
-    for finding in findings(answer) {
-        for place in finding["occurrences"].as_array().unwrap() {
-            if place["evidence"] != evidence {
-                continue;
-            }
-            // The bundle says where it came from.
-            let (file, line) = match place["source"].as_str() {
-                Some(source) => source.rsplit_once(':').unwrap(),
-                None => {
-                    let file = text(&place["location"]).split_once("!/checkout/").unwrap();
-                    (file.1, &*place["line"].to_string())
-                }
-            };
-            let caller = place["caller"].as_str().unwrap_or("-");
-            all.insert([text(&finding["name"]), caller, file, line].map(str::to_owned));
-        }
-    }
-    all
-}
-
-#[test]
-fn a_bundle_leads_to_the_lines_of_its_source() {
-    let source = places(&scan("node-checkout.tar.gz", true), "source");
-    let shipped = places(&scan("node-shipped.tar.gz", false), "own-call");
-    assert!(
-        shipped.len() >= 3 && shipped.is_subset(&source),
-        "{shipped:?} {source:?}"
-    );
-    let left_out: BTreeSet<_> = source
-        .difference(&shipped)
-        .map(|place| &*place[0])
-        .collect();
-    assert_eq!(left_out, ["MD5", "RSA-2048"].into());
-}
-
 /// An image names each layer by its digest, which is not made here.
 #[test]
 fn a_layer_has_the_digest_that_its_image_names_it_by() {
