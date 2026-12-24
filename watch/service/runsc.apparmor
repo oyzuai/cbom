@@ -1,0 +1,8 @@
+# Ubuntu 24.04 doesn't let programs make user namespaces, which is how gVisor works
+# without rights. This allows it for the watch's own copy, and for nothing else.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile cbom-watch-runsc /opt/cbom-watch/gvisor/runsc flags=(unconfined) {
+  userns,
+}
