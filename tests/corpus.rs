@@ -383,6 +383,22 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    // One has the lines, and one has shortened names and a file that maps them.
+    for program in ["android-debug.apk", "android.aab"] {
+        let answer = scan(program);
+        for (name, method, code) in [
+            ("RC4", "ex.Planted.ciphers", "getInstance(\"RC4\")"),
+            ("SHA-1", "ex.Planted.main", "digest(\"SHA-1\")"),
+        ] {
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let at = format!("\"ex/Planted.java:{line}\"");
+            let found = findings(&answer).iter().any(|finding| {
+                let all = finding.to_string();
+                text(&finding["name"]) == name && all.contains(&at) && all.contains(method)
+            });
+            assert!(found, "{program}, {name} at {at}: {answer}");
+        }
+    }
     let source = include_str!("corpus/src/go/planted/main.go");
     let line = 1 + source
         .lines()

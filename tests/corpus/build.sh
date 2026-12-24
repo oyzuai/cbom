@@ -5,7 +5,8 @@
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
 # gcc, cargo, node 22, python3 and bcprov.jar
-# (its path in BCPROV), which only the Java compiler reads.
+# (its path in BCPROV), which only the Java compiler reads. android.sh says
+# what it needs for the Android apps.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -73,6 +74,8 @@ cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
+
+bash "$here/android.sh"
 
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '

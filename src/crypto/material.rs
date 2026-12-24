@@ -480,7 +480,14 @@ fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm) {
     into.missed(file.path, "has a private key behind a password");
 }
 
-fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
+/// An algorithm that something is signed with.
+pub(super) fn used(into: &mut Cryptography, file: &File, name: &str, symbol: &str) {
+    if let Some(algorithm) = named(name) {
+        into.found(algorithm, None, place(file, symbol));
+    }
+}
+
+pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
     let Some(certificate) = Certificate::read(der) else {
         return false;
     };

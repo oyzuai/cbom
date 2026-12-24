@@ -26,6 +26,10 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -116,7 +120,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux apps | AppImage, Snap, Flatpak | Not yet | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
-| Android apps | apk, aab, aar | Not yet | – |
+| Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |

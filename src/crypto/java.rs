@@ -4,18 +4,22 @@
 //! by itself (`flow`), and then the program as a whole (`program`).
 
 mod class;
+pub(super) mod dex;
 mod flow;
+mod mapping;
 mod names;
 mod program;
 
 use super::{
     algorithms::{bouncy_castle, curve, named, size, tink, Algorithm},
-    archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
 use crate::SPENT;
 use class::{Class, Code, Constant, Member};
+pub(super) use mapping::read as mapping;
+
 use flow::{follow, types, Call, Flow, Source, Value};
-use names::{asked_of, choice, meaning, padding, says_enough};
+use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written};
 use std::{
     cell::{Cell, OnceCell},
@@ -25,9 +29,43 @@ use std::{
 /// These contain every algorithm they offer, which says nothing about use.
 const LIBRARIES: &[&str] = &[
     "org/bouncycastle/",
+    "org/spongycastle/",
     "com/google/crypto/tink/",
     "org/conscrypt/",
 ];
+
+/// Android apps have the libraries they use among their own classes. These are
+/// the groups that nearly all of them take something from.
+const ANDROID: &[&str] = &[
+    "android/support/",
+    "androidx/",
+    "com/bumptech/glide/",
+    "com/fasterxml/",
+    "com/google/android/exoplayer",
+    "com/google/android/gms/",
+    "com/google/android/material/",
+    "com/google/android/play/",
+    "com/google/common/",
+    "com/google/firebase/",
+    "com/google/gson/",
+    "com/google/protobuf/",
+    "com/squareup/",
+    "dagger/",
+    "io/grpc/",
+    "io/ktor/",
+    "io/netty/",
+    "io/reactivex/",
+    "kotlin/",
+    "kotlinx/",
+    "okhttp3/",
+    "okio/",
+    "org/apache/",
+    "retrofit2/",
+];
+
+fn is_dependency_of_apps(class: &str) -> bool {
+    ANDROID.iter().any(|group| class.starts_with(group))
+}
 
 const DAMAGED: &str = "is not a class that can be read";
 const CURVE: &str = "Curve";
@@ -53,6 +91,9 @@ pub(super) struct Later {
     choices: BTreeMap<String, BTreeSet<(Algorithm, Name, u32)>>,
     /// Archives with code that asks for a name that can't be told.
     open: BTreeSet<String>,
+    mappings: mapping::Mappings,
+    /// Android files whose classes have names of a few letters.
+    shortened: Vec<String>,
 }
 
 struct Ask {
@@ -86,14 +127,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     } else {
         Evidence::OwnCall
     };
-    let mut reader = Reading {
-        file,
-        class: &class,
-        evidence,
-        method: "",
-        depth: Cell::new(0),
-        recipes: OnceCell::new(),
-    };
+    let mut reader = Reading::new(file, &class, evidence);
     reader.declare(&mut into.java.program);
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
@@ -105,6 +139,72 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     reader.choices(into);
     reader.classes(into);
+    Ok(())
+}
+
+/// An Android file, with many classes in it.
+pub(super) fn read_dex(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let why = || {
+        if file.budget.is_spent() {
+            SPENT
+        } else {
+            "is not an Android file that can be read"
+        }
+    };
+    let tables = dex::Tables::read(file.bytes, file.budget);
+    let tables = tables.map_err(|reason| reason.unwrap_or_else(why))?;
+    let mut handles = tables.handles().ok_or_else(why)?;
+    let mut libraries = BTreeSet::new();
+    let mut shortened = 0;
+    for index in 0..tables.count() {
+        let (mut class, starts) = tables.read_class(index).ok_or_else(why)?;
+        let library = LIBRARIES
+            .iter()
+            .find(|library| class.name.starts_with(**library));
+        if let Some(library) = library {
+            if libraries.insert(library) {
+                into.missed(file.path, LIBRARY);
+            }
+            continue;
+        }
+        let name = class.name.rsplit('/').next().unwrap_or_default();
+        // Android's own tools make one that is called `R`.
+        shortened += usize::from(name.len() < 4 && name != "R");
+        let is_dependency =
+            into.is_dependency(file.path, class.name) || is_dependency_of_apps(class.name);
+        let evidence = match is_dependency {
+            true => Evidence::DependencyCall,
+            false => Evidence::OwnCall,
+        };
+        class.named.handles = std::mem::take(&mut handles);
+        let mut reader = Reading::new(file, &class, evidence);
+        reader.declare(&mut into.java.program);
+        let mut names = dex::Names::default();
+        for method in &class.methods {
+            let Some(code) = &method.code else { continue };
+            let code = &tables.code(code).ok_or_else(why)?;
+            reader.method = method.name;
+            let is_static = method.is_static();
+            match dex::follow(&tables, code.bytes, is_static, method.kind, &mut names) {
+                Some(flow) => reader.method(into, method, code, &flow).ok_or(SPENT)?,
+                None if file.budget.is_spent() => return Err(SPENT),
+                None => into.missed(file.path, "has a method that could not be followed"),
+            }
+        }
+        let (of, code, flow) = dex::starts(class.name, starts, &mut names);
+        reader.method = of.name;
+        reader.method(into, &of, &code, &flow).ok_or(SPENT)?;
+        class.named.texts = names.texts.into_iter().collect();
+        class.named.classes = names.classes.into_iter().collect();
+        class.named.constants = names.constants.into_iter().collect();
+        let mut reader = Reading::new(file, &class, evidence);
+        reader.choices(into);
+        reader.classes(into);
+    }
+    // No source has short names for a third of its classes.
+    if shortened > tables.count() / 3 && into.keep(file.path.len()) {
+        into.java.shortened.push(file.path.to_owned());
+    }
     Ok(())
 }
 
@@ -122,6 +222,22 @@ impl Cryptography {
                     rest.is_some_and(|rest| rest.starts_with('.'))
                 })
             })
+    }
+}
+
+/// Names of algorithms in a part of an app that isn't code. Code asks for its
+/// texts by number, which is a name that can't be told.
+pub(super) fn choices_outside<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    texts: impl Iterator<Item = &'a str>,
+) {
+    let class = Class::outside(file.budget);
+    let reader = Reading::new(file, &class, Evidence::LibraryName);
+    for text in texts.filter(|text| text.len() < 64) {
+        if !reader.choice(into, text) {
+            return;
+        }
     }
 }
 
@@ -229,6 +345,31 @@ fn asks(call: &Call) -> Option<Asked> {
             "SSLContext",
             "SSLParameters.setProtocols",
         ),
+        (
+            "com/google/crypto/tink/KeyTemplates",
+            "get",
+            "Tink",
+            "KeyTemplates.get",
+        ),
+    ];
+    // What a key in Android's own store may be used for.
+    const KEYS: &[(&str, &str, &str)] = &[
+        (
+            "setBlockModes",
+            "BlockMode",
+            "KeyGenParameterSpec.setBlockModes",
+        ),
+        ("setDigests", "Digest", "KeyGenParameterSpec.setDigests"),
+        (
+            "setEncryptionPaddings",
+            "EncryptionPadding",
+            "KeyGenParameterSpec.setEncryptionPaddings",
+        ),
+        (
+            "setSignaturePaddings",
+            "SignaturePadding",
+            "KeyGenParameterSpec.setSignaturePaddings",
+        ),
     ];
     if call.name == "getInstance" && call.kind.starts_with("(Ljava/lang/String;") {
         let factory = FACTORIES.iter().find(|(owner, ..)| *owner == call.owner);
@@ -241,13 +382,33 @@ fn asks(call: &Call) -> Option<Asked> {
     let other = OTHERS
         .iter()
         .find(|(owner, name, ..)| (*owner, *name) == (call.owner, call.name));
-    let (.., on, symbol) = other?;
+    let key = is_key_builder(call.owner)
+        .then(|| KEYS.iter().find(|(name, ..)| *name == call.name))
+        .flatten();
+    let (on, symbol) = match (other, key) {
+        (Some((.., on, symbol)), _) | (None, Some((_, on, symbol))) => (*on, *symbol),
+        (None, None) => return None,
+    };
     let first = call.kind[1..].starts_with(TEXT) || call.kind[1..].starts_with(TEXTS);
     first.then_some(Asked {
         on,
-        argument: 1,
+        // Behind the object itself, if there is one.
+        argument: call.arguments.len() - types(call.kind)?.0.len(),
         symbol,
     })
+}
+
+/// Whether a class has names of keys that Tink makes.
+fn is_of_tink(class: &str) -> bool {
+    class.starts_with("com/google/crypto/tink/") || class.starts_with("androidx/security/crypto/")
+}
+
+fn is_key_builder(class: &str) -> bool {
+    matches!(
+        class,
+        "android/security/keystore/KeyGenParameterSpec$Builder"
+            | "android/security/keystore/KeyProtection$Builder"
+    )
 }
 
 /// One name for a call, and what it means there. `None` if it means nothing.
@@ -418,20 +579,42 @@ struct Followed<'a, 'b> {
     loose: BTreeSet<u32>,
 }
 
-impl<'a> Reading<'a, '_> {
+impl<'a, 'b> Reading<'a, 'b> {
+    fn new(file: &'b File<'b>, class: &'b Class<'a>, evidence: Evidence) -> Self {
+        Self {
+            file,
+            class,
+            evidence,
+            method: "",
+            depth: Cell::new(0),
+            recipes: OnceCell::new(),
+        }
+    }
+
+    /// Of naming one place, which has all of these in it.
+    fn cost(&self) -> usize {
+        let source = self.class.named.source.as_ref().map_or(0, String::len);
+        1 + (self.file.path.len() + self.class.name.len() + source) / 16
+    }
+
     fn seen(&self, symbol: &str, line: Option<u32>) -> Occurrence {
         let class = name(self.class.name).replace('/', ".");
         let caller = match self.method {
             "" => class,
             method => format!("{class}.{}", name(method)),
         };
+        // The line is one of the class's own file, unless many share a file.
+        let source = self.class.named.source.as_ref();
         Occurrence {
             evidence: self.evidence,
             location: self.file.path.to_owned(),
-            line,
+            line: line.filter(|_| source.is_none()),
             symbol: symbol.to_owned(),
-            caller: Some(caller),
-            source: None,
+            caller: Some(caller).filter(|caller| !caller.is_empty()),
+            source: source.map(|file| match line {
+                Some(line) => format!("{file}:{line}"),
+                None => file.clone(),
+            }),
         }
     }
 
@@ -483,13 +666,7 @@ impl<'a> Reading<'a, '_> {
             }
         }
         // A method that is passed on is called with who knows what.
-        for constant in &self.class.constants {
-            let Constant::Handle(member) = constant else {
-                continue;
-            };
-            let Some((owner, name, kind)) = self.class.member(*member) else {
-                continue;
-            };
+        for (owner, name, kind) in self.class.handles() {
             for (index, _) in texts_of(kind) {
                 // It isn't known here whether there is an object before them.
                 for index in [index, index + 1] {
@@ -824,11 +1001,10 @@ impl<'a> Reading<'a, '_> {
         if self.file.budget.spend(constants.len()).is_none() {
             return Vec::new();
         }
-        let texts = constants.iter().filter_map(|constant| match constant {
-            Constant::String(text) => self.class.text(*text),
-            _ => None,
-        });
-        let parts = texts.filter(|text| text.len() < 200 && text.contains('\u{1}'));
+        let parts = self
+            .class
+            .texts()
+            .filter(|text| text.len() < 200 && text.contains('\u{1}'));
         parts
             .flat_map(|text| text.split('\u{1}'))
             .filter(|part| says_enough(part))
@@ -906,7 +1082,7 @@ impl<'a> Reading<'a, '_> {
             if into.java.program.is_full() {
                 break;
             }
-            budget.spend(1 + self.file.path.len() / 16)?;
+            budget.spend(self.cost())?;
             if call.owner.is_empty() {
                 // It makes an object for an interface, with one method.
                 let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
@@ -945,7 +1121,7 @@ impl<'a> Reading<'a, '_> {
             }
         }
         for ((class, name, kind), value) in &flow.fields {
-            budget.spend(1 + self.file.path.len() / 16)?;
+            budget.spend(self.cost())?;
             if is_text(kind) {
                 let program = &mut into.java.program;
                 let Some(to) = self.place(program, (class, name, kind), Part::Field) else {
@@ -1171,9 +1347,8 @@ impl<'a> Reading<'a, '_> {
         // Names in one line that are for different calls don't belong together.
         let is_other = spot.call.is_some() && spot.call != into.java.last_call;
         if is_other || into.java.origins.last() != Some(&seen) {
-            let size = seen.location.len() + seen.caller.as_ref().map_or(0, String::len);
-            if !into.keep(size + size_of::<Occurrence>()) {
-                into.missed(self.file.path, super::MORE_PLACES);
+            if !into.keep(seen.size()) {
+                into.missed(self.file.path, MORE_PLACES);
                 return None;
             }
             into.java.origins.push(seen);
@@ -1191,6 +1366,9 @@ impl<'a> Reading<'a, '_> {
         line: Option<u32>,
     ) {
         for text in &from.texts {
+            if names::is_nothing(asked.on, text) {
+                continue;
+            }
             // Real names are short, and longer ones are only named as not known.
             if text.len() > 200 || meaning(asked.on, text).is_empty() {
                 let name = shortened(text, 200);
@@ -1242,52 +1420,55 @@ impl<'a> Reading<'a, '_> {
     /// Texts that something else in the archive can take for a name.
     fn choices(&mut self, into: &mut Cryptography) {
         self.method = "";
-        for constant in &self.class.constants {
-            let Constant::String(text) = constant else {
-                continue;
-            };
-            let Some(text) = self.class.text(*text).filter(|text| text.len() < 64) else {
-                continue;
-            };
-            for algorithm in choice(text) {
-                let archive = archive(self.file.path);
-                let known = into.java.choices.get(archive).map_or(0, BTreeSet::len);
-                if known >= MAX_CHOICES || !into.keep(archive.len() + 32) {
-                    into.missed(self.file.path, "names more algorithms than are listed");
-                    return;
-                }
-                if let Some(origin) = self.origin(into, Spot::default()) {
-                    let text = into.java.program.number(text);
-                    let choices = into.java.choices.entry(archive.to_owned()).or_default();
-                    choices.insert((algorithm, text, origin));
-                }
+        for text in self.class.texts().filter(|text| text.len() < 64) {
+            if !self.choice(into, text) {
+                return;
             }
         }
     }
 
+    /// `false` when no more are kept.
+    fn choice(&self, into: &mut Cryptography, text: &str) -> bool {
+        for algorithm in choice(text) {
+            let archive = archive(self.file.path);
+            let known = into.java.choices.get(archive).map_or(0, BTreeSet::len);
+            if known >= MAX_CHOICES || !into.keep(archive.len() + 32) {
+                into.missed(self.file.path, "names more algorithms than are listed");
+                return false;
+            }
+            if let Some(origin) = self.origin(into, Spot::default()) {
+                let text = into.java.program.number(text);
+                let choices = into.java.choices.entry(archive.to_owned()).or_default();
+                choices.insert((algorithm, text, origin));
+            }
+        }
+        true
+    }
+
     /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
-        for constant in &self.class.constants {
-            let Constant::Class(name) = constant else {
-                continue;
-            };
-            let Some(name) = self.class.text(*name) else {
-                continue;
-            };
+        for name in self.class.classes() {
             let last = name.rsplit('/').next().unwrap_or(name);
-            let known = if name.starts_with("org/bouncycastle/") {
-                bouncy_castle(last)
-            } else if name.starts_with("com/google/crypto/tink/") {
-                tink(last)
-            } else if name.ends_with("/BCryptPasswordEncoder")
-                || name == "org/mindrot/jbcrypt/BCrypt"
-            {
-                named("bcrypt").map(|algorithm| (algorithm, None))
-            } else {
-                None
-            };
+            let known =
+                if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
+                    bouncy_castle(last)
+                } else if name.starts_with("com/google/crypto/tink/") {
+                    tink(last)
+                } else if name.ends_with("/BCryptPasswordEncoder")
+                    || name == "org/mindrot/jbcrypt/BCrypt"
+                {
+                    named("bcrypt").map(|algorithm| (algorithm, None))
+                } else {
+                    None
+                };
             if let Some((algorithm, function)) = known {
                 into.found(algorithm, function, self.seen(last, None));
+            }
+        }
+        // Which key is to be made is a field, in Tink and in what uses it.
+        for (owner, name) in self.class.constants_used() {
+            if let Some(algorithm) = tink_template(name).filter(|_| is_of_tink(owner)) {
+                into.found(algorithm, None, self.seen(name, None));
             }
         }
     }
@@ -1384,11 +1565,9 @@ fn is_platform(class: &str) -> bool {
 
 /// The line of the source that a place in the code is from.
 fn line(code: &Code, at: u32) -> Option<u32> {
-    let after = code
-        .lines
-        .partition_point(|(start, _)| u32::from(*start) <= at);
+    let after = code.lines.partition_point(|(start, _)| *start <= at);
     let (_, line) = code.lines.get(after.checked_sub(1)?)?;
-    Some((*line).into())
+    Some(*line)
 }
 
 /// The sizes and curves that are set on what each call made.
@@ -1425,6 +1604,7 @@ fn parameters_of(flow: &Flow) -> BTreeMap<u32, BTreeSet<&'static str>> {
             }
         }
     }
+    keys(flow, &mut objects, &mut found);
     for call in flow.calls.values() {
         let sets = matches!(
             (call.owner, call.name),
@@ -1443,6 +1623,54 @@ fn parameters_of(flow: &Flow) -> BTreeMap<u32, BTreeSet<&'static str>> {
         }
     }
     found
+}
+
+/// The size or curve that Android is asked for with a key specification. Each call
+/// on its builder gives back the builder, up to the one that makes the object.
+fn keys(
+    flow: &Flow,
+    objects: &mut BTreeMap<u32, BTreeSet<&'static str>>,
+    found: &mut BTreeMap<u32, BTreeSet<&'static str>>,
+) {
+    let calls = || {
+        let calls = flow.calls.iter();
+        calls.filter(|(_, call)| is_key_builder(call.owner) && !call.arguments.is_empty())
+    };
+    // Which builder each call is on, by where that was made.
+    let mut builders: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut sizes: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
+    for (at, call) in calls() {
+        let on = call.arguments[0].sources().find_map(|source| match source {
+            Source::Made(at) => Some(at),
+            _ => None,
+        });
+        let Some(on) = on else { continue };
+        let builder = builders.get(&on).copied().unwrap_or(on);
+        builders.insert(*at, builder);
+        let Some(value) = call.arguments.get(1) else {
+            continue;
+        };
+        for source in value.sources() {
+            let known: Vec<_> = match (call.name, source) {
+                ("setKeySize", Source::Number(number)) => size(number).into_iter().collect(),
+                ("setAlgorithmParameterSpec", Source::Made(at)) => {
+                    objects.get(&at).into_iter().flatten().copied().collect()
+                }
+                _ => continue,
+            };
+            sizes.entry(builder).or_default().extend(known);
+        }
+    }
+    for (at, call) in calls() {
+        let Some(sizes) = builders.get(at).and_then(|on| sizes.get(on)) else {
+            continue;
+        };
+        match call.name {
+            "build" => objects.entry(*at).or_default().extend(sizes),
+            "setBlockModes" => found.entry(*at).or_default().extend(sizes),
+            _ => {}
+        }
+    }
 }
 
 /// Once all classes are known, see which names get to the calls that take one.
@@ -1536,4 +1764,5 @@ pub(super) fn finish(into: &mut Cryptography) {
         };
         into.found(*algorithm, None, place);
     }
+    mapping::apply(into, &later.mappings, &later.shortened);
 }

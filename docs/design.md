@@ -33,6 +33,8 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+- *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
+  in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
@@ -71,6 +73,27 @@ method. One that is in another array, or that goes to a method of the platform t
 isn't known to only read it, can get anything. A method that the platform can call has
 open parameters.
 
+![The parts of an Android app: its classes go the same way as Java's, and are then given the names that the mapping file has. The signature, the texts and the settings are read by themselves](android.svg)
+
+An Android app has the same classes in another form. Its code works on numbered
+registers and not on a stack, so `crypto/java/dex/flow.rs` follows it by itself, and
+tells what it finds in the same words. From there on it is a Java program. What only
+Android has is read too:
+
+- Keys in the phone's own store are described by a builder (`KeyGenParameterSpec`),
+  whose modes, digests, sizes and curves belong to the key.
+- The certificates and algorithms that the app is signed with are in a block between
+  its files and the list of them, which no zip tool shows. The walk hands it on as
+  `app.apk!/(signature)`.
+- An app that is made smaller has names of a few letters. If the mapping file is in
+  the bundle or beside the app, the names and lines of the source are given back. If
+  not, the app is reported as one with shortened names.
+- An app has the libraries it uses among its own classes, with nothing that says
+  which these are. Well-known ones are told by their names, and others are taken for
+  the app's own.
+- An app can say how its connections are secured (`network-security-config`). That
+  isn't understood yet, and is reported as not read.
+
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
@@ -87,7 +110,7 @@ front, which is the extension both standards provide.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER and Go tables are written here.
+- The parsers for class files, Android's files, .NET metadata, DER and Go tables are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

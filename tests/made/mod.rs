@@ -379,3 +379,163 @@ pub const MARK: [u8; 32] = [
     0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
     0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
 ];
+
+/// An Android file whose classes are all the same one, and whose methods
+/// all have the same name and code.
+pub struct Dex<'a> {
+    pub name: &'a [u8],
+    /// Further texts, which are types too: the first is number 3 and type 2.
+    pub texts: Vec<&'a [u8]>,
+    /// The parameters of each type of a method, by the number of their type.
+    pub kinds: Vec<Vec<u16>>,
+    pub classes: usize,
+    pub methods: usize,
+    pub registers: u16,
+    pub code: Vec<u16>,
+    /// The first and last place of each stretch with handlers, and these.
+    pub handled: Vec<(u32, u16)>,
+    pub handlers: Vec<u8>,
+    /// The program that tells the lines.
+    pub lines: Vec<u8>,
+}
+
+impl Default for Dex<'_> {
+    fn default() -> Self {
+        Self {
+            name: b"LMain;",
+            texts: Vec::new(),
+            kinds: vec![Vec::new()],
+            classes: 1,
+            methods: 1,
+            registers: 4,
+            // Gives nothing back.
+            code: vec![0x0e],
+            handled: Vec::new(),
+            handlers: Vec::new(),
+            lines: vec![1, 0, 0],
+        }
+    }
+}
+
+/// A number in the form that takes as few bytes as it needs.
+pub fn leb(mut number: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while number > 0x7f {
+        out.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    out.push(number as u8);
+    out
+}
+
+impl Dex<'_> {
+    pub fn build(&self) -> Vec<u8> {
+        let mut texts: Vec<&[u8]> = vec![self.name, b"V", b"a"];
+        texts.extend(&self.texts);
+        let types: Vec<usize> = [0, 1].into_iter().chain(3..texts.len()).collect();
+        let sizes = [
+            texts.len() * 4,
+            types.len() * 4,
+            self.kinds.len() * 12,
+            0,
+            8,
+            self.classes * 32,
+        ];
+        let counts = [
+            texts.len(),
+            types.len(),
+            self.kinds.len(),
+            0,
+            1,
+            self.classes,
+        ];
+        let data = 0x70 + sizes.iter().sum::<usize>();
+        let mut lists: [Vec<u8>; 6] = Default::default();
+        let mut rest = Vec::new();
+        let put = |list: &mut Vec<u8>, number: usize| {
+            list.extend((number as u32).to_le_bytes());
+        };
+        for text in &texts {
+            put(&mut lists[0], data + rest.len());
+            rest.extend(leb(text.len()));
+            rest.extend(*text);
+            rest.push(0);
+        }
+        for text in types {
+            put(&mut lists[1], text);
+        }
+        let mut before = None;
+        for kind in &self.kinds {
+            rest.resize(rest.len().next_multiple_of(4), 0);
+            put(&mut lists[2], 1);
+            put(&mut lists[2], 1);
+            // Those that are the same are there once.
+            let at = match before {
+                Some((known, at)) if known == kind => at,
+                _ => {
+                    let at = data + rest.len();
+                    put(&mut rest, kind.len());
+                    rest.extend(kind.iter().flat_map(|of| of.to_le_bytes()));
+                    at
+                }
+            };
+            before = Some((kind, at));
+            put(&mut lists[2], at);
+        }
+        put(&mut lists[4], 0);
+        put(&mut lists[4], 2);
+        let lines = data + rest.len();
+        rest.extend(&self.lines);
+        rest.resize(rest.len().next_multiple_of(4), 0);
+        let code = data + rest.len();
+        for number in [self.registers, 0, 0, self.handled.len() as u16] {
+            rest.extend(number.to_le_bytes());
+        }
+        put(&mut rest, lines);
+        put(&mut rest, self.code.len());
+        rest.extend(self.code.iter().flat_map(|unit| unit.to_le_bytes()));
+        if !self.handled.is_empty() {
+            rest.resize(rest.len().next_multiple_of(4), 0);
+            for (start, count) in &self.handled {
+                put(&mut rest, *start as usize);
+                rest.extend(count.to_le_bytes());
+                // All of them have the same, behind the count of lists.
+                rest.extend([1, 0]);
+            }
+            rest.push(1);
+            rest.extend(&self.handlers);
+        }
+        let methods = data + rest.len();
+        rest.extend([0, 0]);
+        rest.extend(leb(self.methods));
+        rest.push(0);
+        for _ in 0..self.methods {
+            // Static, and at the same number as the one before.
+            rest.extend([0, 8]);
+            rest.extend(leb(code));
+        }
+        for _ in 0..self.classes {
+            for number in [0, 1, u32::MAX as usize, 0, u32::MAX as usize, 0, methods, 0] {
+                put(&mut lists[5], number);
+            }
+        }
+        rest.resize(rest.len().next_multiple_of(4), 0);
+        let map = data + rest.len();
+        put(&mut rest, 0);
+
+        let mut out = b"dex\n039\0".to_vec();
+        out.resize(0x20, 0);
+        for number in [data + rest.len(), 0x70, 0x1234_5678, 0, 0, map] {
+            put(&mut out, number);
+        }
+        let mut at = 0x70;
+        for (count, size) in counts.into_iter().zip(sizes) {
+            put(&mut out, count);
+            put(&mut out, at);
+            at += size;
+        }
+        put(&mut out, rest.len());
+        put(&mut out, data);
+        [&*out, &lists.concat(), &rest].concat()
+    }
+}
