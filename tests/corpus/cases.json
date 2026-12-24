@@ -3811,6 +3811,11 @@
       "artifact": "go-joined.zst"
     },
     {
+      "stack": "Java",
+      "source": "java",
+      "artifact": "joined.jar"
+    },
+    {
       "stack": "Node.js",
       "source": "node",
       "artifact": "node-shipped.tar.gz"
