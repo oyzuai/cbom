@@ -468,23 +468,38 @@ impl<'p> Program<'p> {
 
     /// Looks at one value, which was these things before.
     fn looked(&mut self, value: (u32, At), before: &[Term]) -> Terms {
+        let (module, at) = value;
+        if let Node::Var(start, name) = self.modules[module as usize].nodes[at as usize] {
+            if let Some(scope) = self.scope_of(module, start, name) {
+                let out = self.defined(module, scope, name);
+                if before.iter().all(|term| out.contains(term)) {
+                    return out;
+                }
+            }
+        }
         let mut out = Vec::new();
-        self.look(value.0, value.1, &mut out);
+        self.look(module, at, &mut out);
+        self.steps = self.steps.saturating_sub(out.len() as u64 / 4);
         out.splice(..0, before.iter().copied());
         let mut seen = HashSet::new();
         out.retain(|term| seen.insert(*term));
-        self.steps = self.steps.saturating_sub(out.len() as u64 / 8);
-        if out.len() > MAX_TERMS {
-            // Whatever has that many can't be told. Only names stay of interest.
-            out.retain(|term| match term {
-                Term::Text(_) => true,
-                Term::Library { path, .. } => libraries::is_known(self.names.text(*path)),
-                _ => false,
-            });
-            out.truncate(MAX_TERMS);
-            out.push(Term::Open);
-        }
+        self.reduce(&mut out);
         self.hold(out)
+    }
+
+    /// Whatever can be too many things can't be told. Only names stay of
+    /// interest.
+    fn reduce(&self, out: &mut Vec<Term>) {
+        if out.len() <= MAX_TERMS {
+            return;
+        }
+        out.retain(|term| match term {
+            Term::Text(_) => true,
+            Term::Library { path, .. } => libraries::is_known(self.names.text(*path)),
+            _ => false,
+        });
+        out.truncate(MAX_TERMS);
+        out.push(Term::Open);
     }
 
     /// Goes through the values of a circle until none of them gets more, which
@@ -587,8 +602,16 @@ impl<'p> Program<'p> {
                 }
             }
             Node::Either(from, count) => {
+                // The same answer is only kept once.
+                let mut seen = HashSet::new();
                 for one in here.part(from, count) {
-                    out.extend(self.terms(module, *one).iter());
+                    let terms = self.terms(module, *one);
+                    if seen.insert(Rc::as_ptr(&terms)) {
+                        out.extend(terms.iter());
+                        if self.is_full(out) {
+                            break;
+                        }
+                    }
                 }
             }
             Node::Join(from, count) => self.join(module, here.part(from, count), out),
@@ -1062,18 +1085,8 @@ impl<'p> Program<'p> {
     }
 
     fn variable(&mut self, module: u32, start: u32, name: Sym, out: &mut Vec<Term>) {
-        let here = &self.modules[module as usize];
-        let mut scope = start;
-        loop {
-            // The names of a class are not those of its methods.
-            let is_class = matches!(here.scopes[scope as usize].kind, ScopeKind::Class { .. });
-            if (scope == start || !is_class) && here.defs.contains_key(&(scope, name)) {
-                return out.extend(self.defined(module, scope, name).iter());
-            }
-            if scope == 0 {
-                break;
-            }
-            scope = here.scopes[scope as usize].around;
+        if let Some(scope) = self.scope_of(module, start, name) {
+            return out.extend(self.defined(module, scope, name).iter());
         }
         self.through_stars(module, name, out);
         if out.is_empty() {
@@ -1084,6 +1097,23 @@ impl<'p> Program<'p> {
             };
             let path = self.names.of(&path);
             out.push(Term::Library { path, from: None });
+        }
+    }
+
+    /// Where the name that is used in this scope is given something.
+    fn scope_of(&self, module: u32, start: u32, name: Sym) -> Option<u32> {
+        let here = &self.modules[module as usize];
+        let mut scope = start;
+        loop {
+            // The names of a class are not those of its methods.
+            let is_class = matches!(here.scopes[scope as usize].kind, ScopeKind::Class { .. });
+            if (scope == start || !is_class) && here.defs.contains_key(&(scope, name)) {
+                return Some(scope);
+            }
+            if scope == 0 {
+                return None;
+            }
+            scope = here.scopes[scope as usize].around;
         }
     }
 
@@ -1126,6 +1156,7 @@ impl<'p> Program<'p> {
         if out.is_empty() && is_called {
             out.push(Term::Open);
         }
+        self.reduce(&mut out);
         let out = self.hold(out);
         if self.low == u32::MAX {
             self.variables.insert(key, out.clone());
