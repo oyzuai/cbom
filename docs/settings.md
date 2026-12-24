@@ -11,6 +11,7 @@ and the folder beside it.
 | --- | --- |
 | YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, Ansible, any other |
 | Bicep | `.bicep`, `.bicepparam`; Azure's templates in JSON and Pulumi's in YAML are read with those |
+| Puppet, Chef | Manifests (`.pp`), and the recipes, attributes and resources of cookbooks (`.rb`) |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
@@ -145,6 +146,29 @@ setting is then the module that does the work.
 
 A template of Puppet or Chef (`.erb`, `.epp`) is read as the settings around what Ruby
 puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an `if` are read, as in Helm.
+
+## Puppet and Chef
+
+Both say what a machine is to have in resources with settings. `settings/recipe.rs` has
+the words, values and resources of both, `puppet.rs` and `chef.rs` the statements. A
+recipe is also a program in Ruby, so the reader for Ruby reads it too.
+
+- Only a value that is written where it is used counts. What a variable, a function, a
+  lookup or a condition gives is reported as chosen when it runs. A setting that only
+  hands a certificate on (`ssl_key => $ssl_key`) is reported too, since often there is none.
+- Parameters of a class or a resource, and what they are by default, are choices and no
+  use. The attributes of a cookbook are what it sets unless somebody else does, so they
+  are read.
+- `ensure => absent` and `action :delete` take something away, so nothing in it is used.
+- `exec`, `cron`, `execute`, `bash` and `powershell_script` go to the readers for
+  scripts, with what they ask before (`unless`, `not_if`). Code for another language is
+  only reported. What `file` and `file_line` write is read as the file it goes into.
+- Resources that make keys take what their own code has when nothing is said: `dhparam`
+  of Puppet 512 bits, `openssl_dhparam` of Chef 2048. A certificate for a key that is
+  there says nothing about it. No setting names the hash it is signed with.
+- `pw_hash`, `mysql::password`, `sha256` and other functions of Puppet do cryptography
+  themselves, also in `Deferred`.
+- `.pp` is Pascal too. A file that begins like that isn't taken for Puppet.
 
 ## Azure and Pulumi
 

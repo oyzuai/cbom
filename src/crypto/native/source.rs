@@ -35,6 +35,7 @@ const MAX_SCOPES: usize = 10_000;
 const MAX_TOKENS: usize = 1 << 23;
 const TRIGRAPHS: &str = "has `??/`, which only some compilers take for a backslash";
 const RAW: &str = "has a raw text, which only some compilers of C know";
+const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
 /// How the names of cryptographic functions start, for those that are only
@@ -301,6 +302,10 @@ fn tokens<'a>(
                     let inside = &inside[..inside.find(&end)?];
                     line += inside.matches('\n').count() as u32;
                     at += open + 1 + inside.len() + end.len();
+                    // Compilers leave these as they are, so it can end elsewhere.
+                    if breaks.peek().is_some_and(|one| **one <= at) {
+                        reasons.insert(RAW_BREAKS);
+                    }
                     push(Text(inside.to_owned()));
                 } else {
                     push(Word(word));
@@ -526,6 +531,9 @@ impl<'a> Reader<'a, '_> {
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
+        // The brackets that are open outside of functions, and whether there are
+        // statements in them.
+        let (mut brackets, mut is_code) = (0_usize, false);
         let mut at = 0;
         while at < self.all.len() {
             let token = &self.all[at];
@@ -631,7 +639,22 @@ impl<'a> Reader<'a, '_> {
                     around = around.and_then(|inside| inside.outer.clone());
                     (head, is_value) = (at + 1, false);
                 }
-                Sign(b';') => (head, is_value) = (at + 1, false),
+                Sign(sign @ (b'(' | b')'))
+                    if around
+                        .as_ref()
+                        .is_none_or(|inside| inside.function.is_none()) =>
+                {
+                    match sign {
+                        b'(' => brackets += 1,
+                        _ => brackets = brackets.saturating_sub(1),
+                    }
+                    is_code &= brackets > 0;
+                }
+                Sign(b';') => {
+                    // `BODY(first; second)`, where a macro has the braces.
+                    is_code |= brackets > 0;
+                    (head, is_value) = (at + 1, false);
+                }
                 Sign(b'=') => is_value = true,
                 Word(word) => {
                     self.file.budget.spend(32)?;
@@ -646,6 +669,7 @@ impl<'a> Reader<'a, '_> {
                     let runs = caller.is_some()
                         || in_list
                         || is_value
+                        || is_code
                         || !self.is_declaration(head, at, innermost);
                     if !runs {
                         self.is_unclear |= function(word).is_some() || is_macro_of_openssl(word);
@@ -730,6 +754,8 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'<') => angles += 1,
                 Sign(b'>') => angles = angles.saturating_sub(1),
                 Sign(b',') | Number(_) if angles > 0 => {}
+                // `ok && name(`
+                Sign(b'&') if kind(from + 1) == Some(&Sign(b'&')) => return false,
                 Sign(b'*' | b'&') if types > 0 => {}
                 Sign(b':') if is_scope(from) => from += 1,
                 // What destroys an object.
@@ -743,7 +769,53 @@ impl<'a> Reader<'a, '_> {
             Some(Scope::Named(name)) => name.rsplit("::").next(),
             _ => None,
         };
-        types > 0 || class.or(around) == Some(word)
+        if types == 0 && class.or(around) != Some(word) {
+            return false;
+        }
+        is_pointer || kind(at + 1) != Some(&Sign(b'(')) || self.has_parameters(at + 1)
+    }
+
+    /// Whether the brackets that open here have parameters with their types, and
+    /// not what a call gives: `(void)`, `(const Key *key, int)`.
+    fn has_parameters(&self, open: usize) -> bool {
+        let until = self.all.len().min(open + MAX_HEAD);
+        let end = behind(&self.all[..until], open);
+        if self.file.budget.spend(end - open).is_none() || self.all[end - 1].kind != Sign(b')') {
+            return false;
+        }
+        // A result that is used further.
+        let after = self.all.get(end).map(|token| &token.kind);
+        if let Some(Sign(b')' | b']' | b'+' | b'*' | b'/' | b'&' | b'|' | b'?' | b'.')) = after {
+            return false;
+        }
+        let inside = &self.all[open + 1..end - 1];
+        let (mut depth, mut is_start, mut is_typed) = (0_usize, true, true);
+        let mut before: Option<&Kind> = None;
+        for token in inside {
+            match &token.kind {
+                Sign(b'(' | b'[' | b'{') if !is_start => depth += 1,
+                Sign(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+                Sign(b',') if depth == 0 => {
+                    if !is_typed {
+                        return false;
+                    }
+                    (is_start, before) = (true, None);
+                    continue;
+                }
+                Word(word) if STATEMENTS.contains(word) => return false,
+                Word(word) if depth == 0 => {
+                    is_typed &= !is_start;
+                    is_typed |= is_type(word) || matches!(before, Some(Word(_)));
+                }
+                Sign(b'*' | b'&' | b'<' | b'.') if !is_start => is_typed = true,
+                // `...`
+                Sign(b'.') => is_typed = true,
+                _ if is_start => return false,
+                _ => {}
+            }
+            (is_start, before) = (false, Some(&token.kind));
+        }
+        is_typed
     }
 
     /// `EVP_##name`, of which only the start is known.
@@ -934,11 +1006,28 @@ impl<'a> Reader<'a, '_> {
         if !is_call && !is_handed_on(word, next) {
             // `run(SHA256)`, and `{ SHA1, SHA256 }`, which are functions of OpenSSL.
             // `SHA256_DIGEST_LENGTH` isn't.
-            let ends = matches!(next, Some(Sign(b',' | b';' | b')' | b'}' | b']' | b':')));
-            let is_case = at.checked_sub(1).map(|at| &self.all[at].kind) == Some(&Word("case"));
-            let is_scope = self.all.get(at + 2).map(|token| &token.kind) == Some(&Sign(b':'))
-                && next == Some(&Sign(b':'));
-            let is_name = ends && !word.contains('_') && !is_case && !is_scope && !self.in_names;
+            let kind = |at: usize| self.all.get(at).map(|token| &token.kind);
+            let is_twice = |sign| next == Some(&Sign(sign)) && kind(at + 2) == Some(&Sign(sign));
+            let ends = match next {
+                None | Some(End) => true,
+                Some(Sign(b'=')) => is_twice(b'='),
+                Some(Sign(b'!')) => kind(at + 2) == Some(&Sign(b'=')),
+                Some(Sign(b':')) => !is_twice(b':'),
+                Some(Sign(sign)) => b",;)}]?&|".contains(sign),
+                _ => false,
+            };
+            // `case MD5:`, `hash.MD5`, `hash->MD5`, `Hash::MD5`, `int MD5`
+            let before = |back: usize| at.checked_sub(back).and_then(kind);
+            let is_other = match before(1) {
+                Some(Word(word)) => *word == "case" || is_type(word),
+                Some(Sign(b'.')) => true,
+                Some(Sign(b'>')) => before(2) == Some(&Sign(b'-')),
+                Some(Sign(b':')) => {
+                    before(2) == Some(&Sign(b':')) && matches!(before(3), Some(Word(_)))
+                }
+                _ => false,
+            };
+            let is_name = ends && !is_other && !word.contains('_') && !self.in_names;
             if !is_name || !matches!(function(word), Some(Meaning::Uses(_))) {
                 return Some(());
             }
@@ -1109,6 +1198,15 @@ fn sets_version(word: &str) -> bool {
 /// What only its headers have, and no program calls.
 fn is_macro_of_openssl(word: &str) -> bool {
     word == RSA_GEN || sets_version(word)
+}
+
+/// The types that have the same name everywhere.
+fn is_type(word: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "auto", "bool", "char", "const", "double", "enum", "float", "int", "long", "short",
+        "signed", "struct", "union", "unsigned", "void", "volatile",
+    ];
+    TYPES.contains(&word) || word.ends_with("_t")
 }
 
 fn is_in_capitals(name: &str) -> bool {

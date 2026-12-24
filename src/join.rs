@@ -591,6 +591,9 @@ impl Matching<'_> {
         let mut out: Vec<Option<Found>> = vec![None; built.len()];
         // The best matches first, so that a weaker one can't take their places.
         for step in ["content", "line", "caller", "file", "package"] {
+            // One use can become calls to several functions of a library. They
+            // are in one function, and are all explained by that use.
+            let mut same: HashMap<(usize, &str), usize> = HashMap::new();
             for (index, place) in built.iter().enumerate() {
                 if out[index].is_some() {
                     continue;
@@ -657,7 +660,13 @@ impl Matching<'_> {
                 if place.line.is_some() {
                     prefer(&mut fit, |at| written[*at].line == place.line);
                 }
+                let here = place.caller.as_deref().map(|key| (place.finding, key));
+                let here = here.filter(|_| step == "package" && place.file.is_empty());
                 let Some(first) = fit.first().map(|at| &written[*at]) else {
+                    let known = here.and_then(|key| same.get(&key));
+                    if let Some(known) = known {
+                        out[index] = out[*known].clone();
+                    }
                     continue;
                 };
                 // The same name in two files could be either of them.
@@ -675,6 +684,9 @@ impl Matching<'_> {
                     counterpart,
                 };
                 out[index] = Some(matched(shown(source, first)));
+                if let Some(key) = here {
+                    same.entry(key).or_insert(index);
+                }
                 if fit.iter().all(|at| found[*at].is_some()) {
                     continue;
                 }

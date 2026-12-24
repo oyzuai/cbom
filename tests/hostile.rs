@@ -1416,6 +1416,55 @@ fn long_names_in_many_files_cannot_fill_memory() {
 }
 
 #[test]
+fn addresses_that_a_program_moves_around_end_somewhere() {
+    let get = [&made::CREATE[..5], &[0x26]].concat();
+    // Every jump leads further, with all that is on the stack.
+    let jumps = |from: &[u8]| {
+        let mut code = from.to_vec();
+        for _ in 0..200_000 {
+            code.extend([0x02, 0x2c, 0x7f]);
+        }
+        code
+    };
+    let array = [0x17, 0x8d, 1, 0, 0, 1, 0x25, 0x16, 0x02, 0xa2, 0x26];
+    for (name, code, is_whole) in [
+        (
+            "calls",
+            [&[0x02, 0x03][..], &get].concat().repeat(100_000),
+            true,
+        ),
+        ("deep", [&[0x02; 4_000_000][..], &get].concat(), true),
+        ("jumps", jumps(&[0x02; 1_000]), false),
+        ("arrays", array.repeat(700_000), false),
+        (
+            "variables",
+            (0..=u8::MAX)
+                .cycle()
+                .take(500_000)
+                .flat_map(|at| [0x11, at, 0x13, at.wrapping_mul(7).wrapping_add(1)])
+                .collect(),
+            true,
+        ),
+    ] {
+        let assembly = Assembly {
+            uses: ("System.Net.Http", "HttpClient"),
+            member: "GetAsync",
+            signature: &[0x20, 1, 0x12, 5, 0x0e],
+            code: &[&[0x02, 0x03][..], &get, &code].concat(),
+            ..Assembly::default()
+        };
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        let of_address = "only known when it runs, maybe with TLS";
+        let expected = if is_whole {
+            of_address
+        } else {
+            "too much work"
+        };
+        assert!(said.contains(expected), "{name}: {said}");
+    }
+}
+
+#[test]
 fn long_texts_that_a_program_uses_everywhere_end_somewhere() {
     let long = "x".repeat(4 << 20);
     let calls = made::CREATE[..5].repeat(200_000);
@@ -1778,6 +1827,42 @@ fn used(answer: &Value) -> Vec<String> {
         })
         .map(|finding| finding["name"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// `import okhttp3.*` doesn't say which names are from there.
+#[test]
+fn what_connects_is_known_by_an_import_of_its_whole_package() {
+    for (package, call) in [
+        ("okhttp3", "new Request.Builder().url(ADDRESS).build()"),
+        (
+            "okhttp3",
+            "new Request.Builder().url(HttpUrl.parse(ADDRESS)).build()",
+        ),
+        ("retrofit2", "new Retrofit.Builder().baseUrl(ADDRESS)"),
+        ("org.apache.http.client.methods", "new HttpGet(ADDRESS)"),
+        (
+            "com.android.volley.toolbox",
+            "new StringRequest(ADDRESS, a, b)",
+        ),
+        ("org.jsoup", "Jsoup.connect(ADDRESS)"),
+        (
+            "org.springframework.web.client",
+            "new RestTemplate().getForObject(ADDRESS, a)",
+        ),
+        ("java.net", "new URL(ADDRESS).openStream()"),
+    ] {
+        let java = |address: &str| {
+            java_source(&format!(
+                "package a; import {package}.*;\nclass A {{ Object f(Object a, Object b, String u) \
+                 {{ return {}; }} }}",
+                call.replace("ADDRESS", address)
+            ))
+        };
+        let answer = java("\"https://example.com\"");
+        assert_eq!(used(&answer), ["TLS"], "{package} {call}: {answer}");
+        assert!(used(&java("\"http://example.com\"")).is_empty(), "{call}");
+        assert_eq!(state(&java("u")), "partial", "{call}");
+    }
 }
 
 #[test]
@@ -2237,6 +2322,352 @@ fn csharp_source_says_what_it_does_not_follow() {
 }
 
 #[test]
+fn addresses_that_csharp_source_opens_say_whether_by_tls() {
+    let of = |text: &str| {
+        let text = format!("using System; using System.Net.Http; {text}");
+        let answer = csharp_source(&text);
+        let is_open = answer.to_string().contains("only known when it runs");
+        (used(&answer) == ["TLS"], is_open)
+    };
+    let body = |code: &str| {
+        of(&format!(
+            "class A {{ HttpClient c = new(); void F(string a) {{ {code} }} }}"
+        ))
+    };
+    let (tls, open, neither) = ((true, false), (false, true), (false, false));
+    let mut wrong = Vec::new();
+    for (code, expected) in [
+        ("c.GetAsync(\"https://a.b\");", tls),
+        ("c.GetAsync(\"HTTPS://a.b\");", tls),
+        ("c.GetAsync(\"http://a.b\");", neither),
+        ("c.GetAsync(\"items?at=https://a.b\");", open),
+        (
+            "c.BaseAddress = new Uri(\"http://a.b\"); c.GetAsync(\"/items\");",
+            neither,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\") { Scheme = \"https\" }; c.GetAsync(b.Uri);",
+            tls,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\"); b.Scheme = \"https\"; c.GetAsync(b.Uri);",
+            tls,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\"); b.Port = 1; c.GetAsync(b.Uri);",
+            neither,
+        ),
+        (
+            "c.GetAsync(\"http://a.b\".Replace(\"http:\", \"https:\"));",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"\"); b.Append(\"https://a.b\"); c.GetAsync(b.ToString());",
+            open,
+        ),
+        (
+            "c.GetAsync(new StringBuilder(\"http\").Append(\"s://a.b\").ToString());",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"//a.b\"); b.Insert(0, \"https:\"); c.GetAsync(b.ToString());",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"http://a.b\"); b.Append(a); c.GetAsync(b.ToString());",
+            neither,
+        ),
+        ("var b = \"http\"; b += \"s://a.b\"; c.GetAsync(b);", open),
+        ("var b = \"http://a.b\"; b += a; c.GetAsync(b);", neither),
+        ("c.GetAsync(\"http\");", open),
+        ("c.GetAsync(string.Format(\"{0}://b/\", a));", open),
+        (
+            "c.GetAsync(string.Format(\"{0}\", \"https://a.b\"));",
+            open,
+        ),
+        (
+            "c.GetAsync(string.Format(\"http://{0}\", a));",
+            neither,
+        ),
+        (
+            "var b = \"http://a.b\"; while (a == null) { c.GetAsync(b); b = \"https://a.b\"; }",
+            tls,
+        ),
+        ("c.GetAsync(a);", open),
+        ("c.GetAsync(a + \"/items\");", open),
+        ("c.GetAsync(\"https://a.b/\" + a);", tls),
+        ("c.GetAsync(\"http://a.b/\" + a);", neither),
+        ("c.GetAsync(\"http\" + \"s://a.b\");", open),
+        ("c.GetAsync(\"https\" + \"://\" + a);", tls),
+        ("c.GetAsync(Uri.UriSchemeHttps + \"://\" + a);", tls),
+        ("c.GetAsync($\"https://{a}\");", tls),
+        ("c.GetAsync($\"http://{a}\");", neither),
+        ("c.GetAsync($\"{a}/items\");", open),
+        ("c.GetAsync($@\"https://{a}\");", tls),
+        ("c.GetAsync($\"\"\"https://{a}\"\"\");", tls),
+        ("c.GetAsync(string.Format(\"https://{0}\", a));", tls),
+        ("c.GetAsync(String.Concat(\"https://\", a));", tls),
+        ("c.GetAsync(string.Join(\"/\", \"https://a.b\", a));", tls),
+        ("c.GetAsync(requestUri: \"https://a.b\");", tls),
+        (
+            "string b; if (a == null) b = \"https://a.b\"; else b = \"http://a.b\"; c.GetAsync(b);",
+            tls,
+        ),
+        (
+            "string b = null; b ??= \"https://a.b\"; c.GetAsync(b);",
+            tls,
+        ),
+        ("var b = a ?? \"https://a.b\"; c.GetAsync(b);", tls),
+        (
+            "var b = a switch { \"x\" => \"https://a.b\", _ => \"http://a.b\" }; c.GetAsync(b);",
+            tls,
+        ),
+        (
+            "Uri b = new(\"https://a.b\"); c.GetAsync(b.AbsoluteUri);",
+            tls,
+        ),
+        (
+            "Uri.TryCreate(a, UriKind.Absolute, out Uri b); c.GetAsync(b);",
+            open,
+        ),
+        (
+            "Uri.TryCreate(\"http://a.b\", UriKind.Absolute, out Uri b); c.GetAsync(b);",
+            neither,
+        ),
+        ("G(out var b); c.GetAsync(b);", open),
+        (
+            "foreach (var b in new[] { \"https://a.b\" }) c.GetAsync(b);",
+            open,
+        ),
+        ("c.BaseAddress = new Uri(\"https://a.b\");", tls),
+        (
+            "new HttpClient { BaseAddress = new Uri(\"https://a.b\") };",
+            tls,
+        ),
+        ("Add(b => b.BaseAddress = new Uri(\"https://a.b\"));", tls),
+        ("Make().GetStringAsync(\"https://a.b\");", tls),
+        ("Factory.CreateClient().GetAsync(\"https://a.b\");", tls),
+        ("System.Net.HttpWebRequest.Create(\"https://a.b\");", tls),
+        ("new RestClient(\"https://a.b\");", tls),
+        (
+            "new RestClient(new RestClientOptions(\"https://a.b\"));",
+            tls,
+        ),
+        ("RestService.For<IApi>(\"https://a.b\");", tls),
+        ("GrpcChannel.ForAddress(\"https://a.b\");", tls),
+        (
+            "new HubConnectionBuilder().WithUrl(\"https://a.b\").Build();",
+            tls,
+        ),
+        (
+            "\"https://a.b\".AppendPathSegment(a).WithHeader(a, a).GetJsonAsync<A>();",
+            tls,
+        ),
+        ("Console.WriteLine(\"https://a.b\");", neither),
+        ("c.SendAsync(null);", neither),
+    ] {
+        if body(code) != expected {
+            wrong.push(code);
+        }
+    }
+    for (code, expected) in [
+        ("class A { const string B = \"https://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", tls),
+        ("class A { string b = \"https://a.b\"; HttpClient c; void F() { c.GetAsync(b); } }", tls),
+        ("class A { string b; HttpClient c; void F() { c.GetAsync(b); } }", open),
+        ("class A { string B => \"https://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", tls),
+        ("class A { string B { get; set; } = \"http://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", neither),
+        ("class A { string b; A(string b) { this.b = b; } HttpClient c; void F() { c.GetAsync(b); }
+          static A Make() => new A(\"https://a.b\"); }", tls),
+        ("class A { HttpClient c; void F(string b) { c.GetAsync(b); } void G() { F(\"http://a.b\"); } }", neither),
+        ("class A { HttpClient c; void F(int a, string b = \"https://a.b\") { c.GetAsync(b); }
+          void G() { F(1); } }", open),
+        ("class A { HttpClient c; void F(string b, string d) { c.GetAsync(d); }
+          void G() { F(d: \"https://a.b\", b: \"x\"); } }", tls),
+        ("class B { protected string b; protected B(string b) { this.b = b; } }
+          class A : B { HttpClient c; A() : base(\"https://a.b\") { } void F() { c.GetAsync(b); } }", tls),
+        ("static class A { static void Open(this HttpClient c, string b) { c.GetAsync(b); }
+          static void F(HttpClient c) { c.Open(\"https://a.b\"); } }", tls),
+        ("class A { HttpClient c; protected virtual string B => \"http://a.b\"; void F() { c.GetAsync(B); } }
+          class D : A { protected override string B => \"https://a.b\"; }", open),
+        ("class A { HttpClient c; protected virtual string B() => \"http://a.b\"; void F() { c.GetAsync(B()); } }", open),
+        ("interface I { void Open(string b); }
+          class A : I { HttpClient c; public void Open(string b) { c.GetAsync(b); }
+          void F(I i) { Open(\"http://a.b\"); i.Open(\"https://a.b\"); } }", open),
+        ("class A { HttpClient c; void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); Action<string> f = Open; f(\"https://a.b\"); } }", open),
+        ("class A { HttpClient c; void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); Action<string> f = this.Open; f(\"https://a.b\"); } }", open),
+        ("class A : IDisposable { HttpClient c; public void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); } public void Dispose() { } }", neither),
+        ("class A { string f = \"http://a.b\"; HttpClient c; static void Set(ref string b) { }
+          void F() { Set(ref f); c.GetAsync(f); } }", open),
+        ("class A { HttpClient c; public string B { get; set; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", open),
+        ("class A { HttpClient c; public string B { get; private set; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", neither),
+        ("class A { HttpClient c; public string B { get; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", neither),
+        ("class HttpClient { public void GetAsync(string a) { } }
+          class A { HttpClient c; void F() { c.GetAsync(\"https://a.b\"); } }", neither),
+    ] {
+        if of(code) != expected {
+            wrong.push(code);
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    let handed = csharp_source("class A { object a = new ServiceClient(\"https://a.b\"); }");
+    assert_eq!(state(&handed), "partial");
+}
+
+#[test]
+fn addresses_that_reach_a_client_in_other_ways_are_reported() {
+    // Made from `corpus/src/dotnet/opens`.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/opens.zip");
+    let answer = scan("a.zip", &fs::read(folder).unwrap(), Limits::default());
+    let reasons = unread(&answer);
+    assert_eq!(used(&answer), [""; 0]);
+    let open = "12 times, such as in a.zip!/Delegate.dll: connects to an address";
+    assert!(reasons.contains(open), "{reasons}");
+    assert!(reasons.contains("Handed.dll: gives an https"), "{reasons}");
+}
+
+/// An assembly with one method of its own, and calls to `HttpClient.GetAsync`.
+/// These have signatures that can say anything.
+fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
+    let long = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
+    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0m\0";
+    let mut names = names.to_vec();
+    // Makes places in it four bytes wide.
+    names.resize(1 << 16 | 4, 0);
+    let mut blobs = vec![0];
+    let [own, other] = [own, other].map(|signature| {
+        let at = blobs.len();
+        let length = 0xc000_0000 | u32::try_from(signature.len()).unwrap();
+        blobs.extend(length.to_be_bytes());
+        blobs.extend(signature);
+        long(at)
+    });
+    blobs.resize(blobs.len().max(1 << 16).next_multiple_of(4), 0);
+    let width = if members < 1 << 13 { 2 } else { 4 };
+    let tables = |code: usize| {
+        let mut out = vec![0, 0, 0, 0, 2, 0, 5, 1];
+        let present: u64 = 1 << 1 | 1 << 2 | 1 << 6 | 1 << 10;
+        out.extend(present.to_le_bytes());
+        out.extend([0; 8]);
+        for rows in [1, 1, 1, members] {
+            out.extend(rows.to_le_bytes());
+        }
+        // The type of another assembly, then its own and the method.
+        for part in [
+            &[0; 2][..],
+            &long(27),
+            &long(11),
+            &[0; 4],
+            &long(6),
+            &long(1),
+        ] {
+            out.extend(part);
+        }
+        out.extend([0, 0, 1, 0, 1, 0]);
+        for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
+            out.extend(part);
+        }
+        for _ in 0..members {
+            out.extend(&[9, 0, 0, 0][..width]);
+            out.extend(long(38));
+            out.extend(other);
+        }
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    };
+    let metadata = |code: usize| {
+        let tables = tables(code);
+        let mut out = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
+        let mut at = out.len() + 48;
+        let streams: [(&[u8], &[u8]); 3] = [
+            (b"#~\0\0", &tables),
+            (b"#Strings\0\0\0\0", &names),
+            (b"#Blob\0\0\0", &blobs),
+        ];
+        for (name, stream) in streams {
+            out.extend(long(at));
+            out.extend(long(stream.len()));
+            out.extend(name);
+            at += stream.len();
+        }
+        for (_, stream) in streams {
+            out.extend(stream);
+        }
+        out
+    };
+    let section = 0x1000;
+    let start = section + 72 + metadata(0).len();
+    let mut content = vec![0; 72];
+    content[8..12].copy_from_slice(&long(section + 72));
+    content.extend(metadata(start));
+    content.extend([3, 0x30, 8, 0]);
+    content.extend(long(code.len()));
+    content.extend([0; 4]);
+    content.extend(code);
+    let mut out = b"MZ".to_vec();
+    out.resize(60, 0);
+    out.extend(long(64));
+    out.extend(b"PE\0\0\x4c\x01\x01\0");
+    out.resize(out.len() + 12, 0);
+    out.extend([224, 0, 2, 0]);
+    let options = out.len();
+    out.extend([0x0b, 1]);
+    out.resize(options + 208, 0);
+    out.extend(long(section));
+    out.extend(long(72));
+    out.resize(options + 224, 0);
+    out.extend(b".text\0\0\0");
+    for number in [content.len(), section, content.len(), 0x400] {
+        out.extend(long(number));
+    }
+    out.resize(0x400, 0);
+    out.extend(content);
+    out
+}
+
+#[test]
+fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
+    let plain: &[u8] = &[0x20, 1, 0x12, 5, 0x0e];
+    let texts = |count: u32| {
+        let mut out = vec![0x20];
+        out.extend((0xc000_0000 | count).to_be_bytes());
+        out.resize(out.len() + count as usize + 1, 0x0e);
+        out
+    };
+    let open = [2, 3, 0x28, 1, 0, 0, 0x0a, 0x26];
+    let is_open = |name: &str, bytes: &[u8]| {
+        let reasons = is_cheap(name, bytes);
+        assert!(reasons.contains("only known when it runs"), "{reasons}");
+    };
+    is_open("plain.dll", &assembly(&open, plain, plain, 1));
+    // Each member has the same signature, which is long.
+    is_open("many.dll", &assembly(&open, plain, &texts(4 << 20), 200));
+    // Each call takes many arguments.
+    let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
+    is_open("calls.dll", &assembly(&calls, &texts(60_000), plain, 1));
+    let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
+    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, 1));
+    // Sixteen ways lead to one place with a thousand values, and then each of a
+    // million cases to another.
+    let mut code = open.to_vec();
+    let way = 1000 * 2 + 5;
+    for one in 0..16_u32 {
+        for value in 0..1000 {
+            code.extend([0x11, ((one * 16 + value / 64) & 0xff) as u8]);
+        }
+        code.push(0x38);
+        code.extend(((15 - one) * way).to_le_bytes());
+    }
+    code.extend([0x16, 0x45]);
+    code.extend((1_u32 << 20).to_le_bytes());
+    code.extend([1, 0, 0, 0].repeat(1 << 20));
+    code.extend([0, 0, 0x2a]);
+    is_open("cases.dll", &assembly(&code, plain, plain, 1));
+}
+
+#[test]
 fn projects_say_what_they_set_and_not_what_they_refer_to() {
     let read = |line: &str| {
         let text = format!("<Project>\n  <ItemGroup>\n    {line}\n  </ItemGroup>\n</Project>\n");
@@ -2651,6 +3082,69 @@ fn many_uses_that_look_the_same_are_joined_in_time() {
     oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
     assert!(start.elapsed() < Duration::from_secs(20));
     assert!(source.to_string().contains("\"unknown\":50000"));
+}
+
+#[test]
+fn deep_and_wide_rust_source_ends_somewhere() {
+    const MANY: usize = 300_000;
+    let sources = [
+        "a::<".repeat(MANY),
+        "mod a { use sha2::Sha256; fn f() { Sha256::new(); ".repeat(MANY / 10),
+        format!("use {}b", "a::{".repeat(MANY)),
+        format!("use {}::{{{}}};", "a".repeat(1 << 20), "b,".repeat(MANY)),
+        "use sha2::Sha256; ".repeat(MANY / 10) + &"Sha256::new(); ".repeat(MANY / 10),
+        "use sha2::*; use ring::digest::*; ".repeat(MANY / 10) + &"b; ".repeat(MANY),
+        "type A = Hmac<A<A<A<A>>>>; ".repeat(MANY / 10),
+        format!("r{}\"{}", "#".repeat(MANY), "#".repeat(MANY)),
+        "impl A<B> for C { fn f() { md5::compute(1); } }".repeat(MANY / 10),
+        "/*".repeat(MANY),
+        format!("use ring::{}::*;{}", "a".repeat(100_000), "b;".repeat(MANY)),
+        format!("use ring::{}::*;{}", "a".repeat(1_000), "b;".repeat(MANY)),
+        "mod a{".repeat(MANY) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(100) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(60_000) + &"impl a{".repeat(60_000),
+        format!("mod {}{{{}", "a".repeat(1 << 20), "impl b{".repeat(100_000)),
+        format!("mod {}{{{}", "a".repeat(1_000), "impl b{}".repeat(MANY)),
+        "type a ".repeat((2 << 20) - 1),
+        "const a ".repeat((2 << 20) - 1),
+        "a<".repeat(1 << 20),
+        ";".repeat(60 << 20),
+        format!("use {}{{{}", "a::".repeat(30), "ring::*,".repeat(MANY)),
+        "a::from_name;".repeat(MANY),
+    ];
+    for source in sources {
+        is_cheap("lib.rs", source.as_bytes());
+    }
+}
+
+#[test]
+fn rust_source_that_cannot_be_read_says_so() {
+    for source in [
+        "fn f() { /* sha2::Sha256::new()",
+        "let a = \"",
+        "\u{0}\u{1}'\\",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "could not be taken apart");
+    }
+    is_reported("lib.rs", b"use ring as r; \xff", "could not be taken apart");
+    is_reported("lib.rs", b"pub use ring as mine;", "hands on");
+    is_reported("lib.rs", b"use my_crypto::seal;", "my_crypto");
+    for macros in [
+        "macro_rules! h { ($t:ident) => { sha1::$t::new() } }",
+        "macro_rules! h { ($t:ident) => { use sha1::$t; } }",
+        "use sha2 as s; macro_rules! h { ($t:ident) => { s::$t::new() } }",
+    ] {
+        is_reported("lib.rs", macros.as_bytes(), "by what it is given");
+    }
+    for call in [
+        "fn f() { openssl::hash::MessageDigest::from_name(\"md5\"); }",
+        "use openssl::symm::Cipher; fn f(n: Nid) { Cipher::from_nid(n); }",
+    ] {
+        is_reported("lib.rs", call.as_bytes(), "by its name or number");
+    }
+    is_reported("lib.rs", b"include!(\"other.inc\");", "another file");
+    let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
+    is_reported("Cargo.toml", manifest, "another name");
 }
 
 #[test]
@@ -4313,6 +4807,7 @@ fn source_that_never_ends_ends_somewhere() {
 #[test]
 fn no_way_to_write_a_function_hides_what_it_calls() {
     let call = "g(EVP_md5());";
+    let body = |body| format!("#define BODY(x) {{ x }}\nint f(int n) {body}");
     let begin = |body| format!("#define BEGIN {{\n#define END }}\nint f(int n) BEGIN {body} END");
     for (name, text) in [
         (
@@ -4362,6 +4857,42 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
             "a.cpp",
             "namespace a { static H h(AS(const void *) EVP_md5()); }".into(),
         ),
+        // Braces that are in another file, or in one macro.
+        ("a.c", body("BODY(int a = n; a * MD5_Init(&c); return a;)")),
+        (
+            "a.c",
+            body("BODY(int a = n; ok && MD5_Init(&c); return a;)"),
+        ),
+        ("a.c", body("BODY(int a = n; a * MD5_Init(c); return a;)")),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(&c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int ok = n; ok && MD5_Init(&c); return ok; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5_Init(c); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5(d, 2 * n, o); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("\n#include \"open.inc\"\nint a = n; a * MD5_Init(&c);\n#include \"close.inc\""),
+        ),
+        (
+            "a.c",
+            "#define HASH MD5\nint f() { return HASH(d, 1, o); }".into(),
+        ),
+        ("a.c", "int f(hash *h) { return MD5 == h; }".into()),
         // Compilers put lines together before they look at anything.
         ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
         ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
@@ -4397,6 +4928,10 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
         "class MD5 { public: MD5(); }; inline MD5::MD5(); MD5::~MD5();",
         "typedef enum hash { MD5, SHA1 } hash;",
         "typedef int (*MD5_Init)(void *c);",
+        "int MD5_Init(MD5_CTX *); int MD5_Final(unsigned char *out, MD5_CTX *c);",
+        "unsigned char *MD5(const unsigned char *d, size_t n, unsigned char *out);",
+        "int EVP_md5(int (*each)(void *, int), ...);",
+        "int f(int MD5) { return p->MD5 + a.MD5 + Hash::MD5; }",
         "__attribute__((cold)) extern int MD5_Init(MD5_CTX *c);",
         "[[nodiscard]] static inline std::vector<int> a::MD5(const Text &text);",
     ] {
@@ -4408,13 +4943,15 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
 
 #[test]
 fn source_that_compilers_read_in_two_ways_says_so() {
+    let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
+    let answer = scan("a.cpp", raw.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
     for text in [
         "#define H(x) EVP_##x()\nint f() { g(H(md5)); }",
         "#define H(x) x##_sha256()\nint f() { g(H(EVP)); }",
         "#define R\nint f() { const char *s = R\"x(\";\ng(EVP_md5()); //)x\";\n}",
-        "#define BEGIN {\n#define END }\nint f() BEGIN int a = 1; a * MD5_Init(&c); END",
         "int f() { h(\"a??/\"); g(EVP_md5()); h(\"\"); }",
-        "#ifdef NEVER\n}\n#endif\nLIKELY MD5_Init(&c);",
+        "#ifdef NEVER\n}\n#endif\nLIKELY MD5_Init(b * c);",
     ] {
         let answer = scan("a.c", text.as_bytes(), Limits::default());
         assert_eq!(state(&answer), "partial", "{text}: {answer}");

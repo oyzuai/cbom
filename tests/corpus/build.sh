@@ -35,6 +35,8 @@ go_program planted windows amd64 go-windows-amd64.exe &
 go_program planted darwin arm64 go-darwin-arm64 &
 go_program planted linux amd64 go-pie -buildmode=pie &
 go_program tls linux amd64 go-tls &
+go_program checks linux amd64 go-checks &
+go_program checks linux arm64 go-checks-arm64 &
 go_program clean linux amd64 go-clean &
 wait
 # These are also read as they were written.
@@ -48,6 +50,10 @@ jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 javac -g:source,lines --release 17 -d "$work/java/joined" \
   "$here"/src/joined/java/src/main/java/com/example/shop/*.java
 jar_of "$out/joined.jar" -C "$work/java/joined" .
+# What these are called is all that matters of the libraries.
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"
+jar_of "$out/checks.jar" -C "$work/java/checks" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
@@ -88,6 +94,15 @@ pack "$work/single/Planted" dotnet-single-file
 cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
 (cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
 cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
+
+# One assembly for each way in which an address can come to a client.
+cp -r "$here/src/dotnet/opens" "$work/dotnet-opens"
+for part in $(sed -n 's/^#e*l*if //p' "$work/dotnet-opens/Opens.cs"); do
+  (cd "$work/dotnet-opens" && rm -rf obj \
+    && dotnet build -v q --nologo -c Release -p:Part="$part" -o "$work/opens-out")
+  mkdir -p "$work/opens" && cp "$work/opens-out/$part.dll" "$work/opens"
+done
+jar_of "$here/opens.zip" --no-manifest -C "$work/opens" .
 
 bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
@@ -220,7 +235,14 @@ rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
 rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
 rust_program planted aarch64-apple-darwin release rust-darwin-arm64
 rust_program tls "" release rust-tls
+# The same program as source, as registries have it.
+cp -r "$here/src/rust" "$work/rust-source"
+(cd "$work/rust-source" && CARGO_TARGET_DIR=$work/rust-crate \
+  cargo package -q --locked --no-verify --allow-dirty -p planted)
+cp "$work/rust-crate/package/planted-1.0.0.crate" "$out"
 rust_program clean "" release rust-clean
+(cd "$here/src/joined/rust" && CARGO_TARGET_DIR=$work/rust-joined cargo build -q --locked --release)
+pack "$work/rust-joined/release/shop" rust-joined
 
 # What is not read yet.
 
@@ -241,6 +263,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/machines.tar.gz" -C "$settings/machines" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

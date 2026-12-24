@@ -68,3 +68,10 @@ fn main() {
     let sizes = [ciphers(text), digests(text), signatures(text), exchanges()];
     println!("{sizes:?} {:?}", passwords(text));
 }
+
+/// The compiler leaves this out, so only the source has it. It is at the end so
+/// that the lines of everything else stay what they are.
+#[cfg(feature = "legacy")]
+pub fn legacy(text: &[u8]) -> Vec<u8> {
+    md4::Md4::digest(text).to_vec()
+}

@@ -107,6 +107,18 @@ const FILES: &[(&str, &str)] = &[
         include_str!("corpus/src/settings/windows/schannel.reg"),
     ),
     (
+        "init.pp",
+        include_str!("corpus/src/settings/machines/shop/manifests/init.pp"),
+    ),
+    (
+        "default.rb",
+        include_str!("corpus/src/settings/machines/cookbook/attributes/default.rb"),
+    ),
+    (
+        "recipe.rb",
+        include_str!("corpus/src/settings/machines/cookbook/recipes/default.rb"),
+    ),
+    (
         "main.bicep",
         include_str!("corpus/src/settings/azure/main.bicep"),
     ),
@@ -233,6 +245,14 @@ fn a_secret_is_never_repeated() {
         ("a.cmd", "echo SECRET > tls.conf\nfor %%a in (SECRET) do tool --tls-password SECRET SECRET\n\"a SECRET\\tool.exe\" SECRET\n"),
         ("a.cmd", "reg add HKLM\\SCHANNEL\\SECRET /v Enabled /d SECRET\nreg add HKLM\\a /v TlsKey /d SECRET\nfor /f %%a in ('SECRET\n"),
         ("a.reg", "[HKLM\\SCHANNEL\\Ciphers\\SECRET]\n\"Enabled\"=dword:00000001\n[HKLM\\a]\n\"TlsKey\"=\"SECRET\"\n\"Cipher\"=\"SECRET\"\n"),
+        ("a.pp", "$tls_password = 'SECRET'\n$cipher = 'SECRET'\n$x = ['SECRET', 'md5']\nSECRET { 'SECRET': tls_password => 'SECRET', cipher => 'SECRET', digest => SECRET }\n"),
+        ("a.pp", "exec { 'openssl enc -k SECRET': unless => 'tool md5 SECRET', command => [['tool', 'SECRET', 'md5'], 'mysql -pSECRET'] }\nexec { 'tool SECRET openssl': }\n"),
+        ("a.pp", "$a = pw_hash('SECRET', 'SECRET', 'SECRET')\n$b = md5('SECRET')\n$c = generate('/bin/openssl', 'SECRET')\n$d = Deferred('pw_hash', ['SECRET', 'SECRET'])\n$e = 'SECRET'.sha256\n"),
+        ("a.pp", "ssl_pkey { 'SECRET': authentication => 'SECRET', size => 'SECRET', password => 'SECRET' }\nfile { '/a': content => @(\"SECRET\")\nssl_password SECRET;\nSECRET\n}\n"),
+        ("a.pp", "include SECRET::ssl\nclass { 'SECRET': ssl_key => \"SECRET ${SECRET}\" }\n$tls = 'SECRET"),
+        ("a.rb", "default['SECRET']['tls_password'] = 'SECRET'\ndefault['cipher'] = 'SECRET'\noverride['a']['ssl'] = %w(SECRET md5)\ndefault['a']['tls_key'] = \"SECRET#{SECRET}\"\n"),
+        ("a.rb", "include_recipe 'SECRET'\nSECRET 'SECRET' do\n cipher 'SECRET'\n tls_password lazy { 'SECRET' }\n digest SECRET\nend\nexecute 'openssl enc -k SECRET'\nshell_out('openssl', 'SECRET')\n"),
+        ("a.rb", "include_recipe 'a'\nopenssl_rsa_private_key 'SECRET' do\n key_pass 'SECRET'\n key_cipher 'SECRET'\n key_length SECRET\nend\nbash 'SECRET' do\n code <<~SECRET\n  openssl enc -k SECRET\n  SECRET\n user 'SECRET'\n"),
         ("a.bicep", "param tls string = 'SECRET'\nvar cipher = 'SECRET'\nresource a 'SECRET' = {\n tlsPassword: 'SECRET'\n algorithm: 'SECRET'\n SECRET: 1\n}\n"),
         ("a.bicep", "resource a 'A/b@1' = {\n ipsecEncryption: 'SECRET'\n dhGroup: 'SECRET'\n kty: 'SECRET'\n keys: ['SECRET', 'encrypt']\n commandToExecute: 'SECRET md5 SECRET'\n}\n"),
         ("a.bicep", "module a 'br:SECRET' = {}\nmodule b 'ts/SECRET' = {}\nvar x = '''\nssl_password SECRET;\n'''\nvar y = base64('SECRET', md5('SECRET'))\n"),
@@ -309,6 +329,16 @@ fn what_a_variable_or_a_template_chooses_is_not_guessed() {
         ("Dockerfile", "FROM a\nRUN ssh-keygen -t ${TYPE:-rsa} -f a\n"),
         ("nginx.conf", "server {\n  ssl_ciphers $ciphers;\n}\n"),
         ("a.cnf", "default_md = $ENV::DIGEST\n"),
+        ("a.pp", "a { 'b': ssl_ciphers => $ciphers }\n"),
+        ("a.pp", "a { 'b': ssl_key => $ssl_key }\n"),
+        ("a.pp", "$cipher = $old ? { true => 'aes-128-cbc', default => 'aes-256-gcm' }\n"),
+        ("a.pp", "$cipher = lookup('a', String, 'first', 'aes-128-cbc')\n"),
+        ("a.pp", "exec { \"openssl dgst -${hash} a\": }\n"),
+        ("a.pp", "ssl_pkey { 'a': size => $size }\n"),
+        ("a.pp", "$a = pw_hash($b, $kind, 'x')\n"),
+        ("a.rb", "default['a']['cipher'] = node['b'] ? 'aes-128-cbc' : 'aes-256-gcm'\n"),
+        ("a.rb", "include_recipe 'a'\nopenssl_dhparam 'a' do\n key_length new_resource.size\nend\n"),
+        ("a.rb", "include_recipe 'a'\na 'b' do\n ssl_ciphers node['b']['ciphers']\n ssl_certificate new_resource.cert\nend\n"),
         (".env", "CIPHER=${OTHER}\n"),
         ("a.sh", "openssl enc \"-$cipher\" -in a\n"),
         ("a.sh", "openssl genpkey -algorithm \"$(cat kind)\"\n"),
@@ -742,6 +772,81 @@ fn a_text_cannot_take_long() {
     let values = many("\"Enabled\"=dword:1\n");
     texts.push(("a.reg", format!("[{far}SCHANNEL\\Ciphers\\RC4]\n{values}")));
     // Bicep, and the templates of Azure and Pulumi.
+    for part in [
+        "a { 'b': c => ",
+        "a { 'b': c => 1 }\n",
+        "a { 'b':\n",
+        "a { 'b': tls_key => $c }\n",
+        "'b': digest => 'md5';\n",
+        "$a = ",
+        "$a = $b ? { ",
+        "$a = if $b { ",
+        "$a.b |$c| { ",
+        "A['b'] ",
+        "@(A)\n",
+        "@(A) ",
+        "\"${",
+        "\"${a}\" ",
+        "md5(",
+        "pw_hash(a, 'md5', ",
+        "Deferred('pw_hash', [",
+        "join([",
+        "Sensitive(",
+        "[[",
+        "{ a => ",
+        "exec { 'md5sum a': unless => [",
+        "include md5::a, ",
+        "/",
+        "$tls = 'a'\n",
+        "file { '/a.conf': content => 'tls {' }\n",
+    ] {
+        texts.push(("a.pp", many(part)));
+        texts.push(("a.pp", format!("exec {{ 'a': command => {}", many(part))));
+    }
+    for part in [
+        "a 'b' do\n",
+        "a 'b' do\n tls_key c\nend\n",
+        "a 'b' do\n c d\n",
+        "if a\n",
+        "end\n",
+        "a b ",
+        "tls_key b\n",
+        "a { ",
+        "a [",
+        "a(",
+        "default['a']",
+        "default['a'] = [",
+        "default['tls'] = 'a'\n",
+        "<<A ",
+        "<<A\n",
+        "<<~A\nb\nA\n",
+        "\"#{",
+        "%w(a ",
+        "%w(a b) ",
+        "/a",
+        "=begin\n",
+        "execute 'md5sum a'\n",
+        "shell_out(",
+        "shell_out('a', ",
+        "variables(tls: ",
+    ] {
+        texts.push(("a.rb", format!("include_recipe 'a'\n{}", many(part))));
+        texts.push((
+            "a.rb",
+            format!("include_recipe 'a'\na 'b' do\n{}", many(part)),
+        ));
+    }
+    // What is in a function is looked at for each one that it is in.
+    for (name, begin, end) in [
+        ("a.pp", "$a = generate('a', ", ")"),
+        ("a.pp", "$a = pw_hash('a', ", ")"),
+        ("a.pp", "a { 'b': c => {", "} }"),
+        ("a.rb", "shell_out('a', ", ")"),
+        ("a.rb", "a 'b' do\n", "end\n"),
+    ] {
+        let text = format!("{}1{}", begin.repeat(60_000), end.repeat(60_000));
+        texts.push((name, format!("include_recipe 'a'\n{text}")));
+    }
     for part in [
         "(",
         "[",
@@ -1956,6 +2061,81 @@ fn what_java_does_not_check_is_said() {
             ),
             None => assert!(!findings.contains("off\""), "{text}: {findings}"),
         }
+    }
+}
+
+#[test]
+fn what_puppet_and_chef_have_is_read() {
+    let chef = |text: &str| format!("include_recipe 'a'\n{text}");
+    for (name, text, expected, reason) in [
+        ("a.pp", "a { 'b': ssl_protocols => 'TLSv1.2' }\n", &["TLS"][..], ""),
+        ("a.pp", "a { 'b': ensure => absent, ssl_protocols => 'TLSv1.2' }\n", &[][..], ""),
+        ("a.pp", "a { default: digest => 'sha384'; ['b', 'c']: size => 1 }\n", &["SHA-384"][..], ""),
+        ("a.pp", "@@a { 'b': c => 1; 'd': digest => 'sha384', }\n", &["SHA-384"][..], ""),
+        ("a.pp", "a { 'b': since => { 'ssl_cert' => '9.2', 'ssl_ciphers' => '10' } }\n", &[][..], ""),
+        ("a.pp", "A { digest => 'sha384' }\n", &["SHA-384"][..], ""),
+        ("a.pp", "A['b'] -> C['d'] { digest => 'sha384' }\n", &["SHA-384"][..], ""),
+        ("a.pp", "if $a { b { 'c': digest => 'sha384' } } elsif $a =~ /{'/ { } else { b { 'd': digest => 'sha224' } }\n", &["SHA-224", "SHA-384"][..], ""),
+        ("a.pp", "case $a { 'b', /^c'/: { d { 'e': digest => 'sha384' } } default: { } }\n", &["SHA-384"][..], ""),
+        ("a.pp", "class a ($digest = 'md5', $b = { 'digest' => 'md5' }) inherits c { d { 'e': digest => 'sha384' } }\n", &["SHA-384"][..], ""),
+        ("a.pp", "define a($digest = 'md5') { }\n# md5\n/* md5 ' */\n", &[][..], ""),
+        ("a.pp", "$a = $b.map |$c| { d($c) }\n$digest = 'sha384'\n", &["SHA-384"][..], ""),
+        ("a.pp", "$digest = 'sha384' $b = 1\n", &["SHA-384"][..], ""),
+        ("a.pp", "a { 'b': c => { 'digest' => Sensitive('sha384') }, d => [{ digest => 'sha224' }] }\n", &["SHA-224", "SHA-384"][..], ""),
+        ("a.pp", "sshd_config { 'Ciphers': value => 'aes128-ctr' }\n", &["AES-CTR-128"][..], ""),
+        ("a.pp", "file { '/etc/ssh/sshd_config': content => \"Ciphers aes128-ctr\\n\" }\n", &["AES-CTR-128", "SSH"][..], ""),
+        ("a.pp", "file { 'b': path => '/etc/ssh/sshd_config', content => @(END) }\n  Ciphers aes128-ctr\n  | END\n", &["AES-CTR-128", "SSH"][..], ""),
+        ("a.pp", "file_line { 'b': path => '/etc/ssh/sshd_config', line => 'Ciphers aes128-ctr' }\n", &["AES-CTR-128", "SSH"][..], ""),
+        ("a.pp", "exec { 'b': command => ['openssl', 'dgst', '-sha384', $c] }\n", &["SHA-384"][..], ""),
+        ("a.pp", "exec { 'b': command => 'c', unless => ['true', 'openssl dgst -sha384 c'] }\n", &["SHA-384"][..], ""),
+        ("a.pp", "exec { 'b': provider => powershell, command => 'Get-FileHash c -Algorithm SHA384' }\n", &["SHA-384"][..], ""),
+        ("a.pp", "cron { 'openssl dgst -md5 c': command => 'openssl dgst -sha384 c' }\n", &["SHA-384"][..], ""),
+        ("a.pp", "dhparam { 'b': }\n", &["DH-512"][..], ""),
+        ("a.pp", "ssl_pkey { 'b': }\n", &["RSA-2048"][..], ""),
+        ("a.pp", "ssl_pkey { 'b': authentication => ec }\n", &["EC-P-384"][..], ""),
+        ("a.pp", "openssl::certificate::x509 { 'b': key_size => 4096 }\n", &["RSA-4096"][..], "its own default"),
+        ("a.pp", "$a = pw_hash('b', 'SHA-512', 'c')\n", &["SHA-512"][..], ""),
+        ("a.pp", "$a = postgresql::postgresql_password('b', 'c', false, 'md5')\n", &["MD5"][..], ""),
+        ("a.pp", "$a = postgresql::postgresql_password('b', 'c')\n", &[][..], "its own default"),
+        ("a.pp", "$a = $b.sha256\n$c = \"${sha1('d')}\"\n", &["SHA-256"][..], "chooses which"),
+        ("a.pp", "include apache::mod::ssl\n", &[][..], "names cryptography"),
+        ("a.pp", "a { 'b': digest => 'sha384' }\n$c = 'd\n", &["SHA-384"][..], "to its end"),
+        ("a.pp", "begin\n writeln(md5('a'));\nend.\n", &[][..], "not read"),
+        ("a.pp", "procedure a;\nbegin\n b := md5('a');\nend;\n", &[][..], "not read"),
+        ("a.pp", "unit Main;\n{ md5 ' }\ninterface\nuses Classes;\n", &[][..], "not read"),
+        ("a.rb", "default['a']['digest'] = 'sha384'\n", &["SHA-384"][..], ""),
+        ("a.rb", "default['a']['digest'] =\n  'sha384' if b\n", &["SHA-384"][..], ""),
+        ("a.rb", "node.override['a'] = { hash_algorithm: 'sha384', 'b' => { :hash_algorithm => 'sha224' } }\n", &["SHA-224", "SHA-384"][..], ""),
+        ("a.rb", "if node['a']['digest'] == 'md5'\nend\ninclude_recipe 'a'\n", &[][..], ""),
+        ("a.rb", &chef("a 'b' do\n hash_algorithm 'sha384' if c\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("a 'b' do\n if c\n  hash_algorithm('sha384')\n end\n d.each do |e|\n  hash_algorithm 'md5'\n end\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("a 'b' do\n hash_algorithm 'sha384'\n action :delete\nend\n"), &[][..], ""),
+        ("a.rb", &chef("%w(a b).each do |c|\n d c do\n  hash_algorithm lazy { 'sha384' }\n end\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("property :digest, String, default: 'md5'\naction :create do\n a 'b' do\n  hash_algorithm 'sha384'\n end\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("while a do\n b\nend\nc 'd' do\n hash_algorithm 'sha384'\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("execute 'a' do\n command <<~END\n  openssl dgst -sha384 b\n END\n not_if 'openssl dgst -sha224 b'\nend\n"), &["SHA-224", "SHA-384"][..], ""),
+        ("a.rb", &chef("execute 'openssl dgst -sha384 b'\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("powershell_script 'a' do\n code 'Get-FileHash c -Algorithm SHA384'\nend\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("script 'a' do\n interpreter 'python'\n code 'hashlib.md5(b)'\nend\n"), &[][..], "names cryptography"),
+        ("a.rb", &chef("a = shell_out!('openssl', 'dgst', '-sha384', 'b', timeout: 5)\n"), &["SHA-384"][..], ""),
+        ("a.rb", &chef("openssl_dhparam 'a'\n"), &["DH-2048"][..], ""),
+        ("a.rb", &chef("openssl_rsa_private_key 'a' do\n key_pass 'b'\nend\n"), &["3DES", "RSA-2048"][..], ""),
+        ("a.rb", &chef("openssl_ec_private_key 'a' do\n key_curve 'secp521r1'\nend\n"), &["EC-P-521"][..], ""),
+        ("a.rb", &chef("openssl_x509_request 'a' do\n key_file 'b'\nend\n"), &[][..], "its own default"),
+        ("a.rb", &chef("openssl_x509_certificate 'a' do\n key_type 'ec'\nend\n"), &["EC-P-256"][..], "its own default"),
+        ("a.rb", &chef("a 'b' do\n c 1\nend if d\ne 'f' do end; if g\n hash_algorithm 'md5'\nend\n"), &[][..], ""),
+        ("a.rb", &chef("a 'b' do\n c end = if d\n hash_algorithm 'md5'\nend\n"), &[][..], ""),
+        ("a.rb", &chef("=begin\na 'b' do\n hash_algorithm 'md5'\nend\n=end\na = b / 2 # '\nc = /'/\nd 'e' do\n hash_algorithm 'sha384'\nend\n"), &["SHA-384"][..], ""),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        named.dedup();
+        let said = unread(&answer);
+        assert_eq!(named, expected, "{text}: {said}");
+        assert!(said.contains(reason), "{text}: {said}");
+        // Without a reason to say more, all of it is read.
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
 }
 

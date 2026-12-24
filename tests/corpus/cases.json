@@ -463,6 +463,12 @@
         "kind": "protocol"
       }
     ],
+    "java-checks": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "image": [
       {
         "name": "CN=rsa.example",
@@ -2688,6 +2694,149 @@
         "evidence": "config"
       }
     ],
+    "rust-off": [
+      {
+        "name": "MD4",
+        "kind": "digest"
+      }
+    ],
+    "machines": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CTR-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CTR-192",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "Camellia-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-3072",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-4096",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "UMAC",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "SSH",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
     "c-shipped": [
       {
         "name": "AES-GCM-256",
@@ -2842,11 +2991,47 @@
       "coverage": "covered"
     },
     {
+      "artifact": "go-checks.zst",
+      "stack": "Go",
+      "shape": "TLS client",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "go-checks-arm64.zst",
+      "stack": "Go",
+      "shape": "TLS client for Linux on ARM",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
       "artifact": "go-clean.zst",
       "stack": "Go",
       "shape": "Program without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "checks.jar",
+      "stack": "Java",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "planted.jar",
@@ -4238,6 +4423,18 @@
       ]
     },
     {
+      "artifact": "machines.tar.gz",
+      "stack": "Puppet and Chef",
+      "shape": "Manifests, recipes, attributes",
+      "planted": [
+        "machines"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
       "artifact": "lookup.jar",
       "stack": "Java",
       "shape": "Jar that asks by reflection",
@@ -4252,6 +4449,18 @@
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
       }
+    },
+    {
+      "artifact": "checks.dex",
+      "stack": "Android",
+      "shape": "TLS client",
+      "planted": [
+        "java-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "android-debug.apk",
@@ -4734,6 +4943,17 @@
       "unread": [
         "has WebAssembly with code of its own"
       ]
+    },
+    {
+      "artifact": "planted-1.0.0.crate",
+      "stack": "Rust",
+      "shape": "Crate, which is source",
+      "planted": [
+        "rust",
+        "rust-off"
+      ],
+      "coverage": "covered",
+      "source": true
     }
   ],
   "joined": [
@@ -4766,6 +4986,11 @@
       "stack": "Ruby",
       "source": "ruby",
       "artifact": "ruby-joined.gem"
+    },
+    {
+      "stack": "Rust",
+      "source": "rust",
+      "artifact": "rust-joined.zst"
     },
     {
       "stack": "C and C++",

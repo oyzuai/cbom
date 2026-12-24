@@ -76,7 +76,9 @@ it is, and has a reader for each:
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
-  made the cipher.
+  made the cipher. The addresses that it connects to are followed through all of the
+  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  `HttpClient` uses TLS.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
@@ -95,7 +97,7 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
@@ -204,8 +206,22 @@ Whether it also checks who answers is a word on each place (`crypto/checks.rs`):
 or `hostname-off` where the certificate can be that of anyone. It comes from what is
 written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
 as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
-reaches isn't told. A value that is only known when the program runs is reported as
-not read. No word means that nothing was seen, and never that the check is on.
+reaches isn't told. In a Go program the type `tls.Config` tells where in it
+`InsecureSkipVerify` is, and code that makes one and puts a 1 there turns the check
+off. One that isn't made in the same function, is on the stack or is laid out by the
+compiler in the data of the program isn't seen, which the source can still show. With a
+`VerifyConnection` of its own the program may check by itself.
+
+Java has no setting for it: a program gives the platform a class of its own that says
+yes to everything. `java/checks.rs` looks at each method that is asked. Its code is
+followed along every way, from the class or from the words of the source, and what can
+come to its end without calling anything that could be a check lets everyone through. If
+there is a check on other ways only the running program knows. A call of one's own is
+taken to be a check, whatever it does. Classes and settings of libraries that do the same
+(`NoopHostnameVerifier`, `setTrustAll(true)`) are known by name. In a dependency none of
+this is told: many bring such a class for whoever asks for it, and that isn't yet a use.
+
+A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
@@ -331,6 +347,15 @@ there. Code that was built into its caller, or that can't panic, can leave nothi
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
+
+Rust source, also in a crate, is read by its words and signs and not compiled
+(`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and
+the other names for types of its file to the crate it is from: `Mac256::new` is
+`hmac::Hmac<sha2::Sha256>::new`. The function around it is spelled as the compiler
+spells it, with the name of the crate from `Cargo.toml`. All code counts, also what a
+feature turns off. What another file hands on is not followed: the line that hands it
+on is a finding, or is reported when it could be any part of a crate. Algorithms that
+a project has its own code for are found by their constants, as in programs.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

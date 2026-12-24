@@ -277,6 +277,8 @@ pub struct Cryptography {
     node: node::Later,
     /// The same for Python files.
     python: python::Later,
+    /// The Rust source, until it is known which crate each file is in.
+    rust: rust::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -336,6 +338,9 @@ enum Kind {
     PythonPackage,
     /// Where each place of a bundle came from.
     Map,
+    RustSource,
+    /// A `Cargo.toml`.
+    RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -660,10 +665,16 @@ impl Detector for Cryptography {
                 native::wasm::read(self, file, native::wasm::From { used, line: None });
             }
             Kind::Script => node::read(self, file)?,
+            Kind::RustSource => rust::read_source(self, file)?,
+            Kind::RustManifest => {
+                rust::manifest(self, file)?;
+                return Ok(());
+            }
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
                 scripts::read(self, file, &marks, language, form)?;
-                // `sshd_config.erb` is Ruby in the settings of SSH.
+                // `sshd_config.erb` is Ruby in the settings of SSH, and a recipe
+                // of Chef is settings in Ruby.
                 if let Some(format) = settings::around(file.path, file.bytes) {
                     settings::known(self, file, format, &marks);
                 }
@@ -727,6 +738,7 @@ impl Detector for Cryptography {
         node::finish(self);
         scripts::finish(self);
         python::finish(self);
+        rust::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
@@ -878,6 +890,9 @@ fn is_locale(bytes: &[u8]) -> bool {
 
 /// Lists of packages with a digest for each.
 const PACKAGES: &[&str] = &[
+    "cargo.lock",
+    // What `Cargo.toml` was made from in a crate.
+    "cargo.toml.orig",
     "package-lock.json",
     ".package-lock.json",
     "npm-shrinkwrap.json",
@@ -933,7 +948,6 @@ fn is_manual(bytes: &[u8]) -> bool {
 fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
         "pyx" | "pxd" | "pxi" => "Cython is not read yet",
-        "rs" => "Rust source is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
         | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
@@ -982,6 +996,12 @@ fn kind(file: &File) -> Kind {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "rs" {
+        return Kind::RustSource;
+    }
+    if name == "cargo.toml" {
+        return Kind::RustManifest;
     }
     if let Some(what) = scripts::compiled(bytes) {
         return Kind::Other(what);
