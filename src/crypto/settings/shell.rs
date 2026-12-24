@@ -785,7 +785,7 @@ fn script(reader: &mut Reader, call: &Call, path: &str) {
         return call.missed(reader, RUNS);
     }
     let place = format!("{}:{}", reader.file.path, reader.at(call.line));
-    reader.into.runs(name, place);
+    reader.into.needs(name, super::super::NO_SCRIPT, place);
 }
 
 /// `sh -c text`, `sh file`, and what a shell reads where it has neither.

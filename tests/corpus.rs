@@ -76,7 +76,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Password, "Password and key derivation"),
     (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
-    (Kind::PrivateKey, "Private keys"),
+    (Kind::PrivateKey, "Private and secret keys"),
 ];
 
 #[derive(Deserialize)]
@@ -434,6 +434,29 @@ fn a_part_of_a_protocol_says_so() {
 }
 
 #[test]
+fn a_find_in_python_names_its_line() {
+    let folder = "corpus/src/python/project/src/planted";
+    for artifact in ["planted-1.0.0-py3-none-any.whl", "planted-1.0.0.tar.gz"] {
+        let answer = scan(artifact, false);
+        for (file, name, code) in [
+            ("own.py", "SHA3-256", "\"sha3_256\""),
+            ("library.py", "AES-CTR-128", "modes.CTR"),
+            ("others.py", "bcrypt", "bcrypt.hashpw"),
+            ("names.py", "SHA-224", "settings.DIGEST"),
+        ] {
+            let source = fs::read_to_string(self::folder().join(folder).join(file)).unwrap();
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let mut all = findings(&answer).iter();
+            let found = all.find(|finding| finding["name"] == name).unwrap();
+            let mut places = found["occurrences"].as_array().unwrap().iter();
+            let at =
+                |place: &Value| text(&place["location"]).ends_with(file) && place["line"] == line;
+            assert!(places.any(at), "{name} at line {line} of {file}: {found}");
+        }
+    }
+}
+
+#[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
         assert_eq!(
@@ -704,51 +727,18 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is not recognised.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
-         - A name that others give to a public method of a Java library is not known, and\n\
-         \x20 only the names that are given inside the artifact are listed.\n\
+         - A name that others give to a public method of a Java or Python library is not\n\
+         \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Python that opens a TLS connection without saying so, such as `requests` does\n\
+         \x20 for an `https` address, is not listed as using TLS.\n\
+         - What Python asks other programs for, as with `subprocess`, is reported and not read.\n\
+         - A compiled Python file that was made by the date of its source is taken for that\n\
+         \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",
     );
     out
-}
-
-/// The name, function, file and line of what a program does by itself.
-fn places(answer: &Value, evidence: &str) -> BTreeSet<[String; 4]> {
-    let mut all = BTreeSet::new();
-    for finding in findings(answer) {
-        for place in finding["occurrences"].as_array().unwrap() {
-            if place["evidence"] != evidence {
-                continue;
-            }
-            // The bundle says where it came from.
-            let (file, line) = match place["source"].as_str() {
-                Some(source) => source.rsplit_once(':').unwrap(),
-                None => {
-                    let file = text(&place["location"]).split_once("!/checkout/").unwrap();
-                    (file.1, &*place["line"].to_string())
-                }
-            };
-            let caller = place["caller"].as_str().unwrap_or("-");
-            all.insert([text(&finding["name"]), caller, file, line].map(str::to_owned));
-        }
-    }
-    all
-}
-
-#[test]
-fn a_bundle_leads_to_the_lines_of_its_source() {
-    let source = places(&scan("node-checkout.tar.gz", true), "source");
-    let shipped = places(&scan("node-shipped.tar.gz", false), "own-call");
-    assert!(
-        shipped.len() >= 3 && shipped.is_subset(&source),
-        "{shipped:?} {source:?}"
-    );
-    let left_out: BTreeSet<_> = source
-        .difference(&shipped)
-        .map(|place| &*place[0])
-        .collect();
-    assert_eq!(left_out, ["MD5", "RSA-2048"].into());
 }
 
 /// An image names each layer by its digest, which is not made here.

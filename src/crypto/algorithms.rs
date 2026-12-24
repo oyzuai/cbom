@@ -91,6 +91,7 @@ const ALGORITHMS: &[Row] = &[
     ("AES-CCM", "ae", Some("AES"), None),
     ("AES-CFB", "block-cipher", Some("AES"), None),
     ("AES-CTR", "block-cipher", Some("AES"), None),
+    ("AES-EAX", "ae", Some("AES"), None),
     ("AES-ECB", "block-cipher", Some("AES"), None),
     ("AES-GCM", "ae", Some("AES"), None),
     ("AES-GCM-SIV", "ae", Some("AES"), None),

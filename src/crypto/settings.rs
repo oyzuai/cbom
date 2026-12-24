@@ -5,6 +5,7 @@
 //! as in any other file.
 
 mod docker;
+mod dotnet;
 mod lines;
 mod meaning;
 mod names;
@@ -15,6 +16,7 @@ mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod xml;
 mod yaml;
 
 use super::{material, Cryptography, Evidence, File, Occurrence};
@@ -35,6 +37,8 @@ pub(super) enum Format {
     Ssh,
     Shell,
     Sql,
+    /// XML for the classic .NET Framework.
+    Dotnet,
 }
 
 impl Format {
@@ -87,6 +91,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with(".env") || name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if dotnet::is_config(name, bytes) {
+        return Some(Format::Dotnet);
+    }
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     // A text for people that is filled in.
     if name.ends_with(".md.gotmpl") {
@@ -103,7 +110,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
             let is_near = path.contains("nginx/") || name.starts_with("nginx");
             let is_nginx = || {
                 let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
-                nginx::is_nginx(&text)
+                nginx::is_nginx(&text, is_near)
             };
             (!extension.is_empty() || is_near)
                 .then(is_nginx)?
@@ -174,6 +181,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
         Format::Sql => sql::read(reader, &text),
+        Format::Dotnet => dotnet::read(reader, &text),
     }
 }
 
