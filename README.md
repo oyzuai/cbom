@@ -46,6 +46,10 @@ offer it. The entry of the protocol lists what it offers.
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
 
+Each find also says what it is inside of. An image's layers, and the jars and programs
+in them, are components of their own with their SHA-256 digests, which are the ones
+that their own builds and registries know them by.
+
 ## Building it
 
 With Rust 1.99 or later:

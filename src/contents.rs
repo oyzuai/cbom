@@ -3,17 +3,19 @@
 //! the bill of an image and the bill of a jar in it are told to be about the same
 //! jar.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write,
     io::{self, Read},
 };
 
-/// What the paths may take. An artifact with more in it than this has no digest
-/// for the rest.
+/// What the paths may take. An artifact with more in it than this doesn't list
+/// the rest. Where its findings are still says it.
 const MAX_KEPT: usize = 64 << 20;
+/// Archives are not opened as deep as this, and a name can look like many.
+const MAX_AROUND: usize = 32;
 
 /// Every archive and program that was opened, by its path.
 #[derive(Default)]
@@ -25,7 +27,7 @@ pub struct Contents {
 }
 
 pub struct Content {
-    /// `None` when two files have the same path.
+    /// `None` when it isn't certain, such as for two files with the same path.
     sha256: Option<String>,
     /// Of what was in it, for a compressed file. An image names its layers by
     /// both.
@@ -48,59 +50,65 @@ impl Contents {
         }
     }
 
-    /// A file that was read from its start to its end. `inner` is what was read
-    /// by the same path meanwhile, and `before` what was there already.
-    pub fn read(&mut self, path: &str, sha256: String, before: Option<Content>) {
-        let mut content = match self.take(path) {
-            // It was compressed.
-            Some(inner) => Content {
+    /// A file was read. `sha256` is there when it was read as a stream, and
+    /// `before` is what had the same path earlier.
+    pub fn read(&mut self, path: &str, sha256: Option<String>, before: Option<Content>) {
+        let inner = self.take(path);
+        let content = match (inner, sha256) {
+            // What a compressed file has in it was read by the same path.
+            (Some(inner), Some(sha256)) => Some(Content {
                 unpacked: inner.unpacked.or(inner.sha256),
                 is_program: inner.is_program,
                 sha256: Some(sha256),
-            },
-            None => Content::new(sha256, false),
+            }),
+            (None, Some(sha256)) => Some(Content::new(sha256, false)),
+            (inner, None) => inner,
         };
-        if before.is_some() {
-            (content.sha256, content.unpacked) = (None, None);
+        let content = match (content, before) {
+            (Some(one), Some(other)) => Some(Content {
+                sha256: None,
+                unpacked: None,
+                is_program: one.is_program && other.is_program,
+            }),
+            (content, before) => content.or(before),
+        };
+        if let Some(content) = content {
+            self.add(path, content);
         }
-        self.add(path, content);
     }
 
     /// Those that a finding is in, without the artifact itself.
     pub fn answer(&self, artifact: &str, findings: &Value) -> Vec<Value> {
-        let lists = findings.as_object().into_iter().flat_map(|all| all.values());
+        let lists = findings.as_object().into_iter().flat_map(Map::values);
         let occurrences = lists
             .flat_map(|list| list.as_array().into_iter().flatten())
             .flat_map(|finding| finding["occurrences"].as_array().into_iter().flatten());
-        let mut used = BTreeSet::new();
-        for location in occurrences.filter_map(|place| place["location"].as_str()) {
-            let ends = location.match_indices("!/").map(|(at, _)| at);
-            used.extend(ends.map(|at| &location[..at]));
-            // A class or a certificate is nothing that is built by itself.
-            if self.known.get(location).is_some_and(|content| content.is_program) {
-                used.insert(location);
-            }
-        }
-        let used = used.into_iter().filter(|path| *path != artifact);
-        used.map(|path| {
-            let content = self.known.get(path);
-            let is_program = content.is_some_and(|content| content.is_program);
-            let kind = if is_program { "program" } else { "archive" };
-            let mut out = json!({"path": path, "kind": kind});
-            if let Some(content) = content {
-                for (key, digest) in [
-                    ("sha256", &content.sha256),
-                    ("unpacked_sha256", &content.unpacked),
-                ] {
-                    if let Some(digest) = digest {
-                        out[key] = json!(digest);
+        let locations: BTreeSet<_> = occurrences
+            .filter_map(|place| place["location"].as_str())
+            .collect();
+        let mut used = BTreeMap::new();
+        for location in locations {
+            for path in around(location).filter(|path| *path != artifact) {
+                if let Some(content) = self.known.get(path) {
+                    // A class or a certificate is nothing that is built by itself.
+                    if path.len() < location.len() || content.is_program {
+                        used.insert(path, content);
                     }
                 }
             }
-            out
-        })
-        .collect()
+        }
+        used.into_iter()
+            .map(|(path, content)| content.answer(path))
+            .collect()
     }
+}
+
+/// The paths of all that can be around a finding, from the outermost on, and
+/// where it is itself.
+pub fn around(location: &str) -> impl DoubleEndedIterator<Item = &str> {
+    let ends = location.match_indices("!/").map(|(at, _)| at);
+    let ends: Vec<_> = ends.take(MAX_AROUND).chain([location.len()]).collect();
+    ends.into_iter().map(|end| &location[..end])
 }
 
 impl Content {
@@ -110,6 +118,24 @@ impl Content {
             unpacked: None,
             is_program,
         }
+    }
+
+    fn answer(&self, path: &str) -> Value {
+        let kind = if self.is_program {
+            "program"
+        } else {
+            "archive"
+        };
+        let mut out = json!({"path": path, "kind": kind});
+        for (key, digest) in [
+            ("sha256", &self.sha256),
+            ("unpacked_sha256", &self.unpacked),
+        ] {
+            if let Some(digest) = digest {
+                out[key] = json!(digest);
+            }
+        }
+        out
     }
 }
 
@@ -135,7 +161,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes).as_slice())
 }
 
-pub fn hex(digest: &[u8]) -> String {
+fn hex(digest: &[u8]) -> String {
     digest.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
         out
@@ -160,12 +186,13 @@ impl<R: Read> Hashed<R> {
         self.hasher = None;
     }
 
-    /// The digest of everything, also of what nobody has read yet.
-    pub fn finish(mut self) -> io::Result<Option<String>> {
+    /// The digest of everything, also of what nobody has read yet. `None` if that
+    /// can't be read to the end.
+    pub fn finish(mut self) -> Option<String> {
         if self.hasher.is_some() {
-            io::copy(&mut self, &mut io::sink())?;
+            io::copy(&mut self, &mut io::sink()).ok()?;
         }
-        Ok(self.hasher.map(|hasher| hex(hasher.finalize().as_slice())))
+        Some(hex(self.hasher?.finalize().as_slice()))
     }
 }
 
