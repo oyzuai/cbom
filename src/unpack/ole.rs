@@ -22,7 +22,8 @@ pub fn is_ole(disk: &dyn Disk) -> bool {
 
 /// One of the files, with its folders if it is in some.
 pub struct Stream {
-    pub path: Vec<Vec<u16>>,
+    name: Vec<u16>,
+    folder: usize,
     pub size: u64,
     start: u32,
 }
@@ -35,8 +36,11 @@ pub struct Ole<'a> {
     /// Small streams are together in one, in pieces of this size.
     small: u64,
     next_small: Vec<u32>,
+    /// Where each piece of that one starts in it, and in the file.
     together: Vec<(u64, u64)>,
     below: u64,
+    /// The name of each folder, and which it is in. The first is the top.
+    folders: Vec<(Vec<u16>, usize)>,
     pub streams: Vec<Stream>,
 }
 
@@ -56,6 +60,7 @@ impl<'a> Ole<'a> {
             next_small: Vec::new(),
             together: Vec::new(),
             below: u32_at(&head, 56).into(),
+            folders: vec![(Vec::new(), 0)],
             streams: Vec::new(),
         };
         ole.next = Rc::new(ole.table(&head)?);
@@ -66,7 +71,12 @@ impl<'a> Ole<'a> {
         let entries = folder.as_chunks::<128>().0;
         let root = entries.first().filter(|root| root[66] == 5);
         let root = root.ok_or_else(damaged)?;
-        ole.together = ole.chain(u32_at(root, 116))?;
+        let mut at = 0;
+        for (place, size) in ole.chain(u32_at(root, 116))? {
+            ole.together.push((at, place));
+            at += size;
+        }
+        ole.together.push((at, disk.size()));
         ole.list(entries, u32_at(root, 76))?;
         Ok(ole)
     }
@@ -143,27 +153,30 @@ impl<'a> Ole<'a> {
 
     fn list(&mut self, entries: &[[u8; 128]], first: u32) -> io::Result<()> {
         let mut seen = HashSet::new();
-        let mut waiting = vec![(first, Vec::new())];
-        while let Some((number, folder)) = waiting.pop() {
+        let mut waiting = vec![(first, 0, 0)];
+        while let Some((number, folder, depth)) = waiting.pop() {
             if number == NOTHING {
                 continue;
             }
             self.meter.pay(LISTED)?;
             let entry = entries.get(number as usize).ok_or_else(damaged)?;
-            if !seen.insert(number) || folder.len() > MAX_DEPTH {
+            if !seen.insert(number) || depth > MAX_DEPTH {
                 return Err(damaged());
             }
             let length = usize::from(u16_at(entry, 64)).min(64);
             let name = entry[..length].as_chunks().0.iter();
             let name = name.map(|unit| u16::from_le_bytes(*unit));
-            let mut path = folder.clone();
-            path.push(name.take_while(|unit| *unit != 0).collect());
-            waiting.push((u32_at(entry, 68), folder.clone()));
-            waiting.push((u32_at(entry, 72), folder));
+            let name = name.take_while(|unit| *unit != 0).collect();
+            waiting.push((u32_at(entry, 68), folder, depth));
+            waiting.push((u32_at(entry, 72), folder, depth));
             match entry[66] {
-                1 => waiting.push((u32_at(entry, 76), path)),
+                1 => {
+                    waiting.push((u32_at(entry, 76), self.folders.len(), depth + 1));
+                    self.folders.push((name, folder));
+                }
                 2 => self.streams.push(Stream {
-                    path,
+                    name,
+                    folder,
                     start: u32_at(entry, 116),
                     // The first form only has half of it, and the rest can be anything.
                     size: match self.sector {
@@ -175,6 +188,26 @@ impl<'a> Ole<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Its name, behind those of the folders that it is in.
+    pub fn path<'b>(&'b self, stream: &'b Stream) -> Vec<&'b [u16]> {
+        let mut path = vec![&stream.name[..]];
+        let mut folder = stream.folder;
+        while folder != 0 {
+            let (name, above) = &self.folders[folder];
+            path.push(name);
+            folder = *above;
+        }
+        path.reverse();
+        path
+    }
+
+    /// Behind the last sector that is used for something.
+    pub fn end(&self) -> u64 {
+        let last = self.next.iter().rposition(|next| *next != NOTHING);
+        let end = (last.map_or(0, |last| last as u64 + 1) + 1) * self.sector;
+        end.min(self.disk.size())
     }
 
     pub fn open(&self, stream: &Stream) -> io::Result<Pieces<'a>> {
@@ -190,17 +223,12 @@ impl<'a> Ole<'a> {
         if stream.size == 0 {
             return Ok(Vec::new());
         }
-        // Where each small piece is, in the stream that has all of them.
-        let mut starts = vec![0];
-        for (_, size) in &self.together {
-            starts.push(starts[starts.len() - 1] + size);
-        }
         self.follow(stream.start, &self.next_small, self.small, |number| {
             let at = u64::from(number) * self.small;
-            let run = starts.partition_point(|start| *start <= at) - 1;
-            let place = self.together.get(run);
-            // One that isn't there can't be read either.
-            place.map_or(self.disk.size(), |(place, _)| place + at - starts[run])
+            let run = self.together.partition_point(|(start, _)| *start <= at) - 1;
+            // Behind the last is the end of the file, where nothing can be read.
+            let (start, place) = self.together[run];
+            place + at - start
         })
     }
 }

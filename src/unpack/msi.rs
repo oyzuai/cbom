@@ -19,13 +19,15 @@ const MAX_DEPTH: usize = 64;
 /// What it costs to read a row.
 const ROW: usize = 128;
 
-pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
+/// It returns where the file ends.
+pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     out.hold(disk.size() / 64)?;
     let ole = Ole::new(disk, &out.meter())?;
     let mut tables = Vec::new();
     let mut others = Vec::new();
     for stream in &ole.streams {
-        let name = match &stream.path[..] {
+        out.hold(256)?;
+        let name = match &ole.path(stream)[..] {
             [name] => decoded(name),
             // The tables of a change are in a folder. They are given as they are.
             path => {
@@ -67,7 +69,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             out.missed(&name, "is not in this file, but beside it or on a server");
         }
     }
-    Ok(())
+    Ok(ole.end())
 }
 
 /// A stream, to be read here and there.
@@ -267,6 +269,9 @@ impl<'a> Tables<'a> {
                 let cell = match column {
                     Column::Text => {
                         let place = self.places.get(value as usize).ok_or_else(damaged)?;
+                        // Many can name the same text, and whoever gets it may keep it.
+                        out.pay(place.1 - place.0)?;
+                        out.hold((place.1 - place.0) as u64 + 64)?;
                         Cell::Text(&self.strings[place.0..place.1])
                     }
                     Column::Number => Cell::Number(i64::from(value) - 0x8000),
@@ -310,6 +315,7 @@ impl<'a> Tables<'a> {
                 folder = parent;
             }
             path.reverse();
+            out.pay(path.iter().map(|name| name.len()).sum())?;
             let path = path.join("/");
             out.hold(path.len() as u64 + 64)?;
             parts.insert(text(&row, "Component").to_vec(), path);
@@ -333,9 +339,8 @@ impl<'a> Tables<'a> {
     /// Scripts that are in the tables, and everything else that is written in them.
     fn scripts(&self, out: &mut dyn Out) -> io::Result<()> {
         let mut values: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-        self.rows("Property", out, &mut |row, out| {
+        self.rows("Property", out, &mut |row, _| {
             let (name, value) = (text(&row, "Property"), text(&row, "Value"));
-            out.hold((name.len() + value.len()) as u64)?;
             values.insert(name.to_vec(), value.to_vec());
             Ok(())
         })?;

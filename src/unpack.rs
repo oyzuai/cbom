@@ -135,7 +135,10 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             let end = cab::read(disk, &mut Default::default(), out)?;
             behind(disk, end, out)
         }),
-        (ole::is_ole, msi::read),
+        (ole::is_ole, |disk, out| {
+            let end = msi::read(disk, out)?;
+            behind(disk, end, out)
+        }),
         (sevenz::is_sevenz, |disk, out| {
             let end = sevenz::read(disk, out)?;
             behind(disk, end, out)

@@ -1,6 +1,9 @@
 //! Programs with something attached behind their end, or packed into them.
 
-use super::disk::{u16_at, u32_at, u64_at};
+use super::{
+    disk::{u16_at, u32_at, u64_at},
+    Out,
+};
 
 /// Where the program ends and a file system starts, if this is such a program. That
 /// is how an AppImage is made: Linux starts the program, which mounts the rest.
@@ -44,26 +47,23 @@ fn end_of_elf(bytes: &[u8]) -> Option<usize> {
     (end <= bytes.len()).then_some(end)
 }
 
-/// Something packed that is attached to a program for Windows or among its
-/// resources, by its name. That is how an installer in one file is made.
-pub fn attached(bytes: &[u8]) -> Vec<(String, &[u8])> {
+/// Opens what is packed and attached to a program for Windows or among its
+/// resources. That is how an installer in one file is made.
+pub fn attached(bytes: &[u8], out: &mut dyn Out) {
     let Some(program) = Program::new(bytes) else {
-        return Vec::new();
+        return;
     };
-    let mut all = Vec::new();
-    program.resources(&mut all);
-    let mut rest = &bytes[program.end.min(program.signature)..program.signature];
-    while let Some((start, end)) = first(rest) {
-        all.push((String::new(), &rest[start..end]));
-        rest = &rest[end..];
-    }
-    all
+    program.resources(out);
+    behind(
+        &bytes[program.end.min(program.signature)..program.signature],
+        out,
+    );
 }
 
-const MAX_RESOURCES: usize = 4096;
+const MAX_RESOURCES: usize = 1 << 16;
 
-/// The next that is packed here, up to where it ends.
-fn first(bytes: &[u8]) -> Option<(usize, usize)> {
+/// Everything packed that is somewhere behind the end.
+fn behind(mut bytes: &[u8], out: &mut dyn Out) {
     let marks: [&[u8]; 5] = [
         b"MSCF\0\0\0\0",
         b"7z\xbc\xaf\x27\x1c\0",
@@ -72,13 +72,12 @@ fn first(bytes: &[u8]) -> Option<(usize, usize)> {
         b"Inno Setup Setup Data (",
     ];
     let search = aho_corasick::AhoCorasick::new(marks).expect("fixed marks");
-    let mut tried = 0;
-    for found in search.find_iter(bytes) {
-        tried += 1;
-        if tried > MAX_RESOURCES {
-            break;
-        }
-        let at = found.start();
+    let whole = bytes;
+    for found in search.find_iter(whole) {
+        // What stands in one that was opened belongs to it.
+        let Some(at) = found.start().checked_sub(whole.len() - bytes.len()) else {
+            continue;
+        };
         let rest = &bytes[at..];
         let size = |size: u64| {
             usize::try_from(size)
@@ -98,10 +97,10 @@ fn first(bytes: &[u8]) -> Option<(usize, usize)> {
             _ => continue,
         };
         if let Some(size) = size.filter(|size| *size > 0) {
-            return Some((at, at + size));
+            out.disk("", &&bytes[at..at + size]);
+            bytes = &bytes[at + size..];
         }
     }
-    None
 }
 
 struct Program<'a> {
@@ -157,7 +156,7 @@ impl<'a> Program<'a> {
     }
 
     /// Three levels: what it is, its name, and its language.
-    fn resources(&self, all: &mut Vec<(String, &'a [u8])>) {
+    fn resources(&self, out: &mut dyn Out) {
         let Some(table) = self.at(self.resources).filter(|_| self.resources != 0) else {
             return;
         };
@@ -172,6 +171,7 @@ impl<'a> Program<'a> {
             for entry in entries.iter().take(count) {
                 left -= 1;
                 if left == 0 {
+                    out.missed("(resources)", "are more than are looked at");
                     return;
                 }
                 let (name, place) = (u32_at(entry, 0), u32_at(entry, 4));
@@ -190,7 +190,7 @@ impl<'a> Program<'a> {
                 let content = self.at(u32_at(about, 0));
                 let content = content.and_then(|c| c.get(..u32_at(about, 4) as usize));
                 if let Some(content) = content.filter(|content| is_packed(content)) {
-                    all.push((path, content));
+                    out.disk(&path, &content);
                 }
             }
         }

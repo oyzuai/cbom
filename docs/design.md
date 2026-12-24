@@ -26,6 +26,13 @@ asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, 
 say so if one is inside itself. What stands before the first and behind the last
 block of an image is shown as a file too, because a jar put there still opens.
 
+Installers for Windows are read in the same way: an msi is a small file system with
+tables that say where the files of its cabinets go. One in a single file is a program
+with an archive behind its end or among its resources, so a program is shown as a
+file, and what is attached to it is opened. Texts and scripts from the tables of an
+installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
+long text many times, so each use of it is paid for and counted as memory.
+
 ![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a
@@ -55,6 +62,10 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
+  with every name made short. Each file is taken apart into its words, and names are
+  followed to the module or text they stand for, also through what bundlers put
+  around a module (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -75,6 +86,17 @@ so there a name counts only for the class it belongs to: `HmacSHA256` is asked o
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.
+
+![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
+
+JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
+texts, patterns and markup, and `crypto/node/program.rs` finds what each name was
+given. A name that can be something else too is open. An open name for the algorithm
+is reported as chosen when the program runs, and code that can't be taken apart is
+reported as not read. There is no full parser: only calls, names and values matter,
+so new syntax seldom gets in the way. A library bundled into an app loses its name
+when it is made small, and then only its fixed numbers show it, such as the first
+ones of SHA-256. That is listed as weaker evidence than a call.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

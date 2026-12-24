@@ -50,8 +50,8 @@ struct Folder {
 
 #[derive(Default)]
 struct Streams {
-    at: u64,
-    packed: Vec<u64>,
+    /// Where each is in the file, and its size.
+    packed: Vec<(u64, u64)>,
     folders: Vec<Folder>,
     /// The sizes of the files in each folder.
     files: Vec<Vec<u64>>,
@@ -116,14 +116,17 @@ impl<'a> List<'a> {
             match self.byte()? {
                 0 => break,
                 6 => {
-                    streams.at = self.number()?;
+                    let mut at = START.checked_add(self.number()?).ok_or_else(damaged)?;
                     let count = self.count()?;
                     loop {
                         match self.byte()? {
                             0 => break,
                             9 => {
-                                let sizes = (0..count).map(|_| self.number());
-                                streams.packed = sizes.collect::<io::Result<_>>()?;
+                                for _ in 0..count {
+                                    let size = self.number()?;
+                                    streams.packed.push((at, size));
+                                    at = at.checked_add(size).ok_or_else(damaged)?;
+                                }
                             }
                             10 => _ = self.sums(count)?,
                             _ => return Err(damaged()),
@@ -267,8 +270,9 @@ struct Entry {
     has_content: bool,
 }
 
-fn entries(list: &mut List) -> io::Result<Vec<Entry>> {
+fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
     let count = list.count()?;
+    out.hold(64 * count as u64)?;
     let mut entries: Vec<Entry> = Vec::new();
     let mut empty = vec![false; count];
     loop {
@@ -369,7 +373,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         match list.byte()? {
             0 => break,
             4 => streams = list.streams()?,
-            5 => names = entries(&mut list)?,
+            5 => names = entries(&mut list, out)?,
             _ => return Err(damaged()),
         }
     }
@@ -437,17 +441,8 @@ fn opened<'a>(
     out: &mut dyn Out,
 ) -> io::Result<Result<Content<'a>, &'static str>> {
     let folder = &streams.folders[folder];
-    let mut at = START.checked_add(streams.at).ok_or_else(damaged)?;
-    let mut inputs = Vec::new();
-    for (index, size) in streams.packed.iter().enumerate() {
-        if index >= first && index - first < folder.packed.len() {
-            inputs.push((at, *size));
-        }
-        at = at.checked_add(*size).ok_or_else(damaged)?;
-    }
-    if inputs.len() != folder.packed.len() || at > disk.size() {
-        return Err(damaged());
-    }
+    let inputs = streams.packed.get(first..first + folder.packed.len());
+    let inputs = inputs.ok_or_else(damaged)?.to_vec();
     // All of the steps work at the same time.
     let needs = folder.steps.iter().map(Step::needs).sum();
     if needs > out.memory().saturating_add(room.0) {

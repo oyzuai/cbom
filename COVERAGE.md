@@ -38,11 +38,22 @@ the lists under the table say what is known to go wrong.
 | Linux apps | AppImage | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux apps | Snap | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux apps | Flatpak in one file | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | msi, with a script in its tables | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Installer made by NSIS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Program that unpacks itself (7-Zip) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Program with cabinets in it and behind it | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
-| Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
+| Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
@@ -53,8 +64,6 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. JavaScript is not read yet.
-  In: Node.js (npm package).
 - MD5. Python is not read yet.
   In: Python (Wheel).
 - SHA-256. Native code is not read yet.
@@ -72,6 +81,8 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
+- SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
+  In: Node.js (Bundle made by esbuild, minified); Node.js (Bundle made by webpack, minified).
 
 ## False alarms
 
@@ -94,7 +105,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
@@ -119,7 +130,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |
-| Windows apps | exe installers, msi, msix, drivers | Not yet | – |
+| Windows apps | exe installers, msi, msix, drivers | **Started** | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
 | Android apps | apk, aab, aar | Not yet | – |
 | iOS apps | ipa, xcframework | Not yet | – |
@@ -149,6 +160,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
+- JavaScript is followed inside each file. A name that one file hands to
+  another is reported as chosen when the program runs, and an address that
+  begins with `https:` is not reported as a use of TLS.
+- JavaScript that a page or program puts into a `Blob` to run it as a worker is
+  not read.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is not recognised.
 - A name that others give to a public method of a Java library is not known, and

@@ -27,6 +27,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | libc v0.2.192 | MIT OR Apache-2.0 |
 | lz4_flex v0.14.2 | MIT |
 | lzma-rust2 v0.27.0 | Apache-2.0 |
+| lzxd v0.2.7 | MIT OR Apache-2.0 |
 | memchr v2.8.4 | Unlicense OR MIT |
 | miniz_oxide v0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | object v0.41.1 | Apache-2.0 OR MIT |

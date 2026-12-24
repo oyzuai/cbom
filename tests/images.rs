@@ -6,18 +6,7 @@ mod made;
 #[allow(dead_code)]
 mod packs;
 
-use packs::{built, is_cheap, is_reported, scan, survives, unread};
-use std::{fs, io::Read, path::Path};
-
-/// One of those that `tests/corpus/images.sh` writes.
-fn image(name: &str) -> Vec<u8> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images");
-    let packed = fs::read(folder.join(format!("{name}.zst"))).unwrap();
-    let mut bytes = Vec::new();
-    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
-    decoder.read_to_end(&mut bytes).unwrap();
-    bytes
-}
+use packs::{built, image, is_cheap, is_reported, scan, survives, unread};
 
 /// Each has the same three files on every one of its parts.
 const FORMS: [(&str, usize); 23] = [

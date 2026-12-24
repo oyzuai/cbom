@@ -8,6 +8,7 @@ use super::{
     disk::{array, bytes, has, u16_at, u32_at, Disk, Pieces},
     Out, Room,
 };
+use crate::shortened;
 use std::{
     collections::BTreeMap,
     fmt::Write,
@@ -63,11 +64,7 @@ fn opened<'a>(
     Ok(match how {
         How::Plain => Box::new(input),
         How::Deflate => Box::new(flate2::read::DeflateDecoder::new(input)),
-        How::Bzip2 => {
-            return Err(io::Error::other(
-                "is compressed in a way that is not read yet",
-            ))
-        }
+        How::Bzip2 => return Err(io::Error::other(UNREAD)),
         How::Lzma => {
             let mut first = [0; 1];
             input.read_exact(&mut first)?;
@@ -129,6 +126,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             0 => How::Plain,
             _ => how(&start[4..]),
         };
+        if how_all == How::Bzip2 {
+            out.missed("(files)", UNREAD);
+            return Ok(all);
+        }
         let content = opened(disk, (HEAD + 4, size), how_all, &mut room, out)?;
         let mut names = names(&whole(content, script, out)?, out)?;
         let from = HEAD + 4 + size;
@@ -271,22 +272,26 @@ fn names(script: &[u8], out: &mut dyn Out) -> io::Result<Names> {
     for entry in entries.as_chunks::<28>().0.iter().take(count) {
         out.pay(64)?;
         let value = |index: usize| u32_at(entry, 4 * index);
-        let known = |text: String| {
-            let text = text.replace("$_OUTDIR", &before);
-            text.replace("$OUTDIR", &folder)
+        // A name with a folder in it twice would be twice as long at each step.
+        let known = |text: String, out: &mut dyn Out| {
+            let text = shortened(&text.replace("$_OUTDIR", &before), MAX_PATH).into_owned();
+            out.pay(text.len())?;
+            let text = text.replace("$OUTDIR", &folder);
+            out.pay(text.len())?;
+            io::Result::Ok(shortened(&text, MAX_PATH).into_owned())
         };
         match value(0) {
             // Which folder the next ones go to.
             11 if value(2) != 0 => {
-                folder = known(text.at(value(1), out)?);
+                folder = known(text.at(value(1), out)?, out)?;
             }
-            25 if value(1) == 31 => before = known(text.at(value(2), out)?),
+            25 if value(1) == 31 => before = known(text.at(value(2), out)?, out)?,
             20 | 62 => {
                 let (name, at) = match value(0) {
                     20 => (value(2), value(3)),
                     _ => (value(1), value(2)),
                 };
-                let name = known(text.at(name, out)?);
+                let name = known(text.at(name, out)?, out)?;
                 let path = match name.starts_with('$') || name.contains(":/") {
                     true => name,
                     false => format!("{folder}/{name}"),
@@ -312,6 +317,7 @@ struct Text<'a> {
 }
 
 /// Longer ones are cut. Windows had the same limit.
+const MAX_PATH: usize = 4 << 10;
 const MAX_TEXT: usize = 1024;
 
 impl<'a> Text<'a> {
@@ -329,9 +335,10 @@ impl<'a> Text<'a> {
     }
 
     fn at(&self, at: u32, out: &mut dyn Out) -> io::Result<String> {
-        let mut at = at as usize;
+        let start = at as usize;
+        let mut at = start;
         let (text, _) = self.next(&mut at);
-        out.pay(text.len())?;
+        out.pay(at - start)?;
         Ok(text.replace('\\', "/"))
     }
 

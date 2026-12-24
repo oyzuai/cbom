@@ -479,10 +479,7 @@ impl Walk<'_, '_> {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
         }
-        for (name, packed) in program::attached(bytes) {
-            let mut files = Files::new(self, path, depth);
-            unpack::Out::disk(&mut files, &name, &packed);
-        }
+        program::attached(bytes, &mut Files::new(self, path, depth));
     }
 
     /// A file for the detectors. None of them has read it unless it says so.

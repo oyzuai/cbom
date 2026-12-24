@@ -116,9 +116,12 @@ fn content(
     kept: u64,
     out: &mut dyn Out,
 ) -> io::Result<()> {
+    out.pay(LISTED)?;
     let how = match folder.how & 0xf {
         0 => How::Plain,
         1 => How::Zip(Box::default()),
+        // Its window is made at once.
+        3 if out.pay(1 << (folder.how >> 8 & 0x1f)).is_err() => return Err(damaged()),
         3 => How::Lzx(Box::new(Lzxd::new(match folder.how >> 8 & 0x1f {
             15 => WindowSize::KB32,
             16 => WindowSize::KB64,
