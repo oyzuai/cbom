@@ -47,6 +47,13 @@ struct Joined {
     artifact: String,
 }
 
+impl Joined {
+    /// Not of a program that is always read in part, as in Rust.
+    fn tells_what_is_missing(&self) -> bool {
+        self.stack != "Rust"
+    }
+}
+
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Planted {
@@ -411,7 +418,12 @@ fn source_says_what_ships() {
             }
         }
         assert_eq!(found, expected, "{}", joined.stack);
-        for words in ["yes", "not-found"] {
+        let not_there = if joined.tells_what_is_missing() {
+            "not-found"
+        } else {
+            "unknown"
+        };
+        for words in ["yes", not_there] {
             assert!(expected.values().any(|answer| answer == words), "{words}");
         }
         for finding in findings(&built) {
@@ -740,7 +752,13 @@ fn both_formats_follow_their_official_schemas() {
         // What doesn't ship is marked in CycloneDX's own words too.
         let excluded = |component: &&Value| component["scope"] == "excluded";
         let components = bill["components"].as_array().unwrap();
-        assert!(components.iter().any(|component| excluded(&component)));
+        let has_excluded = components.iter().any(|component| excluded(&component));
+        assert_eq!(
+            has_excluded,
+            joined.tells_what_is_missing(),
+            "{}",
+            joined.stack
+        );
     }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
@@ -981,6 +999,8 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - Code that is only made during a build, by a macro or a build script, is not\n\
+         \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\

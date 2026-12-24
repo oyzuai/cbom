@@ -89,6 +89,15 @@ cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
 (cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
 cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
 
+# One assembly for each way in which an address can come to a client.
+cp -r "$here/src/dotnet/opens" "$work/dotnet-opens"
+for part in $(sed -n 's/^#e*l*if //p' "$work/dotnet-opens/Opens.cs"); do
+  (cd "$work/dotnet-opens" && rm -rf obj \
+    && dotnet build -v q --nologo -c Release -p:Part="$part" -o "$work/opens-out")
+  mkdir -p "$work/opens" && cp "$work/opens-out/$part.dll" "$work/opens"
+done
+jar_of "$here/opens.zip" --no-manifest -C "$work/opens" .
+
 bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
 # library with the names of its functions takes its place.
@@ -212,7 +221,14 @@ rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
 rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
 rust_program planted aarch64-apple-darwin release rust-darwin-arm64
 rust_program tls "" release rust-tls
+# The same program as source, as registries have it.
+cp -r "$here/src/rust" "$work/rust-source"
+(cd "$work/rust-source" && CARGO_TARGET_DIR=$work/rust-crate \
+  cargo package -q --locked --no-verify --allow-dirty -p planted)
+cp "$work/rust-crate/package/planted-1.0.0.crate" "$out"
 rust_program clean "" release rust-clean
+(cd "$here/src/joined/rust" && CARGO_TARGET_DIR=$work/rust-joined cargo build -q --locked --release)
+pack "$work/rust-joined/release/shop" rust-joined
 
 # What is not read yet.
 
