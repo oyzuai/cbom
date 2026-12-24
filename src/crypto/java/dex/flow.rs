@@ -492,10 +492,12 @@ impl<'a> Run<'a, '_> {
             | 0xd8..=0xe2
             | 0xfe
             | 0xff => {
+                let class = tables.class(second.into()).filter(|_| opcode == 0x1c);
                 if opcode == 0x1c {
-                    self.names_class(tables.class(second.into()));
+                    self.names_class(class);
                 }
-                self.set(state, wide, UNKNOWN)?;
+                let value = class.map_or(UNKNOWN, |class| Value::One(Source::Class(class)));
+                self.set(state, wide, value)?;
             }
             _ => {}
         }

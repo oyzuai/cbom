@@ -502,12 +502,16 @@ impl<'a> Follower<'a> {
             let reason = "asks a provider for an algorithm, which is not followed yet";
             into.missed(path, reason);
         }
-        let has_own = unit.classes.iter().flat_map(|class| &class.above).any(|kind| {
-            self.budget.spend(4);
-            let name = into.java.program.name(kind.name);
-            let simple = name.rsplit('.').next().unwrap_or(name);
-            is_security_part(simple, name, unit, &into.java.program)
-        });
+        let has_own = unit
+            .classes
+            .iter()
+            .flat_map(|class| &class.above)
+            .any(|kind| {
+                self.budget.spend(4);
+                let name = into.java.program.name(kind.name);
+                let simple = name.rsplit('.').next().unwrap_or(name);
+                is_security_part(simple, name, unit, &into.java.program)
+            });
         if has_own {
             let reason = "has cryptography of its own, and which it is is not told yet";
             into.missed(path, reason);

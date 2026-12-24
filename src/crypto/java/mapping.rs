@@ -6,6 +6,7 @@ use super::{
 };
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 /// A line that is longer is of a method with more parameters than any has.
 const MAX_LINE: usize = 4 << 10;
@@ -215,7 +216,169 @@ pub(super) struct About<'a> {
     pub ids: Vec<&'a str>,
     /// Its classes with names of a few letters.
     pub short: Vec<&'a str>,
+    /// The names and types of the methods of some of these, if it has no number.
+    pub methods: Vec<(&'a str, Vec<(&'a str, &'a str)>)>,
 }
+
+/// So many classes tell whose names they are.
+pub(super) const SAMPLE: usize = 200;
+/// And so many methods.
+const ENOUGH: usize = 30;
+/// What a mapping says of one class, unless it is no help here.
+const MAX_CLASS: usize = 1 << 20;
+
+/// All classes of a mapping, for a file that doesn't say which one it needs.
+#[derive(Default)]
+struct Names<'a> {
+    /// The lines of each, by what it is called now.
+    classes: HashMap<&'a str, &'a str>,
+    /// How many of them have another name now.
+    renamed: usize,
+}
+
+impl<'a> Names<'a> {
+    /// `None` when that would be too much to keep.
+    fn read(into: &mut Cryptography, text: &'a str) -> Option<Self> {
+        let mut names = Self::default();
+        let mut now = None;
+        let (mut at, mut start) = (0, 0);
+        for line in text.split_inclusive('\n') {
+            let before = at;
+            at += line.len();
+            let names_of = is_class(line).then(|| class(line.trim_end()));
+            let Some(Some((name, called))) = names_of else {
+                continue;
+            };
+            if let Some(last) = now.replace(called) {
+                names.classes.insert(last, &text[start..before]);
+            }
+            start = at;
+            if !names.classes.contains_key(called) {
+                into.keep(ENTRY).then_some(())?;
+                names.renamed += usize::from(name != called);
+            }
+        }
+        if let Some(last) = now {
+            names.classes.insert(last, &text[start..]);
+        }
+        Some(names)
+    }
+
+    /// Whether the classes are those of the file. Shrinkers give every app the
+    /// same short names, so these alone say little.
+    fn are_of(&self, about: &About, budget: &Budget) -> Option<bool> {
+        budget.spend(about.short.len().saturating_mul(16))?;
+        let is_here = |name: &&&str| self.classes.contains_key(&*name.replace('/', "."));
+        let here: HashSet<_> = about.short.iter().filter(is_here).collect();
+        let missing = about.short.iter().filter(|name| !here.contains(name));
+        // Tools that come after the shrinker can add a few.
+        if missing.count() * 10 > about.short.len() {
+            return Some(false);
+        }
+        let (mut same, mut all) = (0, 0);
+        for (class, methods) in &about.methods {
+            let Some(lines) = self.classes.get(&*class.replace('/', ".")) else {
+                continue;
+            };
+            if lines.len() > MAX_CLASS {
+                continue;
+            }
+            budget.spend(lines.len().saturating_mul(16))?;
+            let known: HashSet<_> = lines.lines().filter_map(shape_of_line).collect();
+            let has_name: HashSet<_> = known.iter().map(|(called, _)| *called).collect();
+            for (name, kind) in methods {
+                budget.spend(16 + kind.len())?;
+                // Those that kept their name aren't always listed.
+                if name.starts_with('<') || name.len() > 3 && !has_name.contains(name) {
+                    continue;
+                }
+                all += 1;
+                same += usize::from(shape(kind).is_some_and(|kind| known.contains(&(name, kind))));
+            }
+        }
+        // Two apps with the same library have most of these in common. A few that
+        // fit are no proof, unless there aren't more.
+        let is_whole = here.len() * 2 >= self.renamed;
+        Some(all > 0 && same * 20 >= all * 19 && (all >= ENOUGH || is_whole))
+    }
+}
+
+/// What both the program and its mapping say of a type. The mapping has the names
+/// of the source for the app's own classes.
+fn plain(name: &str) -> &str {
+    let is_platform = ["java.", "javax.", "android."]
+        .iter()
+        .any(|group| name.starts_with(group));
+    match is_platform && !name.starts_with("android.support.") {
+        true => name,
+        false => "?",
+    }
+}
+
+/// `(int,byte[])void` of `(I[B)V`.
+fn shape(kind: &str) -> Option<String> {
+    let (parameters, back) = kind.strip_prefix('(')?.split_once(')')?;
+    let mut out = String::from("(");
+    for (mut rest, end) in [(parameters, ')'), (back, ' ')] {
+        while !rest.is_empty() {
+            let one = rest.trim_start_matches('[');
+            let arrays = rest.len() - one.len();
+            let name = match one.chars().next()? {
+                'B' => "byte",
+                'C' => "char",
+                'D' => "double",
+                'F' => "float",
+                'I' => "int",
+                'J' => "long",
+                'S' => "short",
+                'Z' => "boolean",
+                'V' => "void",
+                'L' => {
+                    let (class, after) = one[1..].split_once(';')?;
+                    out += plain(&class.replace('/', "."));
+                    out += &"[]".repeat(arrays);
+                    out.push(',');
+                    rest = after;
+                    continue;
+                }
+                _ => return None,
+            };
+            out += name;
+            out += &"[]".repeat(arrays);
+            out.push(',');
+            rest = &one[1..];
+        }
+        out.push(end);
+    }
+    Some(out)
+}
+
+/// The same of `12:14:void send(java.lang.String):30:32 -> a`, with its name.
+fn shape_of_line(line: &str) -> Option<(&str, String)> {
+    let (before, called) = line.trim().rsplit_once(" -> ")?;
+    let (before, after) = before.split_once('(')?;
+    let (parameters, _) = after.split_once(')')?;
+    let back = before.rsplit(':').next()?.split(' ').next()?;
+    if line.len() >= MAX_LINE {
+        return None;
+    }
+    let mut out = String::from("(");
+    for (all, end) in [(parameters, ')'), (back, ' ')] {
+        for one in all.split(',').filter(|one| !one.is_empty()) {
+            let name = one.trim_end_matches("[]");
+            let is_primitive = PRIMITIVES.contains(&name);
+            out += if is_primitive { name } else { plain(name) };
+            out += &one[name.len()..];
+            out.push(',');
+        }
+        out.push(end);
+    }
+    Some((called, out))
+}
+
+const PRIMITIVES: [&str; 9] = [
+    "boolean", "byte", "char", "double", "float", "int", "long", "short", "void",
+];
 
 /// The folders and archives that a file is in, from the nearest one.
 fn scopes(path: &str) -> impl Iterator<Item = &str> {
@@ -225,10 +388,10 @@ fn scopes(path: &str) -> impl Iterator<Item = &str> {
 
 /// What is known of all mappings, each read once.
 pub(super) struct Known<'a> {
-    /// Finding the right one is work by itself, and not taken from a file's.
-    budget: Budget,
+    budget: Rc<Budget>,
     mappings: &'a Mappings,
     libraries: BTreeMap<&'a str, Libraries<'a>>,
+    names: BTreeMap<&'a str, Names<'a>>,
     /// The mapping of each Android file that has one, by their paths.
     chosen: BTreeMap<String, &'a str>,
 }
@@ -242,11 +405,12 @@ pub(super) enum Match {
 }
 
 impl<'a> Known<'a> {
-    pub(super) fn new(mappings: &'a Mappings, budget: Budget) -> Self {
+    pub(super) fn new(mappings: &'a Mappings, budget: Rc<Budget>) -> Self {
         Self {
             budget,
             mappings,
             libraries: BTreeMap::new(),
+            names: BTreeMap::new(),
             chosen: BTreeMap::new(),
         }
     }
@@ -270,7 +434,7 @@ impl<'a> Known<'a> {
                 });
                 self.libraries.insert(scope, known);
             }
-            if self.is_about(scope, text, about) {
+            if self.is_about(into, scope, text, about) {
                 if into.keep(path.len()) {
                     self.chosen.insert(path.to_owned(), scope);
                 }
@@ -281,33 +445,35 @@ impl<'a> Known<'a> {
         found
     }
 
-    fn is_about(&self, scope: &str, text: &str, about: &About) -> bool {
-        if let Some(id) = self.libraries.get(scope).and_then(|known| known.id) {
-            if !about.ids.is_empty() {
-                // It was cut to a few letters for some time.
-                let is_same = |other: &&str| {
-                    id.len().min(other.len()) >= 7
-                        && (id.starts_with(*other) || other.starts_with(id))
-                };
-                return about.ids.iter().any(is_same);
-            }
+    fn is_about(
+        &mut self,
+        into: &mut Cryptography,
+        scope: &'a str,
+        text: &'a str,
+        about: &About,
+    ) -> bool {
+        // A shrinker that gives numbers writes the same one to both.
+        if !about.ids.is_empty() {
+            let id = self.libraries.get(scope).and_then(|known| known.id);
+            // It was cut to a few letters for some time.
+            let is_same = |id: &str, other: &str| {
+                id.len().min(other.len()) >= 7 && (id.starts_with(other) || other.starts_with(id))
+            };
+            return id.is_some_and(|id| about.ids.iter().any(|other| is_same(id, other)));
         }
-        // Without a number, it has to have the names. It is read once for each file.
-        self.budget.begin(text.len());
-        if about.short.is_empty()
-            || self
-                .budget
-                .spend(text.len() / 4 + about.short.len())
-                .is_none()
-        {
+        if about.short.is_empty() {
             return false;
         }
-        let mut short: HashSet<String> = about.short.iter().map(|n| n.replace('/', ".")).collect();
-        for (_, called) in text.lines().filter(|line| is_class(line)).filter_map(class) {
-            short.remove(called);
+        self.budget.begin(text.len());
+        if !self.names.contains_key(scope) {
+            let names = match self.budget.spend(text.len()) {
+                Some(()) => Names::read(into, text).unwrap_or_default(),
+                None => Names::default(),
+            };
+            self.names.insert(scope, names);
         }
-        // Tools that come after the shrinker can add a few.
-        short.len() * 10 <= about.short.len()
+        let names = &self.names[scope];
+        names.are_of(about, &self.budget).unwrap_or(false)
     }
 
     pub(super) fn libraries(&self, scope: &str) -> Option<&Libraries<'a>> {

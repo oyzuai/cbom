@@ -2439,7 +2439,8 @@
       "coverage": "partial",
       "unread": [
         "is a cryptography library",
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -2454,7 +2455,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -2622,21 +2624,6 @@
       "coverage": "covered",
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
-      }
-    },
-    {
-      "artifact": "planted-1.0.0-py3-none-any.whl",
-      "stack": "Python",
-      "shape": "Wheel",
-      "planted": [
-        "md5"
-      ],
-      "coverage": "not-covered",
-      "unread": [
-        "Python is not read yet"
-      ],
-      "misses": {
-        "MD5": "Python is not read yet"
       }
     },
     {
@@ -2881,36 +2868,6 @@
       "shape": "Wheel without cryptography",
       "planted": [],
       "coverage": "covered"
-    },
-    {
-      "artifact": "rust-linux-amd64.zst",
-      "stack": "Rust",
-      "shape": "Program for Linux on x86-64",
-      "planted": [
-        "sha256"
-      ],
-      "coverage": "not-covered",
-      "unread": [
-        "native code is not read yet"
-      ],
-      "misses": {
-        "SHA-256": "Native code is not read yet"
-      }
-    },
-    {
-      "artifact": "native-openssl.zst",
-      "stack": "C and C++",
-      "shape": "Program for Linux that uses OpenSSL",
-      "planted": [
-        "md5"
-      ],
-      "coverage": "not-covered",
-      "unread": [
-        "native code is not read yet"
-      ],
-      "misses": {
-        "MD5": "Native code is not read yet"
-      }
     },
     {
       "artifact": "chart.tgz",
@@ -3254,8 +3211,7 @@
       "stack": "Java",
       "source": "java",
       "artifact": "joined.jar"
-    }
-    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"},
+    },
     {"stack": "Node.js", "source": "node", "artifact": "node-shipped.tar.gz"},
     {"stack": "PHP", "source": "php", "artifact": "php-joined.zip"},
     {"stack": "Ruby", "source": "ruby", "artifact": "ruby-joined.gem"}

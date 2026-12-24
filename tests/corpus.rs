@@ -744,12 +744,14 @@ the lists under the table say what is known to go wrong.
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
          - A Java method that is looked up by its name is reported if it can be one that\n\
-         \x20 gives an algorithm. If neither its name nor its class is written in the code,\n\
-         \x20 nothing is said, since many programs do that for other things.\n\
+         \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
          - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
          \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
          \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         - A list of shortened names is believed if it has the number that the Android app\n\
+         \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
+         \x20 that moved a library below a name of its own, can hide the library.\n\
          - Android code in the assets of an app, which the app may load by itself, is\n\
          \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\

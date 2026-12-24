@@ -143,6 +143,12 @@ impl Class {
         vec![0x13, high, low]
     }
 
+    /// The instruction that takes this class as a value.
+    pub fn load_class(&mut self, name: &str) -> Vec<u8> {
+        let [high, low] = self.class(name).to_be_bytes();
+        vec![0x13, high, low]
+    }
+
     /// The instruction that calls this method.
     pub fn call(&mut self, class: &str, name: &str, kind: &str) -> Vec<u8> {
         let class = self.class(class);
@@ -151,6 +157,13 @@ impl Class {
         let method = self.add(10, &[class.to_be_bytes(), member.to_be_bytes()].concat());
         let [high, low] = method.to_be_bytes();
         vec![0xb8, high, low]
+    }
+
+    /// The same for a method that an object has.
+    pub fn call_on(&mut self, class: &str, name: &str, kind: &str) -> Vec<u8> {
+        let mut call = self.call(class, name, kind);
+        call[0] = 0xb6;
+        call
     }
 
     /// The instructions that take the text in a field, and put one there.

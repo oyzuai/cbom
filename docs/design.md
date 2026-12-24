@@ -101,8 +101,9 @@ Android has is read too:
 - An app that is made smaller has names of a few letters. If its mapping file is in
   the bundle or beside the app, the names and lines of the source are given back. If
   not, the app is reported as one with shortened names. The file has to be of this
-  very app: the shrinker writes the same number into both, and without one the names
-  have to fit.
+  very app: the shrinker writes the same number into both. Without one, the names
+  have to fit, and the methods of a sample of the classes too, since every app has a
+  class called `a`.
 - A cryptography library in such an app has shortened names too. So an app with some
   is only read once all files are known, and the mapping then says first which classes
   are of a library. The shrinker also moves parts of a library into the classes that

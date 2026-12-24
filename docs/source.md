@@ -103,9 +103,11 @@ parameters, fields and what methods give back work alike in both.
   open, and is reported where an algorithm depends on it.
 - A name that is written into an array after the array was given away isn't followed.
 - Libraries that are only named in the source are not known by what they offer:
-  `DigestUtils.md5Hex`, `Hashing.md5()`. Nor are programs that Java code runs, and
-  algorithms that are asked for by `getService` or `Class.forName`. These are not
-  reported yet.
+  `DigestUtils.md5Hex`, `Hashing.md5()`. A file that uses one of a list of libraries for
+  cryptography is reported as read in part, and so is one that asks a provider by
+  `getService`, or has a class that is an algorithm itself.
+- Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is
+  said about these.
 
 Other languages for the Java machine can have a parser of their own that gives the same
 `Unit`, and share the rest.
