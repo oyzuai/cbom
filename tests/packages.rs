@@ -315,6 +315,10 @@ fn links_that_lead_out_are_named() {
             &[("usr/a", "lib/c.txt/../../../etc/key.pem")],
             &[("a", "c.txt")],
             &[("lib", "usr/lib"), ("usr/a", "/lib/d.txt")],
+            // The disk of the machine, whatever program asks.
+            &[("a", "/proc/self/root/etc/key.pem")],
+            &[("a", "/proc/1/root")],
+            &[("a", "/proc/self"), ("b", "a/cwd/key.pem")],
             // Nothing to be seen by going around in circles.
             &[("a", "a")],
         ] {
@@ -567,6 +571,20 @@ fn small_packages_cannot_ask_for_much() {
     is_cheap("circles.cpio.gz", &made::gzip(&circles));
     let deep = cpio(&"a/".repeat(2000), 0o040_755, b"").repeat(10_000);
     is_cheap("deep.cpio.gz", &made::gzip(&deep));
+    // Names with many steps: longer than any system opens, and as long as that.
+    let folder = |name: &str| {
+        let head = entry("x", b'x', &made::line("path", name));
+        [head, entry("x", b'5', b"")].concat()
+    };
+    let long = folder(&"a/".repeat(450_000)).repeat(1_100);
+    is_cheap("long.tar.gz", &made::gzip(&long));
+    // With more in it that isn't packed, more may be done.
+    let padding = entry("padding", b'0', &vec![1; 50 << 20]);
+    for name in ["a/".repeat(2_000), "a/".repeat(250)] {
+        let long = folder(&name).repeat(400_000);
+        let packed = entry("long.gz", b'0', &made::gzip(&long));
+        is_cheap("padded.tar", &[&padding[..], &packed, &[0; 1024]].concat());
+    }
     // Many streams with nothing in them.
     for (name, pack) in [
         ("gz", made::gzip as Pack),

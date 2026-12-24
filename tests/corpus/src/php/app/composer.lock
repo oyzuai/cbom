@@ -1,0 +1,5 @@
+{
+    "packages": [
+        { "name": "acme/sign", "version": "1.0.0", "dist": { "type": "zip", "shasum": "da39a3ee5e6b4b0d3255bfef95601890afd80709" } }
+    ]
+}
