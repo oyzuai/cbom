@@ -2,6 +2,7 @@
 //! outside of a class, and lists and dictionaries that get something later on.
 
 use super::{
+    commands,
     flow::{Program, Term, Terms, MAX_TERMS},
     libraries,
     module::{Asks, At, Node},
@@ -194,7 +195,7 @@ impl Program<'_> {
 
     /// Whether what is called is known, or known not to change what it is given.
     fn is_harmless(&mut self, module: u32, call: &Asks) -> bool {
-        const LIBRARIES: [&str; 18] = [
+        const LIBRARIES: [&str; 19] = [
             "argparse",
             "collections",
             "copy",
@@ -207,6 +208,7 @@ impl Program<'_> {
             "operator",
             "pprint",
             "re",
+            "shlex",
             "string",
             "struct",
             "textwrap",
@@ -225,7 +227,9 @@ impl Program<'_> {
                 if root == "builtins" {
                     !path.contains("()")
                 } else {
-                    LIBRARIES.contains(&root) || libraries::is_known(path)
+                    LIBRARIES.contains(&root)
+                        || libraries::is_known(path)
+                        || commands::starts(path).is_some()
                 }
             }
             _ => false,

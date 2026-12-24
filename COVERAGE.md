@@ -44,6 +44,10 @@ the lists under the table say what is known to go wrong.
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Archive of an Electron app | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Program made by Bun | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
 | Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
@@ -211,7 +215,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   known, and only the names that are given inside the artifact are listed.
 - Python that opens a TLS connection without saying so, such as `requests` does
   for an `https` address, is not listed as using TLS.
-- What Python asks other programs for, as with `subprocess`, is reported and not read.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.

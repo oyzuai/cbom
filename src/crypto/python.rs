@@ -9,6 +9,7 @@
 
 mod ask;
 mod changes;
+mod commands;
 mod flow;
 mod folders;
 mod lexer;
