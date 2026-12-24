@@ -4,9 +4,11 @@ use super::{
     super::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+        checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         settings::{self, Place, Start},
         shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
+    checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
     connections,
     flow::{is_table, Program, Term, Terms},
@@ -142,6 +144,18 @@ impl Asker<'_, '_> {
                 self.set(&settings);
             }
         }
+        for set in &module.sets {
+            let Told { checks, maybe } = self.program.sets_checks(self.module, set);
+            (self.line, self.scope) = (set.line, set.scope);
+            if maybe {
+                self.missed(MAYBE);
+            }
+            if checks != Checks::Unseen {
+                let name = set.name.map_or("", |name| self.program.names.text(name));
+                let symbol = name.to_owned();
+                self.checked(checks, &symbol, Evidence::Config);
+            }
+        }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
             (self.line, self.scope) = (call.line, call.scope);
@@ -241,22 +255,32 @@ impl Asker<'_, '_> {
         evidence: Evidence,
         version: Option<&'static str>,
     ) {
+        let place = self.occurrence(symbol, evidence);
+        let finding = self.into.found(algorithm, function, place);
+        finding.versions.extend(version);
+    }
+
+    /// TLS, and what the same place shows of its check of certificates.
+    fn checked(&mut self, checks: Checks, symbol: &str, evidence: Evidence) {
+        let place = self.occurrence(symbol, evidence);
+        self.into.found_checked(checks, place);
+    }
+
+    fn occurrence(&mut self, symbol: &str, evidence: Evidence) -> Occurrence {
         let caller = self.caller();
         let here = self.here();
         let evidence = match evidence {
             Evidence::OwnCall if here.installed => Evidence::DependencyCall,
             evidence => evidence,
         };
-        let place = Occurrence {
+        Occurrence {
             evidence,
             location: here.path.clone(),
             line: Some(self.line),
             symbol: symbol.replace("()", ""),
             caller: Some(caller),
             source: None,
-        };
-        let finding = self.into.found(algorithm, function, place);
-        finding.versions.extend(version);
+        }
     }
 
     /// Everything that an argument can be, if it is there.
@@ -361,6 +385,25 @@ impl Asker<'_, '_> {
     fn method(&mut self, name: &str, call: &Asks) {
         match name {
             "sign" | "verify" | "encrypt" | "decrypt" => {}
+            // `context.set_verify(SSL.VERIFY_NONE, …)` of pyOpenSSL
+            "set_verify" => {
+                let Some((Pass::Place, first)) = call.args.first() else {
+                    return;
+                };
+                let terms = self.program.terms(self.module, *first);
+                let is_none = |term: &Term| {
+                    matches!(term, Term::Library { path, .. }
+                        if self.program.names.text(*path).ends_with("SSL.VERIFY_NONE"))
+                };
+                match terms.iter().filter(|term| is_none(term)).count() {
+                    0 => {}
+                    count if count == terms.len() => {
+                        self.checked(Checks::Off, name, Evidence::Config);
+                    }
+                    _ => self.missed(MAYBE),
+                }
+                return;
+            }
             "set_ciphers" | "set_ciphersuites" | "set_cipher_list" => {
                 return self
                     .missed("sets which ciphers TLS may use, and that list is not read yet");
@@ -422,14 +465,27 @@ impl Asker<'_, '_> {
             "builtins.exec" | "builtins.eval" => return self.runs(call),
             _ => {}
         }
+        let mut told = Told::default();
+        let mut may_connect = is_client(path);
+        if may_connect || connections::opens(path).is_some() {
+            told = self.program.checks((self.module, number), path);
+        }
+        if may_connect && told.checks != Checks::Unseen {
+            self.checked(told.checks, path, Evidence::OwnCall);
+        }
         if let Some(place) = connections::opens(path) {
             for address in self.program.address((self.module, number), place) {
+                may_connect |= address != Address::Plain;
                 match address {
                     Address::Plain => {}
-                    Address::Tls => self.place(tls(), None, path, Evidence::OwnCall, None),
+                    Address::Tls => self.checked(told.checks, path, Evidence::OwnCall),
+                    Address::Open if told.checks == Checks::Off => self.missed(ADDRESS_UNCHECKED),
                     Address::Open => self.missed(ADDRESS),
                 }
             }
+        }
+        if told.maybe && may_connect {
+            self.missed(MAYBE);
         }
         if !libraries::is_basic(path) && !libraries::is_known(path) {
             self.handed(libraries::last_name(path), number);
@@ -676,6 +732,12 @@ impl Asker<'_, '_> {
                     self.found(algorithm, function, path, evidence);
                 }
             }
+            Means::Tls(_) if is_unchecked(path) => self.checked(Checks::Off, path, own),
+            // What it is given says more, and is told already.
+            Means::Tls(None)
+                if call.is_some_and(|call| {
+                    is_client(path) && self.program.checks(call, path).checks != Checks::Unseen
+                }) => {}
             Means::Tls(version) => self.place(tls(), None, path, own, version),
             Means::Named => self.jose_name(path, &path[path.rfind('.').map_or(0, |at| at + 1)..]),
             Means::Ssh => self.found(ssh(), None, path, own),

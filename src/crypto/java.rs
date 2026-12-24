@@ -8,10 +8,14 @@ pub(super) mod dex;
 mod flow;
 mod mapping;
 mod names;
+mod parse;
 mod program;
+mod source;
+
+pub(super) use source::read as source;
 
 use super::{
-    algorithms::{bouncy_castle, curve, named, size, tink, Algorithm},
+    algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
     MORE_PLACES,
 };
@@ -124,6 +128,11 @@ pub(super) struct Later {
     dexes: Vec<Dex>,
     /// The work that was left for the artifact when the last of these was seen.
     left: u64,
+    /// Source, until all types are known.
+    sources: source::Files,
+    /// Classes that are asked for an algorithm by a method that others could
+    /// have given them, with the file that does.
+    inherited: BTreeSet<(Name, String)>,
 }
 
 /// An Android file, until it is known which mapping is about it.
@@ -452,10 +461,20 @@ struct Asked {
     symbol: &'static str,
 }
 
+/// Whether a method gives back what has a name for its algorithm. Classes made
+/// from `MessageDigest` have its `getInstance` too, by their own name.
+fn gives_factory(kind: &str) -> bool {
+    let given = kind
+        .rsplit_once(")L")
+        .and_then(|(_, kind)| kind.strip_suffix(';'));
+    given.is_some_and(|given| asks(given, "getInstance", "(Ljava/lang/String;)V", 1).is_some())
+}
+
 /// Whether a call is given the name of an algorithm.
-fn asks(call: &Call, owner: &str, name: &str) -> Option<Asked> {
+fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
+        ("javax/crypto/KDF", "KDF", "KDF.getInstance"),
         ("javax/crypto/KEM", "KEM", "KEM.getInstance"),
         (
             "javax/crypto/KeyAgreement",
@@ -479,6 +498,16 @@ fn asks(call: &Call, owner: &str, name: &str) -> Option<Asked> {
             "SSLContext.getInstance",
         ),
         (
+            "java/security/AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator.getInstance",
+        ),
+        (
+            "java/security/AlgorithmParameters",
+            "AlgorithmParameters",
+            "AlgorithmParameters.getInstance",
+        ),
+        (
             "java/security/KeyFactory",
             "KeyFactory",
             "KeyFactory.getInstance",
@@ -492,6 +521,11 @@ fn asks(call: &Call, owner: &str, name: &str) -> Option<Asked> {
             "java/security/MessageDigest",
             "MessageDigest",
             "MessageDigest.getInstance",
+        ),
+        (
+            "java/security/SecureRandom",
+            "SecureRandom",
+            "SecureRandom.getInstance",
         ),
         (
             "java/security/Signature",
@@ -565,7 +599,7 @@ fn asks(call: &Call, owner: &str, name: &str) -> Option<Asked> {
             "KeyGenParameterSpec.setSignaturePaddings",
         ),
     ];
-    if name == "getInstance" && call.kind.starts_with("(Ljava/lang/String;") {
+    if name == "getInstance" && kind.starts_with("(Ljava/lang/String;") {
         let factory = FACTORIES.iter().find(|(class, ..)| *class == owner);
         return factory.map(|(_, on, symbol)| Asked {
             on,
@@ -583,12 +617,27 @@ fn asks(call: &Call, owner: &str, name: &str) -> Option<Asked> {
         (Some((.., on, symbol)), _) | (None, Some((_, on, symbol))) => (*on, *symbol),
         (None, None) => return None,
     };
-    let first = call.kind[1..].starts_with(TEXT) || call.kind[1..].starts_with(TEXTS);
+    let first = kind[1..].starts_with(TEXT) || kind[1..].starts_with(TEXTS);
     first.then_some(Asked {
         on,
         // Behind the object itself, if there is one.
-        argument: call.arguments.len() - types(call.kind)?.0.len(),
+        argument: arguments - types(kind)?.0.len(),
         symbol,
+    })
+}
+
+/// A call that uses TLS as the platform has it, without a name for it.
+fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
+    Some(match (owner, name) {
+        ("javax/net/ssl/SSLContext", "getDefault") => "SSLContext.getDefault",
+        ("javax/net/ssl/SSLSocketFactory", "getDefault") => "SSLSocketFactory.getDefault",
+        ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
+            "SSLServerSocketFactory.getDefault"
+        }
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
+        ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
+        _ => return None,
     })
 }
 
@@ -682,8 +731,8 @@ fn is_piece(text: &str) -> bool {
 
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
-fn passes(call: &Call) -> Option<(usize, bool)> {
-    Some(match (call.owner, call.name, call.arguments.len()) {
+fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
+    Some(match (owner, name, arguments) {
         (
             "java/lang/String",
             "toString" | "trim" | "strip" | "intern" | "toUpperCase" | "toLowerCase",
@@ -880,6 +929,10 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
         // A method that is passed on is called with who knows what.
         for (owner, name, kind) in self.class.handles() {
+            // What makes it knows a part of what it gets, see `binds`.
+            if self.is_inner(owner, name) {
+                continue;
+            }
             for (index, _) in texts_of(kind) {
                 // It isn't known here whether there is an object before them.
                 for index in [index, index + 1] {
@@ -891,6 +944,55 @@ impl<'a, 'b> Reading<'a, 'b> {
                 }
             }
         }
+    }
+
+    /// Whether a method is the body of a function without a name.
+    fn is_inner(&self, owner: &str, name: &str) -> bool {
+        owner == self.class.name && name.starts_with("lambda$")
+    }
+
+    /// The body of a function without a name gets what it uses of the method
+    /// around it, and after that whatever it is called with.
+    fn binds(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        call: &Call<'a>,
+        spot: Spot,
+    ) -> Option<()> {
+        let given = self.class.binding(call.index).unwrap_or_default();
+        self.file.budget.spend(given.len())?;
+        for constant in given {
+            let Constant::Handle(member) = self.class.get(*constant) else {
+                continue;
+            };
+            let Some(inner) = self.class.member(member) else {
+                continue;
+            };
+            if !self.is_inner(inner.0, inner.1) {
+                continue;
+            }
+            self.file.budget.spend(inner.2.len())?;
+            let methods = &self.class.methods;
+            self.file.budget.spend(methods.len())?;
+            let of = methods
+                .iter()
+                .find(|own| (own.name, own.kind) == (inner.1, inner.2));
+            // The object itself is counted if there is one.
+            let own = u16::from(of.is_some_and(|of| !of.is_static()));
+            for (index, kind) in texts_of(inner.2) {
+                let index = index + own;
+                let program = &mut into.java.program;
+                let Some(to) = self.place(program, inner, Part::Parameter(index)) else {
+                    break;
+                };
+                match call.arguments.get(usize::from(index)) {
+                    Some(value) => self.flows(into, method, value, (to, kind == TEXTS), spot),
+                    None => program.opens(to),
+                }
+            }
+        }
+        Some(())
     }
 
     /// Everything a value can be, seen from outside of its method.
@@ -1007,7 +1109,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                         from.open = true;
                         continue;
                     }
-                    if let Some((index, open)) = passes(call) {
+                    if let Some((index, open)) = passes(call.owner, call.name, call.arguments.len())
+                    {
                         from.open |= open;
                         let before = waiting.len();
                         waiting.extend(call.arguments[index].sources());
@@ -1311,6 +1414,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             budget.spend(self.cost())?;
             if call.owner.is_empty() {
+                self.binds(into, &method, call, Spot::of(line(*at)))?;
                 // It makes an object for an interface, with one method.
                 let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
                 if let Some(made) = made.and_then(|made| made.strip_suffix(';')) {
@@ -1325,11 +1429,24 @@ impl<'a, 'b> Reading<'a, 'b> {
                 .libraries
                 .and_then(|known| known.method(call.owner, call.name));
             match looked_up(flow, call, budget) {
-                Some(LookedUp::Algorithm) => self.chosen(into),
+                Some(LookedUp::Algorithm) => chosen(into, self.file.path),
                 Some(LookedUp::Anything) => into.missed(self.file.path, LOOKED_UP),
                 None => {}
             }
-            if let Some(mut asked) = asks(call, &owner, known.unwrap_or(call.name)) {
+            let called = known.unwrap_or(call.name);
+            if called == "getInstance" && gives_factory(call.kind) {
+                let class = into.java.program.number(&owner);
+                if asks(&owner, called, call.kind, call.arguments.len()).is_none()
+                    && into.keep(self.file.path.len())
+                {
+                    let path = self.file.path.to_owned();
+                    into.java.inherited.insert((class, path));
+                }
+            }
+            if let Some(symbol) = plain_tls(&owner, called) {
+                into.found(tls(), None, self.seen(symbol, line(*at)));
+            }
+            if let Some(mut asked) = asks(&owner, called, call.kind, call.arguments.len()) {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
                     if let Some(kinds) = parameters.kinds.get(at) {
@@ -1357,14 +1474,24 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.missed(self.file.path, CHOSEN_SIZE);
                 }
                 let parameters = parameters.found.get(at).cloned().unwrap_or_default();
+                let at = self.seen(asked.symbol, line(*at));
+                let texts: Vec<_> = from.texts.into_iter().collect();
+                let places = from.places.into_iter().map(|(place, _)| place).collect();
+                let given = |places| (&texts[..], places, from.open);
                 for on in others {
                     let asked = Asked {
                         on,
                         ..asked.clone()
                     };
-                    self.ask(into, &asked, from.clone(), parameters.clone(), line(*at));
+                    ask(
+                        into,
+                        &asked,
+                        given(Vec::clone(&places)),
+                        parameters.clone(),
+                        &at,
+                    );
                 }
-                self.ask(into, &asked, from, parameters, line(*at));
+                ask(into, &asked, given(places), parameters, &at);
                 continue;
             }
             if is_platform(call.owner) {
@@ -1535,7 +1662,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             let Some(call) = method.flow.calls.get(at) else {
                 continue;
             };
-            match passes(call) {
+            match passes(call.owner, call.name, call.arguments.len()) {
                 // It has the array that it gives back from somewhere else.
                 Some((index, _)) if call.name != "clone" => {
                     let from = self.from(into, method, &call.arguments[index], Spot::default());
@@ -1558,7 +1685,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         if let Some(value) = &method.flow.lost {
             let from = self.from(into, method, value, Spot::default());
             if from.texts.iter().any(|text| is_name(text)) {
-                self.chosen(into);
+                chosen(into, self.file.path);
             }
         }
     }
@@ -1617,63 +1744,6 @@ impl<'a, 'b> Reading<'a, 'b> {
         u32::try_from(into.java.origins.len() - 1).ok()
     }
 
-    fn ask(
-        &self,
-        into: &mut Cryptography,
-        asked: &Asked,
-        from: From,
-        parameters: BTreeSet<&'static str>,
-        line: Option<u32>,
-    ) {
-        for text in &from.texts {
-            if names::is_nothing(asked.on, text) {
-                continue;
-            }
-            if is_unknown(asked.on, text) {
-                into.missed(self.file.path, not_known(asked.on, text));
-                continue;
-            }
-            let at = self.seen(asked.symbol, line);
-            uses(into, asked.on, text, &parameters, &at);
-        }
-        if from.places.is_empty() && !from.open && !from.texts.is_empty() {
-            return;
-        }
-        let mut size = from.places.len() * size_of::<Place>() + size_of::<Ask>();
-        let is_new = into.java.files.last().map(String::as_str) != Some(self.file.path);
-        if is_new {
-            size += self.file.path.len();
-        }
-        let is_kept = !from.places.is_empty() && into.keep(size);
-        if from.open || !is_kept {
-            match asked.on {
-                CURVE => into.missed(self.file.path, CHOSEN_CURVE),
-                _ => self.chosen(into),
-            }
-        }
-        if !is_kept {
-            return;
-        }
-        if is_new {
-            into.java.files.push(self.file.path.to_owned());
-        }
-        into.java.asks.push(Ask {
-            on: asked.on,
-            from: from.places.into_iter().map(|(place, _)| place).collect(),
-            parameters,
-            symbol: asked.symbol,
-            file: into.java.files.len() - 1,
-        });
-    }
-
-    fn chosen(&self, into: &mut Cryptography) {
-        into.missed(self.file.path, CHOSEN);
-        let archive = archive(self.file.path);
-        if !into.java.open.contains(archive) && into.keep(archive.len()) {
-            into.java.open.insert(archive.to_owned());
-        }
-    }
-
     /// Texts that something else in the archive can take for a name.
     fn choices(&mut self, into: &mut Cryptography) {
         self.method = "";
@@ -1714,19 +1784,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         let all: BTreeSet<_> = own.chain(within).collect();
         for name in all {
             let last = name.rsplit('/').next().unwrap_or(&name);
-            let known =
-                if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
-                    bouncy_castle(last)
-                } else if name.starts_with("com/google/crypto/tink/") {
-                    tink(last)
-                } else if name.ends_with("/BCryptPasswordEncoder")
-                    || *name == *"org/mindrot/jbcrypt/BCrypt"
-                {
-                    named("bcrypt").map(|algorithm| (algorithm, None))
-                } else {
-                    None
-                };
-            if let Some((algorithm, function)) = known {
+            if let Some((algorithm, function)) = by_class(&name) {
                 into.found(algorithm, function, self.seen(last, None));
             }
         }
@@ -1741,6 +1799,79 @@ impl<'a, 'b> Reading<'a, 'b> {
                 into.found(algorithm, None, self.seen(name, None));
             }
         }
+    }
+}
+
+/// See to a call that takes a name: what is known of it by now, and what has to
+/// wait until all is known. It is given these texts, whatever is in these places,
+/// and maybe something else.
+fn ask(
+    into: &mut Cryptography,
+    asked: &Asked,
+    (texts, places, open): (&[&str], Vec<Place>, bool),
+    parameters: BTreeSet<&'static str>,
+    at: &Occurrence,
+) {
+    let path = &at.location;
+    for text in texts {
+        if names::is_nothing(asked.on, text) {
+            continue;
+        }
+        if is_unknown(asked.on, text) {
+            into.missed(path, not_known(asked.on, text));
+        } else {
+            uses(into, asked.on, text, &parameters, at);
+        }
+    }
+    if places.is_empty() && !open && !texts.is_empty() {
+        return;
+    }
+    let mut size = places.len() * size_of::<Place>() + size_of::<Ask>();
+    let is_new = into.java.files.last() != Some(path);
+    if is_new {
+        size += path.len();
+    }
+    let is_kept = !places.is_empty() && into.keep(size);
+    if open || !is_kept {
+        match asked.on {
+            CURVE => into.missed(path, CHOSEN_CURVE),
+            _ => chosen(into, path),
+        }
+    }
+    if !is_kept {
+        return;
+    }
+    if is_new {
+        into.java.files.push(path.clone());
+    }
+    into.java.asks.push(Ask {
+        on: asked.on,
+        from: places,
+        parameters,
+        symbol: asked.symbol,
+        file: into.java.files.len() - 1,
+    });
+}
+
+fn chosen(into: &mut Cryptography, path: &str) {
+    into.missed(path, CHOSEN);
+    let archive = archive(path);
+    if !into.java.open.contains(archive) && into.keep(archive.len()) {
+        into.java.open.insert(archive.to_owned());
+    }
+}
+
+/// The classes of some libraries are algorithms by themselves.
+fn by_class(name: &str) -> Option<(Algorithm, Option<&'static str>)> {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
+        bouncy_castle(last)
+    } else if name.starts_with("com/google/crypto/tink/") {
+        tink(last)
+    } else if name.ends_with("/BCryptPasswordEncoder") || name == "org/mindrot/jbcrypt/BCrypt" {
+        named("bcrypt").map(|algorithm| (algorithm, None))
+    } else {
+        None
     }
 }
 
@@ -2178,8 +2309,15 @@ fn keys(
 
 /// Once all classes are known, see which names get to the calls that take one.
 pub(super) fn finish(into: &mut Cryptography) {
+    source::follow(into);
+    let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
+    for (class, path) in std::mem::take(&mut into.java.inherited) {
+        if into.java.program.inherits(class, "getInstance", is_factory) {
+            chosen(into, &path);
+        }
+    }
     let later = std::mem::take(&mut into.java);
     let mut followed = later.program.follow();
     let mut open = later.open;
