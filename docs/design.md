@@ -76,7 +76,9 @@ it is, and has a reader for each:
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
-  made the cipher.
+  made the cipher. The addresses that it connects to are followed through all of the
+  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  `HttpClient` uses TLS.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed

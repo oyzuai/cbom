@@ -89,6 +89,15 @@ cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
 (cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
 cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
 
+# One assembly for each way in which an address can come to a client.
+cp -r "$here/src/dotnet/opens" "$work/dotnet-opens"
+for part in $(sed -n 's/^#e*l*if //p' "$work/dotnet-opens/Opens.cs"); do
+  (cd "$work/dotnet-opens" && rm -rf obj \
+    && dotnet build -v q --nologo -c Release -p:Part="$part" -o "$work/opens-out")
+  mkdir -p "$work/opens" && cp "$work/opens-out/$part.dll" "$work/opens"
+done
+jar_of "$here/opens.zip" --no-manifest -C "$work/opens" .
+
 bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
 # library with the names of its functions takes its place.
