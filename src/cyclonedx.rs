@@ -299,9 +299,13 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     .iter()
                     .map(|word| property("version-allowed", word)),
             );
-            let groups = all("groups");
+            let (groups, suites) = (all("groups"), all("suites"));
+            let mut listed: Vec<_> = suites.iter().map(|name| json!({"name": name})).collect();
             if !groups.is_empty() {
-                protocol["cipherSuites"] = json!([{"tlsGroups": groups}]);
+                listed.push(json!({"tlsGroups": groups}));
+            }
+            if !listed.is_empty() {
+                protocol["cipherSuites"] = json!(listed);
             }
             json!({"assetType": "protocol", "protocolProperties": protocol})
         }
