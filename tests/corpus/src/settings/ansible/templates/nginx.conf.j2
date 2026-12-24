@@ -1,0 +1,12 @@
+{# Made for the tests of oyzu-cbom. ssl_ciphers RC4-SHA; #}
+events {}
+http {
+  server {
+    listen 443 ssl;
+    ssl_protocols TLSv1.3;
+    ssl_ciphers {{ planted_ciphers }};
+{% for name in planted_names %}
+    server_name {{ name }};
+{% endfor %}
+  }
+}
