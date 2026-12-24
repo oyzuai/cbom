@@ -94,6 +94,16 @@ the file, line and function it was written in, and tells the program's own calls
 those of a library in the bundle. Only the places of finds are looked up. A map is
 taken at its word, so it changes what is said about a find and never removes one.
 
+![Electron keeps sizes, a list and the files. Bun keeps the files, a list and a mark at the end. Deno keeps two marks with everything in between. Node keeps a start, the script and other files](packed.svg)
+
+An app in one file (`src/packed.rs`) is opened by the walk, so that every reader gets
+what is in it: the archive of an Electron app, and programs that Bun, Deno and Node
+make from scripts. Each has a list of its files and keeps them as they are. A list is
+only used if all of it makes sense, since these layouts change between versions, and
+one that doesn't is reported as scripts that could not be taken out. Where there is
+both the source and the script made from it, the script is read, because it is what
+runs, and the source map leads back.
+
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
