@@ -24,7 +24,8 @@ What can't be read is said each time, on standard error and in the document:
 finding nothing in a file that wasn't read must never look like finding nothing.
 In CycloneDX the artifact is then in a `compositions` entry with the aggregate
 `incomplete` or `unknown`, and each part that wasn't read is a property
-`oyzu-cbom:not-read`.
+`oyzu-cbom:not-read`. What it looks for at all is one property `oyzu-cbom:covers` for each
+kind, such as `java` or `certificates`.
 
 ## How sure a finding is
 

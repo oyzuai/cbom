@@ -228,7 +228,8 @@ fn aggregate(record: &Value) -> &'static str {
     }
 }
 
-/// The state in words, and every part that wasn't read, as properties.
+/// The state in words, every part that wasn't read, and what is looked for, so
+/// that finding none of it means something, as properties.
 pub fn coverage(record: &Value) -> Vec<Value> {
     let state = record["state"].as_str().unwrap_or("not-covered");
     let mut out = vec![property("coverage", state)];
@@ -242,6 +243,12 @@ pub fn coverage(record: &Value) -> Vec<Value> {
         parts
             .filter_map(Value::as_str)
             .map(|part| property("not-read", part)),
+    );
+    let covers = record["covers"].as_array().into_iter().flatten();
+    out.extend(
+        covers
+            .filter_map(Value::as_str)
+            .map(|word| property("covers", word)),
     );
     out
 }

@@ -592,6 +592,15 @@ fn both_formats_follow_their_official_schemas() {
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", of[0].name);
         assert_eq!(invalid(&sarif, &sarif::log(of)), [""; 0], "{}", of[0].name);
         let components = bill["components"].as_array().unwrap().iter();
+        let covers = |part: &Value| {
+            let properties = part["properties"].as_array().unwrap().iter();
+            properties
+                .filter(|one| one["name"] == "oyzu-cbom:covers")
+                .count()
+        };
+        for part in components.clone().take(of.len()) {
+            assert!(covers(part) > 10, "{}", part["name"]);
+        }
         let references: Vec<_> = components.map(|part| text(&part["bom-ref"])).collect();
         let unique: BTreeSet<_> = references.iter().collect();
         assert_eq!(unique.len(), references.len(), "{}", of[0].name);
