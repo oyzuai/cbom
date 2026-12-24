@@ -1,6 +1,6 @@
 # oyzu-cbom
 
-Finds the cryptography inside built software: which algorithms a program, jar,
+Finds the cryptography inside built software and its settings: which algorithms a program, jar,
 .NET assembly, package or container image asks for, with their modes, key sizes
 and curves, who asks for them, and which certificates and keys lie among the
 files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
@@ -34,6 +34,7 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `own-call` | The program's own code asks for it. |
 | `dependency-call` | Code of a dependency in the artifact asks for it. |
 | `source` | A checkout has it, whether or not it ships. |
+| `config` | A setting chooses it, such as one for nginx, Kubernetes or Terraform. |
 | `linked` | The linker kept it, which it only does for code that can be reached. |
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
@@ -52,7 +53,8 @@ cargo test
 
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
-[docs/design.md](docs/design.md) describes how it works, and
+[docs/design.md](docs/design.md) describes how it works,
+[docs/settings.md](docs/settings.md) how settings and scripts are read, and
 [docs/source.md](docs/source.md) how source will be joined to what ships.
 
 All dependencies are under licences that allow any use:

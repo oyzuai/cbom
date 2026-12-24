@@ -3,8 +3,8 @@
 //! judges them.
 //!
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
-//! family, parameter, mode, paddings, functions, groups, groups_from, versions,
-//! seen,
+//! family, parameter, mode, paddings, functions, groups, groups_from, suites,
+//! versions, seen,
 //! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
@@ -55,6 +55,8 @@ enum Evidence {
     DependencyCall,
     /// The source has it, whether or not it is in what ships.
     Source,
+    /// A setting asks for it, whatever program reads that.
+    Config,
     /// The linker kept it, which it does only for code that can be reached.
     Linked,
     /// A certificate or key uses it.
@@ -69,6 +71,7 @@ impl Evidence {
             Self::OwnCall => "own-call",
             Self::DependencyCall => "dependency-call",
             Self::Source => "source",
+            Self::Config => "config",
             Self::Linked => "linked",
             Self::Certificate => "certificate",
             Self::LibraryName => "library-name",
@@ -143,8 +146,12 @@ struct Finding {
     /// CycloneDX crypto functions. Empty when none could be told.
     functions: BTreeSet<&'static str>,
     paddings: BTreeSet<&'static str>,
-    /// The key exchanges a protocol offers.
+    /// The key exchanges a protocol offers when nothing else is set.
     groups: BTreeSet<&'static str>,
+    /// Those that a setting names.
+    set_groups: BTreeSet<&'static str>,
+    /// The cipher suites that a setting names, as IANA calls them.
+    suites: BTreeSet<&'static str>,
     /// The versions of a protocol that the code names.
     versions: BTreeSet<&'static str>,
     places: Places,
@@ -167,18 +174,24 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
+        // What is set takes the place of what a program does by itself.
+        let (groups, from) = match self.set_groups.is_empty() {
+            true => (&self.groups, "default"),
+            false => (&self.set_groups, "config"),
+        };
         for (key, values) in [
             ("functions", &self.functions),
             ("paddings", &self.paddings),
-            ("groups", &self.groups),
+            ("groups", groups),
+            ("suites", &self.suites),
             ("versions", &self.versions),
         ] {
             if !values.is_empty() {
                 out[key] = json!(values);
             }
         }
-        if !self.groups.is_empty() {
-            out["groups_from"] = json!("default");
+        if !groups.is_empty() {
+            out["groups_from"] = json!(from);
         }
         self.places.render(&mut out);
         out
@@ -223,6 +236,8 @@ enum Kind {
     },
     /// Text that might be, or hold, keys or settings.
     Text,
+    /// Settings or a script in a language that is known.
+    Settings(settings::Format),
     /// Bytes in no known format, unless they are a certificate or key.
     Unknown,
     /// Code that can't be read, by what it is.
@@ -304,11 +319,20 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "5"
+        "6"
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "certificates", "keys"]
+        &[
+            "go",
+            "java",
+            "dotnet",
+            "settings",
+            "shell",
+            "sql",
+            "certificates",
+            "keys",
+        ]
     }
 
     fn context(&self) -> Value {
@@ -331,7 +355,7 @@ impl Detector for Cryptography {
     fn file(&mut self, file: &File) -> Look {
         let kind = kind(file);
         // They can be written into any file, also into one that is not read.
-        let marks = material::embedded(self, file, matches!(kind, Kind::Text));
+        let marks = material::embedded(self, file, matches!(kind, Kind::Text | Kind::Settings(_)));
         match kind {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
@@ -351,6 +375,12 @@ impl Detector for Cryptography {
             Kind::Text => {
                 settings::read(self, file, &marks);
                 return Ok(());
+            }
+            Kind::Settings(format) => {
+                settings::known(self, file, format, &marks);
+                if !format.is_code() {
+                    return Ok(());
+                }
             }
             Kind::Inert => return Ok(()),
         }
@@ -484,6 +514,8 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "changelog",
         "readme",
         "readme.txt",
+        // What Helm says once a chart is installed.
+        "notes.txt",
         // Lists of packages with a digest for each.
         "package-lock.json",
         "[content_types].xml",
@@ -491,6 +523,8 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        // With places that Helm's own tools fill in.
+        || name.ends_with(".md.gotmpl")
         || name.ends_with(".d.ts")
         || name.ends_with(".deps.json")
         || extension == "xml" && is_documentation(bytes)
@@ -593,12 +627,17 @@ fn kind(file: &File) -> Kind {
     if bytes.is_empty() {
         return Kind::Inert;
     }
+    let is_text = settings::is_text(bytes);
+    // Lists of packages set nothing, whatever is in their names.
+    let is_list = name == "package-lock.json" || name.ends_with(".deps.json");
+    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_list) {
+        return Kind::Settings(format);
+    }
     // Code comes first, since it can begin like anything else.
     let declares = name.ends_with(".d.ts") && !bytes.starts_with(b"#!");
     if let Some(what) = script(bytes, extension).filter(|_| !declares) {
         return Kind::Other(what);
     }
-    let is_text = settings::is_text(bytes);
     let is_inert = if is_text {
         is_prose(bytes, name, extension)
     } else {
