@@ -1,6 +1,11 @@
 //! Dockerfiles: the commands they run, and the variables they set.
 
 use super::{
+    super::{
+        address::{is_tls, ADDRESS},
+        algorithms::tls,
+        Evidence,
+    },
     meaning::{names_any, Reader, BROKEN, UNKNOWN},
     Format,
 };
@@ -196,8 +201,21 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, how: How) {
             super::embedded(reader, file, body, line + 1, false, None);
         }
         // Where files come from, and texts about the image.
-        "FROM" | "COPY" | "ADD" | "LABEL" | "MAINTAINER" | "WORKDIR" | "USER" | "EXPOSE"
-        | "VOLUME" | "STOPSIGNAL" | "SHELL" => {}
+        "ADD" => {
+            let words = rest.split([' ', '\t', '\n', '\\', '"', ',', '[', ']']);
+            let mut words = words.filter(|word| !word.is_empty() && !word.starts_with("--"));
+            if words.clone().any(|word| is_tls(word.as_bytes())) {
+                reader.found(tls(), None, &name, line, Evidence::OwnCall);
+            }
+            // `ADD $TOOL_URL /a`, and not `ADD $FOLDER /a`
+            let is_open =
+                |word: &str| word.starts_with('$') && word.to_ascii_lowercase().contains("url");
+            if words.any(is_open) {
+                reader.missed(&name, line, ADDRESS);
+            }
+        }
+        "FROM" | "COPY" | "LABEL" | "MAINTAINER" | "WORKDIR" | "USER" | "EXPOSE" | "VOLUME"
+        | "STOPSIGNAL" | "SHELL" => {}
         _ => {
             if names_any(whole) {
                 reader.missed("", line, UNKNOWN);
