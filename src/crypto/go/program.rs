@@ -6,12 +6,15 @@
 //! read here is checked before it is believed; without it a program is still
 //! searched by name.
 
+use crate::Budget;
 use object::{Object, ObjectSection, ObjectSegment, RelocationTarget, SectionKind};
 use std::collections::HashMap;
 
 /// The largest program has under a million functions.
 const MAX_FUNCTIONS: usize = 4_000_000;
 const MAX_LOADED: usize = 8_000_000;
+/// Programs have under twenty.
+const MAX_SEGMENTS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Machine {
@@ -33,6 +36,7 @@ struct Function {
 }
 
 pub(super) struct Program<'a> {
+    budget: &'a Budget,
     machine: Machine,
     segments: Vec<Segment<'a>>,
     /// Addresses that are only written into the data when the program is
@@ -83,22 +87,37 @@ fn size_at(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 impl<'a> Program<'a> {
-    pub(super) fn read(file: &'a [u8]) -> Option<Self> {
+    pub(super) fn read(file: &'a [u8], budget: &'a Budget) -> Option<Self> {
         let object = object::File::parse(file).ok()?;
         let machine = match object.architecture() {
             object::Architecture::X86_64 => Machine::Amd64,
             object::Architecture::Aarch64 => Machine::Arm64,
             _ => return None,
         };
-        let segments: Vec<_> = object
+        let mut segments: Vec<_> = object
             .segments()
+            .take(MAX_SEGMENTS + 1)
             .filter_map(|segment| {
                 Some(Segment {
                     address: segment.address(),
                     bytes: segment.data().ok()?,
                 })
             })
+            .filter(|segment| !segment.bytes.is_empty())
             .collect();
+        segments.sort_unstable_by_key(|segment| segment.address);
+        // Those of a real program are apart, both in memory and in the file.
+        let end = |segment: &Segment| segment.address.checked_add(segment.bytes.len() as u64);
+        let apart = segments
+            .windows(2)
+            .all(|pair| end(&pair[0]).is_some_and(|end| end <= pair[1].address));
+        let all: usize = segments.iter().map(|segment| segment.bytes.len()).sum();
+        let last_ends = segments.last().is_some_and(|last| end(last).is_some());
+        // Neighbours can share a page of the file.
+        let most = file.len() + segments.len() * (64 << 10);
+        if segments.len() > MAX_SEGMENTS || !apart || !last_ends || all > most {
+            return None;
+        }
         let mut loaded: Vec<_> = object
             .dynamic_relocations()
             .into_iter()
@@ -118,7 +137,14 @@ impl<'a> Program<'a> {
             .collect();
         let step = if machine == Machine::Amd64 { 1 } else { 4 };
         for (index, table) in tables(&segments, step) {
-            let program = Self::with(machine, step, &segments, (&loaded, &code), index, table);
+            budget.spend(all / 4 + loaded.len())?;
+            let program = Self::with(
+                (machine, step, budget),
+                &segments,
+                (&loaded, &code),
+                index,
+                table,
+            );
             if program.is_some() {
                 return program;
             }
@@ -127,8 +153,7 @@ impl<'a> Program<'a> {
     }
 
     fn with(
-        machine: Machine,
-        step: u8,
+        (machine, step, budget): (Machine, u8, &'a Budget),
         segments: &[Segment<'a>],
         (loaded, code): (&[(u64, u64)], &[u64]),
         index: usize,
@@ -141,10 +166,13 @@ impl<'a> Program<'a> {
         let address = segments[index].address.checked_add(at as u64)?;
         let module = module(segments, loaded, address);
         let mut starts: Vec<u64> = vec![u64_at(table, 24)?];
-        starts.extend(module.and_then(|module| word(segments, loaded, module + 22 * 8)));
+        starts
+            .extend(module.and_then(|module| word(segments, loaded, module.checked_add(22 * 8)?)));
         starts.extend(code);
         starts.extend(segments.iter().map(|segment| segment.address));
-        let mut offsets = Vec::with_capacity(count);
+        // The table has eight bytes for each.
+        budget.spend(count * 8)?;
+        let mut offsets = Vec::with_capacity(count.min(descriptions.len() / 8));
         for row in 0..count {
             let about = u32_at(descriptions, row * 8 + 4)? as usize;
             offsets.push((u32_at(descriptions, row * 8)?, about));
@@ -153,10 +181,14 @@ impl<'a> Program<'a> {
             return None;
         }
         let last = u32_at(descriptions, count * 8)?;
+        if offsets.last().is_none_or(|(offset, _)| *offset > last) {
+            return None;
+        }
         for start in starts {
             if start == 0 || start.checked_add(u64::from(last)).is_none() {
                 continue;
             }
+            budget.spend(count * 8 + loaded.len())?;
             let functions = offsets
                 .iter()
                 .map(|(offset, about)| {
@@ -168,6 +200,7 @@ impl<'a> Program<'a> {
                 })
                 .collect::<Option<Vec<_>>>()?;
             let mut program = Self {
+                budget,
                 machine,
                 segments: segments
                     .iter()
@@ -206,7 +239,7 @@ impl<'a> Program<'a> {
                     right += usize::from(self.starting_at(target).is_some());
                 }
             });
-            if calls > 2_000 {
+            if calls > 2_000 || self.budget.spend(code.len()).is_none() {
                 break;
             }
         }
@@ -377,6 +410,9 @@ impl<'a> Program<'a> {
             let Some((start, code)) = self.code(index) else {
                 continue;
             };
+            if self.budget.spend(code.len()).is_none() {
+                break;
+            }
             let mut at: Vec<(usize, usize)> = Vec::new();
             self.calls(start, code, |place, target| {
                 at.extend(starts.get(&target).map(|wanted| (place, *wanted)));
@@ -386,8 +422,12 @@ impl<'a> Program<'a> {
             });
             let outer = self.name(self.functions[index].name).unwrap_or("?");
             let inlined = self.inlined(index);
+            // What each of them keeps is larger than what it stands for.
+            if self.budget.spend(at.len() * 256).is_none() {
+                break;
+            }
             for (place, wanted) in at {
-                let caller = inlined.at(place as u64, self.step);
+                let caller = inlined.at(place as u64);
                 uses.push(Use {
                     wanted,
                     caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
@@ -397,7 +437,7 @@ impl<'a> Program<'a> {
             }
             for (name, parent) in &inlined.calls {
                 if let Some(wanted) = known(*name) {
-                    let caller = inlined.at(u64::from(*parent), self.step);
+                    let caller = inlined.at(u64::from(*parent));
                     uses.push(Use {
                         wanted,
                         caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
@@ -427,7 +467,8 @@ impl<'a> Program<'a> {
                     continue;
                 }
                 if let Some(wanted) = addresses.get(&value) {
-                    places.insert(segment.address + skip + index as u64 * 8, *wanted);
+                    let at = segment.address.checked_add(skip + index as u64 * 8);
+                    places.extend(at.map(|at| (at, *wanted)));
                 }
             }
         }
@@ -452,7 +493,9 @@ impl<'a> Program<'a> {
         let module = module?;
         let mut best = (0, None);
         for field in 38..=46 {
-            let base = word(&self.segments, &self.loaded, module + field * 8);
+            let base = module
+                .checked_add(field * 8)
+                .and_then(|at| word(&self.segments, &self.loaded, at));
             let Some(base) = base.filter(|base| *base != 0) else {
                 continue;
             };
@@ -477,11 +520,11 @@ impl<'a> Program<'a> {
         best.1
     }
 
-    fn inlined(&self, index: usize) -> Inlined<'a> {
+    fn inlined(&self, index: usize) -> Inlined {
         self.read_inlined(index).unwrap_or_default()
     }
 
-    fn read_inlined(&self, index: usize) -> Option<Inlined<'a>> {
+    fn read_inlined(&self, index: usize) -> Option<Inlined> {
         const POSITIONS: usize = 2;
         const TREE: usize = 3;
         let base = self.inlined?;
@@ -498,30 +541,39 @@ impl<'a> Program<'a> {
         }
         let positions = self.positions.get(positions..)?;
         let tree = self.data(base.checked_add(tree.into())?)?;
-        let count = steps(positions, self.step).map(|(_, value)| value).max()? + 1;
+        let mut stretches = Vec::new();
+        for (end, value) in steps(positions, self.step) {
+            self.budget.spend(16)?;
+            stretches.push((end, value));
+        }
+        let count = stretches.iter().map(|(_, value)| *value).max()? + 1;
+        // Many functions can lead to the same list.
+        self.budget.spend(usize::try_from(count).ok()? * 64)?;
         let calls = (0..usize::try_from(count).ok()?)
             .map(|index| {
                 let at = index * 16;
                 Some((u32_at(tree, at + 4)?, u32_at(tree, at + 8)?))
             })
             .collect::<Option<_>>()?;
-        Some(Inlined { positions, calls })
+        Some(Inlined { stretches, calls })
     }
 }
 
 /// The functions whose code is inside another one.
 #[derive(Default)]
-struct Inlined<'a> {
-    positions: &'a [u8],
+struct Inlined {
+    /// Where each stretch of the code ends, and which function it is from.
+    stretches: Vec<(u64, i64)>,
     /// The name of each, and from where in the outer function it was called.
     calls: Vec<(u32, u32)>,
 }
 
-impl Inlined<'_> {
+impl Inlined {
     /// The name of the inlined function that this place belongs to.
-    fn at(&self, place: u64, step: u64) -> Option<u32> {
-        let (_, index) = steps(self.positions, step).find(|(end, _)| place < *end)?;
-        let call = self.calls.get(usize::try_from(index).ok()?)?;
+    fn at(&self, place: u64) -> Option<u32> {
+        let after = self.stretches.partition_point(|(end, _)| *end <= place);
+        let (_, index) = self.stretches.get(after)?;
+        let call = self.calls.get(usize::try_from(*index).ok()?)?;
         Some(call.0)
     }
 }

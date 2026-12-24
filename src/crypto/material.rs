@@ -4,7 +4,8 @@
 
 use super::{
     algorithms::{hash, named, size, Algorithm},
-    Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
+    MAX_NAME, MORE_PLACES,
 };
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
@@ -84,6 +85,10 @@ impl<'a> Der<'a> {
 }
 
 fn oid(content: &[u8]) -> Option<String> {
+    // Real ones have under twenty bytes.
+    if content.len() > 64 {
+        return None;
+    }
     let mut out = String::new();
     let mut value = 0_u64;
     for byte in content {
@@ -245,9 +250,9 @@ impl Certificate {
             .filter(|rest| !rest.is_empty())
             .unwrap_or(serial);
         Some(Self {
-            subject: distinguished(subject),
-            issuer: distinguished(issuer),
-            serial: hexadecimal(serial),
+            subject: shortened(&distinguished(subject), MAX_NAME).into_owned(),
+            issuer: shortened(&distinguished(issuer), MAX_NAME).into_owned(),
+            serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
             not_before: time(from),
             not_after: time(to),
             key,
@@ -438,10 +443,10 @@ pub(super) fn key(
     what: &'static str,
     encrypted: bool,
 ) {
-    into.keys
-        .entry((algorithm.to_owned(), what, encrypted))
-        .or_default()
-        .add(place(file, what));
+    let places = into.keys.entry((algorithm.to_owned(), what, encrypted));
+    if !places.or_default().add(place(file, what), &mut into.kept) {
+        into.missed(file.path, MORE_PLACES);
+    }
 }
 
 fn unknown(into: &mut Cryptography, file: &File, id: &str) {
@@ -501,7 +506,9 @@ fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    places.add(at);
+    if !places.add(at, &mut into.kept) {
+        into.missed(file.path, MORE_PLACES);
+    }
     true
 }
 
@@ -563,6 +570,10 @@ pub(super) fn binary(into: &mut Cryptography, file: &File) -> Result<(), &'stati
             }
         }
     }
+    // Such as a script that unpacks what stands behind it.
+    if settings::is_text(&bytes[..bytes.len().min(256)]) {
+        return Err("begins as text and goes on as something else, which is not read");
+    }
     Err(UNKNOWN)
 }
 
@@ -617,7 +628,7 @@ static MARKS: LazyLock<AhoCorasick> =
 
 /// Certificates and keys in PEM, wherever they are written. Programs that read
 /// PEM contain its first line without anything after it, which is no key.
-pub(super) fn embedded(into: &mut Cryptography, file: &File) {
+pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) {
     let mut begun: Option<usize> = None;
     for found in MARKS.find_iter(file.bytes) {
         if found.pattern().as_usize() == 0 {
@@ -636,12 +647,12 @@ pub(super) fn embedded(into: &mut Cryptography, file: &File) {
             continue;
         };
         if let Ok(label) = std::str::from_utf8(&head[..end]) {
-            block(into, file, label, &rest[end + 5..]);
+            block(into, file, label, &rest[end + 5..], is_text);
         }
     }
 }
 
-fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8]) {
+fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text: bool) {
     // Go calls the keys of its own tests so, and programs do ship them.
     let label = match label {
         "RSA TESTING KEY" => "RSA PRIVATE KEY",
@@ -661,7 +672,7 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8]) {
     }
     let Some(der) = base64(body).filter(|der| !der.is_empty()) else {
         // Programs put these lines together from pieces. A text doesn't.
-        if super::settings::is_text(file.bytes) {
+        if is_text {
             into.missed(file.path, format!("has a {label:?} that could not be read"));
         }
         return;

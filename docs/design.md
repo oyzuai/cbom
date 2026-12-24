@@ -10,6 +10,12 @@ that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
 Reaching one is reported as something that wasn't read.
 
+**Not read is where every file starts.** A detector has to say that it understood a
+file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
+reports the file. So a picture has to begin like one, text has to be text to its end,
+and a tar is read behind its end mark. "Complete, and nothing found" is a claim, and
+it is only made when nothing is left over.
+
 **A detector** (the `Detector` trait in `src/lib.rs`) looks for one kind of thing.
 It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
@@ -42,6 +48,9 @@ front, which is the extension both standards provide.
 - Artifacts are hostile input. Nothing is run, unsafe code is forbidden, sizes and
   counts are checked before memory is taken for them, and arithmetic stops at an
   overflow in release builds too.
+- What a reader does with a file is counted as work, for each file and for the whole
+  scan, because a small file can ask for hours. The texts that are kept are counted
+  too. Both count bytes and not time, so a slow machine gives the same answer.
 - The parsers for class files, .NET metadata, DER and Go tables are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.

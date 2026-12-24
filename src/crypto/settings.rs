@@ -4,70 +4,184 @@
 //! it are found as in any other file.
 
 use super::{material, Cryptography, Evidence, File, Occurrence};
+use std::{collections::HashMap, sync::LazyLock};
 
-/// Enough of a file to tell text from other bytes.
-const SAMPLE: usize = 8 << 10;
-
-/// Words that settings use only for cryptography.
-const WORDS: &[&str] = &[
-    "3des",
-    "aes",
+/// Words that are only used for cryptography, also with more behind them:
+/// `sha256sum`, `hmacsha1`, `aes256gcm`.
+const STARTS: &[&str] = &[
+    "a128gcm",
+    "a192gcm",
+    "a256gcm",
+    "a128cbc",
+    "a192cbc",
+    "a256cbc",
+    "a128kw",
+    "a192kw",
+    "a256kw",
     "aes128",
+    "aes192",
     "aes256",
+    "aescbc",
+    "aesgcm",
     "arcfour",
+    "argon2",
     "bcrypt",
+    "blake2",
+    "blake3",
     "blowfish",
+    "boringssl",
+    "brainpool",
+    "camellia",
+    "cast5",
     "chacha20",
-    "cipher",
-    "ciphers",
     "ciphersuite",
-    "ciphersuites",
     "curve25519",
+    "curve448",
     "des3",
     "desede",
+    "descbc",
+    "desecb",
     "dhparam",
-    "dsa",
+    "diffiehellman",
+    "dilithium",
     "ecdh",
-    "ecdhe",
     "ecdsa",
     "ed25519",
-    "encryption",
+    "ed448",
+    "gnutls",
+    "hkdf",
     "hmac",
-    "hmacsha256",
-    "hs256",
-    "keystore",
+    "hostkeyalg",
+    "ipsec",
     "kexalgorithms",
+    "keystore",
+    "kyber",
+    "libressl",
+    "libsodium",
+    "md2with",
+    "md4",
     "md5",
-    "ml-kem",
+    "mldsa",
     "mlkem",
-    "mlkem768",
+    "openpgp",
     "openssl",
-    "pbkdf2",
-    "rc4",
-    "rs256",
-    "rsa",
+    "pbes",
+    "pbewith",
+    "pbkdf",
+    "pkcs",
+    "poly1305",
+    "prime256v1",
+    "pubkeyacc",
+    "ripemd",
+    "rsaencryption",
+    "rsaes",
+    "rsassa",
+    "salsa20",
     "scrypt",
+    "secp",
+    "sect163",
+    "sect193",
+    "sect233",
+    "sect239",
+    "sect283",
+    "sect409",
+    "sect571",
     "sha1",
-    "sha256",
-    "sha384",
+    "sha2",
+    "sha3",
     "sha512",
-    "ssl",
-    "sslv3",
-    "tls",
-    "tlsv1",
+    "shake128",
+    "shake256",
+    "slhdsa",
+    "sntrup",
+    "sphincs",
+    "sslv",
+    "tlsv",
+    "tripledes",
     "truststore",
+    "twofish",
+    "wireguard",
+    "x25519",
+    "x448",
+    "xchacha20",
+    "xsalsa20",
+];
+/// Words that mean something else as the beginning of a longer one.
+const WHOLE: &[&str] = &[
+    "3des",
+    "aes",
+    "cipher",
+    "ciphers",
+    "crypto",
+    "cryptography",
+    "decrypt",
+    "decryption",
+    "des",
+    "dhe",
+    "dsa",
+    "ecdhe",
+    "ecies",
+    "eddsa",
+    "encrypt",
+    "encryption",
+    "es256",
+    "es256k",
+    "es384",
+    "es512",
+    "gost",
+    "gpg",
+    "gpg2",
+    "hs256",
+    "hs384",
+    "hs512",
+    "jks",
+    "jwe",
+    "jws",
+    "p12",
+    "pfx",
+    "pgp",
+    "ps256",
+    "ps384",
+    "ps512",
+    "rc2",
+    "rc4",
+    "rc5",
+    "rc6",
+    "rs256",
+    "rs384",
+    "rs512",
+    "rsa",
+    "sha",
+    "sm2",
+    "sm3",
+    "sm4",
+    "ssl",
+    "tls",
+    "whirlpool",
+    "x509",
 ];
 
+/// All words by their first letter or digit, and whether more may follow.
+static WORDS: LazyLock<HashMap<u8, Vec<(&str, bool)>>> = LazyLock::new(|| {
+    let mut words: HashMap<_, Vec<_>> = HashMap::new();
+    let whole = WHOLE.iter().map(|word| (*word, false));
+    for (word, longer) in STARTS.iter().map(|word| (*word, true)).chain(whole) {
+        words
+            .entry(word.as_bytes()[0])
+            .or_default()
+            .push((word, longer));
+    }
+    words
+});
+
+/// Text to its end, in any of the ways to write letters that are not ASCII.
 pub(super) fn is_text(bytes: &[u8]) -> bool {
-    let sample = &bytes[..bytes.len().min(SAMPLE)];
-    if sample.contains(&0) {
+    let odd = |byte: &u8| matches!(byte, 0..=8 | 0x0e..=0x1a | 0x1c..=0x1f | 0x7f);
+    if bytes.iter().any(odd) {
         return false;
     }
-    match std::str::from_utf8(sample) {
-        Ok(_) => true,
-        // Cut in the middle of a letter.
-        Err(error) => error.valid_up_to() + 4 > sample.len() && sample.len() == SAMPLE,
-    }
+    std::str::from_utf8(bytes).is_ok()
+        || bytes.iter().filter(|byte| !byte.is_ascii()).count() < bytes.len() / 8
 }
 
 pub(super) fn read(into: &mut Cryptography, file: &File) {
@@ -75,10 +189,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
     // The body of a key can spell a word by chance.
     let mut inside = false;
     for line in file.bytes.split(|byte| *byte == b'\n') {
-        if inside || has(line, b"-----BEGIN ") {
-            inside = !has(line, b"-----END ");
-            continue;
-        }
         if let Some((algorithm, comment)) = material::ssh_key(line) {
             into.found(
                 algorithm,
@@ -92,7 +202,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
             );
             material::key(into, file, &algorithm.full_name(), "public-key", false);
         } else if named.is_none() {
-            named = word(line);
+            named = outside(line, &mut inside).into_iter().find_map(word);
         }
     }
     if named.is_some() {
@@ -103,34 +213,137 @@ pub(super) fn read(into: &mut Cryptography, file: &File) {
     }
 }
 
-fn has(line: &[u8], wanted: &[u8]) -> bool {
-    line.windows(wanted.len()).any(|window| window == wanted)
+/// What of a line is not part of a certificate or key. They can begin and end
+/// in the middle of one, and one that never ends must not hide what follows.
+fn outside<'a>(line: &'a [u8], inside: &mut bool) -> Vec<&'a [u8]> {
+    const DASHES: &[u8] = b"-----";
+    let find = |rest: &[u8], wanted: &[u8]| rest.windows(wanted.len()).position(|w| w == wanted);
+    let mut parts = Vec::new();
+    let mut rest = line;
+    loop {
+        let mark: &[u8] = if *inside {
+            b"-----END "
+        } else {
+            b"-----BEGIN "
+        };
+        let Some(at) = find(rest, mark) else {
+            *inside &= is_body(rest);
+            if !*inside {
+                parts.push(rest);
+            }
+            return parts;
+        };
+        if !*inside {
+            parts.push(&rest[..at]);
+        }
+        rest = &rest[at + mark.len()..];
+        let label = find(rest, DASHES).map_or(0, |end| end + DASHES.len());
+        rest = &rest[label..];
+        *inside = !*inside;
+    }
 }
 
-/// The first word for cryptography. A digest next to its algorithm's name, as
+/// A line within a certificate or key.
+fn is_body(line: &[u8]) -> bool {
+    let line = line.trim_ascii();
+    [&b"Proc-Type:"[..], b"DEK-Info:"]
+        .iter()
+        .any(|start| line.starts_with(start))
+        || line
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(byte))
+}
+
+/// More than the longest word has.
+const LONGEST: usize = 20;
+
+/// The first word for cryptography. It is written in many ways: `SHA-256`,
+/// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
 fn word(line: &[u8]) -> Option<&'static str> {
-    let part = |byte: &u8| byte.is_ascii_alphanumeric();
     let mut at = 0;
     while at < line.len() {
-        let start = at + line[at..].iter().position(part)?;
-        let end = line[start..]
-            .iter()
-            .position(|byte| !part(byte))
-            .map_or(line.len(), |length| start + length);
-        at = end;
-        let known = WORDS
-            .iter()
-            .find(|word| word.as_bytes().eq_ignore_ascii_case(&line[start..end]));
-        let Some(known) = known else { continue };
-        let after = &line[end..line.len().min(end + 3)];
-        let digest = matches!(*known, "md5" | "sha1" | "sha256" | "sha384" | "sha512")
-            && (after.contains(&b':') || after.starts_with(b"-") || after.starts_with(b"="));
-        if !digest {
-            return Some(known);
+        let begins = line[at].is_ascii_alphanumeric()
+            && (at == 0 || !line[at - 1].is_ascii_alphanumeric() || is_hump(line, at));
+        if begins {
+            if let Some((word, end)) = word_at(line, at) {
+                match digest(word, &line[end..]) {
+                    Some(length) => {
+                        at = end + length;
+                        continue;
+                    }
+                    None => return Some(word),
+                }
+            }
         }
+        at += 1;
     }
     None
+}
+
+/// Where a new word starts without anything between: `useSha`.
+fn is_hump(line: &[u8], at: usize) -> bool {
+    line[at].is_ascii_uppercase() && line[at - 1].is_ascii_lowercase()
+}
+
+/// The word that starts here, and where it ends in the line.
+fn word_at(line: &[u8], start: usize) -> Option<(&'static str, usize)> {
+    let words = WORDS.get(&line[start].to_ascii_lowercase())?;
+    let mut letters = [0; LONGEST];
+    // Where in the line each letter ends, and whether the word may end there.
+    let mut ends = [(0, false); LONGEST];
+    let (mut count, mut at) = (0, start);
+    while count < LONGEST && at < line.len() {
+        letters[count] = line[at].to_ascii_lowercase();
+        at += 1;
+        let next = line.get(at).copied().unwrap_or(b' ');
+        let number = line[at - 1].is_ascii_alphabetic() && next.is_ascii_digit();
+        let ends_here =
+            !next.is_ascii_alphanumeric() || number || is_hump(line, at.min(line.len() - 1));
+        ends[count] = (at, ends_here);
+        count += 1;
+        if matches!(next, b'-' | b'_' | b' ' | b'.' | b'/') {
+            at += 1;
+        }
+        if !line.get(at).is_some_and(u8::is_ascii_alphanumeric) {
+            break;
+        }
+    }
+    let known = words.iter().find(|(word, longer)| {
+        letters[..count].starts_with(word.as_bytes())
+            && (*longer || ends[word.len() - 1].1)
+            // In small letters it is a word of several languages.
+            && (*word != "des" || line[start..].starts_with(b"DES"))
+    });
+    // The rest of the number belongs to it: `sha2` is found in `sha256`.
+    known.map(|(word, _)| {
+        let mut end = ends[word.len() - 1].0;
+        while line.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        (*word, end)
+    })
+}
+
+/// How long the digest after the name of its algorithm is, if there is one.
+fn digest(word: &str, rest: &[u8]) -> Option<usize> {
+    if !word.starts_with("sha") && word != "md5" {
+        return None;
+    }
+    let before = rest
+        .iter()
+        .take_while(|byte| b"\"' :=-".contains(byte))
+        .count();
+    if before == 0 || before > 4 {
+        return None;
+    }
+    let value = &rest[before..];
+    let part = |byte: &&u8| byte.is_ascii_alphanumeric() || b"+/=-_".contains(byte);
+    let value = &value[..value.iter().take_while(part).count()];
+    let is_digest = value.len() >= 6 && value.iter().all(u8::is_ascii_hexdigit)
+        || value.ends_with(b"=")
+        || value.len() >= 40;
+    is_digest.then_some(before + value.len())
 }
 
 #[cfg(test)]
@@ -142,11 +355,33 @@ mod tests {
         for (line, expected) in [
             ("ssl_ciphers HIGH:!aNULL;", Some("ssl")),
             ("server.ssl.key-store-type=PKCS12", Some("ssl")),
-            ("SSLProtocol: TLSv1", Some("tlsv1")),
-            ("algorithm: SHA256", Some("sha256")),
+            ("SSLProtocol: TLSv1", Some("tlsv")),
+            ("algorithm: SHA256", Some("sha2")),
             ("image: app@sha256:0a1b2c", None),
             ("\"sha512\": \"sha512-AbC==\"", None),
+            ("\"integrity\": \"sha1-2jmj7l5rSw0yVb/vlWAYkK/YBwk=\"", None),
             ("the rsaquo of a page", None),
+            ("algorithm: SHA-256", Some("sha2")),
+            ("digest = sha_256", Some("sha2")),
+            ("uses SHA 256 for it", Some("sha2")),
+            ("mac: HmacSHA1", Some("hmac")),
+            ("exchange: x25519", Some("x25519")),
+            ("alg=ES256", Some("es256")),
+            ("enc: A256GCM", Some("a256gcm")),
+            ("sha224", Some("sha2")),
+            ("hash: argon2id", Some("argon2")),
+            ("echo x | sha256sum", Some("sha2")),
+            ("gpg --sign file", Some("gpg")),
+            ("hashlib.new(\"ripemd160\")", Some("ripemd")),
+            ("HashAlgorithm::Create(\"SHA-1\")", Some("sha1")),
+            ("AES-256-GCM", Some("aes256")),
+            ("useAes: true", Some("aes")),
+            ("rsa2048", Some("rsa")),
+            ("le nom des sections", None),
+            ("algorithm=DES", Some("des")),
+            ("cipher: des-cbc", Some("cipher")),
+            ("mode: des-cbc", Some("descbc")),
+            ("SHA256:", Some("sha2")),
             ("name: hello", None),
         ] {
             assert_eq!(word(line.as_bytes()), expected, "{line}");

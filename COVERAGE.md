@@ -73,3 +73,14 @@ the lists under the table say what is known to go wrong.
 None in these artifacts. Algorithms that are only present, such as those that
 Go's TLS brings with it, are marked as `linked` or `library-name`, and they are
 not counted as used.
+
+## Known limits
+
+These go beyond single artifacts, and the answer doesn't name them each time.
+
+- Files packed inside a program, such as Go's `embed` or assemblies in the
+  resources of a .NET assembly, are not opened. A zip in one is reported.
+- A tar that ends exactly between two of its files looks like a whole one,
+  since some programs write them without an end.
+- Libraries that a program loads when it runs, and that are not in the
+  artifact, are not looked for.

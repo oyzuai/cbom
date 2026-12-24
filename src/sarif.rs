@@ -27,14 +27,14 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                 };
                 results.push(
                     json!({"ruleId": id, "kind": "informational", "level": "none",
-                    "message": {"text": format!("{name}: {symbol} ({evidence}{by})")},
+                    "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},
                     "locations": [location(place["location"].as_str().unwrap_or_default())],
                     "properties": {"evidence": evidence}}),
                 );
             }
             rules.entry(id.clone()).or_insert_with(|| {
                 json!({"id": id, "name": name,
-                    "shortDescription": {"text": format!("{name} ({kind})")},
+                    "shortDescription": {"text": plain(&format!("{name} ({kind})"))},
                     "defaultConfiguration": {"level": "none"}})
             });
         }
@@ -61,17 +61,40 @@ pub fn log(artifacts: &[Artifact]) -> Value {
 }
 
 fn notification(level: &str, text: &str, artifact: &str) -> Value {
-    json!({"level": level, "message": {"text": text}, "locations": [location(artifact)]})
+    json!({"level": level, "message": {"text": plain(text)}, "locations": [location(artifact)]})
 }
 
 fn location(path: &str) -> Value {
     json!({"physicalLocation": {"artifactLocation": {"uri": uri(path)}}})
 }
 
-/// A path as a reference: everything but the plainest characters is escaped.
+/// A text that shows as it is: brackets would make a link of it (SARIF 3.11.6)
+/// and braces a gap to fill in (3.11.5), and names in it come from the artifact.
+fn plain(text: &str) -> String {
+    crate::printable(text)
+        .chars()
+        .fold(String::new(), |mut out, letter| {
+            match letter {
+                '{' | '}' => out.push(letter),
+                '\\' | '[' | ']' => out.push('\\'),
+                _ => {}
+            }
+            out.push(letter);
+            out
+        })
+}
+
+/// A path as a reference: everything but the plainest characters is escaped, and
+/// no part of it leads anywhere else.
 fn uri(path: &str) -> String {
+    let parts = path.split('/').map(|part| match part {
+        "." => "(dot)",
+        ".." => "(up)",
+        part => part,
+    });
+    let path = parts.collect::<Vec<_>>().join("/");
     path.bytes().fold(String::new(), |mut out, byte| {
-        if byte.is_ascii_alphanumeric() || b"-._~/!$@+".contains(&byte) {
+        if byte.is_ascii_alphanumeric() || b"-._~/!$@+()".contains(&byte) {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));

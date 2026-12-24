@@ -8,6 +8,9 @@ const MARK: [u8; 32] = [
     0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
 ];
 const MAX_FILES: u32 = 100_000;
+/// A program has one.
+const MAX_MARKS: usize = 4;
+const SEVERAL: &str = "says in more than one place which files are packed into it";
 const DAMAGED: &str = "is a single-file .NET program whose list of files could not be read";
 
 pub struct Packed<'a> {
@@ -16,27 +19,34 @@ pub struct Packed<'a> {
     pub compressed: bool,
 }
 
-/// Where the list of files is: `None` if this doesn't start .NET programs,
-/// zero if nothing is packed into it.
-pub fn place(bytes: &[u8]) -> Option<u64> {
+/// Where the lists of files are, one for each mark: zero if nothing is packed.
+/// None at all if this doesn't start .NET programs.
+pub fn places(bytes: &[u8]) -> Vec<u64> {
     if !(bytes.starts_with(b"\x7fELF")
         || bytes.starts_with(b"MZ")
         || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]))
     {
-        return None;
+        return Vec::new();
     }
-    let at = aho_corasick::AhoCorasick::new([MARK])
-        .ok()?
-        .find(bytes)?
-        .start();
-    let place = bytes.get(at.checked_sub(8)?..at)?;
-    Some(u64::from_le_bytes(place.try_into().ok()?))
+    let search = aho_corasick::AhoCorasick::new([MARK]).expect("one fixed mark");
+    let place = |at: usize| Some(u64::from_le_bytes(*bytes[..at].last_chunk()?));
+    let found = search.find_iter(bytes).map(|found| found.start());
+    found.filter_map(place).take(MAX_MARKS).collect()
 }
 
-/// `None` when nothing is packed into this file.
-pub fn files(bytes: &[u8]) -> Option<Result<Vec<Packed<'_>>, &'static str>> {
-    let at = place(bytes).filter(|at| *at != 0)?;
-    Some(list(bytes, at).ok_or(DAMAGED))
+/// What is packed into this file, and what is wrong with it. .NET itself looks
+/// at one mark only, and which one can't be told if there are more.
+pub fn files(bytes: &[u8]) -> (Vec<Packed<'_>>, Option<&'static str>) {
+    let places = places(bytes);
+    let mut wrong = (places.len() > 1).then_some(SEVERAL);
+    let mut files = Vec::new();
+    for at in places.into_iter().filter(|at| *at != 0) {
+        match list(bytes, at) {
+            Some(packed) => files.extend(packed),
+            None => wrong = Some(DAMAGED),
+        }
+    }
+    (files, wrong)
 }
 
 fn list(bytes: &[u8], at: u64) -> Option<Vec<Packed<'_>>> {

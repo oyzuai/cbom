@@ -2,6 +2,7 @@
 //! image layers and packages use, and ar, which Debian packages are. Reading
 //! them here keeps every length that a file claims under our own limits.
 
+use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use std::io::{self, Read};
 
 pub const BLOCK: usize = 512;
@@ -59,50 +60,106 @@ fn number(field: &[u8]) -> Option<u64> {
 /// Name, why it can't be read, and the contents.
 type TarEntry<'a> = dyn FnMut(&str, Option<&'static str>, &mut dyn Read) + 'a;
 
+const HOLES: &str = "is stored with holes, which is not read yet";
+const CLAIMS: &str = "is a link or folder that says it has contents";
+const BEHIND: &str = "is something behind the end of the archive";
+
+/// The next block, with zeros for what is missing. `None` at the end.
+fn next(input: &mut dyn Read) -> io::Result<Option<[u8; BLOCK]>> {
+    let mut block = Vec::with_capacity(BLOCK);
+    (&mut *input).take(BLOCK as u64).read_to_end(&mut block)?;
+    if block.is_empty() {
+        return Ok(None);
+    }
+    block.resize(BLOCK, 0);
+    Ok(block.first_chunk().copied())
+}
+
+/// What the headers before an entry say about it.
+#[derive(Default)]
+struct About {
+    name: Option<String>,
+    size: Option<u64>,
+    holes: bool,
+}
+
+/// Everything in the input is shown, or reported: also what stands behind the
+/// empty blocks that end a tar, where some readers go on and some don't.
 pub fn tar(input: &mut dyn Read, each: &mut TarEntry) -> io::Result<()> {
-    let (mut long_name, mut long_size) = (None, None);
+    let mut about = About::default();
+    let mut waiting = None;
     loop {
-        let mut block = Vec::with_capacity(BLOCK);
-        (&mut *input).take(BLOCK as u64).read_to_end(&mut block)?;
-        // Some writers leave out the empty blocks at the end.
-        if block.is_empty() || block.iter().all(|byte| *byte == 0) {
-            return Ok(());
+        let block = match waiting.take() {
+            Some(block) => block,
+            None => match next(input)? {
+                Some(block) => block,
+                // Some writers leave out the empty blocks at the end.
+                None => return Ok(()),
+            },
+        };
+        if block == [0; BLOCK] {
+            continue;
         }
         if !is_tar(&block) {
-            return Err(damaged());
+            each("(end)", Some(BEHIND), &mut io::empty());
+            io::copy(input, &mut io::sink())?;
+            return Ok(());
         }
         let stated = number(&block[124..136]).ok_or_else(damaged)?;
         let kind = block[156];
         // These describe the entry after them.
-        if matches!(kind, b'x' | b'L') {
+        if matches!(kind, b'x' | b'L' | b'K' | b'g') {
             if stated > MAX_ATTRIBUTES {
                 return Err(damaged());
             }
             let mut text = vec![0; stated as usize];
             input.read_exact(&mut text)?;
             skip(input, padding(stated))?;
-            if kind == b'L' {
-                let end = text.iter().position(|byte| *byte == 0);
-                text.truncate(end.unwrap_or(text.len()));
-                long_name = Some(String::from_utf8_lossy(&text).into_owned());
-            } else {
-                attributes(&text, &mut long_name, &mut long_size)?;
+            match kind {
+                b'L' => {
+                    let end = text.iter().position(|byte| *byte == 0);
+                    text.truncate(end.unwrap_or(text.len()));
+                    about.name = Some(String::from_utf8_lossy(&text).into_owned());
+                }
+                b'x' => attributes(&text, &mut about)?,
+                // Where a link leads, and what holds for the whole archive.
+                _ => {}
             }
             continue;
         }
-        let size = long_size.take().unwrap_or(stated);
-        let name = long_name.take().unwrap_or_else(|| short_name(&block));
-        let mut content = (&mut *input).take(size);
-        match kind {
-            b'0' | 0 | b'7' if !name.ends_with('/') => each(&name, None, &mut content),
-            b'S' => each(
-                &name,
-                Some("is stored with holes, which is not read yet"),
-                &mut content,
-            ),
-            // Folders, links and devices hold nothing.
-            _ => {}
+        let About { name, size, holes } = std::mem::take(&mut about);
+        let size = size.unwrap_or(stated);
+        let name = name.unwrap_or_else(|| short_name(&block));
+        if size == 0 {
+            // An empty file has nothing to read, but it is there.
+            if matches!(kind, b'0' | 0 | b'7') && !name.ends_with('/') {
+                each(&name, None, &mut io::empty());
+            }
+            continue;
         }
+        // Links, devices and folders have no contents, and some writers give
+        // them a size all the same. Whether any follow shows in what comes next.
+        if matches!(kind, b'1'..=b'6') {
+            each(&name, Some(CLAIMS), &mut io::empty());
+            match next(input)? {
+                Some(block) if !is_tar(&block) => {
+                    let left = size.saturating_sub(BLOCK as u64);
+                    skip(input, left)?;
+                    skip(input, padding(left))?;
+                }
+                other => waiting = other,
+            }
+            continue;
+        }
+        // GNU's own form can go on listing its holes in blocks of their own.
+        let mut more = kind == b'S' && block[482] != 0;
+        while more {
+            more = next(input)?.ok_or_else(damaged)?[504] != 0;
+        }
+        let holes = (holes || kind == b'S').then_some(HOLES);
+        // Any other kind is to be read as a file, says POSIX.
+        let mut content = (&mut *input).take(size);
+        each(&name, holes, &mut content);
         let rest = content.limit();
         skip(input, rest)?;
         skip(input, padding(size))?;
@@ -139,11 +196,7 @@ fn short_name(block: &[u8]) -> String {
 }
 
 /// Lines of `<length> <key>=<value>`, where the length counts the whole line.
-fn attributes(
-    mut text: &[u8],
-    name: &mut Option<String>,
-    size: &mut Option<u64>,
-) -> io::Result<()> {
+fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
     while !text.is_empty() {
         let space = text.iter().position(|byte| *byte == b' ');
         let length = space
@@ -155,10 +208,12 @@ fn attributes(
         let line = &text[space.unwrap_or(0) + 1..length];
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         if let Some(path) = line.strip_prefix(b"path=") {
-            *name = Some(String::from_utf8_lossy(path).into_owned());
+            about.name = Some(String::from_utf8_lossy(path).into_owned());
         } else if let Some(stated) = line.strip_prefix(b"size=") {
             let stated = std::str::from_utf8(stated).ok();
-            *size = Some(stated.and_then(|s| s.parse().ok()).ok_or_else(damaged)?);
+            about.size = Some(stated.and_then(|s| s.parse().ok()).ok_or_else(damaged)?);
+        } else if line.starts_with(b"GNU.sparse.") {
+            about.holes = true;
         }
         text = &text[length..];
     }
@@ -196,12 +251,117 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
     }
 }
 
-/// A zip begins with its first file, or with a script or program that opens
-/// it, and then only its end tells.
-pub fn is_zip(bytes: &[u8]) -> bool {
-    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
-        return true;
+/// Where a zip ends in these bytes, for each one. It begins wherever it likes:
+/// behind a script or a program that opens it, or behind a picture.
+pub fn ends(bytes: &[u8]) -> Vec<usize> {
+    let long = |at: usize| {
+        let value = bytes.get(at..at + 4)?;
+        usize::try_from(u32::from_le_bytes(value.try_into().ok()?)).ok()
+    };
+    // Programs that read zips contain the mark too. Here the list of files has
+    // to stand before it, or the longer form of the same.
+    let is_right = |at: &usize| -> bool {
+        let list = long(at + 12).unwrap_or(0);
+        let before = |back: usize| bytes[..*at].get(at.wrapping_sub(back)..);
+        let starts = |back: usize, mark: &[u8]| before(back).is_some_and(|b| b.starts_with(mark));
+        long(at + 16).is_some()
+            && (starts(20, b"PK\x06\x07") || list > 0 && starts(list, b"PK\x01\x02"))
+    };
+    let search = aho_corasick::AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark");
+    let found = search.find_iter(bytes).map(|found| found.start());
+    found.filter(is_right).collect()
+}
+
+/// Whether the zip that ends here is what the file is, and not a part of it: the
+/// end has to be where those who open it look.
+pub fn is_last(bytes: &[u8], end: usize) -> bool {
+    bytes.len() - end <= 22 + usize::from(u16::MAX)
+}
+
+/// How many files the list at the end of a zip has, counted in the list.
+pub fn listed(mut list: &[u8]) -> usize {
+    let mut count = 0;
+    while let Some(entry) = list
+        .get(..46)
+        .filter(|entry| entry.starts_with(b"PK\x01\x02"))
+    {
+        let length = |at: usize| usize::from(u16::from_le_bytes([entry[at], entry[at + 1]]));
+        let whole = 46 + length(28) + length(30) + length(32);
+        list = list.get(whole..).unwrap_or_default();
+        count += 1;
     }
-    let tail = &bytes[bytes.len().saturating_sub(65_557)..];
-    bytes.starts_with(b"#!") && tail.windows(4).any(|window| window == b"PK\x05\x06")
+    count
+}
+
+pub fn is_zstandard(head: &[u8]) -> bool {
+    head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) || is_skippable(head)
+}
+
+fn is_skippable(head: &[u8]) -> bool {
+    matches!(head, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
+}
+
+type Given<R> = io::Chain<io::Cursor<Vec<u8>>, R>;
+
+/// A Zstandard file is a row of frames, and image layers often have one for
+/// each file. Between them can be some that hold something else.
+pub struct Frames<R: Read> {
+    between: Option<R>,
+    within: Option<Box<StreamingDecoder<Given<R>, FrameDecoder>>>,
+}
+
+impl<R: Read> Frames<R> {
+    pub fn new(input: R) -> Self {
+        Self {
+            between: Some(input),
+            within: None,
+        }
+    }
+
+    /// Go on to the next frame. `false` at the end of the last one.
+    fn next(&mut self) -> io::Result<bool> {
+        let Some(mut input) = self.between.take() else {
+            return Ok(false);
+        };
+        loop {
+            let mut mark = Vec::with_capacity(4);
+            (&mut input).take(4).read_to_end(&mut mark)?;
+            if mark.is_empty() {
+                return Ok(false);
+            }
+            if is_skippable(&mark) {
+                let mut size = [0; 4];
+                input.read_exact(&mut size)?;
+                skip(&mut input, u32::from_le_bytes(size).into())?;
+                continue;
+            }
+            // The mark is part of the frame, so it is given back.
+            let frame = io::Cursor::new(mark).chain(input);
+            let decoder = StreamingDecoder::new(frame).map_err(|_| damaged())?;
+            self.within = Some(Box::new(decoder));
+            return Ok(true);
+        }
+    }
+}
+
+impl<R: Read> Read for Frames<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if into.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if let Some(frame) = &mut self.within {
+                let count = frame.read(into)?;
+                if count > 0 {
+                    return Ok(count);
+                }
+            }
+            if let Some(frame) = self.within.take() {
+                self.between = Some(frame.into_inner().into_inner().1);
+            }
+            if !self.next()? {
+                return Ok(0);
+            }
+        }
+    }
 }

@@ -4,8 +4,10 @@
 
 use super::{
     algorithms::{bouncy_castle, curve, hash, hmac, named, size, tls, Algorithm},
-    archives, Cryptography, Evidence, File, Occurrence,
+    archives, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
+
+use crate::Budget;
 
 /// These contain every algorithm they offer, which says nothing about use.
 const LIBRARIES: &[&str] = &[
@@ -13,6 +15,11 @@ const LIBRARIES: &[&str] = &[
     "com/google/crypto/tink/",
     "org/conscrypt/",
 ];
+
+/// The Java machine takes no more code in one method.
+const MAX_CODE: usize = 65_535;
+/// How many names of one class are kept. Real classes stay far below.
+const MAX_NAMES: usize = 10_000;
 
 const DAMAGED: &str = "is not a class that can be read";
 
@@ -143,6 +150,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         .and_then(|_| class.class(reader.u2()?))
         .ok_or(DAMAGED)?;
     if LIBRARIES.iter().any(|library| this.starts_with(library)) {
+        into.missed(file.path, LIBRARY);
         return Ok(());
     }
     let evidence = if into.is_dependency(file.path, this) {
@@ -157,7 +165,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         caller: Some(this.replace('/', ".")),
     };
     let mut calls = Calls::default();
-    methods(&class, &mut reader, &mut calls).ok_or(DAMAGED)?;
+    methods(&class, &mut reader, &mut calls, file.budget).ok_or(DAMAGED)?;
+    if calls.left_out {
+        into.missed(file.path, "names more algorithms than are listed");
+    }
     for found in calls.found {
         let finding = into.found(found.algorithm, found.function, seen(found.symbol));
         finding.paddings.extend(found.padding);
@@ -168,7 +179,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         .map_or("", |(archive, _)| archive);
     if calls.chosen_later {
         into.missed(file.path, "an algorithm is chosen when it runs");
-        into.chosen_later.insert(archive.to_owned());
+        if into.keep(archive) {
+            into.chosen_later.insert(archive.to_owned());
+        }
     }
     for name in calls.names {
         for algorithm in choice(&name) {
@@ -176,6 +189,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 evidence: Evidence::LibraryName,
                 ..seen(format!("\"{name}\""))
             };
+            if !into.keep(archive) || !into.keep(file.path) || !into.keep(this) {
+                into.missed(file.path, MORE_PLACES);
+                continue;
+            }
             let choices = into.choices.entry(archive.to_owned()).or_default();
             if choices.len() < MAX_CHOICES {
                 choices.insert((algorithm, place));
@@ -185,7 +202,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     for name in calls.unknown {
         into.missed(
             file.path,
-            format!("asks for \"{name}\", which is not a known algorithm"),
+            format!("asks for {name:?}, which is not a known algorithm"),
         );
     }
     // Bouncy Castle's own classes are algorithms by themselves.
@@ -242,6 +259,20 @@ struct Calls {
     unknown: Vec<String>,
     /// Texts that no call took by itself.
     names: Vec<String>,
+    /// There was more than fits in any of these.
+    left_out: bool,
+}
+
+impl Calls {
+    fn is_full(&mut self) -> bool {
+        let most = self
+            .found
+            .len()
+            .max(self.unknown.len())
+            .max(self.names.len());
+        self.left_out |= most >= MAX_NAMES;
+        self.left_out
+    }
 }
 
 const MAX_CHOICES: usize = 10_000;
@@ -307,7 +338,7 @@ pub(super) fn choices(into: &mut Cryptography) {
     }
 }
 
-fn methods(class: &Class, reader: &mut Reader, calls: &mut Calls) -> Option<()> {
+fn methods(class: &Class, reader: &mut Reader, calls: &mut Calls, budget: &Budget) -> Option<()> {
     reader.take(2)?;
     let interfaces = usize::from(reader.u2()?);
     reader.take(interfaces * 2)?;
@@ -322,7 +353,10 @@ fn methods(class: &Class, reader: &mut Reader, calls: &mut Calls) -> Option<()> 
                 if class.text(name) == Some("Code") {
                     let mut code = Reader { bytes: body, at: 4 };
                     let length = code.u4()? as usize;
-                    instructions(class, code.take(length)?, calls)?;
+                    if length > MAX_CODE {
+                        return None;
+                    }
+                    instructions(class, code.take(length)?, calls, budget)?;
                 }
             }
         }
@@ -333,7 +367,7 @@ fn methods(class: &Class, reader: &mut Reader, calls: &mut Calls) -> Option<()> 
 /// Read the instructions in order, keeping the constants of the statement so
 /// far. That is less than running them, and enough for how these calls are
 /// written: with a constant, or with something only known later.
-fn instructions(class: &Class, code: &[u8], calls: &mut Calls) -> Option<()> {
+fn instructions(class: &Class, code: &[u8], calls: &mut Calls, budget: &Budget) -> Option<()> {
     let mut strings: Vec<&str> = Vec::new();
     let mut number = None;
     // The generators of this method that have no size yet.
@@ -357,8 +391,9 @@ fn instructions(class: &Class, code: &[u8], calls: &mut Calls) -> Option<()> {
                 match class.get(index) {
                     Constant::String(text) => {
                         if let Some(text) = class.text(text) {
+                            budget.spend(text.len())?;
                             strings.push(text);
-                            if text.len() < 64 {
+                            if text.len() < 64 && !calls.is_full() {
                                 calls.names.push(text.to_owned());
                             }
                         }
@@ -374,6 +409,8 @@ fn instructions(class: &Class, code: &[u8], calls: &mut Calls) -> Option<()> {
                     reader.take(2)?;
                 }
                 if let Some((owner, name, kind)) = method {
+                    // Each of these can be looked at once more for this call.
+                    budget.spend(owner.len() + generators.len() + strings.len())?;
                     let on = owner.rsplit('/').next().unwrap_or(owner);
                     if name == "getInstance" && kind.starts_with("(Ljava/lang/String;") {
                         ask(owner, on, &strings, &mut generators, calls);
@@ -474,6 +511,10 @@ fn ask(owner: &str, on: &str, strings: &[&str], generators: &mut Vec<Found>, cal
     let mut any = false;
     // Both names of `strong ? "SHA-512" : "SHA-256"` count.
     for text in strings {
+        // Real names are short, and longer ones are only looked at to say so.
+        if text.len() > 200 || calls.is_full() {
+            continue;
+        }
         for algorithm in asked(on, text) {
             any = true;
             let generator = on.ends_with("Generator");
@@ -492,7 +533,8 @@ fn ask(owner: &str, on: &str, strings: &[&str], generators: &mut Vec<Found>, cal
     }
     match (any, strings.first()) {
         (true, _) => {}
-        (false, Some(name)) => calls.unknown.push((*name).to_owned()),
+        (false, Some(_)) if calls.left_out => {}
+        (false, Some(name)) => calls.unknown.push(shortened(name, 200).into_owned()),
         (false, None) => calls.chosen_later = true,
     }
 }

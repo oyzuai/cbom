@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    sarif,
+    printable, sarif,
     walk::{self, Limits},
     TOOL,
 };
@@ -28,7 +28,8 @@ Usage: {TOOL} scan [--format cyclonedx|sarif] [--output FILE] ARTIFACT...
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. The answer goes to standard output, and what could
-not be read is listed in it and on standard error."
+not be read is listed in it and on standard error. Having read nothing is an
+answer too and not a failure, so the program ends with 0 then as well."
     )
 }
 
@@ -85,12 +86,12 @@ fn main() -> ExitCode {
         Ok(None) => println!("{}", usage()),
         Ok(Some(options)) => {
             if let Err(error) = run(&options) {
-                eprintln!("{TOOL}: {error}");
+                eprintln!("{TOOL}: {}", printable(&error));
                 return ExitCode::FAILURE;
             }
         }
         Err(error) => {
-            eprintln!("{TOOL}: {error}\n\n{}", usage());
+            eprintln!("{TOOL}: {}\n\n{}", printable(&error), usage());
             return ExitCode::from(2);
         }
     }
@@ -104,23 +105,12 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<(), String> {
-    let mut scanned = Vec::new();
-    for path in &options.paths {
-        let failed = |error: io::Error| format!("{}: {error}", path.display());
-        // A link that is asked for by name means what it leads to.
-        let path = path.canonicalize().map_err(failed)?;
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        let name = name.to_string_lossy().into_owned();
-        let sha256 = digest(&path).map_err(failed)?;
-        let mut detector = Cryptography::new([]);
-        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
-        summary(&name, &answer);
-        scanned.push(Scanned {
-            name,
-            sha256,
-            answer,
-        });
-    }
+    // A file that breaks a detector is reported as not read, like any other.
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let scanned = scan(&options.paths);
+    std::panic::set_hook(usual);
+    let scanned = scanned?;
     let artifacts: Vec<_> = scanned
         .iter()
         .map(|scanned| Artifact {
@@ -144,6 +134,36 @@ fn run(options: &Options) -> Result<(), String> {
             .write_all(&text)
             .map_err(|error| error.to_string()),
     }
+}
+
+fn scan(paths: &[PathBuf]) -> Result<Vec<Scanned>, String> {
+    let mut scanned = Vec::new();
+    for path in paths {
+        let failed = |error: io::Error| format!("{}: {error}", path.display());
+        // A link that is asked for by name means what it leads to.
+        let path = path.canonicalize().map_err(failed)?;
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy().into_owned();
+        let state = |path: &Path| {
+            let about = path.metadata()?;
+            Ok((about.len(), about.modified()?))
+        };
+        let before = state(&path).map_err(failed)?;
+        let sha256 = digest(&path).map_err(failed)?;
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        // The digest has to be that of the bytes the answer is about.
+        if state(&path).map_err(failed)? != before {
+            return Err(format!("{}: changed while it was read", path.display()));
+        }
+        summary(&name, &answer);
+        scanned.push(Scanned {
+            name,
+            sha256,
+            answer,
+        });
+    }
+    Ok(scanned)
 }
 
 fn digest(path: &Path) -> io::Result<Option<String>> {
@@ -174,8 +194,12 @@ fn summary(name: &str, answer: &Value) {
         Some("partial") => "read in part",
         _ => "NOT READ, so finding nothing here means nothing",
     };
-    eprintln!("{name}: {state}, {} findings", findings.map_or(0, Vec::len));
+    let count = findings.map_or(0, Vec::len);
+    eprintln!("{}: {state}, {count} findings", printable(name));
     for part in record["parts"].as_array().into_iter().flatten() {
-        eprintln!("  not read: {}", part.as_str().unwrap_or_default());
+        eprintln!(
+            "  not read: {}",
+            printable(part.as_str().unwrap_or_default())
+        );
     }
 }

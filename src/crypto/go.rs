@@ -204,7 +204,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             "doesn't say which Go built it, so its names may have been changed",
         );
     }
-    let program = Program::read(file.bytes);
+    let program = Program::read(file.bytes, file.budget);
     let mut callers: HashMap<usize, Vec<Use>> = HashMap::new();
     let mut in_data = vec![true; WANTED.len()];
     if let Some(program) = &program {

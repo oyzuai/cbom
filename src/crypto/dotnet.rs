@@ -3,13 +3,33 @@
 
 use super::{
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
-    Cryptography, Evidence, File, Occurrence,
+    without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
+use crate::{Budget, SPENT};
 use std::collections::BTreeMap;
 
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
+const BOUNCY_CASTLE: &str = "Org.BouncyCastle.";
 const DAMAGED: &str = "is not an assembly that can be read";
+/// What Windows allows, and compilers make under ten.
+const MAX_SECTIONS: usize = 96;
+/// Libraries of other languages, by the names that .NET code calls them by.
+const NATIVE: &[&str] = &[
+    "bcrypt.dll",
+    "ncrypt.dll",
+    "crypt32.dll",
+    "bcrypt",
+    "ncrypt",
+    "crypt32",
+];
+const NATIVE_STARTS: &[&str] = &[
+    "libcrypto",
+    "libssl",
+    "libsodium",
+    "libgcrypt",
+    "libmbedcrypto",
+];
 /// Only in the small program that starts an assembly beside it.
 const LAUNCHER: &[u8] = b"hostfxr_main_startupinfo";
 
@@ -62,6 +82,9 @@ impl<'a> Image<'a> {
             sections: u16_at(bytes, pe + 6)?,
             metadata: &[],
         };
+        if image.sections > MAX_SECTIONS {
+            return None;
+        }
         let header = image.at(u32_at(bytes, directories + 14 * 8).filter(|at| *at > 0)?)?;
         image.metadata = image.at(u32_at(header, 8)?)?;
         image.metadata.starts_with(b"BSJB").then_some(image)
@@ -104,13 +127,27 @@ struct Method<'a> {
     code: &'a [u8],
 }
 
+/// Why some method could not be read.
+#[derive(Default)]
+struct Broken {
+    /// Its address leads nowhere, or its code ends in the middle.
+    code: bool,
+    /// It has code for a processor.
+    native: bool,
+}
+
 struct Assembly<'a> {
+    broken: Broken,
+    /// The native libraries for cryptography that it calls.
+    native: Vec<&'a str>,
     /// What it uses from others, by the number its code has for each.
     members: BTreeMap<u32, Member<'a>>,
+    /// The highest of these numbers.
+    last: u32,
     methods: Vec<Method<'a>>,
 }
 
-fn assembly<'a>(image: &Image<'a>) -> Option<Assembly<'a>> {
+fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     let metadata = image.metadata;
     let mut at = 16 + u32_at(metadata, 12)?;
     let (mut tables, mut strings) = (None, None);
@@ -181,16 +218,30 @@ fn assembly<'a>(image: &Image<'a>) -> Option<Assembly<'a>> {
     let text = |at: usize| {
         let text = strings.get(read(at, string)?..)?;
         let length = text.iter().position(|byte| *byte == 0)?;
+        // Any number of rows can lead to the same long text.
+        budget.spend(length + 1)?;
         std::str::from_utf8(&text[..length]).ok()
     };
+    let native = strings.split(|byte| *byte == 0).filter_map(|name| {
+        let name = std::str::from_utf8(name).ok()?;
+        // Without the ending, types are called so too, but not in small letters.
+        let is = NATIVE.contains(&name)
+            || name.contains('.') && NATIVE.contains(&&*name.to_ascii_lowercase());
+        (is || NATIVE_STARTS.iter().any(|start| name.starts_with(start))).then_some(name)
+    });
+    let native: Vec<_> = native.take(8).collect();
+    let mut broken = Broken::default();
     let mut members = BTreeMap::new();
     for row in 0..rows[0x0a] {
         let member = start(0x0a) + row * (parent + string + blob);
         let owner = read(member, parent)?;
         // Tag 1 is a type of another assembly.
         let (tag, index) = (owner & 7, owner >> 3);
-        if tag != 1 || index == 0 || index > rows[0x01] {
+        if tag != 1 {
             continue;
+        }
+        if index == 0 || index > rows[0x01] {
+            return None;
         }
         let owner = start(0x01) + (index - 1) * widths[0x01] + scope;
         members.insert(
@@ -224,16 +275,31 @@ fn assembly<'a>(image: &Image<'a>) -> Option<Assembly<'a>> {
         for method in first(kind)?.max(1)..end.min(rows[0x06] + 1) {
             let row = start(0x06) + (method - 1) * widths[0x06];
             // Methods without code are those of interfaces, and of others.
-            if let Some(code) = image.code(u32_at(tables, row)?) {
-                methods.push(Method {
+            let address = u32_at(tables, row)?;
+            if address == 0 {
+                continue;
+            }
+            if u16_at(tables, row + 4)? & 3 != 0 {
+                broken.native = true;
+                continue;
+            }
+            match image.code(address) {
+                Some(code) => methods.push(Method {
                     kind: owner,
                     name: text(row + 8)?,
                     code,
-                });
+                }),
+                None => broken.code = true,
             }
         }
     }
-    Some(Assembly { members, methods })
+    Some(Assembly {
+        broken,
+        native,
+        members,
+        last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
+        methods,
+    })
 }
 
 /// What of a method's code is of interest here.
@@ -243,54 +309,90 @@ enum Step {
     /// Another method is called, or passed on.
     Member(u32),
     Other,
+    /// What stands here is no instruction, or only half of one.
+    Broken,
 }
 
 /// The instructions of a method (ECMA-335, partition III).
 fn steps(code: &[u8]) -> impl Iterator<Item = Step> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
-        let opcode = *code.get(at)?;
-        let operand = at + 1;
-        let (length, step) = match opcode {
-            // Numbers from -1 to 8 have instructions of their own.
-            0x15..=0x1e => (0, Step::Number(i32::from(opcode) - 0x16)),
-            0x1f => (1, Step::Number((*code.get(operand)? as i8).into())),
-            0x20 => (4, Step::Number(u32_at(code, operand)? as u32 as i32)),
-            0x28 | 0x6f | 0x73 => (4, Step::Member(u32_at(code, operand)? as u32)),
-            0x0e..=0x13 | 0x2b..=0x37 | 0xde => (1, Step::Other),
-            0x22 | 0x27 | 0x29 | 0x38..=0x44 | 0x70..=0x72 | 0x74 | 0x75 | 0x79 => (4, Step::Other),
-            0x7b..=0x81 | 0x8c | 0x8d | 0x8f | 0xa3..=0xa5 | 0xc2 | 0xc6 | 0xd0 | 0xdd => {
-                (4, Step::Other)
-            }
-            0x21 | 0x23 => (8, Step::Other),
-            0x45 => (
-                u32_at(code, operand)?.checked_mul(4)?.checked_add(4)?,
-                Step::Other,
-            ),
-            0xfe => match *code.get(operand)? {
-                0x06 | 0x07 => (5, Step::Member(u32_at(code, operand + 1)? as u32)),
-                0x09..=0x0e => (3, Step::Other),
-                0x12 | 0x19 => (2, Step::Other),
-                0x15 | 0x16 | 0x1c => (5, Step::Other),
-                _ => (1, Step::Other),
-            },
-            _ => (0, Step::Other),
-        };
-        at = operand.checked_add(length)?;
+        if at >= code.len() {
+            return None;
+        }
+        let read = step(code, at).filter(|(next, _)| *next <= code.len());
+        let (next, step) = read.unwrap_or((code.len(), Step::Broken));
+        at = next;
         Some(step)
     })
 }
 
+/// One instruction, and where the next one is.
+fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
+    let opcode = *code.get(at)?;
+    let operand = at + 1;
+    let (length, step) = match opcode {
+        // Numbers from -1 to 8 have instructions of their own.
+        0x15..=0x1e => (0, Step::Number(i32::from(opcode) - 0x16)),
+        0x1f => (1, Step::Number((*code.get(operand)? as i8).into())),
+        0x20 => (4, Step::Number(u32_at(code, operand)? as u32 as i32)),
+        0x28 | 0x6f | 0x73 => (4, Step::Member(u32_at(code, operand)? as u32)),
+        0x0e..=0x13 | 0x2b..=0x37 | 0xde => (1, Step::Other),
+        0x22 | 0x27 | 0x29 | 0x38..=0x44 | 0x70..=0x72 | 0x74 | 0x75 | 0x79 => (4, Step::Other),
+        0x7b..=0x81 | 0x8c | 0x8d | 0x8f | 0xa3..=0xa5 | 0xc2 | 0xc6 | 0xd0 | 0xdd => {
+            (4, Step::Other)
+        }
+        0x21 | 0x23 => (8, Step::Other),
+        0x45 => (
+            u32_at(code, operand)?.checked_mul(4)?.checked_add(4)?,
+            Step::Other,
+        ),
+        0xfe => match *code.get(operand)? {
+            0x06 | 0x07 => (5, Step::Member(u32_at(code, operand + 1)? as u32)),
+            0x09..=0x0e => (3, Step::Other),
+            0x12 | 0x19 => (2, Step::Other),
+            0x15 | 0x16 | 0x1c => (5, Step::Other),
+            0x00..=0x05 | 0x0f | 0x11 | 0x13 | 0x14 | 0x17 | 0x18 | 0x1a | 0x1d | 0x1e => {
+                (1, Step::Other)
+            }
+            _ => return None,
+        },
+        // Numbers that no instruction has.
+        0x24
+        | 0x77
+        | 0x78
+        | 0xa6..=0xb2
+        | 0xbb..=0xc1
+        | 0xc4
+        | 0xc5
+        | 0xc7..=0xcf
+        | 0xe1..=0xfd
+        | 0xff => return None,
+        _ => (0, Step::Other),
+    };
+    Some((operand.checked_add(length)?, step))
+}
+
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
-    let assembly = assembly(&image).ok_or(DAMAGED)?;
-    let name = file.name();
-    let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
-    let name = name.to_lowercase();
-    // It contains every algorithm it offers, which says nothing about use.
-    if name.starts_with("bouncycastle.") {
-        return Ok(());
+    let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
+    if assembly.broken.code {
+        into.missed(file.path, "has methods whose code could not be read");
     }
+    if assembly.broken.native {
+        into.missed(
+            file.path,
+            "has methods in native code, which is not read yet",
+        );
+    }
+    if !assembly.native.is_empty() {
+        let names = assembly.native.join(", ");
+        into.missed(file.path, format!("names native libraries for cryptography, and what it asks them for is not read: {names}"));
+    }
+    if into.keep(file.path) {
+        into.assemblies.insert(without_end(file.path).to_owned());
+    }
+    let name = without_end(file.name()).to_lowercase();
     let platform = ["system.", "microsoft."]
         .iter()
         .any(|prefix| name.starts_with(prefix));
@@ -299,8 +401,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     } else {
         Evidence::OwnCall
     };
+    let (mut library, mut broken) = (false, false);
     for method in &assembly.methods {
         let ((space, kind), name) = (method.kind, method.name);
+        // It contains every algorithm it offers, which says nothing about use.
+        if space.starts_with(BOUNCY_CASTLE) {
+            library = true;
+            continue;
+        }
+        // Any number of methods can have the same code.
+        file.budget
+            .spend(4 * method.code.len() + space.len() + kind.len() + name.len())
+            .ok_or(SPENT)?;
         let caller = match space {
             "" => format!("{kind}.{name}"),
             _ => format!("{space}.{kind}.{name}"),
@@ -318,9 +430,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         };
         let mut number = None;
         for step in steps(method.code) {
+            broken |= step == Step::Broken;
             if let Step::Member(token) = step {
-                if let Some(member) = assembly.members.get(&token) {
-                    reader.member(member, number);
+                match assembly.members.get(&token) {
+                    Some(member) => reader.member(member, number),
+                    None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
             }
             number = match step {
@@ -329,8 +443,68 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             };
         }
     }
+    if library {
+        into.missed(file.path, LIBRARY);
+    }
+    if broken {
+        into.missed(
+            file.path,
+            "has methods whose code is not understood to the end",
+        );
+    }
     Ok(())
 }
+
+/// These take the name of an algorithm, or make whichever is the default.
+const CHOOSES: &[(&str, &str)] = &[
+    ("AsymmetricAlgorithm", "Create"),
+    ("CryptoConfig", "CreateFromName"),
+    ("HMAC", "Create"),
+    ("HashAlgorithm", "Create"),
+    ("HashAlgorithmName", ".ctor"),
+    ("HashAlgorithmName", "FromOid"),
+    ("KeyedHashAlgorithm", "Create"),
+    ("SymmetricAlgorithm", "Create"),
+];
+
+/// Types that stand for no algorithm, or whose members only sometimes do.
+const NEUTRAL: &[&str] = &[
+    "AsnEncodedData",
+    "AsymmetricAlgorithm",
+    "AuthenticationTagMismatchException",
+    "CryptoConfig",
+    "CryptoStream",
+    "CryptographicException",
+    "CryptographicOperations",
+    "CryptographicUnexpectedOperationException",
+    "CspParameters",
+    "DSAParameters",
+    "DeriveBytes",
+    "ECCurve",
+    "ECDiffieHellmanPublicKey",
+    "ECParameters",
+    "ECPoint",
+    "FromBase64Transform",
+    "HMAC",
+    "HashAlgorithm",
+    "HashAlgorithmName",
+    "ICryptoTransform",
+    "IncrementalHash",
+    "KeySizes",
+    "KeyedHashAlgorithm",
+    "Oid",
+    "OidCollection",
+    "PbeParameters",
+    "PemEncoding",
+    "PemFields",
+    "RNGCryptoServiceProvider",
+    "RSAEncryptionPadding",
+    "RSAParameters",
+    "RSASignaturePadding",
+    "RandomNumberGenerator",
+    "SymmetricAlgorithm",
+    "ToBase64Transform",
+];
 
 /// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
@@ -371,12 +545,22 @@ impl Reader<'_> {
             ("System.Security.Cryptography", _) => algorithm(kind, name),
             ("System.Net.Security", "SslStream") => Some(tls()),
             ("System.Net.Security", _) if name == "set_EnabledSslProtocols" => Some(tls()),
-            (space, _) if space.starts_with("Org.BouncyCastle.") => {
+            (space, _) if space.starts_with(BOUNCY_CASTLE) => {
                 bouncy_castle(kind).map(|(algorithm, _)| algorithm)
             }
             _ => None,
         };
         let Some(algorithm) = known else {
+            if namespace == "System.Security.Cryptography" {
+                let path = &self.place.location;
+                if CHOOSES.contains(&(kind, name)) {
+                    let reason = "an algorithm is chosen by its name when it runs";
+                    self.into.missed(path, reason);
+                } else if !NEUTRAL.contains(&kind) {
+                    let reason = format!("uses .NET's {kind}, which is not known");
+                    self.into.missed(path, reason);
+                }
+            }
             return;
         };
         let makes = matches!(name, "Create" | ".ctor");
@@ -496,8 +680,15 @@ mod tests {
                 Step::Member(0x0a00_0002),
             ]
         );
-        assert_eq!(steps(&[0x20, 1]).count(), 0);
-        assert_eq!(steps(&[0x45, 255, 255, 255, 255, 0]).count(), 1);
+        for broken in [
+            &[0x20, 1][..],
+            &[0x45, 255, 255, 255, 255, 0],
+            &[0x28, 1, 0, 0],
+            &[0xfe],
+            &[0x24],
+        ] {
+            assert_eq!(steps(broken).collect::<Vec<_>>(), [Step::Broken]);
+        }
     }
 
     #[test]

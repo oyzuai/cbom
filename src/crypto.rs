@@ -18,7 +18,7 @@ mod java;
 mod material;
 mod settings;
 
-use crate::{bundle, Detector, File, Outcome, State};
+use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
 use algorithms::Algorithm;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,13 @@ const MAX_OCCURRENCES: usize = 20;
 /// How many places are told apart, so that a hostile file can't fill memory.
 const MAX_SEEN: usize = 100_000;
 const MAX_CERTIFICATES: usize = 5_000;
+/// How many reasons for not reading something are told apart. They can have
+/// texts of the artifact in them.
+const MAX_REASONS: usize = 1_000;
+/// All texts of the artifact that are kept, in bytes.
+const MAX_KEPT: usize = 256 << 20;
+/// The longest name of a function, class or certificate that is kept whole.
+const MAX_NAME: usize = 1 << 10;
 
 /// How sure a finding is that the program uses the algorithm.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -71,10 +78,23 @@ struct Occurrence {
 struct Places(BTreeSet<Occurrence>);
 
 impl Places {
-    fn add(&mut self, place: Occurrence) {
-        if self.0.len() < MAX_SEEN {
-            self.0.insert(place);
+    /// `kept` counts what all places take. `false` if this one is too much.
+    fn add(&mut self, mut place: Occurrence, kept: &mut usize) -> bool {
+        place.symbol = shortened(&place.symbol, MAX_NAME).into_owned();
+        place.caller = place
+            .caller
+            .map(|caller| shortened(&caller, MAX_NAME).into_owned());
+        let texts = place.symbol.len() + place.caller.as_ref().map_or(0, String::len);
+        let size = size_of::<Occurrence>() + place.location.len() + texts;
+        // The first few are what a reader needs most.
+        let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
+        if fits || self.0.len() < 2 {
+            if self.0.insert(place) {
+                *kept += size;
+            }
+            return true;
         }
+        self.0.contains(&place)
     }
 
     fn render(&self, out: &mut Value) {
@@ -153,9 +173,16 @@ pub struct Cryptography {
     /// names of algorithms in their code, which it may choose from.
     chosen_later: BTreeSet<String>,
     choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
+    /// Programs that only start the assembly beside them, and the assemblies
+    /// that were read, both without the end of their names.
+    launchers: BTreeSet<String>,
+    assemblies: BTreeSet<String>,
     read: usize,
-    /// How many files each reason kept from being read, and the first of them.
+    /// How many times each reason kept something from being read, and the first
+    /// file it did.
     unread: BTreeMap<String, (usize, String)>,
+    /// The bytes of the texts in all of these.
+    kept: usize,
 }
 
 /// What a file is to this detector.
@@ -163,15 +190,18 @@ enum Kind {
     Go,
     Java,
     Dotnet,
-    /// It only starts the code in other files.
-    Launcher,
+    /// It only starts a .NET program: the one packed into it, or beside it.
+    Launcher {
+        packed: bool,
+    },
     /// Text that might be, or hold, keys or settings.
     Text,
     /// Bytes in no known format, unless they are a certificate or key.
     Unknown,
     /// Code that can't be read, by what it is.
     Other(&'static str),
-    /// Pictures, fonts, documentation: nothing that runs or sets anything.
+    /// Shown to be a picture, a font, documentation: nothing that runs or sets
+    /// anything.
     Inert,
 }
 
@@ -195,22 +225,39 @@ impl Cryptography {
         finding
             .functions
             .extend(function.or(algorithm.only_function()));
-        finding.places.add(place);
-        finding
+        let path = place.location.clone();
+        if !finding.places.add(place, &mut self.kept) {
+            self.missed(&path, MORE_PLACES);
+        }
+        self.findings.entry(algorithm).or_default()
+    }
+
+    /// Whether there is still room for this text.
+    fn keep(&mut self, text: &str) -> bool {
+        self.kept += text.len() + size_of::<String>();
+        self.kept <= MAX_KEPT
     }
 
     fn is_empty(&self) -> bool {
         self.findings.is_empty() && self.certificates.is_empty() && self.keys.is_empty()
     }
 
-    fn missed(&mut self, path: &str, reason: impl Into<String>) {
+    fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+        let mut reason = shortened(reason.as_ref(), MAX_NAME);
+        if !self.unread.contains_key(&*reason) && self.unread.len() >= MAX_REASONS {
+            reason = "could not be read for yet other reasons".into();
+        }
         let entry = self
             .unread
-            .entry(reason.into())
+            .entry(reason.into_owned())
             .or_insert_with(|| (0, path.to_owned()));
         entry.0 += 1;
     }
 }
+
+/// Finding nothing in one of these must not look as if nothing was there.
+const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
+const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 
 impl Detector for Cryptography {
     fn name(&self) -> &'static str {
@@ -218,7 +265,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "2"
+        "3"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -237,28 +284,34 @@ impl Detector for Cryptography {
         };
     }
 
-    fn file(&mut self, file: &File) {
-        let read = match kind(file) {
-            Kind::Inert | Kind::Launcher => return,
-            Kind::Go => go::read(self, file),
-            Kind::Java => java::read(self, file),
-            Kind::Dotnet => dotnet::read(self, file),
-            // Text without a word of it isn't what an answer rests on: a
-            // package of unread code with a list of its files is not read.
+    fn file(&mut self, file: &File) -> Look {
+        let kind = kind(file);
+        // They can be written into any file, also into one that is not read.
+        material::embedded(self, file, matches!(kind, Kind::Text));
+        match kind {
+            Kind::Go => go::read(self, file)?,
+            Kind::Java => java::read(self, file)?,
+            Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Unknown => material::binary(self, file)?,
+            Kind::Other(what) => return Err(what.into()),
+            Kind::Launcher { packed: true } => {}
+            Kind::Launcher { packed: false } => {
+                if self.keep(file.path) {
+                    self.launchers.insert(without_end(file.path).to_owned());
+                    return Ok(());
+                }
+                return Err(LAUNCHES.into());
+            }
+            // These aren't what an answer rests on: a package of unread code
+            // with a list of its files is not read.
             Kind::Text => {
                 settings::read(self, file);
-                material::embedded(self, file);
-                return;
+                return Ok(());
             }
-            Kind::Unknown => material::binary(self, file),
-            Kind::Other(what) => Err(what),
-        };
-        match read {
-            Ok(()) => self.read += 1,
-            Err(reason) => self.missed(file.path, reason),
+            Kind::Inert => return Ok(()),
         }
-        // Certificates and keys can be written into any program.
-        material::embedded(self, file);
+        self.read += 1;
+        Ok(())
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
@@ -267,18 +320,23 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::choices(self);
+        for launcher in std::mem::take(&mut self.launchers) {
+            if !self.assemblies.contains(&launcher) {
+                self.missed(&launcher, LAUNCHES);
+            }
+        }
         let parts: Vec<_> = self
             .unread
             .iter()
             .map(|(reason, (count, first))| match count {
                 1 => format!("{first}: {reason}"),
-                _ => format!("{count} files, such as {first}: {reason}"),
+                _ => format!("{count} times, such as in {first}: {reason}"),
             })
             .collect();
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
                 State::Covered,
-                Some("It holds no code, and nothing in it names cryptography.".to_owned()),
+                Some("It holds no code, no certificates or keys, and no settings that name cryptography.".to_owned()),
             ),
             (_, true) => (State::Covered, None),
             (0, false) if self.is_empty() => (State::NotCovered, None),
@@ -310,72 +368,128 @@ impl Detector for Cryptography {
     }
 }
 
-/// Files that carry no code and no settings, by what they are called. Only
-/// names that leave no doubt are here: a file that is wrongly in this list is
-/// one that nobody is told about.
-const INERT: &[&str] = &[
-    // Pictures, sound and type.
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "bmp",
-    "ico",
-    "icns",
-    "webp",
-    "svg",
-    "woff",
-    "woff2",
-    "ttf",
-    "otf",
-    "eot",
-    "mp3",
-    "mp4",
-    "wav",
-    "ogg",
-    "webm", // Documentation.
-    "md",
-    "rst",
-    "adoc",
-    "html",
-    "htm",
-    "css",
-    "pdf",
-    "1",
-    "3",
-    "5",
-    "7",
-    "8",
-    // What compilers write about code that is itself in another file.
-    "pdb",
-    "map",
-    "sf",
-    "kotlin_module",
-    "d.ts",
-    "tasty",
-    "sjsir",
-];
-const INERT_NAMES: &[&str] = &[
-    "manifest.mf",
-    "pom.xml",
-    "pom.properties",
-    "license",
-    "license.txt",
-    "notice",
-    "notice.txt",
-    "copying",
-    "authors",
-    "dependencies",
-    "changelog",
-    "readme",
-    "readme.txt",
-    // Lists of packages with a digest for each.
-    "package-lock.json",
-    "[content_types].xml",
-    ".rels",
-    ".signature.p7s",
-];
+const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
+/// The path of a program or library without `.exe` or `.dll`.
+fn without_end(path: &str) -> &str {
+    let end = path.len().saturating_sub(4);
+    match path.get(end..) {
+        Some(last) if last.eq_ignore_ascii_case(".exe") || last.eq_ignore_ascii_case(".dll") => {
+            &path[..end]
+        }
+        _ => path,
+    }
+}
+
+/// Pictures, sound and type, by how each begins. A name alone shows nothing: a
+/// file that is wrongly taken for one of these is one that nobody is told about.
+fn is_media(bytes: &[u8], extension: &str) -> bool {
+    let has = |at: usize, mark: &[u8]| bytes.get(at..).is_some_and(|b| b.starts_with(mark));
+    const MARKS: &[&[u8]] = &[
+        b"\x89PNG\r\n\x1a\n",
+        b"\xff\xd8\xff",
+        b"GIF87a",
+        b"GIF89a",
+        b"icns",
+        b"wOFF",
+        b"wOF2",
+        b"OTTO",
+        b"OggS",
+        b"ID3",
+        b"%PDF-",
+    ];
+    MARKS.iter().any(|mark| has(0, mark))
+        || has(0, b"RIFF") && (has(8, b"WEBP") || has(8, b"WAVE"))
+        || match extension {
+            "ttf" => has(0, &[0, 1, 0, 0]) || has(0, b"true") || has(0, b"ttcf"),
+            "eot" => has(34, b"LP"),
+            "ico" => has(0, &[0, 0, 1, 0]),
+            "bmp" => has(0, b"BM"),
+            "mp3" => bytes.len() > 1 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0,
+            "mp4" => has(4, b"ftyp"),
+            "webm" => has(0, &[0x1a, 0x45, 0xdf, 0xa3]),
+            _ => false,
+        }
+}
+
+/// What compilers write about code that is itself in another file.
+fn is_about_code(bytes: &[u8], extension: &str) -> bool {
+    match extension {
+        "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
+        "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
+        "tasty" => bytes.starts_with(&[0x5c, 0xa1, 0xab, 0x1f]),
+        "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
+        _ => false,
+    }
+}
+
+/// Documentation and lists, among files that are text to their end.
+fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
+    const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
+    const NAMES: &[&str] = &[
+        "manifest.mf",
+        "pom.xml",
+        "pom.properties",
+        "license",
+        "license.txt",
+        "notice",
+        "notice.txt",
+        "copying",
+        "authors",
+        "dependencies",
+        "changelog",
+        "readme",
+        "readme.txt",
+        // Lists of packages with a digest for each.
+        "package-lock.json",
+        "[content_types].xml",
+        ".rels",
+    ];
+    ENDS.contains(&extension)
+        || NAMES.contains(&name)
+        || name.ends_with(".d.ts")
+        || name.ends_with(".deps.json")
+        || extension == "xml" && is_documentation(bytes)
+        || matches!(extension, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") && is_manual(bytes)
+}
+
+/// Manual pages begin with an instruction for the program that prints them.
+fn is_manual(bytes: &[u8]) -> bool {
+    [&b".\\\""[..], b"'\\\"", b".TH ", b".Dd ", b".so "]
+        .iter()
+        .any(|start| bytes.starts_with(start))
+}
+
+/// Code in text, by its first line or the end of its name.
+fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "js" | "mjs" | "cjs" | "jsx" => "JavaScript is not read yet",
+        "ts" | "tsx" | "mts" | "cts" => "TypeScript is not read yet",
+        "py" | "pyw" | "pyc" => "Python is not read yet",
+        "rs" => "Rust source is not read yet",
+        "rb" => "Ruby is not read yet",
+        "php" | "phtml" => "PHP is not read yet",
+        "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
+        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
+        | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
+        | "cshtml" | "razor" | "vue" | "svelte" => "source code is not read yet",
+        "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
+        | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
+        _ if bytes.starts_with(b"#!") => SCRIPT,
+        // Pages and drawings can have code in them.
+        "html" | "htm" | "xhtml" | "svg"
+            if crate::contains(bytes, b"<script") || crate::contains(bytes, b"<SCRIPT") =>
+        {
+            "has JavaScript in it, which is not read yet"
+        }
+        _ => return None,
+    })
+}
+
+const SCRIPT: &str = "scripts are not read yet";
+
+/// Whatever isn't known for certain to be something else is unknown here, and so
+/// reported as not read.
 fn kind(file: &File) -> Kind {
     let bytes = file.bytes;
     let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
@@ -394,10 +508,8 @@ fn kind(file: &File) -> Kind {
             Kind::Dotnet
         } else if go::is_program(bytes) {
             Kind::Go
-        } else if bundle::place(bytes).is_some() && dotnet::is_launcher(bytes) {
-            Kind::Launcher
         } else {
-            Kind::Other("native code is not read yet")
+            launcher(file).unwrap_or(Kind::Other("native code is not read yet"))
         };
     }
     if bytes.starts_with(b"dex\n") {
@@ -408,39 +520,44 @@ fn kind(file: &File) -> Kind {
     }
     let name = file.name().to_ascii_lowercase();
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if bytes.is_empty() || is_media(bytes, extension) || is_about_code(bytes, extension) {
+        return Kind::Inert;
+    }
+    let is_text = settings::is_text(bytes);
+    if is_text && is_prose(bytes, &name, extension) {
+        return Kind::Inert;
+    }
+    if let Some(what) = script(bytes, extension) {
+        return Kind::Other(what);
+    }
     match extension {
-        "ts" if name.ends_with(".d.ts") => return Kind::Inert,
-        "js" | "mjs" | "cjs" | "jsx" => return Kind::Other("JavaScript is not read yet"),
-        "ts" | "tsx" | "mts" => return Kind::Other("TypeScript is not read yet"),
-        "py" | "pyc" => return Kind::Other("Python is not read yet"),
-        "rs" => return Kind::Other("Rust source is not read yet"),
-        "rb" => return Kind::Other("Ruby is not read yet"),
-        "php" => return Kind::Other("PHP is not read yet"),
-        "go" | "java" | "kt" | "scala" | "groovy" | "cs" | "fs" | "vb" | "c" | "h" | "cc"
-        | "cpp" | "hpp" | "swift" | "pl" | "pm" | "lua" => {
-            return Kind::Other("source code is not read yet")
-        }
-        "class" => return Kind::Other("is not a class that can be read"),
+        "class" => Kind::Other("is not a class that can be read"),
         // Archives are opened before, and programs told by their first bytes.
         "jar" | "war" | "ear" | "aar" | "zip" | "whl" | "nupkg" | "apk" | "exe" | "dll" | "so"
         | "dylib" | "tar" | "gz" | "tgz" | "zst" | "deb" | "rpm" => {
-            return Kind::Other("is not what its name says it is")
+            Kind::Other("is not what its name says it is")
         }
-        _ => {}
+        "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Inert,
+        _ if is_text => Kind::Text,
+        _ => Kind::Unknown,
     }
-    if bytes.is_empty()
-        || INERT.contains(&extension)
-        || INERT_NAMES.contains(&name.as_str())
-        || name.ends_with(".deps.json")
-        || (extension == "xml" && is_documentation(bytes))
-    {
-        return Kind::Inert;
+}
+
+/// The small program that comes with .NET to start another. Its text can be put
+/// into any file, so by itself it shows nothing: what it starts has to be there.
+fn launcher(file: &File) -> Option<Kind> {
+    let bytes = file.bytes;
+    if !dotnet::is_launcher(bytes) || bundle::places(bytes).len() != 1 {
+        return None;
     }
-    if settings::is_text(bytes) {
-        Kind::Text
-    } else {
-        Kind::Unknown
+    let (files, wrong) = bundle::files(bytes);
+    if wrong.is_none() && files.iter().any(|file| file.name.ends_with(".dll")) {
+        return Some(Kind::Launcher { packed: true });
     }
+    // The name of the assembly beside it is written into it.
+    let name = format!("{}.dll\0", without_end(file.name()));
+    let named = files.is_empty() && crate::contains(bytes, name.as_bytes());
+    named.then_some(Kind::Launcher { packed: false })
 }
 
 /// What .NET compilers write about an assembly's members.
