@@ -4975,6 +4975,18 @@ fn a_use_of_cryptokit_that_is_not_known_is_said_not_to_be_read() {
     }
 }
 
+/// All of Apple's libraries are in one place, but on Linux that place is for all.
+#[test]
+fn a_library_by_its_place_on_linux_is_said_to_be_missing() {
+    let mut program = built("c-linux-amd64.zst");
+    let (old, new) = (b"libcrypto.so.3", b"/usr/lib/ab.so");
+    let places = program.windows(old.len());
+    let at = places.enumerate().find(|(_, text)| text == old).unwrap().0;
+    program[at..at + new.len()].copy_from_slice(new);
+    let answer = scan("tool", &program, Limits::default());
+    assert!(unread(&answer).contains("ab.so"), "{answer}");
+}
+
 #[test]
 fn a_program_in_go_that_an_app_store_encrypted_is_said_to_be_so() {
     let mut program = built("go-darwin-arm64.zst");
