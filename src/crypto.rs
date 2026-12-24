@@ -23,6 +23,7 @@ mod material;
 mod native;
 mod node;
 mod python;
+mod rust;
 mod scripts;
 mod settings;
 
@@ -534,6 +535,7 @@ impl Detector for Cryptography {
             "lua",
             "python",
             "native",
+            "rust",
             "settings",
             "shell",
             "sql",
@@ -597,7 +599,16 @@ impl Detector for Cryptography {
         }
         let marks = material::embedded(self, file, is_text);
         match kind {
-            Kind::Go => go::read(self, file)?,
+            Kind::Go => {
+                if let Err(why) = go::read(self, file) {
+                    // A Rust program can have one of Go packed into it.
+                    if !rust::is_program(file.bytes) {
+                        return Err(why.into());
+                    }
+                    native::read(self, file)?;
+                    self.missed(file.path, format!("has a Go program in it: {why}"));
+                }
+            }
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,

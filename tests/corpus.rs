@@ -96,6 +96,10 @@ struct Case {
     /// It is a checkout, and not something that was built.
     #[serde(default)]
     source: bool,
+    /// Whether the program has no names, so that nothing in it says who uses
+    /// what. Then what is merely there counts too, and is found in part.
+    #[serde(default)]
+    nameless: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -215,8 +219,12 @@ fn text(value: &Value) -> &str {
 }
 
 /// The names of what is said to be in use, each with how and where.
-/// What is only there counts where just that was planted.
-fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
+/// What is only there counts where just that was planted, and with `linked` always.
+fn used<'a>(
+    answer: &'a Value,
+    all: &[Planted],
+    linked: bool,
+) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
     let mut used: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for finding in findings(answer) {
         for place in finding["occurrences"].as_array().unwrap() {
@@ -226,7 +234,7 @@ fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&
                 let mut all = all.iter().filter(|one| one.evidence() == evidence);
                 all.any(|one| one.name == text(&finding["name"]))
             };
-            if !matches!(evidence, "library-name" | "linked") || is_planted() {
+            if linked || !matches!(evidence, "library-name" | "linked") || is_planted() {
                 let places = used.entry(text(&finding["name"])).or_default();
                 places.insert((evidence, text(&place["location"])));
             }
@@ -258,7 +266,7 @@ fn planted(case: &Case) -> Vec<Planted> {
 fn differences(case: &Case, answer: &Value) -> Vec<String> {
     let mut wrong = Vec::new();
     let all = planted(case);
-    let used = used(answer, &all);
+    let used = used(answer, &all, case.nameless);
     let mut expected: BTreeSet<&str> = BTreeSet::new();
     let mut known: BTreeSet<String> = BTreeSet::new();
     let is_found = |name: &str, planted: &Planted, evidence: Option<&str>| {

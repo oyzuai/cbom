@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="330"/>
+  <text x="20" y="30">With names</text>
+  <rect x="20" y="45" width="190" height="70" rx="6"/>
+  <text x="115" y="75" text-anchor="middle">planted::seal</text>
+  <text class="small" x="115" y="97" text-anchor="middle">the project's own function</text>
+  <rect x="290" y="45" width="270" height="70" rx="6"/>
+  <text x="425" y="75" text-anchor="middle">AesGcm&lt;Aes256&gt; … encrypt</text>
+  <text class="small" x="425" y="97" text-anchor="middle">the name has the types it was made for</text>
+  <rect x="650" y="45" width="210" height="70" rx="6"/>
+  <text x="755" y="75" text-anchor="middle">AES-GCM-256</text>
+  <text class="small" x="755" y="97" text-anchor="middle">own-call, by planted::seal</text>
+  <path d="M210 80H288"/><path d="M560 80H648"/>
+  <text class="small" x="249" y="70" text-anchor="middle">calls</text>
+  <text x="20" y="160">Without names</text>
+  <rect x="20" y="175" width="250" height="60" rx="6"/>
+  <text x="145" y="200" text-anchor="middle">Tables and constants</text>
+  <text class="small" x="145" y="220" text-anchor="middle">that an algorithm can't do without</text>
+  <rect x="290" y="175" width="270" height="60" rx="6"/>
+  <text x="425" y="200" text-anchor="middle">Source files in messages</text>
+  <text class="small" x="425" y="220" text-anchor="middle">sha2-0.10.9/src/sha256.rs</text>
+  <rect x="650" y="175" width="210" height="60" rx="6"/>
+  <text x="755" y="200" text-anchor="middle">SHA-256</text>
+  <text class="small" x="755" y="220" text-anchor="middle">linked: it is there</text>
+  <path d="M560 205H648"/><path d="M145 235V252H620V215H648"/>
+  <rect class="open" x="20" y="270" width="840" height="44" rx="6"/>
+  <text x="440" y="297" text-anchor="middle">Whatever left no trace is not found, so both are reported as read in part</text>
+</svg>

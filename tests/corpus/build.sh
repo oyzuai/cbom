@@ -4,8 +4,8 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, zig 0.17, cargo, node 22 with npm (which fetches the bundlers, bun and deno),
-# python3, helm 3, terraform, php, ruby and bcprov.jar
+# gcc, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
+# the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
 set -euo pipefail
@@ -171,10 +171,25 @@ python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
 # `src/python/run.py` runs what is planted against the real libraries.
 python3 -I "$here/python.py" "$here/src/python" "$out"
 
+rust_program() { # program, target or nothing, profile, name
+  local folder=$work/rust-$4 build=build
+  if [ -n "$2" ]; then build=zigbuild; fi
+  (cd "$here/src/rust" && CARGO_TARGET_DIR=$folder \
+    cargo $build -q --locked --profile "$3" -p "$1" ${2:+--target "$2"})
+  local built=$folder/$2/$3/$1
+  if [ -e "$built.exe" ]; then built=$built.exe; fi
+  pack "$built" "$4"
+}
+# Those of zig have no names, as most programs that are given to others.
+rust_program planted "" release rust-linux-amd64
+rust_program planted "" small rust-small
+rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
+rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
+rust_program planted aarch64-apple-darwin release rust-darwin-arm64
+rust_program tls "" release rust-tls
+rust_program clean "" release rust-clean
+
 # What is not read yet.
-cp -r "$here/src/rust" "$work/rust"
-(cd "$work/rust" && cargo build -q --release)
-pack "$work/rust/target/release/planted" rust-linux-amd64
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings

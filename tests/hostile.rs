@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -108,6 +108,13 @@ fn damaged_programs() {
 fn damaged_programs_that_can_be_placed_anywhere() {
     survives("go-darwin-arm64.zst", 40);
     survives("go-pie.zst", 40);
+}
+
+#[test]
+fn damaged_rust_programs() {
+    survives("rust-linux-amd64.zst", 60);
+    survives("rust-darwin-arm64.zst", 60);
+    survives("rust-windows-amd64.exe.zst", 60);
 }
 
 #[test]
@@ -1478,6 +1485,267 @@ fn many_generators_before_many_sizes_end_somewhere() {
     let class = class.build("a/A", &vec![code; 1_000]);
     let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
     assert!(said.contains("not read"), "{said}");
+}
+
+/// A name in which each type holds the one before it twice.
+fn long_name() -> String {
+    let start = "INvC1a1f";
+    let mut inner = "NtC4sha26Sha256".to_owned();
+    for depth in 0..24 {
+        // The innermost of them begins this far behind the start.
+        let place = start.len() + 24 - depth;
+        let place = match place - 1 {
+            digit @ 0..=9 => (b'0' + digit as u8) as char,
+            letter => (b'a' + (letter - 10) as u8) as char,
+        };
+        inner = format!("T{inner}B{place}_E");
+    }
+    format!("_R{start}{inner}E")
+}
+
+#[test]
+fn calls_in_a_rust_program_belong_to_its_functions() {
+    // call Sha256, ret; and Sha256 itself.
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let program = made::rust(
+        &code,
+        &[
+            (0, "_RNvC7planted4main"),
+            (8, "_RNvMC4sha2NtB2_6Sha2563new"),
+        ],
+    );
+    let answer = scan("planted", &program, Limits::default());
+    let text = answer["findings"]["cryptography"].to_string();
+    assert!(text.contains("\"caller\":\"planted::main\""), "{answer}");
+    assert!(text.contains("own-call"), "{answer}");
+}
+
+#[test]
+fn many_functions_with_long_names_end_somewhere() {
+    const COUNT: usize = 200_000;
+    let name = long_name();
+    let mut code = Vec::new();
+    let mut symbols = vec![(0, "_RNvMC4sha2NtB2_6Sha2563new")];
+    code.resize(16, 0xc3);
+    for index in 0..COUNT {
+        symbols.push((code.len() as u64, [&*name, "_RNvC7planted4main"][index % 2]));
+        let distance = -(code.len() as i32 + 5);
+        code.push(0xe8);
+        code.extend(distance.to_le_bytes());
+        code.extend([0xc3; 3]);
+    }
+    let said = is_cheap("program", &made::rust(&code, &symbols));
+    assert!(said.contains("too much work"), "{said}");
+}
+
+/// One text among many that programs share, and which differ only at the end.
+fn long_names(start: &str, piece: &str, end: &str) -> [String; 2] {
+    ["a", "b"].map(|last| format!("{start}{}{last}{end}", piece.repeat(500_000)))
+}
+
+#[test]
+fn many_symbols_of_rust_with_one_long_name_end_somewhere() {
+    const COUNT: usize = 100_000;
+    let code = vec![0xc3; COUNT];
+    for (names, apart) in [
+        // One that isn't a name of Rust, one that is, and many at one place.
+        (long_names("_ZN", "1a", "X"), 1),
+        (long_names("_ZN", "1a", "E"), 1),
+        (long_names("_ZN", "xx", ""), 0),
+    ] {
+        let symbols: Vec<_> = (0..COUNT)
+            .map(|index| ((index * apart) as u64, &*names[index % 2]))
+            .collect();
+        let mut program = made::rust(&code, &symbols);
+        for padding in [0, 50 << 20] {
+            program.resize(program.len() + padding, 0);
+            let start = Instant::now();
+            let answer = scan("program", &program, Limits::default());
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(20), "{took:?}");
+            assert_eq!(state(&answer), "partial", "{answer}");
+            assert!(!unread(&answer).contains("has no names"), "{answer}");
+        }
+    }
+}
+
+#[test]
+fn many_symbols_with_a_name_that_has_no_end_end_somewhere() {
+    const COUNT: usize = 300_000;
+    let long = "x".repeat(4 << 20);
+    let mut symbols = vec![(0, "_RNvC7planted4main")];
+    symbols.resize(COUNT, (1, &*long));
+    let mut program = made::rust(&[0xc3; 16], &symbols);
+    // The zero behind it, which is the last of all names.
+    let end = program.windows(9).rposition(|text| text == b"xxxxxxxx\0");
+    program[end.unwrap() + 8] = b'x';
+    for padding in [0, 50 << 20] {
+        program.resize(program.len() + padding, 0);
+        let start = Instant::now();
+        let answer = scan("planted", &program, Limits::default());
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(unread(&answer).contains("too much work"), "{answer}");
+    }
+}
+
+#[test]
+fn many_sections_with_one_long_name_end_somewhere() {
+    const COUNT: usize = 65_000;
+    let mut program = made::rust(&[0xc3; 16], &[(0, "_RNvC7planted4main")]);
+    let number = |at: usize| u64::from_le_bytes(program[at..at + 8].try_into().unwrap());
+    let old = number(40) as usize;
+    let mut headers = program[old..].to_vec();
+    // The last section has the names of all of them.
+    let names = headers.len() - 64;
+    let place = program.len() as u64;
+    program.resize(program.len() + (8 << 20), b'x');
+    program.push(0);
+    let size = program.len() as u64 - place;
+    headers[names + 24..names + 32].copy_from_slice(&place.to_le_bytes());
+    headers[names + 32..names + 40].copy_from_slice(&size.to_le_bytes());
+    for _ in 0..COUNT {
+        headers.extend([0; 64]);
+    }
+    let start = program.len() as u64;
+    program.extend(&headers);
+    program[40..48].copy_from_slice(&start.to_le_bytes());
+    program[60..62].copy_from_slice(&((headers.len() / 64) as u16).to_le_bytes());
+    let start = Instant::now();
+    let answer = scan("planted", &program, Limits::default());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+fn zlib(text: &str) -> Vec<u8> {
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(text.as_bytes()).unwrap();
+    out.finish().unwrap()
+}
+
+#[test]
+fn a_list_of_packages_doesnt_make_a_rust_program_read() {
+    let symbols = [(0, "_RNvC7planted3rc4"), (8, "_RNvC7planted4main")];
+    for list in [
+        r#"{"packages":[]}"#,
+        r#"{"packages":[{"name":"planted","source":"local"}]}"#,
+    ] {
+        let program = made::rust_with(&[0xc3; 16], &symbols, &zlib(list));
+        let answer = scan("planted", &program, Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn code_in_c_of_a_program_with_rust_in_it_is_read() {
+    for name in ["c-linux-names.zst", "c-windows-amd64.exe.zst"] {
+        let mut program = built(name);
+        let names = |answer: &Value| {
+            let all = answer["findings"]["cryptography"].as_array().unwrap();
+            let all = all.iter().map(|find| find["name"].to_string());
+            all.collect::<Vec<_>>()
+        };
+        let alone = scan("planted", &program, Limits::default());
+        program.extend(b"/library/core/src/\0");
+        let answer = scan("planted", &program, Limits::default());
+        assert!(!names(&alone).is_empty(), "{alone}");
+        assert_eq!(names(&alone), names(&answer), "{answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn programs_for_many_processors_are_not_left_out() {
+    let clean = made::rust(&[0xc3; 16], &[]);
+    let planted = made::rust(&[0xc3; 16], &[(0, "_ZN4sha26Sha2563newE")]);
+    for count in [17, 33] {
+        let size = planted.len().next_multiple_of(4096);
+        let mut file = [0xcafe_babe_u32, count as u32]
+            .map(u32::to_be_bytes)
+            .concat();
+        let all = (1..=count).map(|index| if index == count { &planted } else { &clean });
+        for (index, part) in all.clone().enumerate() {
+            let start = 4096 + index * size;
+            let arch = [0x0100_0007, 3, start as u32, part.len() as u32, 12];
+            file.extend(arch.map(u32::to_be_bytes).as_flattened());
+        }
+        for (index, part) in all.enumerate() {
+            file.resize(4096 + index * size, 0);
+            file.extend(part);
+        }
+        let answer = scan("planted", &file, Limits::default());
+        // More than there are in any real file are not read, and that is said.
+        assert_eq!(finds(&answer, "SHA-256"), count == 17, "{answer}");
+        assert_ne!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn a_cipher_by_itself_is_told_beside_one_made_of_it() {
+    let called = [
+        "_ZN3des3Des3newE",
+        "_ZN3des8TdesEde33newE",
+        "_ZN8chacha208ChaCha203newE",
+        "_ZN16chacha20poly130516ChaCha20Poly13053newE",
+    ];
+    let mut code = vec![0xc3; 64];
+    let mut symbols: Vec<_> = (0..).step_by(16).zip(called).collect();
+    symbols.push((64, "_ZN7planted4mainE"));
+    for index in 0..called.len() {
+        let distance = index as i32 * 16 - (code.len() as i32 + 5);
+        code.push(0xe8);
+        code.extend(distance.to_le_bytes());
+    }
+    let answer = scan("planted", &made::rust(&code, &symbols), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = found.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    for name in ["DES", "3DES", "ChaCha", "ChaCha20-Poly1305"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+}
+
+#[test]
+fn names_in_a_rust_program_cant_change_how_a_text_is_shown() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [
+        (0, "_ZN7planted18x$u202e$y$u2066$zz4mainE"),
+        (8, "_ZN4sha26Sha2563newE"),
+    ];
+    let list = zlib("{\"packages\":[{\"name\":\"\u{202e}\\u001b[2J_crypto\"}]}");
+    let program = made::rust_with(&code, &symbols, &list);
+    let answer = scan("planted", &program, Limits::default()).to_string();
+    assert!(answer.contains("own-call"), "{answer}");
+    assert!(answer.contains("_crypto"), "{answer}");
+    for letter in ['\u{202e}', '\u{2066}', '\u{1b}'] {
+        assert!(!answer.contains(letter), "{answer}");
+    }
+}
+
+#[test]
+fn a_rust_program_with_one_of_go_in_it_is_read() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC7planted4main"), (8, "_ZN4sha26Sha2563newE")];
+    let mut program = made::rust(&code, &symbols);
+    program.extend(b"\xff Go buildinf:");
+    program.extend([0; 64]);
+    let answer = scan("planted", &program, Limits::default());
+    assert!(answer.to_string().contains("SHA-256"), "{answer}");
+    assert!(
+        unread(&answer).contains("has a Go program in it"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_source_files_in_a_rust_program_end_somewhere() {
+    let mut files = b"/library/core/src/".to_vec();
+    for index in 0..1_000_000 {
+        files.extend(format!("/a{index}-1.0.0/src/a{index}.rs").bytes());
+    }
+    is_cheap("program", &made::rust(&files, &[]));
+    is_cheap("program", &made::rust(&b"/src/".repeat(4 << 20), &[]));
 }
 
 #[test]
@@ -4494,7 +4762,13 @@ fn the_list_of_a_program_is_paid_for_once() {
 
 #[test]
 fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    let whole = built("c-linux-names.zst");
+    looks_like_notes(built("c-linux-names.zst"));
+    // Rust in it changes nothing about that.
+    let rust = b"/library/core/src/\0".to_vec();
+    looks_like_notes([built("c-linux-names.zst"), rust].concat());
+}
+
+fn looks_like_notes(whole: Vec<u8>) {
     let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
     without_sections(&mut bytes);
     let [_, segments] = linux(&bytes);

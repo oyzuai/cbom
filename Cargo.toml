@@ -22,6 +22,7 @@ flate2 = "1.1.11"
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "pe", "macho", "std"] }
+rustc-demangle = "0.1.28"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 serde_core = "1.0.230"
 serde_json = "1.0.157"
