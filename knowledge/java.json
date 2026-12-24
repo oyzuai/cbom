@@ -1,0 +1,22 @@
+{
+ "offers": [
+  {"group": "X25519MLKEM768", "in": [["25.0.5", "26"], ["27", null]]},
+  {"group": "X25519", "in": [["11", null]]},
+  {"group": "P-256", "in": [["11", null]]},
+  {"group": "P-384", "in": [["11", null]]},
+  {"group": "P-521", "in": [["11", null]]},
+  {"group": "X448", "in": [["11", null]]},
+  {"group": "ffdhe2048", "in": [["11", null]]},
+  {"group": "ffdhe3072", "in": [["11", null]]},
+  {"group": "ffdhe4096", "in": [["11", null]]},
+  {"group": "ffdhe6144", "in": [["11", "27"]]},
+  {"group": "ffdhe8192", "in": [["11", "27"]]}
+ ],
+ "nothing": {
+  "random bytes from the system": [
+   "SecureRandom: NativePRNG",
+   "SecureRandom: NativePRNGBlocking",
+   "SecureRandom: NativePRNGNonBlocking"
+  ]
+ }
+}

@@ -2,6 +2,7 @@
 //! standard library, golang.org/x/crypto and a few packages that bring their
 //! own implementation, and what TLS offers when nobody chooses.
 
+use crate::crypto::knowledge::{checked, list, parsed, text};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -11,22 +12,8 @@ type Pairs = LazyLock<Vec<(Name, Name)>>;
 type Rows = LazyLock<Vec<(Name, Name, Option<Name>)>>;
 type Names = LazyLock<Vec<Name>>;
 
-static KNOWLEDGE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../knowledge/go.json")).expect("the tests read it")
-});
-/// The newest release of each line that the watch checked.
-static CHECKED: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../knowledge/checked.json"))
-        .expect("the tests read it")
-});
-
-fn list(value: &'static Value) -> impl Iterator<Item = &'static Value> {
-    value.as_array().expect("this is a list").iter()
-}
-
-fn text(value: &'static Value) -> Name {
-    value.as_str().expect("this is text")
-}
+static KNOWLEDGE: LazyLock<Value> =
+    LazyLock::new(|| parsed(include_str!("../../../knowledge/go.json")));
 
 fn names(part: &str) -> Vec<Name> {
     list(&KNOWLEDGE[part]).map(text).collect()
@@ -151,9 +138,9 @@ impl Release {
     /// What nobody has checked yet about this one.
     pub(super) fn unchecked(self) -> Option<Unchecked> {
         static KNOWN: LazyLock<Vec<Release>> = LazyLock::new(|| {
-            let known = list(&CHECKED["go"]);
+            let known = checked("go");
             known
-                .map(|one| Release::read(&format!("go{}", text(one))).expect("it is a release"))
+                .map(|one| Release::read(&format!("go{one}")).expect("it is a release"))
                 .collect()
         });
         self.beyond(&KNOWN)
@@ -244,8 +231,6 @@ mod tests {
                 assert!(seen.insert(name), "{name} is there twice");
             }
         }
-        assert!(CHECKED["go"]
-            .as_array()
-            .is_some_and(|known| !known.is_empty()));
+        assert!(checked("go").next().is_some());
     }
 }
