@@ -609,6 +609,61 @@ fn a_part_of_a_protocol_says_so() {
     assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
 }
 
+/// In their source, each line that turns the check of certificates off ends with
+/// `check: off`, or with `check: maybe` where only the running program knows.
+#[test]
+fn connections_without_a_check_say_so() {
+    const MAYBE: &str = "may turn the check of certificates off";
+    for (name, source, programs) in [
+        (
+            "main.go",
+            include_str!("corpus/src/go/checks/main.go"),
+            ["go-checks.zst", "go-checks-arm64.zst"],
+        ),
+        (
+            "Checks.java",
+            include_str!("corpus/src/java/checks/ex/Checks.java"),
+            ["checks.jar", "checks.dex"],
+        ),
+    ] {
+        let mut expected = BTreeSet::new();
+        let mut maybe = 0;
+        for (index, line) in source.lines().enumerate() {
+            match line.split_once("// check: ") {
+                Some((_, "maybe")) => maybe += 1,
+                Some((_, answer)) => drop(expected.insert((index as u64 + 1, answer.to_owned()))),
+                None => {}
+            }
+        }
+        let told = |answer: &Value| -> BTreeSet<(u64, String)> {
+            let places = findings(answer)
+                .iter()
+                .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+            places
+                .filter(|place| !place["certificate_check"].is_null())
+                .map(|place| {
+                    let source = place["source"].as_str();
+                    let line = source.and_then(|source| source.rsplit(':').next()?.parse().ok());
+                    let line = line.or(place["line"].as_u64()).unwrap_or_default();
+                    (line, text(&place["certificate_check"]).to_owned())
+                })
+                .collect()
+        };
+        for program in programs {
+            let answer = scan(program, false);
+            assert_eq!(told(&answer), expected, "{program}");
+            let parts = answer["detectors"][0]["parts"].to_string();
+            let count = format!("{maybe} times");
+            assert!(parts.contains(MAYBE) && parts.contains(&count), "{parts}");
+        }
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        let answer = walk::bytes(source.as_bytes(), name, all, Limits::default());
+        assert_eq!(told(&answer), expected, "{name}");
+        assert!(answer["detectors"][0].to_string().contains(MAYBE));
+    }
+}
+
 #[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";

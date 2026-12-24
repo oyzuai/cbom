@@ -8,6 +8,7 @@ mod table;
 
 use super::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+    checks::{Checks, MAYBE},
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
@@ -242,6 +243,24 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     seen.functions(into);
     seen.modes(into);
     seen.protocols(into);
+    if let Some(program) = program.filter(|_| present[FUNCTIONS.len() + MODES.len() + CURVES.len()])
+    {
+        for (used, is_certain) in program.unchecked() {
+            let evidence = match build.whose(used.caller) {
+                Whose::Own => Evidence::OwnCall,
+                Whose::Dependency => Evidence::DependencyCall,
+                Whose::Standard => continue,
+            };
+            if !is_certain {
+                into.missed(file.path, MAYBE);
+                continue;
+            }
+            let mut place = seen.place(evidence, "crypto/tls.Config", Some(used.caller));
+            let source = used.source;
+            place.source = source.map(|(file, line)| format!("{}:{line}", name(file)));
+            into.found_checked(Checks::Off, place);
+        }
+    }
     Ok(())
 }
 
