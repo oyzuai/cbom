@@ -848,12 +848,12 @@ fn a_method_that_cannot_be_read_is_named() {
         (
             "System.Security.Cryptography",
             "HashAlgorithm",
-            "chosen by its name",
+            "chooses an algorithm by its name",
         ),
         (
             "System.Security.Cryptography",
             "Shiny",
-            "Shiny, which is not known",
+            "Shiny.Create is not known",
         ),
     ] {
         let bytes = Assembly {
@@ -873,6 +873,77 @@ fn a_method_that_cannot_be_read_is_named() {
         ..Assembly::default()
     };
     is_reported("a.dll", &half.build(), "not understood to the end");
+}
+
+#[test]
+fn a_dotnet_that_nobody_checked_is_reported() {
+    let state_of = |made_for| {
+        let bytes = Assembly {
+            made_for: Some(made_for),
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    assert_eq!(state(&state_of(11)), "covered");
+    let newer = state_of(99);
+    assert_eq!(state(&newer), "partial");
+    assert!(
+        unread(&newer).contains("compiled for .NET 99.0, and"),
+        "{newer}"
+    );
+    let runs = |version: &str| {
+        let folder = format!("shared/Microsoft.NETCore.App/{version}");
+        let library = format!("{folder}/System.Security.Cryptography.dll");
+        let bytes = Assembly::default().build();
+        let answer = scan("dotnet.zip", &zip(&[(&library, &bytes)]), Limits::default());
+        let record = &answer["detectors"][0];
+        format!(
+            "{} {} {}",
+            record["state"], record["reason"], record["parts"]
+        )
+    };
+    assert_eq!(runs("11.0.1"), "\"covered\" null null");
+    for (version, state, reason) in [
+        ("11.0.900", "covered", "is .NET 11.0.900, and of that line"),
+        ("8.0.30", "covered", "is .NET 8.0.30, and that line isn't"),
+        ("99.0.0-rc.1", "partial", "is .NET 99.0.0, and only"),
+    ] {
+        let said = runs(version);
+        let starts = said.starts_with(&format!("\"{state}\""));
+        assert!(starts && said.contains(reason), "{said}");
+    }
+}
+
+/// The report says which call it is, so someone can go and look.
+#[test]
+fn a_dotnet_call_that_says_too_little_is_named() {
+    let call = |space, kind, member, signature| {
+        let bytes = Assembly {
+            uses: (space, kind),
+            member,
+            signature,
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    let cryptography = "System.Security.Cryptography";
+    let certificates = "System.Security.Cryptography.X509Certificates";
+    let ecb = call(cryptography, "SymmetricAlgorithm", "EncryptEcb", &[]);
+    assert!(
+        ecb.to_string().contains("uses ECB with a cipher that is"),
+        "{ecb}"
+    );
+    assert_eq!(state(&ecb), "covered");
+    // Two arguments: the format, and a password. One is without.
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 2]);
+    assert!(
+        unread(&export).contains(".NET's X509Certificate.Export can protect"),
+        "{export}"
+    );
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 1]);
+    assert_eq!(state(&export), "covered");
+    let mac = call(cryptography, "CryptographicOperations", "HmacData", &[]);
+    assert!(mac["findings"].to_string().contains("HMAC"), "{mac}");
 }
 
 #[test]
@@ -2157,6 +2228,9 @@ fn csharp_source_is_read_as_csharp_reads_it() {
         ("ECDsa.Create(ECCurve.NamedCurves.nistP384);", &["ECDSA-P-384"]),
         ("var a = Aes.Create(); a.Mode = CipherMode.ECB;", &["AES", "AES-ECB"]),
         ("var a = new AesManaged { Mode = CipherMode.CFB };", &["AES", "AES-CFB"]),
+        ("var a = Aes.Create(); a.EncryptEcb(d, PaddingMode.None);", &["AES", "AES-ECB"]),
+        ("var a = Aes.Create(); a.TryDecryptCbc(d, d, d, out int n);", &["AES", "AES-CBC"]),
+        ("CryptographicOperations.HmacData(HashAlgorithmName.SHA256, d, d);", &["HMAC-SHA-256", "SHA-256"]),
         ("var (a, b) = (d, d); if (a is byte[] c && c.Length < 3) MD5.Create();", &["MD5"]),
         ("bool a = G < 1 && 2 > (d.Length); MD5.Create();", &["MD5"]),
         ("G<int, List<string>>(d); SHA1.Create();", &["SHA-1"]),
