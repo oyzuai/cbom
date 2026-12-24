@@ -169,6 +169,7 @@ fn embedded(
         return reader.missed(name, line, TOO_MUCH);
     }
     let before = reader.at(line) - 1;
+    reader.into.text(name);
     let mut inner = Reader {
         into: &mut *reader.into,
         file: reader.file,

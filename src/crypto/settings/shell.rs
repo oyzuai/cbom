@@ -6,7 +6,7 @@ use super::{
     super::{algorithms::ssh, algorithms::tls, Evidence, Finding},
     meaning::{
         alone, is_crypto, is_open, is_place, low, names_any, CipherList, Reader, Setting, BROKEN,
-        CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
+        CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
     Format,
@@ -40,6 +40,18 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         let name = command.words.first();
         if !name.is_some_and(|name| own.contains(name)) {
             run(reader, &command);
+            continue;
+        }
+        // `retry openssl md5 x`, with a function that runs what it is given.
+        let is_message = MESSAGES.contains(&command.words[0].trim_start_matches('_'));
+        if command.words.get(1).is_some_and(|word| is_program(word)) && !is_message {
+            run(
+                reader,
+                &Command {
+                    words: command.words[1..].to_vec(),
+                    ..command
+                },
+            );
         }
     }
 }
@@ -56,6 +68,7 @@ pub(super) fn command(reader: &mut Reader, words: Vec<String>, line: u32) {
         &Command {
             words,
             line,
+            is_list: true,
             ..Command::default()
         },
     );
@@ -73,7 +86,13 @@ struct Command {
     input: Option<(String, u32)>,
     /// Another command reads what it writes.
     is_piped: bool,
+    /// It reads what another writes.
+    is_fed: bool,
+    /// The file that it reads.
+    from: Option<String>,
     is_function: bool,
+    /// It is not from a script, and can be the arguments of another program.
+    is_list: bool,
 }
 
 struct Script<'t> {
@@ -130,7 +149,10 @@ impl Script<'_> {
                 }
                 '\n' => {
                     self.next();
+                    // `curl a |`, with the next command in the next line.
+                    let is_fed = now.is_fed && now.words.is_empty() && now.sets.is_empty();
                     self.done(&mut now);
+                    now.is_fed = is_fed;
                     self.documents()?;
                 }
                 '\\' if self.text[self.at..].starts_with("\\\n")
@@ -154,7 +176,9 @@ impl Script<'_> {
                     now.is_piped = letter == '|' && self.peek() != Some('|');
                     self.takes("|");
                     self.takes("&");
+                    let is_fed = now.is_piped;
                     self.done(&mut now);
+                    now.is_fed = is_fed;
                 }
                 '(' => {
                     self.next();
@@ -203,6 +227,10 @@ impl Script<'_> {
                     return;
                 }
             }
+        }
+        // `function name { ...; }`
+        if now.is_function && now.words.len() == 1 && word == "{" {
+            return self.done(now);
         }
         now.words.push(word);
     }
@@ -254,7 +282,9 @@ impl Script<'_> {
                 .is_some_and(|letter| !"\n;|&()".contains(letter))
             {
                 let file = self.word(deep)?;
-                if is_out && !file.bytes().all(|byte| byte.is_ascii_digit()) {
+                if !is_out {
+                    now.from = Some(file);
+                } else if !file.bytes().all(|byte| byte.is_ascii_digit()) {
                     now.target = Some(file);
                 }
             }
@@ -575,7 +605,6 @@ const RUNNERS: &[&str] = &[
     "xargs",
     "time",
     "busybox",
-    "eval",
     "timeout",
     "chroot",
     "stdbuf",
@@ -613,7 +642,6 @@ const PLAIN: &[&str] = &[
     "expr",
     "fgrep",
     "file",
-    "find",
     "gem",
     "grep",
     "groupadd",
@@ -647,7 +675,6 @@ const PLAIN: &[&str] = &[
     "shift",
     "sleep",
     "sort",
-    "source",
     "stat",
     "tail",
     "tar",
@@ -655,7 +682,6 @@ const PLAIN: &[&str] = &[
     "test",
     "touch",
     "tr",
-    "trap",
     "type",
     "typeset",
     "umask",
@@ -674,7 +700,6 @@ const PLAIN: &[&str] = &[
     "[[",
     "gpgconf",
     "gpg-agent",
-    ".",
     ":",
     "case",
     "for",
@@ -712,6 +737,137 @@ const TOOLS: &[(&str, &str)] = &[
     ("gsha256sum", "SHA-256"),
 ];
 
+const SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
+
+/// Whether this is a program that is known here, so that whatever is in front of
+/// it only runs it.
+fn is_program(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    const MORE: &[&str] = &[
+        "openssl",
+        "ssh-keygen",
+        "ssh",
+        "scp",
+        "sftp",
+        "gpg",
+        "gpg2",
+        "keytool",
+        "cryptsetup",
+        "htpasswd",
+        "shasum",
+        "curl",
+        "wget",
+        "find",
+        "eval",
+        "psql",
+        "mysql",
+    ];
+    [MORE, SHELLS, RUNNERS, PLAIN]
+        .iter()
+        .any(|all| all.contains(&name))
+        || TOOLS.iter().any(|(tool, _)| *tool == name)
+}
+
+/// Only what a variable or another command gives.
+fn is_only_open(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| matches!(c, OPEN | OPEN_NAMED))
+}
+
+/// A script that is run or read by its path, which is looked for at the end.
+fn script(reader: &mut Reader, call: &Call, path: &str) {
+    const SYSTEM: &[&str] = &["/etc/os-release", "/usr/lib/os-release", "/etc/lsb-release"];
+    // They only set what the system is called.
+    if SYSTEM.contains(&path) || path == "/dev/null" {
+        return;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.is_empty() || is_open(name) || path.starts_with("/dev/") {
+        return call.missed(reader, RUNS);
+    }
+    let place = format!("{}:{}", reader.file.path, reader.at(call.line));
+    reader.into.runs(name, place);
+}
+
+/// `sh -c text`, `sh file`, and what a shell reads where it has neither.
+fn shell(reader: &mut Reader, command: &Command, call: &Call) {
+    let has_text =
+        |word: &String| word.starts_with('-') && !word.starts_with("--") && word.ends_with('c');
+    if let Some(at) = call.words.iter().position(has_text) {
+        if let Some(text) = call.words.get(at + 1) {
+            super::embedded(
+                reader,
+                call.name,
+                text,
+                call.line,
+                false,
+                Some(Format::Shell),
+            );
+        }
+        return;
+    }
+    if call.name == "su" {
+        return;
+    }
+    let mut words = call.words.iter();
+    let file = loop {
+        match words.next().map(String::as_str) {
+            // What follows is for the script that it reads.
+            Some("-s") | None => break None,
+            // They have a name behind them.
+            Some("-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") => {
+                words.next();
+            }
+            Some(word) if word.starts_with(['-', '+']) => {}
+            Some(word) => break Some(word),
+        }
+    };
+    match file.or(command.from.as_deref()) {
+        Some(file) => script(reader, call, file),
+        None if command.is_fed && command.input.is_none() => call.missed(reader, RUNS),
+        None => {}
+    }
+}
+
+/// `find . -exec md5sum {} \;`
+fn find(reader: &mut Reader, call: &Call) {
+    let mut rest = call.words;
+    let starts = |word: &String| matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
+    while let Some(at) = rest.iter().position(starts) {
+        rest = &rest[at + 1..];
+        let ends = |word: &String| word == ";" || word == "+";
+        let end = rest.iter().position(ends).unwrap_or(rest.len());
+        if reader.depth >= super::MAX_DEPTH {
+            return call.missed(reader, TOO_MUCH);
+        }
+        reader.depth += 1;
+        run(
+            reader,
+            &Command {
+                words: rest[..end].to_vec(),
+                line: call.line,
+                ..Command::default()
+            },
+        );
+        reader.depth -= 1;
+        rest = &rest[end..];
+    }
+}
+
+/// The command that `ssh` runs on the other machine.
+fn remote(words: &[String]) -> &[String] {
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let Some(option) = word.strip_prefix('-') else {
+            return &words[at + 1..];
+        };
+        // The last letter can have its value in the next word.
+        let takes = |c: char| "BbcDEeFIiJLlmOopQRSWw".contains(c);
+        let is_alone = option.find(takes).is_some_and(|at| at + 1 == option.len());
+        at += 1 + usize::from(is_alone);
+    }
+    &[]
+}
+
 fn run(reader: &mut Reader, command: &Command) {
     let line = command.line;
     for (name, value) in &command.sets {
@@ -726,6 +882,10 @@ fn run(reader: &mut Reader, command: &Command) {
     {
         name = first.rsplit('/').next().unwrap_or(first);
         words = rest;
+        // `$SUDO openssl md5 x`
+        if is_only_open(first) && rest.first().is_some_and(|next| is_program(next)) {
+            continue;
+        }
         if !RUNNERS.contains(&name) {
             break;
         }
@@ -760,10 +920,36 @@ fn run(reader: &mut Reader, command: &Command) {
     if let Some((input, start)) = &command.input {
         given(reader, command, &call, input, *start);
     }
+    // Texts that are run have a depth, and this one is put together again.
+    let mut all = |words: &[String]| {
+        let text = words.join(" ");
+        if !text.trim().is_empty() {
+            super::embedded(reader, name, &text, line, false, Some(Format::Shell));
+        }
+    };
     match name {
+        _ if is_only_open(name) && !command.is_list => {
+            call.missed(reader, RUNS);
+            other(reader, &call);
+        }
+        "eval" => all(words),
+        "trap" if !call.first().is_some_and(|word| word.starts_with('-')) => {
+            all(&words[..1.min(words.len())]);
+        }
+        "trap" => {}
+        "find" => find(reader, &call),
+        "." | "source" => {
+            if let Some(path) = call.first() {
+                script(reader, &call, path);
+            }
+        }
+        "ssh" | "autossh" => {
+            all(remote(words));
+            connect(reader, &call);
+        }
         "openssl" => openssl(reader, &call),
         "ssh-keygen" => ssh_keygen(reader, &call),
-        "ssh" | "scp" | "sftp" | "autossh" | "ssh-copy-id" | "ssh-keyscan" => {
+        "scp" | "sftp" | "ssh-copy-id" | "ssh-keyscan" => {
             connect(reader, &call);
         }
         "gpg" | "gpg2" => gpg(reader, &call),
@@ -775,16 +961,8 @@ fn run(reader: &mut Reader, command: &Command) {
             call.uses(reader, &format!("sha{bits}"), None);
         }
         "curl" | "wget" => download(reader, &call),
-        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "su" => {
-            let has_text = |word: &String| {
-                word.starts_with('-') && !word.starts_with("--") && word.ends_with('c')
-            };
-            if let Some(at) = words.iter().position(has_text) {
-                if let Some(text) = words.get(at + 1) {
-                    super::embedded(reader, name, text, line, false, Some(Format::Shell));
-                }
-            }
-        }
+        "su" => shell(reader, command, &call),
+        _ if SHELLS.contains(&name) => shell(reader, command, &call),
         "psql" | "mysql" | "sqlite3" | "sqlcmd" => {
             let text = call.after(&["-c", "--command", "-e", "--execute", "-Q", "-q"]);
             if let Some(text) = text {
@@ -831,6 +1009,9 @@ fn run(reader: &mut Reader, command: &Command) {
         _ => {
             if let Some((_, algorithm)) = TOOLS.iter().find(|(tool, _)| *tool == name) {
                 return call.uses(reader, algorithm, None);
+            }
+            if name.ends_with(".sh") && !command.is_list {
+                script(reader, &call, name);
             }
             other(reader, &call);
         }

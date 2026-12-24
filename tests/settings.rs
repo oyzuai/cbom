@@ -479,3 +479,105 @@ fn a_place_is_the_line_in_the_file() {
         assert!(found, "{file}: {name} in line {line}: {answer}");
     }
 }
+
+/// Each of these once made two functions call each other until the stack was full.
+#[test]
+fn a_version_that_is_written_apart_has_an_end() {
+    for value in ["TLS1 2", "TLS- 1", "T LS1", "TLS1 2, T LS1 : TLS- 1"] {
+        for name in ["Protocol", "MinProtocol", "ssl_protocols", "protocol"] {
+            for (file, text) in [
+                ("openssl.cnf", format!("{name} = {value}\n")),
+                ("nginx.conf", format!("server {{ {name} {value}; }}\n")),
+                ("a.yaml", format!("tls:\n  {name}: \"{value}\"\n")),
+                (".env", format!("TLS_{name}=\"{value}\"\n")),
+            ] {
+                scan(file, &text);
+            }
+        }
+    }
+}
+
+/// A long name is not copied for each of the many settings under it.
+#[test]
+fn a_long_name_is_not_used_again_and_again() {
+    let long = "x".repeat(2 << 20);
+    let settings = "  ssl_ciphers: zz\n".repeat(100_000);
+    let head = format!("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {long}\n");
+    let started = std::time::Instant::now();
+    for (name, text) in [
+        (
+            "a.yaml",
+            format!("ssl_{long}: [{}]\n", "zz,".repeat(200_000)),
+        ),
+        ("a.yaml", format!("{head}a:\n{settings}")),
+        (
+            "a.tf",
+            format!(
+                "resource \"tls_private_key\" \"{long}\" {{\n{}}}\n",
+                "  algorithm = \"RSA\"\n".repeat(100_000)
+            ),
+        ),
+    ] {
+        assert!(written(name, &text).len() < 4 << 20, "{name}");
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
+#[test]
+fn a_command_that_another_one_runs_is_read() {
+    for (name, text) in [
+        ("a.sh", "find . -type f -exec md5sum {} \\;\n"),
+        ("a.sh", "find . -name a -o -exec md5sum {} +\n"),
+        ("a.sh", "function g { md5sum x; }\ng\n"),
+        ("a.sh", "trap \"openssl md5 x\" EXIT\n"),
+        ("a.sh", "ssh -p 22 -i key host openssl md5 x\n"),
+        ("a.sh", "f() { \"$@\"; }\nf openssl md5 x\n"),
+        ("a.sh", "eval \"openssl md5 x\"\n"),
+        ("a.sh", "$SUDO openssl md5 x\n"),
+        ("a.sql", "EXECUTE 'select md5(1)';\n"),
+        ("a.sql", "EXEC('select md5' || '(1)');\n"),
+    ] {
+        let answer = scan(name, text);
+        let named = names(&answer);
+        assert!(named.contains(&"MD5"), "{text}: {named:?}");
+    }
+}
+
+/// Finding nothing in these must not look as if nothing was there.
+#[test]
+fn what_is_only_known_when_it_runs_is_said() {
+    const RUNS: &str = "runs a command that is only known when it runs";
+    const GONE: &str = "runs a script that is not there";
+    const OTHER: &str = "is in the language that `SHELL` names";
+    for (name, text, reason) in [
+        ("a.sh", "eval \"$X\"\n", RUNS),
+        ("a.sh", "eval \"$(ssh-agent -s)\"\n", RUNS),
+        ("a.sh", "curl https://a/b | sh\n", RUNS),
+        ("a.sh", "curl https://a/b |\n  sudo bash -s -- -y\n", RUNS),
+        ("a.sh", "echo aaaa | base64 -d | bash\n", RUNS),
+        ("a.sh", "sh -c \"$1\"\n", RUNS),
+        ("a.sh", "\"$TOOL\" x\n", RUNS),
+        ("a.sh", ". ./gone.sh\n", GONE),
+        ("a.sh", "bash scripts/gone.sh\n", GONE),
+        ("a.sql", "EXECUTE 'select ' || x;\n", RUNS),
+        (
+            "Dockerfile",
+            "FROM a\nSHELL [\"python3\", \"-c\"]\nRUN import hashlib\n",
+            OTHER,
+        ),
+    ] {
+        let answer = scan(name, text);
+        assert_ne!(state(&answer), "covered", "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+    }
+    // Everything that these run is there.
+    for text in [
+        "bash a.sh\n",
+        ". /etc/os-release\n",
+        "echo a | sh -c 'cat'\n",
+    ] {
+        assert_eq!(state(&scan("a.sh", text)), "covered", "{text}");
+    }
+}

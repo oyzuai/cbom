@@ -5,6 +5,8 @@ use super::{
     Format,
 };
 
+const OTHER: &str = "is in the language that `SHELL` names, which is not read here";
+
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let escape = text
         .lines()
@@ -12,7 +14,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         .find_map(|line| line.trim().strip_prefix("escape=")?.trim().chars().next())
         .unwrap_or('\\');
     let mut rows = (1..).zip(text.lines()).peekable();
-    let mut is_windows = escape == '`';
+    let default = if escape == '`' {
+        How::Windows
+    } else {
+        How::Shell
+    };
+    let mut how = default;
     while let Some((line, row)) = rows.next() {
         let first = row.trim();
         if first.is_empty() || first.starts_with('#') {
@@ -51,11 +58,35 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
         }
         whole.push('\n');
-        is_windows |= first.to_ascii_lowercase().starts_with("shell") && {
-            let low = first.to_ascii_lowercase();
-            low.contains("powershell") || low.contains("pwsh") || low.contains("cmd")
-        };
-        instruction(reader, whole.trim_start(), line, is_windows);
+        let low = first.to_ascii_lowercase();
+        // Each part of the file begins with the shell that there is.
+        if low.starts_with("from ") {
+            how = default;
+        } else if low.starts_with("shell") {
+            how = How::of(&low);
+        }
+        instruction(reader, whole.trim_start(), line, how);
+    }
+}
+
+/// What runs a command that is not written as a list.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Shell,
+    Windows,
+    Other,
+}
+
+impl How {
+    /// `shell ["python3", "-c"]`, in small letters.
+    fn of(row: &str) -> Self {
+        let program = row.split('"').nth(1).unwrap_or_default();
+        let program = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        match program.trim_end_matches(".exe") {
+            "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" => Self::Shell,
+            "powershell" | "pwsh" | "cmd" => Self::Windows,
+            _ => Self::Other,
+        }
     }
 }
 
@@ -73,7 +104,7 @@ fn documents(row: &str) -> Vec<String> {
         .collect()
 }
 
-fn instruction(reader: &mut Reader, whole: &str, line: u32, is_windows: bool) {
+fn instruction(reader: &mut Reader, whole: &str, line: u32, how: How) {
     let (name, mut rest) = whole.split_once(char::is_whitespace).unwrap_or((whole, ""));
     let name = name.to_ascii_uppercase();
     match name.as_str() {
@@ -84,11 +115,11 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, is_windows: bool) {
                 .to_ascii_uppercase()
                 .starts_with("ONBUILD") =>
         {
-            instruction(reader, rest.trim_start(), line, is_windows);
+            instruction(reader, rest.trim_start(), line, how);
         }
         "HEALTHCHECK" => {
             if let Some(at) = rest.find("CMD") {
-                instruction(reader, &rest[at..], line, is_windows);
+                instruction(reader, &rest[at..], line, how);
             }
         }
         "RUN" | "CMD" | "ENTRYPOINT" => {
@@ -106,7 +137,11 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, is_windows: bool) {
                 };
                 rest = &next[end..];
             }
-            if is_windows {
+            let is_list = rest.trim_start().starts_with('[');
+            if how == How::Other && !is_list {
+                return reader.missed(&name, line, OTHER);
+            }
+            if how == How::Windows {
                 if names_any(rest) {
                     reader.missed(
                         &name,
@@ -116,8 +151,7 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, is_windows: bool) {
                 }
                 return;
             }
-            let list = rest.trim_start().strip_prefix('[').is_some();
-            let words = list.then(|| serde_json::from_str::<Vec<String>>(rest.trim()).ok());
+            let words = is_list.then(|| serde_json::from_str::<Vec<String>>(rest.trim()).ok());
             match words.flatten() {
                 Some(words) => super::shell::command(reader, words, line),
                 // A `<<EOF` that is run by itself is a script.

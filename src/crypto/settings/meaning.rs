@@ -25,6 +25,7 @@ pub(super) const CHOSEN: &str =
 pub(super) const UNKNOWN: &str = "names cryptography in a way that is not known";
 pub(super) const LEFT: &str =
     "names cryptography only as a group, and the program that reads it decides what is in it";
+pub(super) const RUNS: &str = "runs a command that is only known when it runs";
 pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
@@ -366,6 +367,11 @@ impl Reader<'_, '_> {
 
     fn versions(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        // `TLS 1.2` is one, too.
+        if let Some(version) = names::version(one.value, true) {
+            self.tls(shown, line).versions.insert(version);
+            return true;
+        }
         let mut is_left = false;
         for word in one.value.split([',', ' ', '|', ':', ';']) {
             let word = word.trim_matches(['"', '\'', '[', ']']);
@@ -396,6 +402,10 @@ impl Reader<'_, '_> {
 
     fn protocol(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        if let Some(version) = names::version(one.value, false) {
+            self.tls(shown, line).versions.insert(version);
+            return true;
+        }
         let value = one.value.to_ascii_uppercase();
         match &*value {
             "HTTPS" | "TLS" | "SSL" | "SASL_SSL" | "GRPCS" | "WSS" | "MTLS" | "FTPS" | "LDAPS"
@@ -411,7 +421,6 @@ impl Reader<'_, '_> {
                 line,
                 "names cryptography that is only used if the other side offers it",
             ),
-            _ if names::version(one.value, false).is_some() => return self.versions(one),
             _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
                 self.tls(shown, line);
             }

@@ -4,7 +4,7 @@
 
 use super::{
     super::Evidence,
-    meaning::{names_any, Reader, BROKEN, CHOSEN, KEYED, TOO_MUCH, UNKNOWN},
+    meaning::{names_any, Reader, BROKEN, CHOSEN, KEYED, OPEN, RUNS, TOO_MUCH, UNKNOWN},
     names, word,
 };
 
@@ -248,6 +248,21 @@ fn tell(reader: &mut Reader, tokens: &[(Token, u32)]) {
                 super::embedded(reader, "", text, line, false, Some(super::Format::Sql));
                 done[at] = true;
             }
+            // `EXECUTE 'SELECT ' || x`, `EXEC('...' + @x)`, `PREPARE a FROM '...'`
+            Token::Name(name) if is_run(tokens, at, is_making || reader.depth > 0) => {
+                let start = at + 1;
+                let text = run(&tokens[start..]);
+                if text.contains(OPEN) {
+                    reader.missed(name, line, RUNS);
+                }
+                if text.contains(|c: char| c != OPEN && !c.is_whitespace()) {
+                    super::embedded(reader, "", &text, line, false, Some(super::Format::Sql));
+                }
+                for (done, (token, _)) in done[start..].iter_mut().zip(&tokens[start..]) {
+                    *done |= matches!(token, Token::Text(_));
+                }
+                done[at] = true;
+            }
             Token::Name(name) if mark(at + 1, '(') => {
                 if is_making && at > 0 && (is(at - 1, "function") || is(at - 1, "procedure")) {
                     continue;
@@ -380,6 +395,55 @@ fn tell(reader: &mut Reader, tokens: &[(Token, u32)]) {
             _ => {}
         }
     }
+}
+
+/// Whether a text is run as SQL here. A prepared statement was read where it was
+/// prepared, and only functions of PostgreSQL have texts in variables.
+fn is_run(tokens: &[(Token, u32)], at: usize, is_inside: bool) -> bool {
+    let name = |at: usize| match tokens.get(at) {
+        Some((Token::Name(name), _)) => name.to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let is_mark = |at: usize| matches!(tokens.get(at), Some((Token::Mark('('), _)));
+    let is_text = |at: usize| matches!(tokens.get(at), Some((Token::Text(_), _)));
+    let own = name(at);
+    if own == "from" {
+        return at >= 2 && name(at - 2) == "prepare";
+    }
+    if !matches!(&*own, "execute" | "exec")
+        || at > 0 && matches!(&*name(at - 1), "grant" | "revoke")
+    {
+        return false;
+    }
+    match &*name(at + 1) {
+        "" => is_text(at + 1) || is_mark(at + 1),
+        "immediate" | "sp_executesql" => true,
+        "n" => is_text(at + 2),
+        "function" | "procedure" | "on" | "as" => false,
+        _ => is_inside && own == "execute",
+    }
+}
+
+/// The text that is run, with a mark for each part that isn't written here.
+fn run(tokens: &[(Token, u32)]) -> String {
+    let mut out = String::new();
+    for (at, (token, _)) in tokens.iter().enumerate() {
+        match token {
+            Token::Text(text) => out.push_str(text),
+            Token::Name(name) => match &*name.to_ascii_lowercase() {
+                "immediate" | "sp_executesql" if at == 0 => {}
+                "n" if matches!(tokens.get(at + 1), Some((Token::Text(_), _))) => {}
+                // What is put into the text, or where the answer goes.
+                "using" | "into" | "bulk" | "loop" => break,
+                _ if out.ends_with(OPEN) => {}
+                _ => out.push(OPEN),
+            },
+            // The values that `sp_executesql` is given.
+            Token::Mark(',') if !out.is_empty() => break,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `CREATE ALGORITHM = MERGE VIEW` has another meaning.

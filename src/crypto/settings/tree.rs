@@ -6,7 +6,8 @@ use super::{
     meaning::{self, low, names_any, Reader, Setting, BESIDE, KEYED, OPEN, OPEN_NAMED, UNKNOWN},
     names, word, Format,
 };
-use std::{collections::HashMap, rc::Rc};
+use crate::shortened;
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 /// More than any file has that people write.
 const MAX_SETTINGS: usize = 1 << 20;
@@ -14,6 +15,13 @@ const MAX_SETTINGS: usize = 1 << 20;
 const MAX_DEEP: u16 = 200;
 /// How many of the names that a setting is in are shown with it.
 const SHOWN: usize = 3;
+/// No name is longer. Each setting in a group or thing uses the group's again.
+/// In Kubernetes they have at most 253 letters.
+const MAX_NAME: usize = 1 << 8;
+
+fn cut(name: &str) -> Cow<'_, str> {
+    shortened(name, MAX_NAME)
+}
 
 const LABELS: &[&str] = &[
     "default_tags",
@@ -89,6 +97,8 @@ impl Tree {
     /// A new group of settings in another. An item of a list has the name of the
     /// list. `None` when there is too much of it.
     pub(super) fn inside(&mut self, up: usize, name: Option<&str>) -> Option<usize> {
+        let name = name.map(cut);
+        let name = name.as_deref();
         let above = &self.levels[up];
         if above.deep >= MAX_DEEP || self.levels.len() >= MAX_SETTINGS {
             return None;
@@ -107,6 +117,7 @@ impl Tree {
 
     /// The same for what is a thing of its own.
     pub(super) fn thing(&mut self, up: usize, thing: Thing) -> Option<usize> {
+        let thing = thing.cut();
         let level = self.inside(up, Some(""))?;
         self.things.push(thing);
         self.levels[level].thing = self.things.len() - 1;
@@ -124,7 +135,7 @@ impl Tree {
         if self.leaves.len() >= MAX_SETTINGS {
             return None;
         }
-        let own = name.map_or_else(|| self.levels[level].name.clone(), Into::into);
+        let own = name.map_or_else(|| self.levels[level].name.clone(), |name| cut(name).into());
         let before = self.leaves.last();
         let follows = name.is_none() && before.is_some_and(|before| before.level == level);
         self.leaves.push(Leaf {
@@ -164,8 +175,9 @@ impl Tree {
                 continue;
             };
             let made = Thing {
-                kind: kind.value.clone(),
-                name: find("metadata", "name").map_or(String::new(), |leaf| leaf.value.clone()),
+                kind: cut(&kind.value).into_owned(),
+                name: find("metadata", "name")
+                    .map_or(String::new(), |leaf| cut(&leaf.value).into_owned()),
                 line: kind.line,
                 skip: kind.value == "CustomResourceDefinition",
             };
@@ -215,8 +227,8 @@ impl Tree {
             {
                 of[at] = skipped + made.len();
                 made.push(Thing {
-                    kind: (*kind).to_owned(),
-                    name: (*name).to_owned(),
+                    kind: cut(kind).into_owned(),
+                    name: cut(name).into_owned(),
                     line: 1,
                     skip: false,
                 });
@@ -259,11 +271,13 @@ impl Tree {
     pub(super) fn tell(&self, reader: &mut Reader) {
         let outer = reader.caller.clone();
         // Only what can say more about a setting beside it.
-        let mut beside: HashMap<(usize, String), &str> = HashMap::new();
+        let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
         for leaf in &self.leaves {
             let low = low(&leaf.name);
             if BESIDE.iter().any(|names| names.contains(&&*low)) {
-                beside.entry((leaf.level, low)).or_insert(&leaf.value);
+                beside
+                    .entry((leaf.level, low))
+                    .or_insert_with(|| cut(&leaf.value));
             }
         }
         let mut said = vec![false; self.things.len()];
@@ -294,7 +308,7 @@ impl Tree {
                 for leaf in list {
                     let find = |names: &[&str]| {
                         let find = |name: &&str| beside.get(&(leaf.level, (*name).to_owned()));
-                        names.iter().find_map(find).copied()
+                        names.iter().find_map(find).map(|value| &**value)
                     };
                     // `- name: TLS_MIN_VERSION` with its `value` beside it.
                     let pair = (&*leaf.name == "value")
@@ -388,6 +402,14 @@ fn is_flag(name: &str) -> bool {
 }
 
 impl Thing {
+    fn cut(self) -> Self {
+        Self {
+            kind: cut(&self.kind).into_owned(),
+            name: cut(&self.name).into_owned(),
+            ..self
+        }
+    }
+
     fn caller(&self) -> Option<String> {
         let is_known = |text: &str| !text.contains([OPEN, OPEN_NAMED]);
         let name = if is_known(&self.name) {

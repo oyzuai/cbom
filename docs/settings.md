@@ -46,6 +46,10 @@ is the script's `own-call`.
   fits is reported with its name and line.
 - **It is not written correctly.** The file is reported from the line on where reading
   it ended.
+- **A script runs what isn't written in it.** `eval "$X"`, `curl … | sh` and
+  `"$TOOL" x` are reported as running a command that is only known when it runs, and
+  `. ./other.sh` as running a script that is not there, unless a file with that name
+  was read, wherever it is.
 
 `!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
 of a list is.
@@ -59,7 +63,9 @@ as encryption without an algorithm.
 
 These files are full of passwords. The value of a setting is never written into the
 answer, neither in a finding nor in what wasn't read: only the name of the setting, the
-line and, when it is one, the name of an algorithm from this tool's own tables. A
+line and, when it is one, the name of an algorithm from this tool's own tables.
+Names are shown: of settings, of the resources they belong to, and of the programs a
+script starts. A password that someone uses as such a name would be seen. A
 Secret of Kubernetes is only looked through for certificates and keys. The tests put a
 password into every place where one can be, and look for it in all that is written.
 
@@ -68,5 +74,7 @@ password into every place where one can be, and look for it in all that is writt
 - The parsers are written here. A general one stops at the first template, has no lines
   for its values, or can be made to take minutes. These read what settings are written
   in, and report the rest.
+- Names are cut to 256 letters where they are read, and what calls itself has a limit
+  to its depth, so that a small file can't take minutes or all memory.
 - Reading settings alone never makes a file of a program count as read. A script and a
   file of SQL do count, since they are the program.

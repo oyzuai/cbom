@@ -196,6 +196,11 @@ impl Finding {
 }
 
 /// Finds the cryptography in one artifact at a time.
+/// Where a script is when it runs can't be told, so only its own name counts.
+fn script_name(path: &str) -> String {
+    name(path.rsplit('/').next().unwrap_or(path))
+}
+
 #[derive(Default)]
 pub struct Cryptography {
     findings: BTreeMap<Algorithm, Finding>,
@@ -213,6 +218,10 @@ pub struct Cryptography {
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
+    /// Scripts that others run, with the place that does, and the names of all
+    /// texts that were read.
+    scripts: BTreeMap<String, String>,
+    texts: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
     /// A checkout is read, and not something that was built.
@@ -297,6 +306,27 @@ impl Cryptography {
         self.kept <= MAX_KEPT
     }
 
+    /// A text with this path is read.
+    fn text(&mut self, path: &str) {
+        let name = script_name(path);
+        if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
+            self.texts.insert(name);
+        }
+    }
+
+    /// A script runs another one from this place.
+    fn runs(&mut self, path: &str, place: String) {
+        let name = script_name(path);
+        if self.scripts.contains_key(&name) {
+            return;
+        }
+        if self.keep(name.len() + place.len()) {
+            self.scripts.insert(name, place);
+        } else {
+            self.missed(&place, NO_SCRIPT);
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.findings.is_empty() && self.certificates.is_empty() && self.keys.is_empty()
     }
@@ -362,6 +392,9 @@ impl Detector for Cryptography {
         let kind = kind(file);
         // They can be written into any file, also into one that is not read.
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
+        if is_text {
+            self.text(file.path);
+        }
         let marks = material::embedded(self, file, is_text);
         match kind {
             Kind::Go => go::read(self, file)?,
@@ -408,6 +441,12 @@ impl Detector for Cryptography {
     fn finish(&mut self) -> Outcome {
         java::finish(self);
         node::finish(self);
+        let texts = std::mem::take(&mut self.texts);
+        for (script, place) in std::mem::take(&mut self.scripts) {
+            if !texts.contains(&script) {
+                self.missed(&place, NO_SCRIPT);
+            }
+        }
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -456,6 +495,7 @@ impl Detector for Cryptography {
     }
 }
 
+const NO_SCRIPT: &str = "runs a script that is not there";
 const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
 /// The path of a program or library without `.exe` or `.dll`.
