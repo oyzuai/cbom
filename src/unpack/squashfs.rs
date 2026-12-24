@@ -93,6 +93,8 @@ enum Place {
     },
     /// Where its inode is.
     File(u64),
+    /// Which of the lists of them.
+    Attributes(u32),
 }
 
 /// Reads on through the blocks of a list.
@@ -347,35 +349,13 @@ impl Squash<'_> {
                 elsewhere = Some(there);
             }
             left = left.checked_sub(size + name.len()).ok_or_else(damaged)?;
-            // They are kept until the whole folder is listed.
-            self.meter.pay(16 * size)?;
+            // Many files can have the same one, and it's looked at again for each.
+            self.meter.pay(32 * size)?;
             let value = self.take(elsewhere.as_mut().unwrap_or(&mut cursor), size)?;
             let name = format!("{space}{}", String::from_utf8_lossy(&name));
             all.push((name, value));
         }
         Ok(all)
-    }
-
-    /// What a file or folder has that isn't its contents.
-    fn besides(
-        &mut self,
-        name: &str,
-        index: u32,
-        entries: &mut Vec<(String, Node<Place>)>,
-    ) -> io::Result<()> {
-        match self.attributes(index) {
-            Ok(all) => {
-                for (space, value) in all {
-                    let name = super::attribute_name(name, &space);
-                    tree::add(entries, name, super::attribute(&space, value))?;
-                }
-                Ok(())
-            }
-            Err(_) => {
-                let name = super::attribute_name(name, "");
-                tree::add(entries, name, Node::Unread(tree::BROKEN))
-            }
-        }
     }
 
     fn contents(
@@ -468,7 +448,13 @@ impl Tree for Squash<'_> {
         // The size counts three bytes that aren't there.
         let mut left = i64::from(*size) - 3;
         let mut entries = Vec::new();
-        self.besides("", *attributes, &mut entries)?;
+        if *attributes != NONE {
+            tree::add(
+                &mut entries,
+                String::new(),
+                Node::Besides(Place::Attributes(*attributes)),
+            )?;
+        }
         while left > 0 {
             let head = self.take(&mut cursor, 12)?;
             left -= 12;
@@ -490,8 +476,10 @@ impl Tree for Squash<'_> {
                 let inode = self.inode(place);
                 let attributes = inode.as_ref().map_or(NONE, |inode| inode.attributes);
                 // A folder says itself what it has.
-                if !matches!(&inode, Ok(inode) if matches!(inode.kind, Kind::Folder { .. })) {
-                    self.besides(&name, attributes, &mut entries)?;
+                let is_folder = |inode: &Inode| matches!(inode.kind, Kind::Folder { .. });
+                if attributes != NONE && !inode.as_ref().is_ok_and(is_folder) {
+                    let more = Node::Besides(Place::Attributes(attributes));
+                    tree::add(&mut entries, name.clone(), more)?;
                 }
                 let node = match inode.map(|inode| inode.kind) {
                     Ok(Kind::Folder {
@@ -517,6 +505,18 @@ impl Tree for Squash<'_> {
             }
         }
         Ok(entries)
+    }
+
+    fn besides(&mut self, file: &Place) -> io::Result<Vec<(String, Node<Place>)>> {
+        let Place::Attributes(index) = file else {
+            return Err(damaged());
+        };
+        let all = self.attributes(*index)?.into_iter();
+        let all = all.map(|(name, value)| {
+            let value = super::attribute(&name, value);
+            (name, value)
+        });
+        Ok(all.collect())
     }
 
     fn open<'a>(&'a mut self, file: &Place) -> io::Result<Box<dyn Read + 'a>> {

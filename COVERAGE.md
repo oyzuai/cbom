@@ -267,9 +267,12 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   Whether its own native code was changed is not looked at.
 - The sums in LZ4 files, packages and vhdx disks are not checked, so a
   change there isn't noticed. What is in them is read as it is.
+- A disk image that changes while it is read is told by its size and its times. On
+  a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, and the extended attributes that a tar
   has of its files, are not looked at.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
-  digests in the headers of an rpm, are cryptography in use that isn't listed.
+  digests in the headers of an rpm, are cryptography in use that isn't listed. So
+  are the sums of files that Linux keeps in their attributes.
 - Frames that LZ4 and Zstandard tell every reader to skip are skipped without
   saying so.

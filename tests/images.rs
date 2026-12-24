@@ -314,6 +314,7 @@ fn small_disks_cannot_ask_for_much() {
         assert!(is_cheap(name, &image(name)).contains("too large"));
     }
     is_cheap("many.squashfs", &image("many.squashfs"));
+    is_cheap("shared.ext4", &image("shared.ext4"));
 }
 
 /// Tables that point to the same packed piece, whatever is asked for.
@@ -466,6 +467,10 @@ fn a_disk_that_needs_another_file_says_so() {
         ("parentCID = abcdef01\r\n", 1, based),
         ("parentCID=ffffffff\nparentFileNameHint=\"/a\"\n", 1, based),
         ("#parentFileNameHint=\"/a\"\n", 1, based),
+        ("ddb.parentFileNameHint=\"/a\"\n", 1, based),
+        ("ddb.comment = parentFileNameHint=\"/a\"\n", 1, based),
+        ("CID=1 parentFileNameHint=\"/a\"\n", 1, based),
+        ("CID=1 parentCID=abcdef01\n", 1, based),
         (whole, 2049, "described at such length"),
     ] {
         is_reported("a.vmdk", &told(text, sectors), reason);
@@ -554,6 +559,14 @@ fn extended_attributes_are_read() {
         assert_eq!(unread(&answer).matches("(attribute").count(), 1, "{answer}");
         survives(name, &bytes, 300);
     }
+    // One that is a file of its own, which nothing else leads to.
+    let mut apart = image("apart.ext4");
+    let place = "a.txt (attribute user.cert)";
+    has_certificate("a.img", &apart, place);
+    let entry = apart.windows(4).position(|w| w == b"cert").unwrap() - 16;
+    apart[entry + 4] = 11;
+    is_reported("a.img", &apart, "a.txt (attributes): is damaged");
+
     let mut sealed = image("attributes256.ext4");
     let inode = inode(&sealed, b"a.txt");
     sealed[inode + 34] |= 0x10;

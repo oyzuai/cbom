@@ -566,19 +566,20 @@ fn snapshots(disk: &dyn Disk, used: &mut Used, out: &mut dyn Out) -> io::Result<
 /// passes over those.
 fn about(text: &[u8], sectors: u64) -> Option<&'static str> {
     let text = String::from_utf8_lossy(text);
+    // Some look for these anywhere, and not only where a line begins.
+    let lower = text.to_ascii_lowercase();
+    let is_based = |after: &str| {
+        let value = after.trim_start().strip_prefix('=').unwrap_or_default();
+        !value.trim_start().starts_with("ffffffff")
+    };
+    if lower.contains("parentfilenamehint") || lower.split("parentcid").skip(1).any(is_based) {
+        return Some(BASED);
+    }
     let mut extents = 0;
     let mut covered = 0_u64;
     let mut is_elsewhere = false;
     for line in text.split(['\n', '\r', '\0']) {
         let line = line.trim_start_matches(['#', ' ', '\t']);
-        if let Some((key, value)) = line.split_once('=') {
-            let (key, value) = (key.trim(), value.trim());
-            if key.eq_ignore_ascii_case("parentFileNameHint")
-                || key.eq_ignore_ascii_case("parentCID") && !value.eq_ignore_ascii_case("ffffffff")
-            {
-                return Some(BASED);
-            }
-        }
         let mut words = line.split_whitespace();
         let access = words.next().unwrap_or_default();
         if ["RW", "RDONLY", "NOACCESS"].contains(&access) {

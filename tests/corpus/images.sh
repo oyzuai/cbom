@@ -120,6 +120,19 @@ for size in 128 256; do
   keep "$file"
 done
 squash "$work/attributes.squashfs"; keep "$work/attributes.squashfs"
+# A value that is a file of its own, and one that many files have.
+root=$work/apart; mkdir -p "$root"; : > "$root/a.txt"
+ext "$work/apart.ext4" ext4 256K -b 4096 -I 128 -N 16 -O ea_inode,^has_journal 2> /dev/null
+# There is room for only one of them.
+printf 'Some text.\n%.0s' $(seq 270) > "$work/value"
+debugfs -w -R "ea_set -f $work/value /a.txt user.first" "$work/apart.ext4" 2> /dev/null
+debugfs -w -R "ea_set -f $here/cert.pem /a.txt user.cert" "$work/apart.ext4" 2> /dev/null
+keep "$work/apart.ext4"
+root=$work/shared; mkdir -p "$root"
+for number in $(seq 16000); do : > "$root/$number"; done
+ext "$work/shared.ext4" ext4 16M -b 65536 -I 128 -N 16384 -O ^has_journal 2> /dev/null
+python3 -I "$here/disk.py" shared "$work/shared.ext4"
+keep "$work/shared.ext4"
 mkdir -p "$work/deep/1/2/3/4/5/6/7/8/9/10"
 cp "$here/cert.pem" "$work/deep/1/2/3/4/5/6/7/8/9/10/"
 genisoimage -quiet -no-pad -R -input-charset utf-8 -o "$work/deep.iso" "$work/deep" 2> /dev/null

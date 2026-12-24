@@ -42,6 +42,7 @@ mod form {
 }
 
 const ENCRYPTED: u32 = 0x800;
+const IS_VALUE: u32 = 0x20_0000;
 const HAS_EXTENTS: u32 = 0x80000;
 const HAS_INLINE: u32 = 0x1000_0000;
 const HAS_VERITY: u32 = 0x10_0000;
@@ -49,7 +50,7 @@ const HAS_VERITY: u32 = 0x10_0000;
 /// Linux has no limit, but this is a folder with a million files.
 const MAX_FOLDER: u64 = 64 << 20;
 /// Of all attributes of one file.
-const MAX_ATTRIBUTES: usize = 64 << 10;
+const MAX_ATTRIBUTES: usize = 1 << 20;
 const ATTRIBUTES: u32 = 0xea02_0000;
 /// The place in the inode where the contents of a small file go on.
 const DATA: &str = "system.data";
@@ -93,6 +94,14 @@ struct Inode {
 impl Inode {
     fn mode(&self) -> u16 {
         u16_at(&self.raw, 0) & 0xf000
+    }
+
+    /// Those that are in it.
+    fn attributes(&self) -> Option<&[u8]> {
+        let start = 128 + usize::from(u16_at(&self.raw, 128));
+        let inside = self.raw.get(start..).unwrap_or_default();
+        let is_there = self.raw.len() > 128 && u32_at(inside, 0) == ATTRIBUTES;
+        is_there.then(|| &inside[4..])
     }
 }
 
@@ -193,17 +202,11 @@ impl Ext<'_> {
     /// The attributes in the inode and in the block that it names, with their names.
     fn attributes(&self, inode: &Inode) -> io::Result<Vec<(String, Vec<u8>)>> {
         let mut all = Vec::new();
-        let start = 128 + usize::from(u16_at(&inode.raw, 128));
-        let inside = inode.raw.get(start..).unwrap_or_default();
-        if inode.raw.len() > 128 && u32_at(inside, 0) == ATTRIBUTES {
+        if let Some(inside) = inode.attributes() {
             // Places count from the first of them on.
-            self.named(&inside[4..], 0, &mut all)?;
+            self.named(inside, 0, &mut all)?;
         }
-        let high = match self.form & form::LARGE {
-            0 => 0,
-            _ => u16_at(&inode.raw, 118),
-        };
-        let block = u64::from(high) << 32 | u64::from(u32_at(&inode.raw, 104));
+        let block = self.attribute_block(inode);
         if block != 0 {
             let block = bytes(self.disk, self.at(block)?, self.block, &self.meter)?;
             if u32_at(&block, 0) != ATTRIBUTES {
@@ -212,6 +215,20 @@ impl Ext<'_> {
             self.named(&block, 32, &mut all)?;
         }
         Ok(all)
+    }
+
+    fn attribute_block(&self, inode: &Inode) -> u64 {
+        let high = match self.form & form::LARGE {
+            0 => 0,
+            _ => u16_at(&inode.raw, 118),
+        };
+        u64::from(high) << 32 | u64::from(u32_at(&inode.raw, 104))
+    }
+
+    /// Whether there is anything that isn't its contents.
+    fn has_more(&self, inode: &Inode) -> bool {
+        let is_more = inode.attributes().is_some() || self.attribute_block(inode) != 0;
+        is_more || inode.flags & HAS_VERITY != 0
     }
 
     fn named(
@@ -236,44 +253,36 @@ impl Ext<'_> {
                 8 => "system.richacl",
                 _ => "(other).",
             };
-            let from = usize::from(u16_at(entry, 2));
+            let name = format!("{space}{}", String::from_utf8_lossy(name));
             let count = u32_at(entry, 8) as usize;
             left = left.checked_sub(count).ok_or_else(damaged)?;
-            let end = from.checked_add(count).ok_or_else(damaged)?;
-            let value = area.get(from..end).ok_or_else(damaged)?;
-            // They are kept until the whole folder is listed.
-            self.meter.pay(16 * count)?;
-            let name = format!("{space}{}", String::from_utf8_lossy(name));
-            all.push((name, value.to_vec()));
+            // Many files can have the same one, and it's looked at again for each.
+            self.meter.pay(32 * count)?;
+            let value = match u32_at(entry, 4) {
+                0 => {
+                    let from = usize::from(u16_at(entry, 2));
+                    let end = from.checked_add(count).ok_or_else(damaged)?;
+                    area.get(from..end).ok_or_else(damaged)?.to_vec()
+                }
+                // The contents of a file never are in another one.
+                _ if name == DATA => return Err(damaged()),
+                number => self.value(number, count as u64)?,
+            };
+            all.push((name, value));
             at = (at + 16 + length).next_multiple_of(4);
         }
         Ok(())
     }
 
-    /// What a file or folder has that isn't its contents.
-    fn besides(
-        &self,
-        name: &str,
-        inode: &Inode,
-        entries: &mut Vec<(String, Node<u32>)>,
-    ) -> io::Result<()> {
-        match self.attributes(inode) {
-            Ok(all) => {
-                for (space, value) in all.into_iter().filter(|(space, _)| space != DATA) {
-                    let name = super::attribute_name(name, &space);
-                    tree::add(entries, name, super::attribute(&space, value))?;
-                }
-            }
-            Err(_) => {
-                let name = super::attribute_name(name, "");
-                tree::add(entries, name, Node::Unread(tree::BROKEN))?;
-            }
+    /// A value that is so long that it is a file of its own, which no folder has.
+    fn value(&self, number: u32, size: u64) -> io::Result<Vec<u8>> {
+        let inode = self.inode(number)?;
+        let is_value = inode.flags & IS_VALUE != 0 && inode.flags & HAS_INLINE == 0;
+        if !is_value || inode.size != size {
+            return Err(damaged());
         }
-        if inode.flags & HAS_VERITY != 0 {
-            let name = super::attribute_name(name, "fs-verity");
-            tree::add(entries, name, Node::Unread(VERITY))?;
-        }
-        Ok(())
+        let content = Pieces::new(self.disk, self.pieces(&inode)?, size);
+        super::exactly(&mut { content }, size)
     }
 
     /// What is written into the inode itself: some of it where the places of the
@@ -427,7 +436,9 @@ impl Tree for Ext<'_> {
         self.meter.pay(inode.size as usize)?;
         self.content(&inode)?.read_to_end(&mut content)?;
         let mut entries = Vec::new();
-        self.besides("", &inode, &mut entries)?;
+        if self.has_more(&inode) {
+            tree::add(&mut entries, String::new(), Node::Besides(*folder))?;
+        }
         let is_inline = inode.flags & HAS_INLINE != 0;
         // An entry never goes from one block into the next.
         let blocks: Vec<&[u8]> = match is_inline {
@@ -461,8 +472,9 @@ impl Tree for Ext<'_> {
                 let name = String::from_utf8_lossy(name).into_owned();
                 let inode = self.inode(number);
                 // A folder says itself what it has.
-                if let Some(inode) = inode.as_ref().ok().filter(|inode| inode.mode() != 0x4000) {
-                    self.besides(&name, inode, &mut entries)?;
+                let has_more = |inode: &Inode| inode.mode() != 0x4000 && self.has_more(inode);
+                if inode.as_ref().is_ok_and(has_more) {
+                    tree::add(&mut entries, name.clone(), Node::Besides(number))?;
                 }
                 let node = match inode {
                     Err(_) => Node::Unread(tree::BROKEN),
@@ -483,6 +495,23 @@ impl Tree for Ext<'_> {
             }
         }
         Ok(entries)
+    }
+
+    fn besides(&mut self, file: &u32) -> io::Result<Vec<(String, Node<u32>)>> {
+        let inode = self.inode(*file)?;
+        let mut all = Vec::new();
+        if inode.flags & HAS_VERITY != 0 {
+            all.push(("fs-verity".to_owned(), Node::Unread(VERITY)));
+        }
+        let Ok(values) = self.attributes(&inode) else {
+            all.push((String::new(), Node::Unread(tree::BROKEN)));
+            return Ok(all);
+        };
+        for (name, value) in values.into_iter().filter(|(name, _)| name != DATA) {
+            let value = super::attribute(&name, value);
+            all.push((name, value));
+        }
+        Ok(all)
     }
 
     fn open<'a>(&'a mut self, file: &u32) -> io::Result<Box<dyn Read + 'a>> {
