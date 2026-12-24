@@ -26,7 +26,7 @@
     {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
     {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
     {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
-    {"name": "PowerShell, batch files", "forms": "-", "artifact": null, "source": true},
+    {"name": "PowerShell, batch files", "forms": "Scripts, registry exports", "artifact": "Windows scripts", "source": "Windows scripts"},
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [

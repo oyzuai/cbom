@@ -12,7 +12,7 @@ User=cbom-watch
 StateDirectory=cbom-watch cbom-watch/results cbom-watch/tmp
 Environment=HOME=/var/lib/cbom-watch
 Environment=TMPDIR=/var/lib/cbom-watch/tmp
-Environment=PATH=/opt/cbom-watch/gvisor:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/opt/cbom-watch/bin:/opt/cbom-watch/gvisor:/usr/bin:/bin
 ExecStart=/opt/cbom-watch/measure.sh /var/lib/cbom-source /var/lib/cbom-watch /var/lib/cbom-watch/results
 UMask=0022
 TimeoutStartSec=1h

@@ -48,7 +48,7 @@ the first time, most of it for building OpenSSL.
 yet.** A look without anything new takes seconds, a release up to a minute, and OpenSSL
 up to ten, because it is built from source. All of them together took 23 minutes.
 
-| Part | Runs as | Has the key | Runs releases |
+| Part | Runs as | Has the keys | Runs releases |
 | --- | --- | --- | --- |
 | `cbom-watch-source` gets the program from `main`, and results that wait in a pull request | `cbom-publish` | Yes | No |
 | `cbom-watch` builds the reader and measures | `cbom-watch` | No | In the box |
@@ -58,21 +58,30 @@ So someone who breaks out of gVisor is a user without rights and without a key, 
 hand over files that are checked before anything uses them. They could still use the
 network that this user has.
 
-**The key** is a fine-grained token for `oyzuai/cbom` alone, with *Contents: read and write*
-and *Pull requests: read and write*. GitHub has nothing smaller that can push a branch and
-open a pull request. It could also push to `main`, unless a rule for that branch forbids it.
+**There are two keys**, so that nobody who has both can change `main`:
+
+- A deploy key for `oyzuai/cbom` that may write. The installer makes it, and its secret half
+  never leaves the machine. It can push branches, but not to `main`: the organization's
+  rule `pull-request-required` forbids that to everyone.
+- A fine-grained token for `oyzuai/cbom` alone, with *Pull requests: read and write* and
+  nothing else. It opens the pull request. Merging one needs *Contents: write*, which it
+  doesn't have.
 
 On Ubuntu 24.04, as root and from a checkout:
 
 ```
-sh watch/service/install.sh                                        # installs, starts nothing
-install -m 0600 /dev/stdin /etc/cbom-watch/github                  # paste the key, then Ctrl-D
-systemctl start cbom-watch.service                                 # once, to try it
-systemctl enable --now cbom-watch.timer                            # every hour
-sh watch/service/install.sh remove                                 # takes all of it away
+sh watch/service/install.sh                          # installs, starts nothing, shows the deploy key
+install -m 0600 /dev/stdin /etc/cbom-watch/github    # paste the token, then Ctrl-D
+systemctl start cbom-watch.service                   # once, to try it
+systemctl enable --now cbom-watch.timer              # every hour
+sh watch/service/install.sh remove                   # takes all of it away
 ```
 
-The installer makes the two users, puts gVisor in `/opt/cbom-watch` if its checksum is
-right, lets that one program make a sandbox where Ubuntu forbids it, and copies the four
-units. It needs `oyzu`, Python and a C compiler with make and Perl to be there. A run that
-fails shows in `systemctl --failed`; nothing sends an alert yet.
+Between the first two, the deploy key is added on GitHub under Settings, Deploy keys, with
+write access.
+
+The installer first looks for git, ssh, bzip2, curl, Python 3.12, gcc, make and Perl. If one
+is missing it says so and changes nothing. Then it makes the two users, puts gVisor and a
+released `oyzu` in `/opt/cbom-watch` if their checksums are right, lets gVisor make a
+sandbox where Ubuntu forbids it, and copies the four units. The watch uses that `oyzu` and
+no other. A run that fails shows in `systemctl --failed`; nothing sends an alert yet.
