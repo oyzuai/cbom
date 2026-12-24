@@ -3158,7 +3158,11 @@ fn a_script_that_is_not_understood_says_so() {
         ("eval(a)", "puts together"),
         ("new Function('a', b)", "puts together"),
         ("eval('(')", "could not be read"),
-        ("a = 'AGFzbQEAAAA'", "WebAssembly"),
+        ("a = 'AGFzbQEAAAA*'", "a form that could not be read"),
+        ("a = 'AGFzbQEAAAACBw=='", "could not be read to its end"),
+        ("a = '\\0asm\\u0100'", "a form that could not be read"),
+        ("a = 'data:application/wasm,a'", "a form that could not be read"),
+        ("WebAssembly.instantiate(a(b))", "where that comes from"),
         (
             "require('tls').connect({ciphers: 'RC4'})",
             "what TLS may use",
@@ -4540,5 +4544,186 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         [&names[..], &names[55..].repeat(1 << 20)].concat(),
     ] {
         is_cheap("app", &program);
+    }
+}
+
+/// A part of a module or a component: what it is, its length and what is in it.
+fn wasm_section(kind: u8, content: &[u8]) -> Vec<u8> {
+    let (mut section, mut length) = (vec![kind], content.len());
+    while length > 0x7f {
+        section.push((length & 0x7f) as u8 | 0x80);
+        length >>= 7;
+    }
+    section.push(length as u8);
+    section.extend(content);
+    section
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let mut value = [0; 4];
+        value[1..=three.len()].copy_from_slice(three);
+        let value = u32::from_be_bytes(value);
+        for digit in 0..4 {
+            let at = (value >> (18 - 6 * digit) & 63) as usize;
+            text.push(if digit > three.len() {
+                '='
+            } else {
+                DIGITS[at].into()
+            });
+        }
+    }
+    text
+}
+
+const WASM_MODULE: &[u8] = b"\0asm\x01\0\0\0";
+const WASM_COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+
+fn wasm_names(answer: &Value) -> Vec<&str> {
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names = found.iter().map(|found| found["name"].as_str().unwrap());
+    names.collect()
+}
+
+#[test]
+fn damaged_webassembly_is_survived() {
+    for name in [
+        "wasm-named.wasm",
+        "wasm-component.wasm",
+        "planted-wasm-1.0.0.tgz",
+    ] {
+        survives(name, 300);
+    }
+}
+
+#[test]
+fn webassembly_that_ends_too_early_is_reported() {
+    let whole = built("wasm-named.wasm");
+    for end in [4, 7, 9, whole.len() / 2, whole.len() - 1] {
+        let answer = scan("a.wasm", &whole[..end], Limits::default());
+        assert_ne!(state(&answer), "covered", "{end}");
+        let missed = unread(&answer);
+        assert!(
+            missed.contains("could not be read to its end"),
+            "{end}: {missed}"
+        );
+    }
+    // What was in it before that is still told.
+    let answer = scan("a.wasm", &whole[..whole.len() - 1], Limits::default());
+    assert!(wasm_names(&answer).contains(&"SHA-256"));
+}
+
+#[test]
+fn webassembly_is_read_however_a_script_packs_it() {
+    let module = built("wasm-named.wasm");
+    let expected = ["AES-GCM-256", "MD5", "SHA-256"].map(str::to_owned);
+    let list = |form: fn(&u8) -> String| module.iter().map(form).collect::<Vec<_>>();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut zlib, &module).unwrap();
+    let zlib = base64(&zlib.finish().unwrap());
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gzip, &module).unwrap();
+    let gzip = base64(&gzip.finish().unwrap());
+    let packed = base64(&module);
+    for code in [
+        format!("a = '{packed}'"),
+        format!("a = 'data:application/wasm;base64,{packed}'"),
+        format!("a = 'data:application/octet-stream;base64,{packed}'"),
+        format!("a = '{}'", list(|byte| format!("{byte:02x}")).concat()),
+        format!("a = '{}'", list(|byte| format!("\\x{byte:02x}")).concat()),
+        format!("a = new Uint8Array([{}])", list(u8::to_string).join(", ")),
+        format!("a = [{}]", list(|byte| format!("0x{byte:x}")).join(",")),
+        format!("a = '{zlib}'"),
+        format!("a = '{gzip}'"),
+    ] {
+        let start = &code[..code.len().min(60)];
+        let (found, missed) = script("a.js", &code);
+        assert_eq!(found, expected, "{start}: {missed}");
+        assert!(missed.contains("code of its own"), "{start}: {missed}");
+    }
+    // The bytes themselves, with every letter that needs it written as another.
+    let raw: String = module
+        .iter()
+        .map(|byte| match byte {
+            b'\n' => "\\n".to_owned(),
+            b'\r' => "\\r".to_owned(),
+            8 => "\\b".to_owned(),
+            b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
+            byte => char::from(*byte).to_string(),
+        })
+        .collect();
+    assert_eq!(script("a.js", &format!("a = '{raw}'")).0, expected);
+}
+
+#[test]
+fn code_that_only_asks_for_webassembly_is_not_reported() {
+    for code in [
+        // Whether something is supported.
+        "WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))",
+        "a.unshift(0, 97, 115, 109, 1, 0, 0, 0, 1)",
+        "typeof WebAssembly === 'object'",
+        // What is in a file is read there.
+        "WebAssembly.instantiateStreaming(a('./b.wasm'))",
+    ] {
+        assert_eq!(script("a.js", code), (vec![], "null".to_owned()), "{code}");
+    }
+}
+
+#[test]
+fn a_component_in_too_many_others_is_reported() {
+    let within = |count: usize| {
+        let mut bytes = built("wasm-named.wasm");
+        for depth in 0..count {
+            let kind = if depth == 0 { 1 } else { 4 };
+            bytes = [WASM_COMPONENT, &wasm_section(kind, &bytes)].concat();
+        }
+        scan("a.wasm", &bytes, Limits::default())
+    };
+    let answer = within(10);
+    assert_eq!(wasm_names(&answer), ["AES-GCM-256", "MD5", "SHA-256"]);
+    assert!(!unread(&answer).contains("to its end"));
+    assert!(unread(&within(100_000 / 20)).contains("to its end"));
+}
+
+#[test]
+fn webassembly_that_leaves_cryptography_to_its_host_is_reported() {
+    let import = b"\x01\x1fwasi_ephemeral_crypto_symmetric\x01a\0\0";
+    let bytes = [WASM_MODULE, &wasm_section(2, import)].concat();
+    let missed = unread(&scan("a.wasm", &bytes, Limits::default()));
+    assert!(missed.contains("asks what runs it"), "{missed}");
+}
+
+#[test]
+fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
+    let count = 1_000_000_u32;
+    let mut names = b"\x04name\x01".to_vec();
+    let mut all = vec![0xc0, 0x84, 0x3d];
+    for index in 0..count {
+        let name = format!("sha256_init_{index:x}");
+        all.extend([0, name.len() as u8]);
+        all.extend(name.as_bytes());
+    }
+    // The length of the names, without the byte before it.
+    names.extend(&wasm_section(1, &all)[1..]);
+    let named = [WASM_MODULE, &wasm_section(0, &names)].concat();
+    let numbers = [WASM_MODULE, &wasm_section(10, &vec![0x42; 20 << 20])].concat();
+    let packed = format!("a = [{}]", "'AGFzbQEAAAA',".repeat(500_000));
+    let module = [WASM_MODULE, &vec![0; 50 << 20]].concat();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut zlib, &module).unwrap();
+    let bomb = format!("'{}',", base64(&zlib.finish().unwrap()));
+    let bombs = format!("a = [{}]", bomb.repeat(100));
+    for (name, bytes) in [
+        ("names.wasm", &named[..]),
+        ("numbers.wasm", &numbers),
+        ("packed.js", packed.as_bytes()),
+        ("bombs.js", bombs.as_bytes()),
+    ] {
+        let start = Instant::now();
+        let answer = scan(name, bytes, Limits::default());
+        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+        assert_ne!(state(&answer), "covered", "{name}");
     }
 }
