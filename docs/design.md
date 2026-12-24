@@ -101,11 +101,12 @@ taken at its word, so it changes what is said about a find and never removes one
 
 An app in one file (`src/packed.rs`) is opened by the walk, so that every reader gets
 what is in it: the archive of an Electron app, and programs that Bun, Deno and Node
-make from scripts. Each has a list of its files and keeps them as they are. A list is
-only used if all of it makes sense, since these layouts change between versions, and
-one that doesn't is reported as scripts that could not be taken out. Where there is
-both the source and the script made from it, the script is read, because it is what
-runs, and the source map leads back.
+make from scripts. Each has a list of its files and keeps them as they are. The files
+are handed on while the list is read, so that a long list needs no memory. These
+layouts change between versions, so a list that stops making sense is reported as
+scripts that could not be taken out, whatever came before that. Where there is both
+the source and the script made from it, the script is read, because it is what runs,
+and the source map leads back.
 
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 

@@ -347,17 +347,10 @@ impl Walk<'_, '_> {
             }
             return;
         }
-        if let Some(asar) = packed::Asar::new(bytes) {
-            if self.held + asar.size > self.limits.held {
-                return self.unread(path, PAST_LIMIT);
-            }
-            self.held += asar.size;
-            // The files that it leaves out are in a folder beside it.
-            let is_alone = !path.contains('/');
-            let wrong = asar.files(is_alone, &mut |name, file| {
-                self.packed(path, name, file, depth);
-            });
-            self.held -= asar.size;
+        // The files that an Electron archive leaves out are in a folder beside it.
+        let is_alone = !path.contains('/');
+        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
             if let Some(wrong) = wrong {
                 self.unread(path, wrong);
             }
@@ -376,9 +369,8 @@ impl Walk<'_, '_> {
                 self.inner(path, &file.name, None, &mut Cursor::new(file.bytes), depth);
             }
         }
-        let room = self.limits.held.saturating_sub(self.held);
-        let also = packed::program(bytes, room, &mut |name, file| {
-            self.packed(path, name, file, depth);
+        let also = packed::program(bytes, &mut |name, file| {
+            self.packed(path, name, file, depth)
         });
         for wrong in wrong.into_iter().chain(also) {
             self.unread(path, wrong);
@@ -386,10 +378,16 @@ impl Walk<'_, '_> {
         self.show(path, bytes);
     }
 
-    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) {
+    /// Returns whether more files may follow.
+    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
         let skipped = file.err();
         let mut bytes = Cursor::new(file.unwrap_or_default());
         self.inner(path, name, skipped, &mut bytes, depth);
+        if self.files < self.limits.files && self.left.get() > 0 {
+            return true;
+        }
+        self.unread(path, PAST_LIMIT);
+        false
     }
 
     /// A file for the detectors. None of them has read it unless it says so.

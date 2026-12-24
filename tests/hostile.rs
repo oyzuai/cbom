@@ -2399,16 +2399,24 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
             "doesn't have",
         ),
         (listed(r#"{"size":3,"offset":"-1"}"#), "doesn't say where"),
-        (listed("[]"), "doesn't say where"),
+        (listed("[]"), "could not be read"),
         (
             listed(r#"{"size":3,"unpacked":true}"#),
             "beside its archive",
         ),
-        (asar(r#"{"files":{}}"#, &[b'a'; 100]), "does not list"),
-        (asar("{", b"a()"), "format is not known"),
+        (asar(r#"{"files":{}}"#, &[b'a'; 100]), "leaves out"),
+        (deno(&NO_MODULES, "[]", &[b'a'; 100]), "leaves out"),
+        (asar("{", b"a()"), "could not be read"),
         (file(r#"{"File":{"n":"a.js","o":[1,3]}}"#), "made by Deno"),
         (file(r#"{"File":{"n":"a.js"}}"#), "made by Deno"),
         (file(r#"{"Other":{"n":"a.js","o":[0,3]}}"#), "made by Deno"),
+        (
+            file(r#"{"Dir":{"n":"b","e":[]},"File":{"n":"a.js","o":[0,3]}}"#),
+            "made by Deno",
+        ),
+        // Settings that don't start like JSON, or are longer than all there is.
+        (whole(file(""), 44, b'?'), "made by Deno"),
+        (whole(file(""), 47, 0xff), "made by Deno"),
         (deno(&[0xff; 12], "[]", b""), "made by Deno"),
         (whole(file(""), 1, b'x'), "made by Deno"),
         (
@@ -2419,6 +2427,11 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
         (node(64, b"", "a.js", b"a()", b""), "Node with a script"),
         (node(8, b"", "a.js", b"a()", &[9; 8]), "Node with a script"),
         (node(0, b"", "", b"a()", b""), "Node with a script"),
+        // A second script, where the first one is easy to read.
+        (
+            node(0, b"", "a.js", b"a()", &node(0, b"", "", b"b()", b"")),
+            "Node with a script",
+        ),
     ] {
         let answer = scan("app", &program, Limits::default());
         assert!(unread(&answer).contains(reason), "{reason}: {answer}");
@@ -2452,7 +2465,46 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     }
     shared.extend(b"\n---- Bun! ----\n");
     let names = node(0, b"", "a", b"a()", b"");
+    let code = "a();".repeat(1 << 20);
+    let same_code = r#"{"File":{"n":"a.js","o":[0,4194304]}}"#;
+    // Bytes that need to be turned into text first, again and again.
+    let wide = |letters: u8| {
+        let name = "/$bunfs/a.js";
+        let text = [&b"\xfc"[..], code.as_bytes()].concat();
+        let mut program = bun(&[(name, &text, letters)]);
+        let list = program.len() - 48 - 52;
+        let one = program[list..list + 52].to_vec();
+        let end = program.split_off(list + 52);
+        program.extend(one.repeat(99_999));
+        let size = (name.len() + text.len() + 5_200_000) as u64;
+        program.extend(size.to_le_bytes());
+        program.extend_from_slice(&end[8..12]);
+        program.extend(5_200_000_u32.to_le_bytes());
+        program.extend_from_slice(&end[16..]);
+        program
+    };
+    for letters in [0, 1, 2] {
+        let answer = scan("app", &wide(letters), Limits::default());
+        assert!(unread(&answer).contains("same bytes"), "{answer}");
+    }
+    // Values that are small as text and large once they are read.
+    let small = vec![r#"{"":0}"#; 2_000_000].join(",");
+    let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
+    let empty = [&empty[8..], &empty[..8]].concat();
+    let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
     for program in [
+        wide(0),
+        wide(1),
+        wide(2),
+        asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
+        deno(&NO_MODULES, &format!("[{small}]"), b""),
+        deno(
+            &NO_MODULES,
+            &format!("[{}]", vec![same_code; 100_000].join(",")),
+            code.as_bytes(),
+        ),
+        bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
+        node(8, b"", "a.js", b"a()", &many),
         asar(&format!(r#"{{"files":{{{same}}}}}"#), &zeros),
         asar(
             &format!(
