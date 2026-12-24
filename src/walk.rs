@@ -6,7 +6,9 @@
 //! as something that wasn't read.
 
 use crate::{
-    archive, bundle, shortened,
+    archive, bundle,
+    contents::{self, Content, Contents, Hashed},
+    shortened,
     unpack::{self, compress, cpio, rpm, Meter},
     Budget, Detector, File, State, SPENT,
 };
@@ -116,12 +118,13 @@ fn run(
         files: 0,
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
+        contents: Contents::default(),
     };
     for detector in walk.detectors.iter_mut() {
         detector.begin();
     }
     walk.guarded(name, "could not be read", read);
-    walk.answer()
+    walk.answer(name)
 }
 
 struct Walk<'a, 'b> {
@@ -134,6 +137,7 @@ struct Walk<'a, 'b> {
     budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
     size: u64,
+    contents: Contents,
 }
 
 /// Counts what comes through against what may still be read. It fails at the
@@ -159,6 +163,15 @@ type Unpack = fn(&mut dyn Read, &mut dyn unpack::Out) -> io::Result<()>;
 /// What it costs to begin with a compressed file, or with one of a package.
 const COMPRESSED: usize = 4 << 10;
 const PACKED: usize = 256;
+
+/// What is read from one end to the other.
+fn is_stream(head: &[u8]) -> bool {
+    compress::kind(head).is_some()
+        || archive::is_tar(head)
+        || head.starts_with(archive::AR)
+        || rpm::is_rpm(head)
+        || cpio::is_cpio(head)
+}
 
 fn over() -> io::Error {
     io::Error::other(SPENT)
@@ -227,7 +240,7 @@ impl Walk<'_, '_> {
         self.size = now;
     }
 
-    fn answer(&mut self) -> Value {
+    fn answer(&mut self, artifact: &str) -> Value {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         for detector in self.detectors.iter_mut() {
             let outcome = detector.finish();
@@ -248,7 +261,8 @@ impl Walk<'_, '_> {
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
         }
-        json!({"detectors": detectors, "findings": findings})
+        let containers = self.contents.answer(artifact, &findings);
+        json!({"detectors": detectors, "findings": findings, "containers": containers})
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
@@ -310,21 +324,36 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Tars and compressed files are read as they come, since an image can be
-    /// larger than memory. Everything else is read whole.
+    /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
         if self.files >= self.limits.files || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
         }
-        let mut input = Metered {
+        let before = self.contents.take(path);
+        let mut input = Hashed::new(Metered {
             input,
             left: self.left,
-        };
+        });
+        let read = self.open(path, &mut input, depth);
+        // What stands behind the end of an archive belongs to its digest too.
+        let digest = if read.is_ok() { input.finish() } else { None };
+        self.contents.read(path, digest, before);
+        read
+    }
+
+    /// Tars and compressed files are read as they come, since an image can be
+    /// larger than memory. Everything else is read whole.
+    fn open<R: Read>(&mut self, path: &str, input: &mut Hashed<R>, depth: usize) -> io::Result<()> {
         let mut head = Vec::new();
-        (&mut input)
+        input
+            .by_ref()
             .take(archive::BLOCK as u64)
             .read_to_end(&mut head)?;
+        if !is_stream(&head) {
+            // Few of them need a digest, and it can still be made of the bytes.
+            input.stop();
+        }
         let mut whole = Cursor::new(head.clone()).chain(input);
         if let Some(kind) = compress::kind(&head) {
             let memory = self.limits.held.saturating_sub(self.held);
@@ -376,7 +405,13 @@ impl Walk<'_, '_> {
             return Ok(());
         }
         self.held += bytes.len() as u64;
+        let before = self.contents.inside;
         self.whole(path, &bytes, depth);
+        let is_program = contents::is_program(&bytes);
+        if is_program || self.contents.inside > before {
+            let digest = contents::sha256(&bytes);
+            self.contents.add(path, Content::new(digest, is_program));
+        }
         self.held -= bytes.len() as u64;
         Ok(())
     }
@@ -507,6 +542,7 @@ impl Walk<'_, '_> {
         input: &mut dyn Read,
         depth: usize,
     ) {
+        self.contents.inside += 1;
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = format!("{archive}!/{}", name.trim_end_matches('/'));
         let path = shortened(&path, MAX_PATH);

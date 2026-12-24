@@ -53,6 +53,18 @@ impl Place {
         Some(self.file.rsplit('/').next()?).filter(|name| !name.is_empty())
     }
 
+    /// Whose code it is, where the name of the function says that.
+    fn package(&self) -> Option<&str> {
+        let package = package(self.caller.as_ref()?);
+        Some(package).filter(|package| !package.is_empty())
+    }
+
+    /// Whether the function could be one of any file: `main`, `open`.
+    fn is_bare(&self) -> bool {
+        let caller = self.caller.as_deref().unwrap_or_default();
+        !caller.contains(['.', '/', '\\', ':', '#'])
+    }
+
     /// The last folder on the path.
     fn folder(&self) -> Option<&str> {
         self.file.rsplit('/').nth(1)
@@ -104,13 +116,12 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
     let own: HashSet<&str> = written
         .iter()
         .filter(|place| place.evidence != Evidence::DependencyCall)
-        .filter_map(|place| Some(package(place.caller.as_ref()?)))
+        .filter_map(Place::package)
         .collect();
     // An artifact can't always say whose code it has. The source can.
     let is_foreign = |place: &Place| {
-        let caller = place.caller.as_ref();
         place.evidence == Evidence::DependencyCall
-            && !caller.is_some_and(|caller| own.contains(package(caller)))
+            && !place.package().is_some_and(|package| own.contains(package))
     };
     let mut unexplained = Unexplained::default();
     let mut complete = true;
@@ -297,7 +308,7 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                     .map(|caller| texts.one(&plain(caller))),
                 is_number: place["symbol"]
                     .as_str()
-                    .is_some_and(|symbol| symbol.starts_with("crypto.")),
+                    .is_some_and(|symbol| symbol.starts_with("crypto.") && path.ends_with(".go")),
             });
         }
     }
@@ -367,6 +378,32 @@ fn plain(caller: &str) -> String {
     if let Some(short) = out.strip_suffix("-fm") {
         out.truncate(short.len());
     }
+    // C: `seal.constprop.0`, `seal.cold`.
+    for made in [
+        ".constprop",
+        ".isra",
+        ".part",
+        ".lto_priv",
+        ".llvm",
+        ".cold",
+    ] {
+        let numbered = |rest: &str| {
+            let mut rest = rest.chars();
+            rest.next() == Some('.') && rest.next().is_some_and(|c| c.is_ascii_digit())
+        };
+        if let Some(at) = out.find(made).filter(|at| *at > 0) {
+            let rest = &out[at + made.len()..];
+            if numbered(rest) || rest.is_empty() && made == ".cold" {
+                out.truncate(at);
+            }
+        }
+    }
+    // Rust, C++ and PHP: `shop::seal::{closure#0}`, `seal()::{lambda()#1}`.
+    let inner = ["::{closure", "::{{closure", "::{lambda", "::{shim"];
+    let inner = inner.iter().filter_map(|made| out.find(made));
+    if let Some(at) = inner.min() {
+        out.truncate(at);
+    }
     // Java: `Login.lambda$check$0`.
     if let Some((class, method)) = out.rsplit_once('.') {
         let inner = method
@@ -380,8 +417,19 @@ fn plain(caller: &str) -> String {
 }
 
 /// `example.com/shop/auth` of `example.com/shop/auth.(*Box).Seal`, and
-/// `com.example` of `com.example.Auth.login`.
+/// `com.example` of `com.example.Auth.login`. Nothing if the name doesn't say.
 fn package(caller: &str) -> &str {
+    // PHP: `Example\Shop\Auth::sign`.
+    if let Some((space, _)) = caller.rsplit_once('\\') {
+        return space;
+    }
+    // Rust, Ruby, C++ and Perl have what belongs together below one name:
+    // `<shop::Box as Seal>::seal`, `Shop::Auth#sign`.
+    if caller.contains("::") || caller.contains('#') {
+        let caller = caller.trim_start_matches(['<', '&', '*']);
+        let caller = caller.strip_prefix("mut ").unwrap_or(caller);
+        return caller.split([':', '#', ' ', '<', '>']).next().unwrap_or("");
+    }
     let folders = caller.rfind('/').map_or(0, |at| at + 1);
     let end = match folders {
         0 => caller.rmatch_indices('.').nth(1).map(|(at, _)| at),
@@ -430,6 +478,7 @@ impl Matching<'_> {
         let (mut files, mut folders) = (Index::new(), Index::new());
         let (mut callers, mut contents) = (Index::new(), Index::new());
         let mut lines: Index<(&str, u64)> = Index::new();
+        let mut packages = Index::new();
         fn add<K: std::hash::Hash + Eq>(into: &mut Index<K>, key: Option<K>, index: usize) {
             if let Some(key) = key {
                 into.entry(key).or_default().push(index);
@@ -443,6 +492,7 @@ impl Matching<'_> {
             add(&mut lines, place.name().zip(place.line), index);
             add(&mut folders, place.folder(), index);
             add(&mut callers, place.caller.as_deref(), index);
+            add(&mut packages, place.package(), index);
             add(&mut contents, print(source, place), index);
         }
         let was_found: Vec<_> = found.iter().map(Option::is_some).collect();
@@ -454,6 +504,11 @@ impl Matching<'_> {
                     continue;
                 }
                 let own = place.evidence != Evidence::DependencyCall;
+                // Made of several files, and names that were made short say nothing.
+                let is_bundle = place.file.is_empty()
+                    || own
+                        && !place.name().is_some_and(|name| files.contains_key(name))
+                        && place.caller.as_ref().is_some_and(|caller| caller.len() > 2);
                 // Nothing shows a use here, so one that has its match explains it.
                 let weak = place.evidence == Evidence::Weak;
                 let candidates = match step {
@@ -464,6 +519,10 @@ impl Matching<'_> {
                     }
                     "caller" => place.caller.as_deref().and_then(|key| callers.get(key)),
                     "file" if own => place.name().and_then(|key| files.get(key)),
+                    // Code of a small function ends up in the one that calls it.
+                    "package" if own && place.file.is_empty() => {
+                        place.package().and_then(|key| packages.get(key))
+                    }
                     "package" if own => place.folder().and_then(|key| folders.get(key)),
                     _ => None,
                 };
@@ -481,7 +540,11 @@ impl Matching<'_> {
                     let fits = match step {
                         "line" => same_file(&other.file, &place.file),
                         "file" => (is_free || weak) && same_file(&other.file, &place.file),
+                        "package" if place.file.is_empty() => is_free,
                         "package" => is_free && same_folder(&other.file, &place.file),
+                        "caller" if place.is_bare() => {
+                            is_bundle || same_file(&other.file, &place.file)
+                        }
                         _ => true,
                     };
                     if fits && self.alike(place.finding, other.finding).0 {
@@ -622,9 +685,65 @@ mod tests {
                 "com.example.Login.check",
             ),
             ("main.func1", "main.func1"),
+            ("shop::seal::{closure#0}::{closure#1}", "shop::seal"),
+            ("Shop\\Auth::sign::{closure}", "Shop\\Auth::sign"),
+            (
+                "Auth::seal(int)::{lambda(int)#1}::operator()",
+                "Auth::seal(int)",
+            ),
+            ("seal.constprop.0.isra.0", "seal"),
+            ("seal.cold", "seal"),
+            ("shop.cold.seal", "shop.cold.seal"),
+            ("shop.part.seal", "shop.part.seal"),
         ] {
             assert_eq!(plain(made), expected);
         }
+    }
+
+    #[test]
+    fn a_package_is_known_by_the_names_of_each_language() {
+        for (caller, expected) in [
+            ("example.com/shop/auth.(*Box).Seal", "example.com/shop/auth"),
+            ("com.example.Auth.login", "com.example"),
+            ("planted.library.encrypt", "planted"),
+            ("shop::auth::seal", "shop"),
+            ("<shop::Box as rustls::Seal>::seal", "shop"),
+            ("<&mut shop::Box as core::fmt::Debug>::fmt", "shop"),
+            ("Shop::Auth#sign", "Shop"),
+            ("Example\\Shop\\Auth::sign", "Example\\Shop"),
+            ("main", ""),
+            ("main.main", ""),
+        ] {
+            assert_eq!(package(caller), expected, "{caller}");
+        }
+    }
+
+    /// `open` in a package is not the `open` of the program.
+    #[test]
+    fn a_name_without_a_package_says_nothing_of_whose_it_is() {
+        let source = || answer("covered", json!([written("src/auth.js", 5, "open")]));
+        let built = |place: Value| answer("covered", json!([place]));
+        let foreign = json!({"evidence": "dependency-call", "caller": "open",
+            "location": "app!/node_modules/x/index.js", "line": 1});
+        let (written, found) = joined(source(), built(foreign));
+        assert_eq!((&*written[0], &*found[0]), ("not-found", "dependency"));
+        // Moved to another line, and still in the same file.
+        let moved = json!({"evidence": "own-call", "caller": "open",
+            "location": "app!/src/auth.js", "line": 9});
+        assert_eq!(joined(source(), built(moved)).0, ["yes"]);
+        // In a bundle, which has a name of its own.
+        let bundled = |caller: &str| json!({"evidence": "own-call", "caller": caller, "location": "app.js", "line": 1});
+        assert_eq!(joined(source(), built(bundled("open"))).0, ["yes"]);
+        assert_eq!(joined(source(), built(bundled("o"))).0, ["unknown"]);
+    }
+
+    /// The compiler put `seal` into `main`, and the program has no lines.
+    #[test]
+    fn code_that_was_moved_into_its_caller_is_found_by_its_package() {
+        let source = answer("covered", json!([written("src/seal.rs", 5, "shop::seal")]));
+        let built = json!({"evidence": "own-call", "location": "app", "caller": "shop::main"});
+        let (written, found) = joined(source, answer("covered", json!([built])));
+        assert_eq!((&*written[0], &*found[0]), ("yes", "yes"));
     }
 
     #[test]

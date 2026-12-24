@@ -9,6 +9,7 @@ mod packs;
 use lzma_rust2::{XzOptions, XzWriter};
 use made::{entry, md5, END};
 use packs::{built, is_cheap, is_covered, is_found, is_reported, survives};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 fn xz(bytes: &[u8]) -> Vec<u8> {
@@ -212,12 +213,13 @@ fn all_of_an_rpm_package_is_shown() {
     is_covered("a.rpm", &rpm(&none, &none, &xz(&plain)));
     let signed = header(&[(268, 7, 64, &[7; 64])]);
     is_reported("a.rpm", &rpm(&signed, &none, &plain), "(signature)/rsa");
-    let script = b"openssl rand 16\0";
+    let script = b"openssl dgst -md5 a\0";
     let scripts = header(&[(1024, 6, 1, script)]);
-    is_reported(
-        "a.rpm",
-        &rpm(&none, &scripts, &plain),
-        "(scripts)/postin.sh",
+    let answer = packs::scan("a.rpm", &rpm(&none, &scripts, &plain));
+    let found = answer["findings"].to_string();
+    assert!(
+        found.contains("MD5") && found.contains("(scripts)/postin.sh"),
+        "{answer}"
     );
     let two = header(&[
         (1065, 8, 2, b"true\0openssl rand 16\0"),
@@ -297,4 +299,30 @@ fn small_packages_cannot_ask_for_much() {
     let mut large = rpm(&header(&[]), &header(&[]), b"");
     large[104..112].copy_from_slice(&[0, 0, 0xff, 0xff, 3, 0xff, 0xff, 0xff]);
     assert!(is_cheap("large.rpm", &large).contains("damaged"));
+}
+
+/// The same jar has the same digest in every package, which is how its own bill is
+/// found.
+#[test]
+fn what_is_in_a_package_has_its_digest() {
+    let digest = |bytes: &[u8]| -> String {
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let jar = digest(&built("planted.jar"));
+    for name in [
+        "planted.deb",
+        "planted.rpm",
+        "planted.apk",
+        "planted.pkg.tar.zst",
+        "initrd.img",
+    ] {
+        let answer = packs::scan(name, &built(name));
+        let mut inside = answer["containers"].as_array().unwrap().iter();
+        assert!(
+            inside.any(|one| one["sha256"] == jar.as_str()
+                && one["path"].as_str().unwrap().ends_with("/app.jar")),
+            "{name}: {answer}"
+        );
+    }
 }
