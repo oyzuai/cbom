@@ -1,0 +1,433 @@
+//! Whether a program checks the certificates of its connections. It is only said
+//! to be off where that is written, and one that can't be told is never left out.
+
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    sarif,
+    walk::{self, Limits},
+};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+fn scan(name: &str, text: &str) -> Value {
+    let mut detector = Cryptography::new([]);
+    let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), name, all, Limits::default())
+}
+
+/// What is expected are the words for all places with TLS, `tls` where nothing is
+/// said of the check, and `maybe` or `open-off` for what is reported as not read.
+fn check(name: &str, programs: &[(&str, &str)]) {
+    for (program, expected) in programs {
+        let answer = scan(name, program);
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let tls = findings.iter().filter(|finding| finding["name"] == "TLS");
+        let places = tls.flat_map(|finding| finding["occurrences"].as_array().unwrap());
+        let mut said: Vec<&str> = places
+            .map(|place| place["certificate_check"].as_str().unwrap_or("tls"))
+            .collect();
+        let unread = answer["detectors"][0]["parts"].to_string();
+        if unread.contains("may turn the check of certificates off") {
+            said.push("maybe");
+        }
+        if unread.contains("and then without a check of the certificate") {
+            said.push("open-off");
+        }
+        said.sort_unstable();
+        said.dedup();
+        let mut expected: Vec<_> = expected.split(' ').filter(|word| *word != "none").collect();
+        expected.sort_unstable();
+        assert_eq!(said, expected, "{name}: {program}: {unread}");
+    }
+}
+
+#[test]
+fn shell_scripts() {
+    check(
+        "a.sh",
+        &[
+            ("curl -k https://a.b", "off"),
+            ("curl -fsSLk https://a.b", "off"),
+            ("curl -sko x https://a.b", "off"),
+            ("curl -o k https://a.b", "tls"),
+            ("curl -ok https://a.b", "tls"),
+            ("curl --insecure https://a.b", "off"),
+            ("curl -k http://a.b", "none"),
+            ("curl -k \"$URL\"", "open-off"),
+            ("wget --no-check-certificate https://a.b", "off"),
+            ("wget -k https://a.b", "tls"),
+            ("curl https://a.b\ncurl -k https://a.b", "off tls"),
+            ("git -c http.sslVerify=false clone https://a.b/c", "off"),
+            ("git config --global http.sslVerify false", "off"),
+            ("git config --global http.sslVerify true", "none"),
+            ("git config http.sslVerify \"$X\"", "maybe"),
+            ("export NODE_TLS_REJECT_UNAUTHORIZED=0", "off"),
+            ("NODE_TLS_REJECT_UNAUTHORIZED=0 node a.js", "off"),
+            ("export NODE_TLS_REJECT_UNAUTHORIZED=1", "none"),
+            ("export NODE_TLS_REJECT_UNAUTHORIZED=$X", "maybe"),
+            ("export GIT_SSL_NO_VERIFY=true", "off"),
+            ("GIT_SSL_NO_VERIFY=1 git clone https://a.b", "off tls"),
+            ("npm config set strict-ssl false", "off"),
+            ("yarn config set strict-ssl false", "off"),
+            ("npm config set strict-ssl=false", "off"),
+            ("npm install --no-strict-ssl", "off"),
+            ("pip install --trusted-host pypi.org x", "off"),
+            ("pip config set global.index-url https://a.b", "tls"),
+            ("kubectl --insecure-skip-tls-verify get pods", "off"),
+            ("kubectl get pods --insecure-skip-tls-verify=true", "off"),
+            ("kubectl get pods --insecure-skip-tls-verify=false", "none"),
+            ("podman push --tls-verify=false x", "off"),
+            ("podman push --tls-verify=$V x", "maybe"),
+            ("aws s3 ls --no-verify-ssl", "off"),
+            ("http --verify=no https://a.b", "off"),
+            ("echo \"curl -k https://a.b\"", "none"),
+            ("echo --insecure-skip-tls-verify", "none"),
+            ("# curl -k https://a.b\nls", "none"),
+            ("grep -k https://a.b x", "none"),
+            ("wget --check-certificate https://a.b", "tls"),
+        ],
+    );
+    check(
+        "Dockerfile",
+        &[
+            ("FROM a\nENV NODE_TLS_REJECT_UNAUTHORIZED=0", "off"),
+            ("FROM a\nENV NODE_TLS_REJECT_UNAUTHORIZED 0", "off"),
+            ("FROM a\nRUN curl -k https://a.b", "off"),
+            (
+                "FROM a\nARG X\nENV NODE_TLS_REJECT_UNAUTHORIZED=$X",
+                "maybe",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn settings() {
+    check(
+        "a.yaml",
+        &[
+            ("scrape_configs:\n- job_name: x\n  scheme: https\n  tls_config:\n    insecure_skip_verify: true\n", "off tls"),
+            ("apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\nspec:\n  containers:\n  - name: a\n    image: b\n    env:\n    - name: NODE_TLS_REJECT_UNAUTHORIZED\n      value: \"0\"\n", "off"),
+            ("- hosts: all\n  tasks:\n  - get_url:\n      url: https://a.b\n      dest: /x\n      validate_certs: no\n", "off tls"),
+            ("a:\n  tls:\n    insecureSkipVerify: false\n", "none"),
+        ],
+    );
+}
+
+#[test]
+fn python() {
+    check(
+        "a.py",
+        &[
+            ("import requests\nrequests.get('https://a.b', verify=False)", "off"),
+            ("import requests\nrequests.get('https://a.b', verify=True)", "tls"),
+            ("import requests\nrequests.get('https://a.b', verify='/ca.pem')", "tls"),
+            ("import requests\nV=False\nrequests.get('https://a.b', verify=V)", "off"),
+            ("import requests\nimport sys\nrequests.get('https://a.b', verify=sys.argv[1])", "maybe tls"),
+            ("import requests\nimport sys\nrequests.get(sys.argv[1], verify=False)", "open-off"),
+            ("import requests\nrequests.get('http://a.b', verify=False)", "none"),
+            ("import requests\ns=requests.Session()\ns.verify=False\ns.get('https://a.b')", "off tls"),
+            ("import requests\ns=requests.Session()\ns.verify=True\ns.get('https://a.b')", "tls"),
+            ("import requests\nclass A:\n def __init__(self):\n  self.s=requests.Session()\n  self.s.verify=False\n def g(self):\n  self.s.get('https://a.b')", "off tls"),
+            ("import requests\ndef f(u, verify=True):\n return requests.get(u, verify=verify)\nf('https://a.b')", "tls"),
+            ("import requests\ndef f(u, verify=True):\n return requests.get(u, verify=verify)\nf('https://a.b', verify=False)", "maybe tls"),
+            ("import requests\ndef f(u, verify):\n return requests.get(u, verify=verify)\nf('https://a.b', verify=False)", "off"),
+            ("import httpx\nhttpx.Client(verify=False)", "off"),
+            ("import httpx\nhttpx.get('https://a.b', verify=False)", "off"),
+            ("import httpx\nhttpx.AsyncClient(verify=False, base_url='https://a.b')", "off"),
+            ("import httpx\nhttpx.Client(verify=True)", "none"),
+            ("import aiohttp\nasync def f():\n async with aiohttp.ClientSession() as s:\n  await s.get('https://a.b', ssl=False)", "off"),
+            ("import aiohttp\naiohttp.TCPConnector(ssl=False)", "off"),
+            ("import aiohttp\naiohttp.TCPConnector(verify_ssl=False)", "off"),
+            ("import ssl\nc=ssl.create_default_context()\nc.check_hostname=False\nc.verify_mode=ssl.CERT_NONE", "hostname-off off tls"),
+            ("import ssl\nc=ssl.create_default_context()\nc.check_hostname=False", "hostname-off tls"),
+            ("import ssl\nc=ssl.create_default_context()\nc.verify_mode=ssl.CERT_REQUIRED", "tls"),
+            ("import ssl\nssl._create_default_https_context = ssl._create_unverified_context", "off"),
+            ("import ssl, urllib.request\nurllib.request.urlopen('https://a.b', context=ssl._create_unverified_context())", "off tls"),
+            ("import ssl\nssl.wrap_socket(s, cert_reqs=ssl.CERT_NONE)", "off"),
+            ("import urllib3\nurllib3.PoolManager(cert_reqs='CERT_NONE')", "off"),
+            ("import urllib3, ssl\nurllib3.PoolManager(cert_reqs=ssl.CERT_NONE)", "off"),
+            ("import urllib3\nurllib3.PoolManager(cert_reqs='CERT_REQUIRED')", "none"),
+            ("import urllib3\nurllib3.HTTPSConnectionPool('a', assert_hostname=False)", "hostname-off"),
+            ("import websocket, ssl\nwebsocket.create_connection('wss://a.b', sslopt={'cert_reqs': ssl.CERT_NONE})", "off"),
+            ("from OpenSSL import SSL\nc=SSL.Context(SSL.TLS_METHOD)\nc.set_verify(SSL.VERIFY_NONE, None)", "off tls"),
+            ("import os\nos.environ['NODE_TLS_REJECT_UNAUTHORIZED']='0'", "off"),
+            ("import subprocess\nsubprocess.run(['curl','-k','https://a.b'])", "off"),
+            ("class A: pass\na=A()\na.verify=False\na.check_hostname=False", "none"),
+            ("import requests\nrequests.get('https://a.b', **{'verify': False})", "off"),
+            ("import requests\nk={'verify': False}\nrequests.get('https://a.b', **k)", "off"),
+            ("import requests\ndef f(**kw):\n return requests.get('https://a.b', **kw)", "tls"),
+            ("import requests\ndef f(**kw):\n return requests.get('https://a.b', **kw)\nf(verify=False)", "tls"),
+            ("import requests, os\nrequests.get('https://a.b', verify=os.environ.get('V') != '0')", "maybe tls"),
+            ("import requests\nv = not True\nrequests.get('https://a.b', verify=None)", "tls"),
+            ("import requests\nrequests.request('GET','https://a.b', verify=0)", "off"),
+        ],
+    );
+}
+
+#[test]
+fn javascript() {
+    check(
+        "a.js",
+        &[
+            ("fetch('https://a.b')", "tls"),
+            ("new https.Agent({rejectUnauthorized: false})", "off"),
+            ("const a={'rejectUnauthorized':!1}", "off"),
+            ("a.rejectUnauthorized = false", "off"),
+            ("a={rejectUnauthorized: true}", "none"),
+            ("a={rejectUnauthorized: o.x}", "maybe"),
+            ("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'", "off"),
+            ("process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = 0", "off"),
+            ("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1'", "none"),
+            ("if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') x()", "none"),
+            ("spawn('a',{env:{NODE_TLS_REJECT_UNAUTHORIZED:'0'}})", "off"),
+            ("a={checkServerIdentity: () => undefined}", "hostname-off"),
+            ("a={checkServerIdentity: () => {}}", "hostname-off"),
+            ("a={checkServerIdentity: (h,c) => { return undefined; }}", "hostname-off"),
+            ("a={checkServerIdentity: function(){}}", "hostname-off"),
+            ("a={checkServerIdentity: (h,c) => check(h,c)}", "none"),
+            ("a={checkServerIdentity: tls.checkServerIdentity}", "none"),
+            ("request({url:'https://a.b', strictSSL:false})", "off"),
+            ("puppeteer.launch({ignoreHTTPSErrors:true})", "off"),
+            ("puppeteer.launch({ignoreHTTPSErrors:false})", "none"),
+            ("// rejectUnauthorized: false\nlet a", "none"),
+            ("let s='rejectUnauthorized: false'", "none"),
+            ("const {rejectUnauthorized} = o", "none"),
+            ("const {rejectUnauthorized: rejectUnauthorized} = o", "none"),
+            ("const axios=require('axios');const https=require('https');axios.get('https://a.b',{httpsAgent:new https.Agent({rejectUnauthorized:false})})", "off tls"),
+        ],
+    );
+    check(
+        "a.ts",
+        &[
+            (
+                "interface A { rejectUnauthorized: boolean; b: string }",
+                "none",
+            ),
+            ("interface A { rejectUnauthorized?: boolean }", "none"),
+            ("const a: A = { rejectUnauthorized: false }", "off"),
+        ],
+    );
+}
+
+#[test]
+fn php() {
+    check(
+        "a.php",
+        &[
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYPEER, false);", "off"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYPEER, 0);", "off"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYPEER, true);", "none"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYPEER, FALSE);", "off"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYPEER, $x);", "maybe"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYHOST, 0);", "hostname-off"),
+            ("<?php curl_setopt($c, CURLOPT_SSL_VERIFYHOST, 2);", "none"),
+            ("<?php curl_setopt_array($c, [CURLOPT_SSL_VERIFYPEER => false]);", "off"),
+            ("<?php curl_setopt_array($c, [\\CURLOPT_SSL_VERIFYPEER => false]);", "off"),
+            ("<?php $a=['ssl'=>['verify_peer'=>false,'verify_peer_name'=>false]];", "hostname-off off"),
+            ("<?php $c = new \\GuzzleHttp\\Client(['verify' => false]);", "off"),
+            ("<?php $a=['verify' => false];", "none"),
+            ("<?php $c = new \\GuzzleHttp\\Client(['verify' => $x]);", "none"),
+            ("<?php wp_remote_get('https://a.b', ['sslverify' => false]);", "off tls"),
+            ("<?php use Illuminate\\Support\\Facades\\Http; Http::withoutVerifying()->get('https://a.b');", "off"),
+            ("<?php $a['verify_peer'] = false;", "off"),
+            ("<?php if ($a['verify_peer'] == false) b();", "none"),
+        ],
+    );
+}
+
+#[test]
+fn ruby() {
+    check(
+        "a.rb",
+        &[
+            ("http.verify_mode = OpenSSL::SSL::VERIFY_NONE", "off"),
+            ("http.verify_mode = OpenSSL::SSL::VERIFY_PEER", "none"),
+            (
+                "Net::HTTP.start(h, p, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_NONE)",
+                "off tls",
+            ),
+            ("a = {:verify_mode => OpenSSL::SSL::VERIFY_NONE}", "off"),
+            ("http.verify_mode = x", "maybe"),
+            (
+                "RestClient::Request.execute(url: 'https://a.b', verify_ssl: false)",
+                "off tls",
+            ),
+            ("HTTParty.get('https://a.b', verify: false)", "off tls"),
+            ("foo(verify: false)", "none"),
+            (
+                "Faraday.new('https://a.b', ssl: {verify: false})",
+                "off tls",
+            ),
+            ("http.verify_hostname = false", "hostname-off"),
+            ("a.openssl_verify_mode = 'none'", "off"),
+            ("x if http.verify_mode == OpenSSL::SSL::VERIFY_NONE", "none"),
+            ("Excon.defaults[:ssl_verify_peer] = false", "off"),
+            ("ENV['NODE_TLS_REJECT_UNAUTHORIZED']='0'", "none"),
+        ],
+    );
+}
+
+#[test]
+fn perl() {
+    check(
+        "a.pl",
+        &[
+            (
+                "use strict;\nmy $u = LWP::UserAgent->new(ssl_opts => { verify_hostname => 0 });",
+                "hostname-off",
+            ),
+            (
+                "use strict;\nmy $u = LWP::UserAgent->new(ssl_opts => { verify_hostname => 1 });",
+                "none",
+            ),
+            (
+                "use strict;\n$ENV{PERL_LWP_SSL_VERIFY_HOSTNAME} = 0;",
+                "hostname-off",
+            ),
+            (
+                "use strict;\n$ENV{'PERL_LWP_SSL_VERIFY_HOSTNAME'} = 0;",
+                "hostname-off",
+            ),
+            ("use strict;\nHTTP::Tiny->new(verify_SSL => 0);", "off"),
+            (
+                "use strict;\nmy %a = (SSL_verify_mode => SSL_VERIFY_NONE);",
+                "off",
+            ),
+            (
+                "use strict;\nmy %a = (SSL_verify_mode => IO::Socket::SSL::SSL_VERIFY_NONE);",
+                "off",
+            ),
+            ("use strict;\nmy %a = (SSL_verify_mode => 0x00);", "off"),
+            ("use strict;\nmy %a = (SSL_verify_mode => $x);", "maybe"),
+            ("use strict;\n$c->setopt(CURLOPT_SSL_VERIFYPEER, 0);", "off"),
+        ],
+    );
+}
+
+#[test]
+fn lua() {
+    check(
+        "a.lua",
+        &[
+            (
+                "local r = httpc:request_uri('https://a.b', {ssl_verify = false})",
+                "off",
+            ),
+            ("local a = {ssl_verify = true}", "none"),
+            (
+                "local ssl=require('ssl')\nlocal p = {mode='client', verify='none'}",
+                "off",
+            ),
+            ("local p = {verify='none'}", "none"),
+            ("local a = {ssl_verify = x}", "maybe"),
+            ("c:setopt{ssl_verifypeer=false}", "off"),
+        ],
+    );
+}
+
+/// All of a finding is as bad as its worst place, which is always listed.
+#[test]
+fn both_formats_say_it() {
+    let many = "requests.get('https://a.b')\n".repeat(100);
+    let text = format!(
+        "import requests\n{many}requests.get('https://a.b', verify=False)\ndef f(c):\n    c.check_hostname = False\n"
+    );
+    let answer = scan("a.py", &text);
+    let finding = &answer["findings"]["cryptography"][0];
+    assert_eq!(finding["certificate_check"], "off");
+    let artifacts = [Artifact {
+        name: "a.py",
+        sha256: None,
+        answer: &answer,
+        is_source: false,
+    }];
+    let bill = cyclonedx::bill(&artifacts);
+    let assets = bill["components"].as_array().unwrap();
+    let tls = assets.iter().find(|one| one["name"] == "TLS").unwrap();
+    let properties = tls["properties"].as_array().unwrap();
+    let checks: Vec<_> = properties
+        .iter()
+        .filter(|one| one["name"] == "oyzu-cbom:certificate-check")
+        .map(|one| one["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(checks, ["off"]);
+    let places = tls["evidence"]["occurrences"].to_string();
+    assert!(
+        places.contains("turns the check of certificates off"),
+        "{places}"
+    );
+    assert!(
+        places.contains("turns the check of the host name off"),
+        "{places}"
+    );
+    let log = sarif::log(&artifacts);
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    let off = results
+        .iter()
+        .find(|one| one["properties"]["certificate_check"] == "off");
+    let message = off.unwrap()["message"]["text"].as_str().unwrap();
+    assert!(
+        message.contains("turns the check of certificates off"),
+        "{message}"
+    );
+}
+
+/// Files that are made to take long.
+#[test]
+fn many_settings_take_no_long_time() {
+    let files = [
+        (
+            "a.js",
+            "a={rejectUnauthorized: b, checkServerIdentity: () => {}};\n".repeat(50_000),
+        ),
+        ("b.js", "rejectUnauthorized = ".repeat(100_000)),
+        (
+            "c.js",
+            format!("a={}", "{checkServerIdentity: () => ".repeat(20_000)),
+        ),
+        (
+            "a.php",
+            format!(
+                "<?php //Guzzle\n{}",
+                "$a = ['verify' => ['verify' => $b]];\n".repeat(50_000)
+            ),
+        ),
+        (
+            "b.php",
+            format!("<?php {}", "['verify_peer' => ".repeat(20_000)),
+        ),
+        ("a.rb", "a.verify_mode = b\n".repeat(50_000)),
+        (
+            "a.lua",
+            format!(
+                "local ssl\n{}",
+                "a.verify = {ssl_verify = b}\n".repeat(50_000)
+            ),
+        ),
+        (
+            "a.py",
+            format!(
+                "import requests\nk = {{'verify': False}}\n{}{}",
+                "k['verify'] = a\n".repeat(5_000),
+                "requests.get('https://a.b', **k)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "a.sh",
+            "curl -k -k https://a.b; git -c http.sslVerify=$a clone b\n".repeat(30_000),
+        ),
+        (
+            "b.sh",
+            format!("kubectl {}", "--insecure-skip-tls-verify ".repeat(200_000)),
+        ),
+        ("c.sh", format!("npm config {}", "set ".repeat(400_000))),
+    ];
+    for (name, text) in files {
+        let start = Instant::now();
+        scan(name, &text);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{name} took {took:?}");
+    }
+}

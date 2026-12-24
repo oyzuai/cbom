@@ -15,7 +15,8 @@ mod source;
 pub(super) use source::read as source;
 
 use super::{
-    algorithms::{bouncy_castle, curve, named, size, tink, Algorithm},
+    address::ADDRESS,
+    algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
     MORE_PLACES,
 };
@@ -105,6 +106,8 @@ const BLOCK: &str = "BlockMode";
 const TRIPLE: &str = "TripleBlockMode";
 const UNTOLD: &str = "UntoldBlockMode";
 const TEXT: &str = "Ljava/lang/String;";
+/// What a call asks for that opens an address: how it gets there.
+const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
 
 /// Everything that has to wait until all classes are known.
@@ -474,6 +477,7 @@ fn gives_factory(kind: &str) -> bool {
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
+        ("javax/crypto/KDF", "KDF", "KDF.getInstance"),
         ("javax/crypto/KEM", "KEM", "KEM.getInstance"),
         (
             "javax/crypto/KeyAgreement",
@@ -497,6 +501,16 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "SSLContext.getInstance",
         ),
         (
+            "java/security/AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator.getInstance",
+        ),
+        (
+            "java/security/AlgorithmParameters",
+            "AlgorithmParameters",
+            "AlgorithmParameters.getInstance",
+        ),
+        (
             "java/security/KeyFactory",
             "KeyFactory",
             "KeyFactory.getInstance",
@@ -510,6 +524,11 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "java/security/MessageDigest",
             "MessageDigest",
             "MessageDigest.getInstance",
+        ),
+        (
+            "java/security/SecureRandom",
+            "SecureRandom",
+            "SecureRandom.getInstance",
         ),
         (
             "java/security/Signature",
@@ -610,6 +629,21 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
     })
 }
 
+/// A call that uses TLS as the platform has it, without a name for it.
+fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
+    Some(match (owner, name) {
+        ("javax/net/ssl/SSLContext", "getDefault") => "SSLContext.getDefault",
+        ("javax/net/ssl/SSLSocketFactory", "getDefault") => "SSLSocketFactory.getDefault",
+        ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
+            "SSLServerSocketFactory.getDefault"
+        }
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
+        ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
+        _ => return None,
+    })
+}
+
 /// Whether a class has names of keys that Tink makes.
 fn is_of_tink(class: &str) -> bool {
     library(class).is_some_and(|class| class.starts_with("com/google/crypto/tink/"))
@@ -696,11 +730,248 @@ fn is_piece(text: &str) -> bool {
     PIECES.contains(&text)
         || curve(text).is_some()
         || text.len() < 64 && !meaning("Cipher", text).is_empty()
+        || names::is_address(text)
 }
+
+/// Addresses of what is on the machine already.
+fn is_inside(owner: &str, name: &str) -> bool {
+    matches!(
+        name,
+        "getResource" | "getResources" | "getSystemResource" | "getSystemResources"
+    ) && !owner.starts_with("javax/servlet/")
+        || matches!(
+            (owner, name),
+            ("java/io/File", "toURI" | "toURL")
+                | ("java/nio/file/Path", "toUri")
+                | (
+                    "java/net/URLClassLoader" | "java/lang/ClassLoader",
+                    "findResource"
+                )
+                | ("java/security/CodeSource", "getLocation")
+        )
+}
+
+/// Calls that open an address, and which of their arguments it is, with the
+/// object itself as the first.
+const OPEN: &[(&str, &[&str], usize)] = &[
+    (
+        "java/net/URL",
+        &["URL.getContent", "URL.openConnection", "URL.openStream"],
+        0,
+    ),
+    ("java/net/http/HttpRequest", &["HttpRequest.newBuilder"], 0),
+    ("java/net/http/HttpRequest$Builder", &["HttpRequest.uri"], 1),
+    (
+        "java/net/http/WebSocket$Builder",
+        &["WebSocket.buildAsync"],
+        1,
+    ),
+    (
+        "android/app/DownloadManager$Request",
+        &["Request.<init>"],
+        1,
+    ),
+    (
+        "android/webkit/WebView",
+        &["WebView.loadUrl", "WebView.postUrl"],
+        1,
+    ),
+    ("com/android/volley/Request", &["Request.<init>"], 1),
+    (
+        "com/android/volley/toolbox/ImageRequest",
+        &["ImageRequest.<init>"],
+        1,
+    ),
+    (
+        "com/android/volley/toolbox/JsonArrayRequest",
+        &["JsonArrayRequest.<init>"],
+        1,
+    ),
+    (
+        "com/android/volley/toolbox/JsonObjectRequest",
+        &["JsonObjectRequest.<init>"],
+        1,
+    ),
+    (
+        "com/android/volley/toolbox/JsonRequest",
+        &["JsonRequest.<init>"],
+        1,
+    ),
+    (
+        "com/android/volley/toolbox/StringRequest",
+        &["StringRequest.<init>"],
+        1,
+    ),
+    (
+        "com/google/api/client/http/GenericUrl",
+        &["GenericUrl.<init>"],
+        1,
+    ),
+    ("feign/Feign$Builder", &["Feign.target"], 2),
+    (
+        "io/ktor/client/plugins/DefaultRequest$DefaultRequestBuilder",
+        &["DefaultRequestBuilder.url"],
+        1,
+    ),
+    (
+        "io/ktor/client/plugins/websocket/BuildersKt",
+        &["HttpClient.webSocket", "HttpClient.webSocket$default"],
+        1,
+    ),
+    (
+        "io/ktor/client/request/HttpRequestKt",
+        &["HttpRequestBuilder.url"],
+        1,
+    ),
+    ("jakarta/ws/rs/client/Client", &["Client.target"], 1),
+    ("javax/ws/rs/client/Client", &["Client.target"], 1),
+    ("kotlin/io/TextStreamsKt", &["URL.readBytes"], 0),
+    ("kong/unirest/Unirest", UNIREST, 0),
+    ("kong/unirest/core/Unirest", UNIREST, 0),
+    ("okhttp3/Request$Builder", &["Request.url"], 1),
+    (
+        "org/apache/commons/io/FileUtils",
+        &["FileUtils.copyURLToFile"],
+        0,
+    ),
+    (
+        "org/apache/commons/io/IOUtils",
+        &["IOUtils.copy", "IOUtils.toByteArray", "IOUtils.toString"],
+        0,
+    ),
+    ("org/jsoup/Jsoup", &["Jsoup.connect"], 0),
+    (
+        "org/springframework/web/client/RestClient",
+        &["RestClient.create"],
+        0,
+    ),
+    (
+        "org/springframework/web/client/RestClient$Builder",
+        &["RestClient.baseUrl"],
+        1,
+    ),
+    ("org/springframework/web/client/RestOperations", REST, 1),
+    ("org/springframework/web/client/RestTemplate", REST, 1),
+    (
+        "org/springframework/web/reactive/function/client/WebClient",
+        &["WebClient.create"],
+        0,
+    ),
+    (
+        "org/springframework/web/reactive/function/client/WebClient$Builder",
+        &["WebClient.baseUrl"],
+        1,
+    ),
+    ("retrofit2/Retrofit$Builder", &["Retrofit.baseUrl"], 1),
+];
+const REST: &[&str] = &[
+    "RestTemplate.delete",
+    "RestTemplate.exchange",
+    "RestTemplate.execute",
+    "RestTemplate.getForEntity",
+    "RestTemplate.getForObject",
+    "RestTemplate.headForHeaders",
+    "RestTemplate.optionsForAllow",
+    "RestTemplate.patchForObject",
+    "RestTemplate.postForEntity",
+    "RestTemplate.postForLocation",
+    "RestTemplate.postForObject",
+    "RestTemplate.put",
+];
+const UNIREST: &[&str] = &[
+    "Unirest.delete",
+    "Unirest.get",
+    "Unirest.head",
+    "Unirest.options",
+    "Unirest.patch",
+    "Unirest.post",
+    "Unirest.put",
+];
+/// The requests of Apache's client, each a class of its own.
+const APACHE: &[&str] = &[
+    "HttpDelete.<init>",
+    "HttpGet.<init>",
+    "HttpHead.<init>",
+    "HttpOptions.<init>",
+    "HttpPatch.<init>",
+    "HttpPost.<init>",
+    "HttpPut.<init>",
+];
+
+/// Whether what a call opens is added to an address that is given elsewhere, if
+/// it doesn't say how to get there.
+fn has_base(symbol: &str) -> bool {
+    matches!(symbol, "RestClient.uri" | "WebClient.uri")
+}
+
+/// Which argument of a call is an address that it opens, and its name.
+fn opened(owner: &str, name: &str) -> Option<(usize, &'static str)> {
+    if name == "<init>" {
+        let class = owner
+            .strip_prefix("org/apache/http/client/methods/")
+            .or_else(|| owner.strip_prefix("org/apache/hc/client5/http/classic/methods/"))
+            .or_else(|| owner.strip_prefix("org/apache/hc/client5/http/async/methods/"));
+        let known = APACHE
+            .iter()
+            .find(|symbol| symbol.split('.').next() == class);
+        if let Some(symbol) = known {
+            return Some((1, symbol));
+        }
+    }
+    if let ("uri", Some((class, "UriSpec" | "RequestHeadersUriSpec" | "RequestBodyUriSpec"))) =
+        (name, owner.split_once('$'))
+    {
+        return match class {
+            "org/springframework/web/client/RestClient" => Some((1, "RestClient.uri")),
+            "org/springframework/web/reactive/function/client/WebClient" => {
+                Some((1, "WebClient.uri"))
+            }
+            _ => None,
+        };
+    }
+    let (_, symbols, argument) = OPEN.iter().find(|(class, ..)| *class == owner)?;
+    let symbol = symbols
+        .iter()
+        .find(|symbol| symbol.rsplit('.').next() == Some(name))?;
+    Some((*argument, symbol))
+}
+
+/// The same for a call in a class, where the types of its arguments are known.
+fn opens(owner: &str, name: &str, call: &Call) -> Option<Asked> {
+    let (argument, symbol) = opened(owner, name)?;
+    let kinds = types(call.kind)?.0;
+    let own = call.arguments.len() - kinds.len();
+    // Volley's can have the kind of request in front.
+    let is_second = argument == own && name == "<init>" && kinds.first() == Some(&"I");
+    let argument = argument + usize::from(is_second);
+    if argument >= own && !kinds.get(argument - own).is_some_and(|kind| is_text(kind)) {
+        return None;
+    }
+    Some(Asked {
+        on: CONNECTION,
+        argument,
+        symbol,
+    })
+}
+
+/// Classes that put an address together. Each of their methods gives back the
+/// builder, or in the end the address.
+const ADDRESS_BUILDERS: &[&str] = &[
+    "android/net/Uri$Builder",
+    "okhttp3/HttpUrl$Builder",
+    "org/apache/hc/core5/net/URIBuilder",
+    "org/apache/http/client/utils/URIBuilder",
+    "org/springframework/web/util/UriComponentsBuilder",
+];
 
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
 fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
+    if ADDRESS_BUILDERS.contains(&owner) {
+        // What else they are given doesn't change how to get to the address.
+        let is_start = matches!(name, "scheme" | "setScheme") && arguments == 2;
+        return (arguments > 0).then_some((usize::from(is_start), false));
+    }
     Some(match (owner, name, arguments) {
         (
             "java/lang/String",
@@ -712,6 +983,31 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
         | ("java/util/Objects", "toString", 1)
         | ("java/lang/Object", "clone" | "toString", 1)
         | (TEXTS, "clone", 1) => (0, false),
+        (
+            "java/net/URL",
+            "toString" | "toExternalForm" | "toURI",
+            1,
+        )
+        | ("java/net/URI", "toString" | "toASCIIString" | "toURL" | "normalize", 1)
+        | ("java/net/URI", "create", 1)
+        // As it is in source. In a class, the object has them.
+        | ("java/net/URL" | "java/net/URI", "<init>", 1 | 3..)
+        | (
+            "okhttp3/HttpUrl" | "android/net/Uri",
+            "buildUpon" | "get" | "newBuilder" | "parse" | "toString" | "uri" | "url",
+            1,
+        )
+        | ("okhttp3/HttpUrl", "newBuilder" | "resolve", 2)
+        | (
+            "org/springframework/web/util/UriComponents",
+            "encode" | "expand" | "normalize" | "toString" | "toUri" | "toUriString",
+            _,
+        )
+        // Every address that a loader has is of the same kind.
+        | ("java/util/Enumeration", "nextElement", 1) => (0, false),
+        ("java/net/URL", "<init>", 2) | ("okhttp3/HttpUrl$Companion", "get" | "parse", 2) => {
+            (1, false)
+        }
         ("java/lang/System", "getProperty", 2)
         | ("java/util/Objects", "requireNonNullElse" | "toString", 2) => (1, true),
         ("java/util/Properties", "getProperty", 3) | ("java/util/Map", "getOrDefault", 3) => {
@@ -878,9 +1174,17 @@ impl<'a, 'b> Reading<'a, 'b> {
         let above = above.collect();
         program.class(class, above);
         for member in self.class.fields.iter().chain(&self.class.methods) {
-            let about_texts = ["String;", "CharSequence;", "Object;"]
-                .iter()
-                .any(|end| member.kind.contains(end));
+            let about_texts = [
+                "String;",
+                "CharSequence;",
+                "Object;",
+                "net/Uri;",
+                "net/URI;",
+                "net/URL;",
+                "HttpUrl;",
+            ]
+            .iter()
+            .any(|end| member.kind.contains(end));
             if about_texts && !program.is_full() {
                 let (name, kind) = (program.number(member.name), program.number(member.kind));
                 let is_field = !member.kind.starts_with('(');
@@ -1052,7 +1356,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                 Source::Made(at) => {
                     let given = method.given.get(&at).into_iter().flatten();
                     from.places.extend(given.map(|place| (*place, false)));
-                    from.open |= method.loose.contains(&at);
+                    let is_address = method.flow.addresses.contains(&at);
+                    from.open |= method.loose.contains(&at) && !is_address;
                     let items = method.flow.items.get(&at);
                     if let Some(items) = items {
                         let before = waiting.len();
@@ -1064,6 +1369,11 @@ impl<'a, 'b> Reading<'a, 'b> {
                         continue;
                     };
                     if let Some(known) = self.put_together(method.flow, call) {
+                        // The rest of an address doesn't change how to get to it.
+                        if let Some(start) = known.iter().find_map(|part| names::scheme(part)) {
+                            from.texts.insert(start);
+                            continue;
+                        }
                         from.parts.extend(known);
                         match self.whole(program, method, at, call) {
                             Some(whole) => {
@@ -1076,6 +1386,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                     }
                     if call.owner.is_empty() {
                         from.open = true;
+                        continue;
+                    }
+                    if is_inside(call.owner, call.name) {
                         continue;
                     }
                     if let Some((index, open)) = passes(call.owner, call.name, call.arguments.len())
@@ -1255,17 +1568,35 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// themselves what it names. `None` if it is another call.
     fn put_together(&self, flow: &Flow<'a>, call: &Call<'a>) -> Option<Vec<&'a str>> {
         if call.owner.is_empty() {
-            // The text has a mark for each part that comes later. Which text is
-            // meant is left out here, since few classes have more than one.
+            // The text has a mark for each part that comes later.
             return (call.name == "makeConcatWithConstants").then(|| {
+                if let Some(parts) = self.own_parts(call) {
+                    return parts;
+                }
                 let recipes = self.recipes.get_or_init(|| self.recipes());
                 // Whoever has nothing left to spend says so by itself.
                 let is_paid = self.file.budget.spend(recipes.len()).is_some();
                 recipes.iter().copied().filter(|_| is_paid).collect()
             });
         }
-        if (call.owner, call.name) == ("java/lang/String", "concat") {
-            return Some(Vec::new());
+        let budget = self.file.budget;
+        let texts = |value: &Value<'a>| {
+            // They are looked at twice, one by one.
+            let is_paid = budget.spend(value.sources().count() * 4).is_some();
+            let texts = value.sources().filter(|_| is_paid);
+            let texts = texts.filter_map(|source| match source {
+                Source::Text(text) if says_enough(text) => Some(text),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        if let ("java/lang/String", "concat") = (call.owner, call.name) {
+            return Some(call.arguments.first().map(texts).unwrap_or_default());
+        }
+        if let ("java/lang/String", "format" | "formatted") = (call.owner, call.name) {
+            // Those with a language have the text after it.
+            let format = usize::from(call.kind.starts_with("(Ljava/util/Locale;"));
+            return Some(call.arguments.get(format).map(texts).unwrap_or_default());
         }
         if !is_builder(call) || call.name != "toString" {
             return None;
@@ -1274,14 +1605,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         let (mut call, mut parts) = (call, Vec::new());
         for _ in 0..100 {
             if let Some(part) = call.arguments.get(1).filter(|_| call.name == "append") {
-                // They are looked at twice, one by one.
-                if self.file.budget.spend(part.sources().count() * 4).is_none() {
-                    break;
-                }
-                parts.extend(part.sources().filter_map(|source| match source {
-                    Source::Text(text) if says_enough(text) => Some(text),
-                    _ => None,
-                }));
+                parts.extend(texts(part));
             }
             let before = call.arguments.first().and_then(|on| on.sources().next());
             let Some(Source::Made(at)) = before else {
@@ -1289,12 +1613,49 @@ impl<'a, 'b> Reading<'a, 'b> {
             };
             match flow.calls.get(&at).filter(|earlier| is_builder(earlier)) {
                 Some(earlier) => call = earlier,
-                None => break,
+                None => {
+                    // `new StringBuilder("https://")`
+                    let is_paid = budget.spend(flow.calls.len()).is_some();
+                    let mut calls = flow.calls.values().filter(|_| is_paid);
+                    let made = calls.find(|other| {
+                        let on = other.arguments.first();
+                        other.name == "<init>" && on == Some(&Value::One(Source::Made(at)))
+                    });
+                    parts.extend(
+                        made.and_then(|made| made.arguments.get(1))
+                            .into_iter()
+                            .flat_map(texts),
+                    );
+                    break;
+                }
             }
         }
+        parts.reverse();
         Some(parts)
     }
 
+    /// The parts of the text that this call has the marks of, with what is
+    /// given for them. `None` if it can't be told which text that is.
+    fn own_parts(&self, call: &Call<'a>) -> Option<Vec<&'a str>> {
+        let recipe = match self.class.get(*self.class.binding(call.index)?.first()?) {
+            Constant::String(text) => self.class.text(text)?,
+            _ => return None,
+        };
+        let budget = self.file.budget;
+        budget.spend(1 + recipe.len() / 4)?;
+        let mut parts: Vec<_> = recipe.split('\u{1}').collect();
+        for value in &call.arguments {
+            budget.spend(value.sources().count())?;
+            parts.extend(value.sources().filter_map(|source| match source {
+                Source::Text(text) => Some(text),
+                _ => None,
+            }));
+        }
+        parts.retain(|part| says_enough(part));
+        Some(parts)
+    }
+
+    /// The parts of all such texts in the class.
     fn recipes(&self) -> Vec<&'a str> {
         let constants = &self.class.constants;
         if self.file.budget.spend(constants.len()).is_none() {
@@ -1412,7 +1773,11 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
-            if let Some(mut asked) = asks(&owner, called, call.kind, call.arguments.len()) {
+            if let Some(symbol) = plain_tls(&owner, called) {
+                into.found(tls(), None, self.seen(symbol, line(*at)));
+            }
+            let asked = asks(&owner, called, call.kind, call.arguments.len());
+            if let Some(mut asked) = asked.or_else(|| opens(&owner, called, call)) {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
                     if let Some(kinds) = parameters.kinds.get(at) {
@@ -1680,6 +2045,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
         let mut open = from.open;
         for text in from.texts {
+            let text = names::start(text);
             if !is_name(text) && !is_piece(text) {
                 open = true;
                 continue;
@@ -1779,6 +2145,14 @@ fn ask(
     at: &Occurrence,
 ) {
     let path = &at.location;
+    let is_address = asked.on == CONNECTION;
+    // Without a start, whoever opens it adds one.
+    let is_rest = is_address
+        && places.is_empty()
+        && !texts.is_empty()
+        && !has_base(asked.symbol)
+        && !texts.iter().any(|text| names::is_address(text));
+    let open = open || is_rest;
     for text in texts {
         if names::is_nothing(asked.on, text) {
             continue;
@@ -1789,7 +2163,7 @@ fn ask(
             uses(into, asked.on, text, &parameters, at);
         }
     }
-    if places.is_empty() && !open && !texts.is_empty() {
+    if places.is_empty() && !open && (is_address || !texts.is_empty()) {
         return;
     }
     let mut size = places.len() * size_of::<Place>() + size_of::<Ask>();
@@ -1801,6 +2175,7 @@ fn ask(
     if open || !is_kept {
         match asked.on {
             CURVE => into.missed(path, CHOSEN_CURVE),
+            CONNECTION => into.missed(path, ADDRESS),
             _ => chosen(into, path),
         }
     }
@@ -1857,7 +2232,13 @@ fn not_known(on: &str, name: &str) -> String {
 fn is_text(kind: &str) -> bool {
     matches!(
         kind,
-        TEXT | TEXTS | "Ljava/lang/CharSequence;" | "Ljava/lang/Object;"
+        TEXT | TEXTS
+            | "Ljava/lang/CharSequence;"
+            | "Ljava/lang/Object;"
+            | "Landroid/net/Uri;"
+            | "Ljava/net/URI;"
+            | "Lokhttp3/HttpUrl;"
+            | "Ljava/net/URL;"
     )
 }
 
@@ -2306,6 +2687,8 @@ pub(super) fn finish(into: &mut Cryptography) {
     for ask in &later.asks {
         let file = &later.files[ask.file];
         let (mut is_open, mut is_unclear) = (false, false);
+        // Whether the start of an address is missing from all that is known of it.
+        let mut is_rest = false;
         for place in &ask.from {
             let texts = followed.texts(*place);
             is_open |= texts.open;
@@ -2327,6 +2710,8 @@ pub(super) fn finish(into: &mut Cryptography) {
                     is_open = true;
                     break;
                 }
+                is_rest |=
+                    ask.on == CONNECTION && !names::is_address(name) && !has_base(ask.symbol);
                 match asked.get(&written) {
                     None if names::is_nothing(ask.on, name) => {}
                     None if is_unknown(ask.on, name) => into.missed(file, not_known(ask.on, name)),
@@ -2361,15 +2746,16 @@ pub(super) fn finish(into: &mut Cryptography) {
                 }
             }
         }
+        is_open |= is_rest;
         if is_open || is_unclear {
-            let reason = if ask.on == CURVE {
-                CHOSEN_CURVE
-            } else {
-                CHOSEN
+            let reason = match ask.on {
+                CURVE => CHOSEN_CURVE,
+                CONNECTION => ADDRESS,
+                _ => CHOSEN,
             };
             into.missed(file, reason);
         }
-        if is_open && ask.on != CURVE {
+        if is_open && !matches!(ask.on, CONNECTION | CURVE) {
             open.insert(archive(file).to_owned());
         }
     }

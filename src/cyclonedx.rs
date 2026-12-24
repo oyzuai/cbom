@@ -228,7 +228,8 @@ fn aggregate(record: &Value) -> &'static str {
     }
 }
 
-/// The state in words, and every part that wasn't read, as properties.
+/// The state in words, every part that wasn't read, and what is looked for, so
+/// that finding none of it means something, as properties.
 pub fn coverage(record: &Value) -> Vec<Value> {
     let state = record["state"].as_str().unwrap_or("not-covered");
     let mut out = vec![property("coverage", state)];
@@ -242,6 +243,12 @@ pub fn coverage(record: &Value) -> Vec<Value> {
         parts
             .filter_map(Value::as_str)
             .map(|part| property("not-read", part)),
+    );
+    let covers = record["covers"].as_array().into_iter().flatten();
+    out.extend(
+        covers
+            .filter_map(Value::as_str)
+            .map(|word| property("covers", word)),
     );
     out
 }
@@ -285,6 +292,14 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         .flat_map(|(.., finding)| words(finding, "occurrences", "ships"))
         .collect();
     properties.extend(ships.iter().map(|word| property("ships", word)));
+    // The worst that any of its places shows.
+    let has = |word: &str| {
+        uses.iter()
+            .any(|(.., one)| one["certificate_check"] == word)
+    };
+    if let Some(word) = ["off", "hostname-off"].into_iter().find(|word| has(word)) {
+        properties.push(property("certificate-check", word));
+    }
     // In another artifact something else may use it.
     if uses
         .iter()
@@ -371,6 +386,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(layer) = layer {
                 context = format!("{context}, {layer}");
             }
+            if let Some(checks) = checking(place) {
+                context = format!("{context}; {checks}");
+            }
             if let Some(answer) = shipping(place) {
                 context = format!("{context}; {answer}");
             }
@@ -400,7 +418,8 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     out
 }
 
-/// The first places, and at least one for each answer that a join gave.
+/// The first places, and at least one for each answer that a join gave and for
+/// each that is told of certificates.
 pub(crate) fn shown<'a>(
     places: impl Iterator<Item = &'a Value> + Clone,
 ) -> impl Iterator<Item = &'a Value> {
@@ -408,9 +427,8 @@ pub(crate) fn shown<'a>(
     let firsts: Vec<_> = places
         .clone()
         .filter(|place| {
-            place["ships"]
-                .as_str()
-                .is_some_and(|word| answers.insert(word))
+            let words = ["ships", "certificate_check"].map(|key| place[key].as_str());
+            words.into_iter().flatten().any(|word| answers.insert(word))
         })
         .collect();
     let is_first = move |place: &&Value| firsts.iter().any(|first| std::ptr::eq(*first, *place));
@@ -418,6 +436,14 @@ pub(crate) fn shown<'a>(
     let (must, may): (Vec<_>, Vec<_>) = places.partition(is_first);
     left -= must.len();
     must.into_iter().chain(may.into_iter().take(left))
+}
+
+/// What a place shows of its check of certificates, in words.
+pub(crate) fn checking(place: &Value) -> Option<&'static str> {
+    Some(match place["certificate_check"].as_str()? {
+        "off" => "turns the check of certificates off",
+        _ => "turns the check of the host name off",
+    })
 }
 
 /// What a join says about a place, in words.

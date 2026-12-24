@@ -14,6 +14,7 @@
 mod address;
 mod algorithms;
 mod android;
+mod checks;
 mod dotnet;
 mod go;
 mod java;
@@ -22,11 +23,14 @@ mod material;
 mod native;
 mod node;
 mod python;
+mod rust;
 mod scripts;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
+use checks::Checks;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -107,11 +111,16 @@ impl Occurrence {
 }
 
 #[derive(Default, Debug)]
-struct Places(BTreeSet<Occurrence>);
+struct Places {
+    all: BTreeMap<Occurrence, Checks>,
+    /// The worst of all, also of places that there was no room for.
+    checks: Checks,
+}
 
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
-    fn add(&mut self, mut place: Occurrence, kept: &mut usize) -> bool {
+    fn add(&mut self, mut place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
+        self.checks = self.checks.max(checks);
         place.symbol = shortened(&place.symbol, MAX_NAME).into_owned();
         place.caller = place
             .caller
@@ -121,19 +130,38 @@ impl Places {
             .map(|source| shortened(&source, MAX_NAME).into_owned());
         let size = place.size();
         // The first few are what a reader needs most.
-        let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
-        if fits || self.0.len() < 2 {
-            if self.0.insert(place) {
-                *kept += size;
-            }
+        let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
+        if let Some(known) = self.all.get_mut(&place) {
+            *known = checks.max(*known);
             return true;
         }
-        self.0.contains(&place)
+        let fits = fits || self.all.len() < 2;
+        if fits {
+            self.all.insert(place, checks);
+            *kept += size;
+        }
+        fits
+    }
+
+    /// The first few, and among them those that show most of the checks.
+    fn named(&self, count: usize) -> Vec<(&Occurrence, Checks)> {
+        let mut named: Vec<_> = self.all.iter().map(|(place, how)| (place, *how)).collect();
+        if named.len() > count {
+            if self.checks != Checks::Unseen {
+                named.sort_by_key(|(_, checks)| std::cmp::Reverse(*checks));
+            }
+            named.truncate(count);
+            named.sort();
+        }
+        named
     }
 
     fn render(&self, out: &mut Value, named: usize) {
-        out["seen"] = json!(self.0.len());
-        let places = self.0.iter().take(named).map(|place| {
+        out["seen"] = json!(self.all.len());
+        if let Some(word) = self.checks.word() {
+            out["certificate_check"] = json!(word);
+        }
+        let places = self.named(named).into_iter().map(|(place, checks)| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
             if let Some(line) = place.line {
@@ -144,6 +172,9 @@ impl Places {
             }
             if let Some(source) = &place.source {
                 out["source"] = json!(source);
+            }
+            if let Some(word) = checks.word() {
+                out["certificate_check"] = json!(word);
             }
             out
         });
@@ -279,6 +310,7 @@ enum Kind {
     Dotnet,
     /// Compiled, and none of the others.
     Native,
+    Wasm,
     /// JavaScript or TypeScript.
     Script,
     /// A page or drawing with scripts in it.
@@ -347,13 +379,29 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
+    /// TLS in a place that shows how it checks certificates.
+    fn found_checked(&mut self, checks: Checks, place: Occurrence) -> &mut Finding {
+        self.add(algorithms::tls(), None, place, &BTreeSet::new(), checks)
+    }
+
     /// The same for one that only the code of these protocols uses.
     fn found_in(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
+        place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
+    ) -> &mut Finding {
+        self.add(algorithm, function, place, protocols, Checks::Unseen)
+    }
+
+    fn add(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
         mut place: Occurrence,
         protocols: &BTreeSet<&'static str>,
+        checks: Checks,
     ) -> &mut Finding {
         if self.is_source && place.evidence == Evidence::OwnCall {
             place.evidence = Evidence::Source;
@@ -365,7 +413,7 @@ impl Cryptography {
             .functions
             .extend(function.or(algorithm.only_function()));
         let path = place.location.clone();
-        if !finding.places.add(place, &mut self.kept) {
+        if !finding.places.add(place, checks, &mut self.kept) {
             self.missed(&path, MORE_PLACES);
         }
         self.findings.entry(algorithm).or_default()
@@ -488,6 +536,8 @@ impl Detector for Cryptography {
             "lua",
             "python",
             "native",
+            "webassembly",
+            "rust",
             "settings",
             "shell",
             "sql",
@@ -552,7 +602,16 @@ impl Detector for Cryptography {
         }
         let marks = material::embedded(self, file, is_text);
         match kind {
-            Kind::Go => go::read(self, file)?,
+            Kind::Go => {
+                if let Err(why) = go::read(self, file) {
+                    // A Rust program can have one of Go packed into it.
+                    if !rust::is_program(file.bytes) {
+                        return Err(why.into());
+                    }
+                    native::read(self, file)?;
+                    self.missed(file.path, format!("has a Go program in it: {why}"));
+                }
+            }
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
@@ -562,6 +621,13 @@ impl Detector for Cryptography {
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::Wasm => {
+                let used = match node::is_of_others(file.path) {
+                    true => Evidence::DependencyCall,
+                    false => Evidence::OwnCall,
+                };
+                native::wasm::read(self, file, native::wasm::From { used, line: None });
+            }
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
@@ -877,8 +943,8 @@ fn kind(file: &File) -> Kind {
     if java::dex::is_dex(bytes) {
         return Kind::Android;
     }
-    if bytes.starts_with(b"\0asm") {
-        return Kind::Other("WebAssembly is not read yet");
+    if native::wasm::is_wasm(bytes) {
+        return Kind::Wasm;
     }
     let name = file.name().to_ascii_lowercase();
     // One that is compressed by itself was unpacked, and goes by the name before.

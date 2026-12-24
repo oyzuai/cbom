@@ -559,7 +559,9 @@ fn is_android(place: &Occurrence) -> bool {
 pub(super) fn apply(into: &mut Cryptography, known: &Known) {
     let mut findings = std::mem::take(&mut into.findings);
     let all = || {
-        let places = findings.values().flat_map(|finding| &finding.places.0);
+        let places = findings
+            .values()
+            .flat_map(|finding| finding.places.all.keys());
         places.filter(|place| is_android(place))
     };
     // A caller is a class, or one of its methods.
@@ -581,10 +583,10 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
     let about = |path: &str| mappings.get(known.chosen.get(path)?);
     let mut lost = BTreeSet::new();
     for finding in findings.values_mut() {
-        if !finding.places.0.iter().any(is_android) {
+        if !finding.places.all.keys().any(is_android) {
             continue;
         }
-        for mut place in std::mem::take(&mut finding.places.0) {
+        for (mut place, checks) in std::mem::take(&mut finding.places.all) {
             into.kept = into.kept.saturating_sub(place.size());
             if is_android(&place) {
                 let line = place.line.take();
@@ -593,7 +595,7 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
                 }
             }
             let location = place.location.clone();
-            if !finding.places.add(place, &mut into.kept) {
+            if !finding.places.add(place, checks, &mut into.kept) {
                 lost.insert(location);
             }
         }
