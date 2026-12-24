@@ -306,6 +306,11 @@ fn links_that_lead_out_are_named() {
             &[("a", "usr"), ("b", "/"), ("c", "usr/empty")],
             // The system makes these.
             &[("log", "/dev/stdout"), ("etc/mtab", "../proc/self/mounts")],
+            &[
+                ("fd", "/proc/self/fd"),
+                ("in", "fd/0"),
+                ("cpu", "/proc/cpuinfo"),
+            ],
         ] {
             is_covered("a", &archive(inside));
         }
@@ -319,6 +324,10 @@ fn links_that_lead_out_are_named() {
             &[("a", "/proc/self/root/etc/key.pem")],
             &[("a", "/proc/1/root")],
             &[("a", "/proc/self"), ("b", "a/cwd/key.pem")],
+            &[("a", "/proc/self/root/../etc/key.pem")],
+            &[("a", "/proc/self"), ("b", "a/root/../../usr")],
+            &[("a", "/proc/self/exe")],
+            &[("a", "/dev/fd/3")],
             // Nothing to be seen by going around in circles.
             &[("a", "a")],
         ] {
@@ -543,6 +552,21 @@ fn small_files_cannot_ask_for_much() {
     is_cheap("empty.xz", &xz(b"").repeat(50_000));
 }
 
+/// Two names that aren't text can look the same.
+#[test]
+fn links_to_what_is_no_text_lead_out() {
+    let changed = |mut entry: Vec<u8>, at: usize, byte: u8| {
+        entry[at] = byte;
+        entry[148..156].copy_from_slice(b"        ");
+        let sum: u32 = entry[..512].iter().map(|byte| u32::from(*byte)).sum();
+        entry[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        entry
+    };
+    let file = changed(entry("x.pem", b'0', b"hello"), 0, 0xff);
+    let link = changed(link("a", b'2', "x.pem"), 157, 0xfe);
+    is_reported("a", &[file, link, vec![0; 1024]].concat(), "a: has a link");
+}
+
 #[test]
 fn small_packages_cannot_ask_for_much() {
     // Entries, and scripts, that are all empty.
@@ -580,11 +604,22 @@ fn small_packages_cannot_ask_for_much() {
     is_cheap("long.tar.gz", &made::gzip(&long));
     // With more in it that isn't packed, more may be done.
     let padding = entry("padding", b'0', &vec![1; 50 << 20]);
-    for name in ["a/".repeat(2_000), "a/".repeat(250)] {
+    for name in ["a/".repeat(2_000), "a/".repeat(126)] {
         let long = folder(&name).repeat(400_000);
         let packed = entry("long.gz", b'0', &made::gzip(&long));
         is_cheap("padded.tar", &[&padding[..], &packed, &[0; 1024]].concat());
     }
+    // As many folders as there can be, each in many others.
+    let names = (0..1_000_000).map(|n| cpio(&format!("{}{n}", "p/".repeat(127)), 0o040_755, b""));
+    let many = made::gzip(&names.flatten().collect::<Vec<u8>>());
+    is_cheap("many.cpio.gz", &many);
+    let many = [
+        &padding[..],
+        &entry("many.gz", b'0', &many).repeat(7),
+        &[0; 1024],
+    ]
+    .concat();
+    is_cheap("many.tar", &many);
     // Many streams with nothing in them.
     for (name, pack) in [
         ("gz", made::gzip as Pack),

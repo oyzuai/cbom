@@ -116,7 +116,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         Some("tsx") => Dialect::TypedMarkup,
         _ => Dialect::Script,
     };
-    let evidence = if file.path.contains("/node_modules/") {
+    let evidence = if is_of_others(file.path) {
         Evidence::DependencyCall
     } else {
         Evidence::OwnCall
@@ -493,9 +493,23 @@ fn starts(name: &str, library: &str) -> bool {
     }
 }
 
+/// Whether a file came with a package. Deno keeps what it loaded by its address,
+/// and has another name for the folder.
+fn is_of_others(path: &str) -> bool {
+    path.contains("node_modules/") || path.contains(LOADED)
+}
+
+const LOADED: &str = "!/https://";
+
 /// The package a file belongs to, as far as its path says it.
 fn package_of(path: &str) -> &str {
-    const FOLDER: &str = "/node_modules/";
+    const FOLDER: &str = "node_modules/";
+    if let Some(at) = path.rfind(LOADED) {
+        // A host, and most often a scope and a name.
+        let name = at + LOADED.len();
+        let end = path[name..].match_indices('/').nth(2);
+        return &path[..end.map_or(path.len(), |(end, _)| name + end)];
+    }
     if let Some(at) = path.rfind(FOLDER) {
         let name = at + FOLDER.len();
         let parts = if path[name..].starts_with('@') { 2 } else { 1 };

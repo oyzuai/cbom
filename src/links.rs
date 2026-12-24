@@ -15,15 +15,17 @@ const MAX_TEXT: usize = 32 << 20;
 /// Longer paths than Linux opens, and deeper ones than anybody has, are not kept
 /// either. Each step of a path takes time, and an archive can have a million paths.
 const MAX_NAME: usize = 4096;
-const MAX_DEEP: usize = 256;
-/// What a byte of a path costs: every second one can be a step.
-const BYTE: usize = 8;
+const MAX_DEEP: usize = 128;
+/// What a step of a path costs, and a byte.
+const STEP: usize = 64;
+const BYTE: usize = 2;
 /// As many as Linux follows.
 const MAX_STEPS: usize = 40;
 /// What is in these is made while the system runs, so there is no file to read.
 const MADE: [&str; 4] = ["dev", "proc", "run", "sys"];
-/// But not in these: for each program that runs they are the disk of the machine.
-const OUTSIDE: [&str; 2] = ["root", "cwd"];
+/// But not what these lead to: for each program that runs they are files and
+/// folders of the machine.
+const OUTSIDE: [&str; 4] = ["root", "cwd", "exe", "map_files"];
 
 /// The paths of all archives, as sums that begin with what the archive is in: the
 /// layers of an image have their files at the same place, and so do the two parts of
@@ -56,7 +58,20 @@ fn is_kept(path: &str) -> bool {
 
 /// What it takes to keep a path.
 pub fn work(archive: &str, name: &str) -> usize {
-    archive.len() + BYTE * name.len().min(MAX_NAME)
+    archive.len() + cost(name)
+}
+
+fn cost(path: &str) -> usize {
+    if path.len() > MAX_NAME {
+        return STEP;
+    }
+    let slashes = path.bytes().filter(|byte| *byte == b'/').count();
+    BYTE * path.len() + STEP * (slashes + 1)
+}
+
+/// Names that aren't text were made into it, so two of them can look the same.
+fn is_known(path: &str) -> bool {
+    is_kept(path) && !path.contains(char::REPLACEMENT_CHARACTER)
 }
 
 impl Links {
@@ -94,7 +109,7 @@ impl Links {
             _ => self.archive.insert(archive.into()).clone(),
         };
         let size = name.len() + to.len() + size_of::<(u64, Link)>();
-        if self.text + size > MAX_TEXT || !is_kept(name) || !is_kept(to) {
+        if self.text + size > MAX_TEXT || !is_known(name) || !is_known(to) {
             *self.lost.entry(archive).or_default() += 1;
             return;
         }
@@ -128,6 +143,15 @@ impl Links {
         out
     }
 
+    /// Whether this step goes from what Linux makes to a file of the machine. No
+    /// step after it comes back.
+    fn is_outside(&self, path: &[u64], step: &str) -> bool {
+        let is = |at: usize, name: &str| path.get(at) == Some(&self.below(path[at - 1], name));
+        let last = path.len() - 1;
+        let is_open = last > 1 && is(last, "fd") && !matches!(step, "0" | "1" | "2");
+        is(1, "proc") && (OUTSIDE.contains(&step) || is_open) || is(1, "dev") && is_open
+    }
+
     fn is_there(&self, link: &Link, pay: &mut impl FnMut(usize) -> bool) -> bool {
         let mut path = vec![self.top(&link.archive)];
         let mut left: Vec<&str> = steps(&link.to).rev().collect();
@@ -135,7 +159,7 @@ impl Links {
             left.extend(steps(&link.name).rev().skip(1));
         }
         let mut followed = 0;
-        if !pay(BYTE * (link.to.len() + link.name.len()) + 64) {
+        if !pay(cost(&link.to) + cost(&link.name)) {
             return false;
         }
         while let Some(step) = left.pop() {
@@ -144,13 +168,16 @@ impl Links {
                 path.truncate((path.len() - 1).max(1));
                 continue;
             }
+            if self.is_outside(&path, step) {
+                return false;
+            }
             let next = self.below(path[path.len() - 1], step);
             let Some(link) = self.links.get(&next).and_then(|links| links.last()) else {
                 path.push(next);
                 continue;
             };
             followed += 1;
-            if followed > MAX_STEPS || !pay(BYTE * link.to.len() + 64) {
+            if followed > MAX_STEPS || !pay(cost(&link.to)) {
                 return false;
             }
             if link.to.starts_with('/') {
@@ -159,16 +186,8 @@ impl Links {
             left.extend(steps(&link.to).rev());
         }
         let is_made = |first: &u64| MADE.iter().any(|name| self.below(path[0], name) == *first);
-        let is_outside = || {
-            let mut steps = path[1..].windows(2);
-            steps.any(|two| {
-                OUTSIDE
-                    .iter()
-                    .any(|name| self.below(two[0], name) == two[1])
-            })
-        };
         path.len() == 1
             || self.there.contains(&path[path.len() - 1])
-            || path.get(1).is_some_and(is_made) && !is_outside()
+            || path.get(1).is_some_and(is_made)
     }
 }

@@ -4,7 +4,7 @@
 use super::{
     meaning::{names_any, Reader, BROKEN, CHOSEN, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN},
     template,
-    tree::{Thing, Tree},
+    tree::{function, Thing, Tree},
 };
 use crate::Budget;
 
@@ -74,6 +74,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         reader.missed("template", line, UNKNOWN);
     }
     yaml.tree.documents(&yaml.documents);
+    yaml.tree.cloudformation(&yaml.documents);
     yaml.tree.plan();
     yaml.tree.tell(reader);
 }
@@ -199,7 +200,7 @@ impl<'t> Yaml<'t> {
                 return Ok(());
             }
         }
-        self.properties()?;
+        let made = self.properties()?;
         let start = self.at;
         if self.row().starts_with("? ") {
             return self.broken();
@@ -209,12 +210,12 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            return self.value(level, Some(&key), column);
+            return self.value(level, Some(&key), column, None);
         }
         self.at = start;
         let item = self.open.last().filter(|top| top.own.is_some());
         match item.map(|item| (item.level, item.indent)) {
-            Some((level, indent)) if indent < column => self.value(level, None, indent),
+            Some((level, indent)) if indent < column => self.value(level, None, indent, made),
             // JSON begins without any name.
             _ if matches!(self.peek(), Some(b'{' | b'[')) && self.open.is_empty() => {
                 let level = self.documents.last().expect("one was begun").0;
@@ -267,16 +268,19 @@ impl<'t> Yaml<'t> {
         }
     }
 
-    /// Goes past anchors and types.
-    fn properties(&mut self) -> Read<()> {
+    /// Goes past anchors and types. A function that makes the value is written
+    /// like a type.
+    fn properties(&mut self) -> Read<Option<&'static str>> {
+        let mut made = None;
         while matches!(self.peek(), Some(b'&' | b'!')) {
             let row = self.row();
             self.full(self.budget.spend(row.len()))?;
-            let end = row.find(' ').unwrap_or(row.len());
+            let end = row.find([' ', ',', ']', '}']).unwrap_or(row.len());
+            made = made.or_else(|| function(&row[..end]));
             self.at += end;
             self.at += self.row().len() - self.row().trim_start_matches(' ').len();
         }
-        Ok(())
+        Ok(made)
     }
 
     /// The key that begins here, and goes behind its colon. The place is not
@@ -315,9 +319,16 @@ impl<'t> Yaml<'t> {
 
     /// The value behind a key, or of an item. `indent` is that of the key or
     /// the dash: what is further in belongs to it.
-    fn value(&mut self, level: usize, key: Option<&str>, indent: usize) -> Read<()> {
+    fn value(
+        &mut self,
+        level: usize,
+        key: Option<&str>,
+        indent: usize,
+        made: Option<&'static str>,
+    ) -> Read<()> {
         self.at += self.row().len() - self.row().trim_start().len();
-        self.properties()?;
+        let made = made.or(self.properties()?);
+        let (level, key) = self.made(level, key, made)?;
         let row = self.row();
         let line = self.line;
         if is_comment(row) {
@@ -373,6 +384,22 @@ impl<'t> Yaml<'t> {
         };
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
+    }
+
+    /// Where the value of a function goes: `a: !Sub b` is `a: {"Fn::Sub": b}`.
+    fn made<'k>(
+        &mut self,
+        level: usize,
+        key: Option<&'k str>,
+        made: Option<&'static str>,
+    ) -> Read<(usize, Option<&'k str>)> {
+        match made {
+            Some(function) => {
+                let inner = self.tree.inside(level, key);
+                Ok((self.full(inner)?, Some(function)))
+            }
+            None => Ok((level, key)),
+        }
     }
 
     /// Lines that are further in than what they belong to.
@@ -547,6 +574,11 @@ impl<'t> Yaml<'t> {
     }
 
     fn part(&mut self, level: usize, key: Option<&str>) -> Read<()> {
+        let made = match self.peek() {
+            Some(b'!') => self.properties()?,
+            _ => None,
+        };
+        let (level, key) = self.made(level, key, made)?;
         let line = self.line;
         let (value, flat) = match self.peek() {
             Some(b'{' | b'[') => return self.flow(level, key),

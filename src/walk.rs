@@ -10,7 +10,7 @@ use crate::{
     bundle,
     contents::{self, Content, Contents, Hashed},
     links::{self, Links},
-    phar, shortened,
+    packed, phar, shortened,
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
@@ -560,6 +560,15 @@ impl Walk<'_, '_> {
             }
             return;
         }
+        // The files that an Electron archive leaves out are in a folder beside it.
+        let is_alone = !path.contains('/');
+        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
+            if let Some(wrong) = wrong {
+                self.unread(path, wrong);
+            }
+            return;
+        }
         if !ends.is_empty() {
             self.unread(path, "has an archive in it that was not opened");
         }
@@ -576,6 +585,12 @@ impl Walk<'_, '_> {
                 self.unread(path, wrong);
             }
         }
+        let wrong = packed::program(bytes, &mut |name, file| {
+            self.packed(path, name, file, depth)
+        });
+        for wrong in wrong {
+            self.unread(path, wrong);
+        }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
         self.show(path, &bytes[..end]);
@@ -583,6 +598,18 @@ impl Walk<'_, '_> {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
         }
+    }
+
+    /// Returns whether more files may follow.
+    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
+        let skipped = file.err();
+        let mut bytes = Cursor::new(file.unwrap_or_default());
+        self.inner(path, name, skipped, &mut bytes, depth);
+        if self.files < self.limits.files && self.left.get() > 0 {
+            return true;
+        }
+        self.unread(path, PAST_LIMIT);
+        false
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
