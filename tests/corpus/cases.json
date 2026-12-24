@@ -3565,10 +3565,30 @@
     }
   ],
   "joined": [
-    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"},
-    {"stack": "Node.js", "source": "node", "artifact": "node-shipped.tar.gz"},
-    {"stack": "PHP", "source": "php", "artifact": "php-joined.zip"},
-    {"stack": "Ruby", "source": "ruby", "artifact": "ruby-joined.gem"},
-    {"stack": "C and C++", "source": "c", "artifact": "c-shipped.zst"}
+    {
+      "stack": "Go",
+      "source": "go",
+      "artifact": "go-joined.zst"
+    },
+    {
+      "stack": "Node.js",
+      "source": "node",
+      "artifact": "node-shipped.tar.gz"
+    },
+    {
+      "stack": "PHP",
+      "source": "php",
+      "artifact": "php-joined.zip"
+    },
+    {
+      "stack": "Ruby",
+      "source": "ruby",
+      "artifact": "ruby-joined.gem"
+    },
+    {
+      "stack": "C and C++",
+      "source": "c",
+      "artifact": "c-shipped.zst"
+    }
   ]
 }
