@@ -1,0 +1,58 @@
+# Made for the tests of oyzu-cbom.
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+static_resources:
+  listeners:
+    - name: web
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 443 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_2
+                  tls_maximum_protocol_version: TLSv1_3
+                  cipher_suites:
+                    - "[ECDHE-ECDSA-AES128-GCM-SHA256|ECDHE-ECDSA-CHACHA20-POLY1305]"
+                    - ECDHE-RSA-AES256-SHA
+                  ecdh_curves: [X25519MLKEM768, P-256]
+                  signature_algorithms: [rsa_pss_rsae_sha256]
+                tls_certificates:
+                  - certificate_chain: { filename: /etc/envoy/planted.crt }
+                    private_key: { filename: /etc/envoy/planted.key }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: web
+                route_config:
+                  virtual_hosts:
+                    - name: app
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: / }
+                          route: { cluster: app }
+                http_filters:
+                  - name: envoy.filters.http.basic_auth
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.basic_auth.v3.BasicAuth
+                      users:
+                        inline_string: "planted:{SHA}aHVudGVyMmh1bnRlcjJodW50ZXIy"
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: app
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: app
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: app.example, port_value: 80 }

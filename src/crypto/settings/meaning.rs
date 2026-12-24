@@ -177,6 +177,10 @@ impl Reader<'_, '_> {
         if low.contains("alpn") {
             return;
         }
+        // It signs its cookies, and a newer one encrypts them too.
+        if setting.name == "@type" && value.ends_with("http.oauth2.v3.OAuth2") {
+            return self.missed(setting.shown, setting.line, KEYED);
+        }
         // Envoy says by the kind of a message what is in it.
         if setting.name == "@type" && ENVOY.iter().any(|end| value.ends_with(end)) {
             self.tls(setting.shown, setting.line);
@@ -200,7 +204,9 @@ impl Reader<'_, '_> {
         if value.starts_with("$y$") {
             return self.missed(setting.shown, setting.line, UNKNOWN);
         }
-        if let Some(name) = kept(value) {
+        // `name:$2y$...`, as Apache writes them.
+        let after = value.split_once(':').map_or("", |(_, after)| after);
+        if let Some(name) = kept(value).or_else(|| kept(after)) {
             let algorithms = names::algorithms(name).unwrap_or_default();
             return self.set(&algorithms, setting.shown, setting.line);
         }
@@ -384,28 +390,39 @@ impl Reader<'_, '_> {
             return true;
         }
         let mut is_left = false;
+        let mut on = Vec::new();
         for word in one.value.split([',', ' ', '|', ':', ';']) {
             let word = word.trim_matches(['"', '\'', '[', ']']);
             // Apache and OpenSSL take some away again.
-            if word.is_empty() || word.starts_with(['-', '!']) {
+            if let Some(gone) = word.strip_prefix(['-', '!']) {
+                let gone = names::version(gone, true);
+                on.retain(|on| Some(*on) != gone);
+                continue;
+            }
+            if word.is_empty() {
                 continue;
             }
             let word = word.trim_start_matches('+');
             if let Some(version) = names::version(word, true) {
-                self.tls(shown, line).versions.insert(version);
+                on.push(version);
             } else if matches!(
                 &*word.to_ascii_lowercase(),
                 "all" | "any" | "auto" | "default" | "tls" | "ssl" | "sslv23" | "tls_auto"
             ) {
                 is_left = true;
             } else if one.low.ends_with("protocol") && !is_open(word) {
+                if !on.is_empty() {
+                    self.tls(shown, line).versions.extend(on);
+                }
                 return self.protocol(one);
             } else {
                 self.missed(shown, line, reason(word));
             }
         }
+        if is_left || !on.is_empty() {
+            self.tls(shown, line).versions.extend(on);
+        }
         if is_left {
-            self.tls(shown, line);
             self.missed(shown, line, LEFT);
         }
         true
@@ -547,6 +564,9 @@ impl Reader<'_, '_> {
             }
             Some(true) => self.missed(shown, line, ENCRYPTS),
             None if is_code(&["key", "keyid", "keyarn", "keyname", "password", "secret"]) => {}
+            None if is_open(one.value) && is_code(&["encrypted", "encryption", "enabled"]) => {
+                self.missed(shown, line, CHOSEN);
+            }
             None => return false,
         }
         true
@@ -593,7 +613,8 @@ impl Reader<'_, '_> {
             return;
         }
         if is_open(value) {
-            if one.is_crypto() || value.contains(OPEN_NAMED) {
+            let is_switch = low == "enabled" && shown.to_ascii_lowercase().contains("encrypt");
+            if is_switch || one.is_crypto() || value.contains(OPEN_NAMED) {
                 self.missed(shown, line, CHOSEN);
             }
             return;
@@ -676,7 +697,7 @@ impl CipherList {
             is_known: false,
         };
         let mut banned = Vec::new();
-        for (count, word) in text.split([':', ',', ' ', '\n', '\t']).enumerate() {
+        for (count, word) in text.split([':', ',', ' ', '\n', '\t', '|']).enumerate() {
             if count > MAX_WORDS {
                 list.missed.push(TOO_MUCH);
                 break;
@@ -806,6 +827,15 @@ const ENCRYPTED_WITH_AES: &[&str] = &[
     "aws_launch_template",
     "aws_rds_cluster",
     "aws_redshift_cluster",
+    "AWS::AutoScaling::LaunchConfiguration",
+    "AWS::DocDB::DBCluster",
+    "AWS::EC2::Instance",
+    "AWS::EC2::LaunchTemplate",
+    "AWS::EC2::Volume",
+    "AWS::EFS::FileSystem",
+    "AWS::RDS::DBCluster",
+    "AWS::RDS::DBInstance",
+    "AWS::Redshift::Cluster",
 ];
 
 const ALGORITHM: &[&str] = &[
@@ -876,7 +906,12 @@ const CHOICES: &[&str] = &[
     "value",
     "values",
 ];
-const ENVOY: &[&str] = &[".DownstreamTlsContext", ".UpstreamTlsContext"];
+const ENVOY: &[&str] = &[
+    ".DownstreamTlsContext",
+    ".UpstreamTlsContext",
+    ".QuicDownstreamTransport",
+    ".QuicUpstreamTransport",
+];
 const KEY_KINDS: &[&str] = &["algorithm", "keyalgorithm", "keytype", "type", "kty"];
 const SIZES: &[&str] = &[
     "rsabits",
@@ -1079,6 +1114,19 @@ fn is_hash(value: &str) -> bool {
 /// How a password is kept, by the start of what is kept of it. The programs that
 /// check it go by the same.
 fn kept(value: &str) -> Option<&'static str> {
+    if let Some((kind, rest)) = value
+        .strip_prefix('{')
+        .and_then(|rest| rest.split_once('}'))
+    {
+        let name = match kind {
+            "SHA" | "SSHA" => "SHA-1",
+            "SHA256" | "SSHA256" => "SHA-256",
+            "SHA512" | "SSHA512" => "SHA-512",
+            "MD5" | "SMD5" => "MD5",
+            _ => return None,
+        };
+        return (rest.len() > 20).then_some(name);
+    }
     let (kind, rest) = value.strip_prefix('$')?.split_once('$')?;
     let name = match kind {
         "2" | "2a" | "2b" | "2x" | "2y" => "bcrypt",

@@ -9,11 +9,12 @@ and the folder beside it.
 
 | Language | Files |
 | --- | --- |
-| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, any other |
+| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, any other |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
-| nginx | By what is in the file, since its settings have no name of their own |
+| nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
 | Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
+| Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
@@ -51,10 +52,14 @@ is the script's `own-call`.
   `"$TOOL" x` are reported as running a command that is only known when it runs, and
   `. ./other.sh` as running a script that is not there, unless a file with that name
   was read, wherever it is.
-- **It is in another file.** `include` in nginx, SSH, OpenSSL and MySQL and
+- **It is in another file.** `include` in nginx, Apache, SSH, OpenSSL and MySQL and
   `configSource` in .NET are reported when no such file was read. For `conf.d/*.conf`
   one has to be in a folder with that name. The files that nginx itself brings, such
   as `mime.types`, set nothing here and are left out.
+
+- **The program's own default decides.** Apache encrypts a session as soon as it has a
+  passphrase. Without a cipher in the same file that is reported as left to the
+  default, because another file can have it.
 
 `!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
 of a list is.
@@ -84,6 +89,30 @@ the table is asked, as Microsoft's documentation has them:
 - Where a transformation takes a setting out, it isn't in use.
 
 Names of classes and assemblies aren't settings. What is in them is found where they are.
+
+## CloudFormation
+
+A template is YAML or JSON with functions in it. `!Sub a` and `{"Fn::Sub": "a"}` are the
+same, so both become the second before anything is asked.
+
+- `Fn::Sub`, `Fn::Join` and `Fn::Base64` make a text. It is put together with a mark for
+  each `${…}` and `Ref`, so a script in `UserData` is read by the reader for shell. Its
+  findings are at the line where the text begins when it is made of a list.
+- What `Ref`, `Fn::If`, `Fn::FindInMap` and the others give is chosen when it is used. No
+  side of a condition is taken, and neither is the default of a parameter. What stands
+  in `Parameters`, `Mappings` and `Outputs` is in use only where a resource asks for it,
+  so nothing there is a finding.
+- A resource says its kind, as in Terraform. A key of KMS without a `KeySpec` is AES-256
+  in GCM, as Amazon documents. A certificate without a `KeyAlgorithm` is left to the
+  service.
+- Nested stacks are reported when their template isn't there.
+
+## Envoy
+
+The type of a message says what it is: `DownstreamTlsContext` is TLS even with nothing in
+it. `[A|B]` in a list of suites is a group of equal ones. Settings that Envoy gets from
+another program when it runs (`ads_config`, `lds_config`) are reported, and so are files
+that it watches and that weren't read.
 
 ## Secrets
 
