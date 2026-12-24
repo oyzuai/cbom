@@ -8,18 +8,18 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 - **Said**: the program says that it doesn't know what this does.
 - **Open**: the program says nothing, says something wrong, or it couldn't be tried. Most of
   these are no mistakes: reading the date of a certificate has no algorithm. They stay
-  open until someone writes that down in `watch/decided.toml`, or for Go in
-  `knowledge/go.json`.
+  open until someone writes that down in `watch/decided.toml`, or for Go and
+  Java in `knowledge/`.
 
 | Library | Release | Names | Named | Said | Open | Checked |
 | --- | --- | --- | --- | --- | --- | --- |
 | Go | 1.28rc1 | 381 | 133 | 0 | 0 | yes |
 | Go | 1.27.5 | 381 | 133 | 0 | 0 | yes |
 | Go | 1.26.12 | 361 | 127 | 0 | 0 | yes |
-| Java (Eclipse Temurin) | 27.0.1.1+4 | 853 | 466 | 384 | 4 | no |
-| Java (Eclipse Temurin) | 25.0.5.1+2 | 852 | 466 | 383 | 4 | no |
-| Java (Eclipse Temurin) | 21.0.13.1+2 | 849 | 463 | 383 | 4 | no |
-| Java (Eclipse Temurin) | 17.0.21.1+2 | 816 | 446 | 367 | 4 | no |
+| Java (Eclipse Temurin) | 27.0.1.1+4 | 853 | 466 | 384 | 0 | yes |
+| Java (Eclipse Temurin) | 25.0.5.1+2 | 852 | 466 | 383 | 0 | yes |
+| Java (Eclipse Temurin) | 21.0.13.1+2 | 849 | 463 | 383 | 0 | yes |
+| Java (Eclipse Temurin) | 17.0.21.1+2 | 816 | 446 | 367 | 0 | yes |
 | Node.js | 26.15.1 | 437 | 251 | 155 | 26 | no |
 | Node.js | 25.9.0 | 372 | 208 | 134 | 25 | no |
 | Node.js | 24.24.0 | 437 | 251 | 155 | 26 | no |
@@ -101,14 +101,7 @@ New since 25.0.5.1+2: `Cipher: HPKE`. No longer there: nothing.
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096 | nothing |
-
-<details><summary>4 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `SecureRandom: `: `NativePRNG`, `NativePRNGBlocking`, `NativePRNGNonBlocking`
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096 | the same |
 
 ## Java (Eclipse Temurin) 25.0.5.1+2
 
@@ -116,14 +109,7 @@ New since 21.0.13.1+2: `KDF: HKDF-SHA256`, `KDF: HKDF-SHA384`, `KDF: HKDF-SHA512
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | nothing |
-
-<details><summary>4 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `SecureRandom: `: `NativePRNG`, `NativePRNGBlocking`, `NativePRNGNonBlocking`
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
 
 ## Java (Eclipse Temurin) 21.0.13.1+2
 
@@ -131,27 +117,13 @@ New since 17.0.21.1+2: `AlgorithmParameters: 1.2.840.113549.1.1.7`, `AlgorithmPa
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | nothing |
-
-<details><summary>4 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `SecureRandom: `: `NativePRNG`, `NativePRNGBlocking`, `NativePRNGNonBlocking`
-
-</details>
+| nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
 
 ## Java (Eclipse Temurin) 17.0.21.1+2
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | nothing |
-
-<details><summary>4 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `SecureRandom: `: `NativePRNG`, `NativePRNGBlocking`, `NativePRNGNonBlocking`
-
-</details>
+| nothing | X25519, P-256, P-384, P-521, X448, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
 
 ## Node.js 26.15.1
 
