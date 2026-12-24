@@ -4,8 +4,8 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22 with npm (which fetches the bundlers, bun and deno), python3, helm 3,
-# terraform, php, ruby and bcprov.jar
+# gcc, zig 0.17, cargo, node 22 with npm (which fetches the bundlers, bun and deno),
+# python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
 set -euo pipefail
@@ -16,6 +16,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
+
+# The folder of the headers alone, without those of the system beside it.
+openssl_headers() {
+  mkdir -p "$work/headers" && cp -rL /usr/include/openssl "$work/headers"
+  cp -rL /usr/include/"$(gcc -print-multiarch)"/openssl "$work/headers" 2>/dev/null || true
+  echo "$work/headers"
+}
 
 go_program() { # folder, system, processor, name, more flags
   (cd "$here/src/go" && CGO_ENABLED=0 GOOS=$2 GOARCH=$3 \
@@ -83,6 +90,31 @@ cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
 cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
 
 bash "$here/android.sh"
+# C. Zig is a compiler for other systems with all they need, except OpenSSL: a
+# library with the names of its functions takes its place.
+c="$here/src/c"
+mkdir "$work/c" && cd "$work/c"
+gcc -s -O2 "$c/planted.c" -lcrypto -lssl -o c-linux-amd64
+gcc -O0 "$c/planted.c" -lcrypto -lssl -o c-linux-names
+gcc -O2 -c "$c/own.c" -DLIBRARY -o a_member_with_a_long_name.o
+ar rcD libown.a a_member_with_a_long_name.o
+gcc -s -O2 "$c/own.c" -o c-own
+gcc -O2 "$c/clean.c" -o c-clean
+gcc -s -O2 "$c/small.c" -lcrypto -o server
+nm -Du c-linux-amd64 | sed -nE 's/ +U ([A-Za-z0-9_]+)@OPENSSL.*/void \1(void) {}/p' > openssl.c
+zig cc -target aarch64-linux-gnu -shared openssl.c -o libcrypto.so
+zig cc -target aarch64-linux-gnu -s -O2 -isystem "$(openssl_headers)" "$c/planted.c" ./libcrypto.so -o c-linux-arm64
+zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c-windows-amd64.exe
+zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
+for program in c-*; do pack "$program" "$program"; done
+cp libown.a "$out"
+mkdir -p base/usr/bin base/etc app/app
+cp c-linux-amd64 base/usr/bin/tool
+printf 'NAME="Planted"\n' > base/etc/os-release
+cp server app/app
+python3 -I "$here/layers.py" base app usr/bin/tool image-layers.tar
+pack image-layers.tar image-layers.tar
+cd "$here"
 
 # JavaScript as it is published, installed and bundled.
 node_src=$here/src/node
@@ -140,8 +172,6 @@ python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
 python3 -I "$here/python.py" "$here/src/python" "$out"
 
 # What is not read yet.
-gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
-pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
 (cd "$work/rust" && cargo build -q --release)
 pack "$work/rust/target/release/planted" rust-linux-amd64
@@ -159,6 +189,7 @@ cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

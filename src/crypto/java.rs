@@ -2213,7 +2213,8 @@ fn keys(
         let Some(on) = on else { continue };
         let builder = builders.get(&on).copied().unwrap_or(on);
         builders.insert(*at, builder);
-        // Only pairs of keys sign, and only these have a specification.
+        // Only pairs of keys sign, and only these have a specification. The same
+        // builder can be for another key too, where that depends on a condition.
         if matches!(
             call.name,
             "setSignaturePaddings" | "setAlgorithmParameterSpec"
@@ -2259,10 +2260,11 @@ fn keys(
             }
             "setBlockModes" => {
                 all.found.entry(*at).or_default().extend(sizes);
-                let known = match pairs.contains(&builder) {
-                    true => Some(BTreeSet::from([Some(KeyKind::Pair)])),
-                    false => kinds.get(&builder).cloned(),
-                };
+                // Where no generator gets it, an AES key could too.
+                let known = kinds.get(&builder).map(|known| {
+                    let pair = pairs.contains(&builder).then_some(Some(KeyKind::Pair));
+                    known.iter().copied().chain(pair).collect()
+                });
                 all.kinds.extend(known.map(|known| (*at, known)));
             }
             _ => {}

@@ -259,6 +259,9 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
 
 /// The largest libraries have some ten.
 const MAX_TABLE: u64 = 64 << 20;
+/// How much of the names is kept while the files are read, and how much of one.
+const MAX_NAMES: usize = 4 << 20;
+const MAX_NAME: usize = 4096;
 
 /// This many names with an end each, and nothing but zeros after them.
 fn are_names(bytes: &[u8], count: usize) -> bool {
@@ -342,9 +345,18 @@ fn is_names(bytes: &[u8]) -> bool {
     !has_other && (lines.all(is_name) || !bytes.contains(&b'\n') && bytes.ends_with(b"\0"))
 }
 
+/// Leave a member of this size, of which this much is left.
+fn leave(input: &mut dyn Read, rest: u64, size: u64) -> io::Result<()> {
+    skip(input, rest)?;
+    // The last one may go without its padding.
+    io::copy(&mut (&mut *input).take(size % 2), &mut io::sink())?;
+    Ok(())
+}
+
 pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io::Result<()> {
     skip(input, AR.len() as u64)?;
-    loop {
+    let mut long_names = Vec::new();
+    for index in 0_usize.. {
         let mut header = Vec::with_capacity(60);
         (&mut *input).take(60).read_to_end(&mut header)?;
         if header.is_empty() {
@@ -358,34 +370,69 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
             .and_then(|size| size.trim().parse().ok())
             .ok_or_else(damaged)?;
         let name = String::from_utf8_lossy(&header[..16]);
-        let name = name.trim_end();
+        let mut name = name.trim_end().to_owned();
         let mut content = (&mut *input).take(size);
-        type Is = fn(&[u8]) -> bool;
-        let table: Option<(Is, &str)> = match name {
-            "/" => Some((is_symbols, "(symbols)")),
-            "/SYM64/" => Some((is_long_symbols, "(symbols)")),
-            "__.SYMDEF" => Some((is_apple_symbols, "(symbols)")),
-            "//" => Some((is_names, "(names)")),
+        if name == "//" {
+            long_names = Vec::new();
+            (&mut content)
+                .take(MAX_TABLE)
+                .read_to_end(&mut long_names)?;
+            // Whoever links with it takes this for names, whatever it is.
+            if content.limit() > 0 || index > 2 || !is_names(&long_names) {
+                let mut whole = io::Cursor::new(&long_names).chain(&mut content);
+                each("(names)", &mut whole);
+            }
+            long_names.truncate(MAX_NAMES);
+            long_names.shrink_to_fit();
+            let rest = content.limit();
+            leave(input, rest, size)?;
+            continue;
+        }
+        if let Some(length) = name.strip_prefix("#1/") {
+            // The BSD form has the name before the content.
+            let length = length.parse().ok();
+            let length = length.filter(|length| *length <= size.min(MAX_ATTRIBUTES));
+            let mut own = Vec::new();
+            (&mut content)
+                .take(length.ok_or_else(damaged)?)
+                .read_to_end(&mut own)?;
+            name = text(&own);
+        } else if let Some(at) = name.strip_prefix('/').and_then(|at| at.parse().ok()) {
+            // GNU's has it in the table that comes first.
+            let rest: Option<&[u8]> = long_names.get(at..);
+            // Windows ends them with a zero.
+            let is_end = |byte: &u8| matches!(byte, b'\n' | 0);
+            let end = rest.and_then(|rest| rest.iter().take(MAX_NAME).position(is_end));
+            if let (Some(rest), Some(end)) = (rest, end) {
+                name = text(&rest[..end]);
+            }
+        }
+        let is_table: Option<fn(&[u8]) -> bool> = match &*name {
+            // Those of Windows have two of these.
+            "/" if index < 2 => Some(is_symbols),
+            "/SYM64/" if index == 0 => Some(is_long_symbols),
+            "__.SYMDEF" | "__.SYMDEF SORTED" if index == 0 => Some(is_apple_symbols),
             _ => None,
         };
-        match table {
-            None => each(name.trim_end_matches('/'), &mut content),
-            Some((is_table, name)) => {
+        let shown = match name.trim_end_matches('/') {
+            "" | "/SYM64" | "__.SYMDEF" | "__.SYMDEF SORTED" => "(symbols)",
+            shown => shown,
+        };
+        match is_table {
+            None => each(shown, &mut content),
+            Some(is_table) => {
                 let mut bytes = Vec::new();
                 (&mut content).take(MAX_TABLE).read_to_end(&mut bytes)?;
                 // Anything can be called that, and nobody else would look at it.
                 if content.limit() > 0 || !is_table(&bytes) {
-                    each(name, &mut io::Cursor::new(bytes).chain(&mut content));
+                    each(shown, &mut io::Cursor::new(bytes).chain(&mut content));
                 }
             }
         }
         let rest = content.limit();
-        skip(input, rest)?;
-        // The last one may go without its padding.
-        if size % 2 == 1 {
-            io::copy(&mut (&mut *input).take(1), &mut io::sink())?;
-        }
+        leave(input, rest, size)?;
     }
+    Ok(())
 }
 
 /// Where a zip ends in these bytes, for each one. It begins wherever it likes:

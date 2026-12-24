@@ -5,8 +5,9 @@
 use std::{fs, io, path::Path, path::PathBuf};
 
 fn main() -> io::Result<()> {
-    // How files are opened and unpacked is up to the libraries too.
-    let mut files = vec![PathBuf::from("Cargo.lock")];
+    // How files are opened and unpacked is up to the libraries too, and to what
+    // of them is asked for.
+    let mut files = vec![PathBuf::from("Cargo.lock"), PathBuf::from("Cargo.toml")];
     for file in &files {
         println!("cargo:rerun-if-changed={}", file.display());
     }
