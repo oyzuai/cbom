@@ -184,6 +184,8 @@ const ALGORITHMS: &[Row] = &[
     ("SHA3-512", "hash", Some("SHA-3"), Some("512")),
     ("SHAKE128", "xof", Some("SHA-3"), Some("128")),
     ("SHAKE256", "xof", Some("SHA-3"), Some("256")),
+    ("cSHAKE128", "xof", Some("SHA-3"), Some("128")),
+    ("cSHAKE256", "xof", Some("SHA-3"), Some("256")),
     ("SipHash", "mac", Some("SipHash"), None),
     ("SLH-DSA", "signature", Some("SLH-DSA"), None),
     ("SM2", "other", Some("SM2"), None),

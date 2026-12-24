@@ -285,6 +285,31 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "large settings, many times",
+            format!(
+                "import subprocess\ne={{{}}}\n{}",
+                each(60_000, &|n| format!("\"SSL_{n}\":\"AES256\",")),
+                "subprocess.run([\"x\"],env={**e,**e})\n".repeat(20_000)
+            ),
+        ),
+        (
+            "settings of settings",
+            format!(
+                "import subprocess,os\ne=os.environ.copy()\n{}",
+                "e.update({**e,**e})\ne=dict(e,a=\"b\")\nsubprocess.run([\"x\"],env=e)\n"
+                    .repeat(3_000)
+            ),
+        ),
+        (
+            "long addresses, many times",
+            format!(
+                "import requests\na=\"{}\"\n{}",
+                "h".repeat(3_000_000),
+                "requests.get(a)\nrequests.get(a+x)\nrequests.get(\"{}\".format(a))\n"
+                    .repeat(20_000)
+            ),
+        ),
+        (
             "every word can be many",
             format!(
                 "import subprocess\n{}{}",
