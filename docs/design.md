@@ -206,8 +206,22 @@ Whether it also checks who answers is a word on each place (`crypto/checks.rs`):
 or `hostname-off` where the certificate can be that of anyone. It comes from what is
 written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
 as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
-reaches isn't told. A value that is only known when the program runs is reported as
-not read. No word means that nothing was seen, and never that the check is on.
+reaches isn't told. In a Go program the type `tls.Config` tells where in it
+`InsecureSkipVerify` is, and code that makes one and puts a 1 there turns the check
+off. One that isn't made in the same function, is on the stack or is laid out by the
+compiler in the data of the program isn't seen, which the source can still show. With a
+`VerifyConnection` of its own the program may check by itself.
+
+Java has no setting for it: a program gives the platform a class of its own that says
+yes to everything. `java/checks.rs` looks at each method that is asked. Its code is
+followed along every way, from the class or from the words of the source, and what can
+come to its end without calling anything that could be a check lets everyone through. If
+there is a check on other ways only the running program knows. A call of one's own is
+taken to be a check, whatever it does. Classes and settings of libraries that do the same
+(`NoopHostnameVerifier`, `setTrustAll(true)`) are known by name. In a dependency none of
+this is told: many bring such a class for whoever asks for it, and that isn't yet a use.
+
+A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes

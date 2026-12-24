@@ -10,7 +10,7 @@ use super::{is_of_tink, mapping::Libraries};
 use crate::Budget;
 use std::{borrow::Cow, collections::BTreeSet};
 
-pub(super) use flow::follow;
+pub(super) use flow::{follow, ways_past};
 
 /// All types of methods as Java writes them, in bytes. Large apps have a tenth.
 const MAX_KINDS: usize = 64 << 20;

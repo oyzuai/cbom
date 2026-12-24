@@ -1827,6 +1827,42 @@ fn used(answer: &Value) -> Vec<String> {
         .collect()
 }
 
+/// `import okhttp3.*` doesn't say which names are from there.
+#[test]
+fn what_connects_is_known_by_an_import_of_its_whole_package() {
+    for (package, call) in [
+        ("okhttp3", "new Request.Builder().url(ADDRESS).build()"),
+        (
+            "okhttp3",
+            "new Request.Builder().url(HttpUrl.parse(ADDRESS)).build()",
+        ),
+        ("retrofit2", "new Retrofit.Builder().baseUrl(ADDRESS)"),
+        ("org.apache.http.client.methods", "new HttpGet(ADDRESS)"),
+        (
+            "com.android.volley.toolbox",
+            "new StringRequest(ADDRESS, a, b)",
+        ),
+        ("org.jsoup", "Jsoup.connect(ADDRESS)"),
+        (
+            "org.springframework.web.client",
+            "new RestTemplate().getForObject(ADDRESS, a)",
+        ),
+        ("java.net", "new URL(ADDRESS).openStream()"),
+    ] {
+        let java = |address: &str| {
+            java_source(&format!(
+                "package a; import {package}.*;\nclass A {{ Object f(Object a, Object b, String u) \
+                 {{ return {}; }} }}",
+                call.replace("ADDRESS", address)
+            ))
+        };
+        let answer = java("\"https://example.com\"");
+        assert_eq!(used(&answer), ["TLS"], "{package} {call}: {answer}");
+        assert!(used(&java("\"http://example.com\"")).is_empty(), "{call}");
+        assert_eq!(state(&java("u")), "partial", "{call}");
+    }
+}
+
 #[test]
 fn java_source_is_read_as_java_reads_it() {
     let program = |members: &str| {
