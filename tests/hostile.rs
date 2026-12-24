@@ -2220,13 +2220,25 @@ fn a_block_mode_goes_to_each_key_that_gets_it() {
     const TEXT: &str = "Ljava/lang/String;";
     const SPEC: &str = "Ljava/security/spec/AlgorithmParameterSpec;";
     let builder = "android/security/keystore/KeyGenParameterSpec$Builder";
-    let answer = |makers: &[(&str, &str, &str, &str)]| {
+    let answer = |makers: &[(&str, &str, &str, &str)], signs: bool| {
         let mut made = Class::default();
         let (array, mode) = (made.array(), made.load("ECB"));
+        let padding = made.load("PKCS1");
         let start = made.call("a/B", "start", &format!("()L{builder};"));
         let kind = format!("([{TEXT})L{builder};");
         let modes = made.call_on(builder, "setBlockModes", &kind);
+        let paddings = made.call_on(builder, "setSignaturePaddings", &kind);
         let build = made.call_on(builder, "build", &format!("(){SPEC}"));
+        // The builder is still there for the next call on it.
+        let padded = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &padding,
+            &[0x53, 0x4d, 0x2c],
+            &paddings,
+        ]
+        .concat();
         let mut code = [
             &[0x04][..],
             &array,
@@ -2236,6 +2248,7 @@ fn a_block_mode_goes_to_each_key_that_gets_it() {
             &start,
             &[0x2b],
             &modes,
+            if signs { &padded } else { &[] },
             &build,
             &[0x4d],
         ]
@@ -2280,7 +2293,23 @@ fn a_block_mode_goes_to_each_key_that_gets_it() {
         (&[other], &[], false),
         (&[aes, other], &["AES", "AES-ECB"], false),
     ] {
-        let (found, said) = answer(makers);
+        let (found, said) = answer(makers, false);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
+    // Only pairs of keys sign, but it can depend on a condition that this one does.
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB", "RSASSA-PKCS1"][..], true),
+        (&[pair], &["RSA", "RSASSA-PKCS1"], true),
+        (
+            &[aes, pair],
+            &["AES", "AES-ECB", "RSA", "RSASSA-PKCS1"],
+            true,
+        ),
+        // A helper for keys of every kind.
+        (&[], &["RSASSA-PKCS1"], false),
+    ] {
+        let (found, said) = answer(makers, true);
         assert_eq!(found, names, "{makers:?}");
         assert_eq!(!said.contains("without saying"), is_told, "{said}");
     }
