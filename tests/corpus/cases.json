@@ -4136,6 +4136,11 @@
   ],
   "joined": [
     {
+      "stack": "C#",
+      "source": "csharp",
+      "artifact": "joined.dll"
+    },
+    {
       "stack": "Go",
       "source": "go",
       "artifact": "go-joined.zst"
