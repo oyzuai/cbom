@@ -70,11 +70,13 @@ the lists under the table say what is known to go wrong.
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
 | Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| CloudFormation | Template | In part, and it says so | 2 of 2 | 1 of 1 | 3 of 3 | – | – | 1 of 1 | – | – |
 | PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
@@ -181,13 +183,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
-| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
+| CloudFormation | Templates | **Started** | **Started** |
+| Pulumi, Bicep | Templates | Not yet | Not yet |
 | Ansible, Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
-| Settings of nginx, Apache, HAProxy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
-| Settings of Envoy, Java and IIS | Files | Not yet | Not yet |
+| Settings of Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
