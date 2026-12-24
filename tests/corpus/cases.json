@@ -1228,6 +1228,224 @@
         "kind": "digest",
         "evidence": "config"
       }
+    ],
+    "python": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "AES-CTR-128",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "RC4-128",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "XSalsa20-Poly1305",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "in": "library.py"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "in": "library.py"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "BLAKE2s",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA-512/256",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "HMAC",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature",
+        "in": "others.py"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "in": "library.py"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "in": "own.py"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password",
+        "in": "own.py"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "in": "library.py"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password",
+        "in": "others.py"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password",
+        "in": "others.py"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "in": "own.py"
+      }
+    ],
+    "python-tests": [
+      {
+        "name": "SHA3-384",
+        "kind": "digest",
+        "in": "test_planted.py"
+      }
+    ],
+    "python-app": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "in": "main.py"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "dependency-call",
+        "in": "helper.py"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "dependency-call",
+        "in": "helper.py"
+      }
+    ],
+    "python-zipapp": [
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest"
+      }
+    ],
+    "python-notebook": [
+      {
+        "name": "SHA3-224",
+        "kind": "digest"
+      }
     ]
   },
   "cases": [
@@ -1764,15 +1982,97 @@
       "stack": "Python",
       "shape": "Wheel",
       "planted": [
+        "python"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "needs the cryptography library Crypto, which",
+        "needs the cryptography library argon2, which",
+        "needs the cryptography library bcrypt, which",
+        "needs the cryptography library cryptography, which",
+        "needs the cryptography library jwt, which",
+        "needs the cryptography library nacl, which"
+      ],
+      "also": {
+        "AES-128": "The key of AES in counter mode",
+        "SHA-384": "HKDF and the signature of the token use it",
+        "SHA-512": "HMAC is given it"
+      }
+    },
+    {
+      "artifact": "planted-1.0.0.tar.gz",
+      "stack": "Python",
+      "shape": "Source package",
+      "planted": [
+        "python",
+        "python-tests"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "pyproject.toml",
+        "needs the cryptography library Crypto, which",
+        "needs the cryptography library argon2, which",
+        "needs the cryptography library bcrypt, which",
+        "needs the cryptography library cryptography, which",
+        "needs the cryptography library jwt, which",
+        "needs the cryptography library nacl, which"
+      ],
+      "also": {
+        "AES-128": "The key of AES in counter mode",
+        "SHA-384": "HKDF and the signature of the token use it",
+        "SHA-512": "HMAC is given it"
+      }
+    },
+    {
+      "artifact": "app.pyz",
+      "stack": "Python",
+      "shape": "Program in one file (zipapp)",
+      "planted": [
+        "python-zipapp"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "python-app.tar.gz",
+      "stack": "Python",
+      "shape": "Program with its packages installed",
+      "planted": [
+        "python-app"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "notebook.ipynb",
+      "stack": "Python",
+      "shape": "Notebook",
+      "planted": [
+        "python-notebook"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compiled-1.0.0-py3-none-any.whl",
+      "stack": "Python",
+      "shape": "Wheel with only compiled files",
+      "planted": [
         "md5"
       ],
       "coverage": "not-covered",
       "unread": [
-        "Python is not read yet"
+        "is compiled Python without its source"
       ],
       "misses": {
-        "MD5": "Python is not read yet"
+        "MD5": "Compiled Python is not read without its source"
       }
+    },
+    {
+      "artifact": "clean-1.0.0-py3-none-any.whl",
+      "stack": "Python",
+      "shape": "Wheel without cryptography",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "rust-linux-amd64.zst",

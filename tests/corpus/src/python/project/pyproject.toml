@@ -1,0 +1,8 @@
+[project]
+name = "planted"
+version = "1.0.0"
+dependencies = ["argon2-cffi", "bcrypt", "cryptography", "pycryptodome", "PyJWT", "PyNaCl"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
