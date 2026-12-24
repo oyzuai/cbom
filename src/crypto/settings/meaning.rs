@@ -8,6 +8,7 @@
 use super::{
     super::{
         algorithms::{curve, size, ssh, tls, Algorithm},
+        checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
     },
     names::{self, Algorithms, Word},
@@ -126,20 +127,30 @@ impl Reader<'_, '_> {
         line: u32,
         evidence: Evidence,
     ) -> &mut Finding {
+        let place = self.place(symbol, line, evidence);
+        self.into.found(algorithm, function, place)
+    }
+
+    fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
         self.said += 1;
         let evidence = match evidence {
             Evidence::OwnCall if self.installed => Evidence::DependencyCall,
             evidence => evidence,
         };
-        let place = Occurrence {
+        Occurrence {
             evidence,
             location: self.file.path.to_owned(),
             line: Some(self.at(line)),
             symbol: symbol.replace([OPEN, OPEN_NAMED], "?"),
             caller: self.caller.clone(),
             source: None,
-        };
-        self.into.found(algorithm, function, place)
+        }
+    }
+
+    /// TLS, and what the same place shows of its check of certificates.
+    pub(super) fn checked(&mut self, checks: Checks, symbol: &str, line: u32, evidence: Evidence) {
+        let place = self.place(symbol, line, evidence);
+        self.into.found_checked(checks, place);
     }
 
     pub(super) fn set(&mut self, algorithms: &[Algorithm], symbol: &str, line: u32) {
@@ -170,6 +181,15 @@ impl Reader<'_, '_> {
         let low = low(setting.name);
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
             return;
+        }
+        if checks::is_setting(&low) {
+            if is_open(value) {
+                return self.missed(setting.shown, setting.line, checks::MAYBE);
+            }
+            let checks = checks::setting(&low, value);
+            if checks != Checks::Unseen {
+                return self.checked(checks, setting.shown, setting.line, Evidence::Config);
+            }
         }
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);

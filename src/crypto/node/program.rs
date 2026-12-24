@@ -294,7 +294,7 @@ impl<'a> Program<'a> {
         self.tokens[index as usize].start as usize
     }
 
-    fn pair(&self, index: u32) -> u32 {
+    pub fn pair(&self, index: u32) -> u32 {
         self.tokens[index as usize].pair
     }
 

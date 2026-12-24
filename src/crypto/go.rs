@@ -116,6 +116,10 @@ impl Build {
             Some(23) if !off("tlskyber=0") => groups.push("X25519Kyber768Draft00"),
             _ => {}
         }
+        // What the standard doesn't approve is left out as if it weren't there.
+        if self.minor >= Some(24) && matches!(self.setting("fips140"), Some("on" | "only")) {
+            groups.retain(|group| *group != "X25519");
+        }
         // Go 1.27.5 can leave out the weaker ones, whatever the program chooses.
         let kept: &[&str] = match self.setting("tlskex") {
             Some("no256ecc") => &["P-384", "P-521"],
@@ -721,6 +725,10 @@ mod tests {
             (27, "tlskex=all", 7),
             (27, "gotestjsonbuildtext=1,tlskex=no256ecc", 5),
             (27, "tlskex=pq", 3),
+            (27, "fips140=on", 6),
+            (27, "fips140=only,tlskex=no256ecc", 5),
+            (27, "fips140=debug", 7),
+            (23, "fips140=on", 5),
         ] {
             assert_eq!(groups(minor, debug), expected, "go1.{minor} {debug}");
         }
