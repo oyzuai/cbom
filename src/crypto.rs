@@ -447,6 +447,20 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+/// What a system knows about time zones, terminals, languages and libraries, by
+/// how each begins, and where that is short also by the folder it is for.
+fn is_system_data(bytes: &[u8], path: &str) -> bool {
+    let has = |mark: &[u8]| bytes.starts_with(mark);
+    has(b"TZif")
+        || has(b"glibc-ld.so.cache")
+        || has(b"ld.so-1.7.0\0")
+        // Translations.
+        || has(&[0xde, 0x12, 0x04, 0x95])
+        || (has(&[0x1a, 0x01]) || has(&[0x1e, 0x02])) && path.contains("/terminfo/")
+        || path.contains("/locale/")
+            && matches!(bytes, [_, 0x11, 0x03, 0x20, ..] | [_, 0x07, 0x09, 0x20, ..] | [_, 0x10, 0x05, 0x20, ..])
+}
+
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
@@ -576,9 +590,13 @@ fn kind(file: &File) -> Kind {
     }
     let is_text = settings::is_text(bytes);
     let is_inert = if is_text {
-        is_prose(bytes, name, extension)
+        // The linker of GNU takes these for a library.
+        let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
+        is_script || is_prose(bytes, name, extension)
     } else {
-        is_media(bytes, extension) || is_about_code(bytes, extension)
+        is_system_data(bytes, file.path)
+            || is_media(bytes, extension)
+            || is_about_code(bytes, extension)
     };
     if is_inert {
         return Kind::Inert;

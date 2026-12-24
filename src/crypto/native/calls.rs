@@ -7,7 +7,10 @@
 
 use crate::Budget;
 use object::{
-    read::pe::{ImageNtHeaders, ImageThunkData, Import, PeFile},
+    read::{
+        macho::{MachOFile64, Section},
+        pe::{ImageNtHeaders, ImageThunkData, Import, PeFile},
+    },
     Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable, RelocationTarget,
     SectionKind, SymbolKind,
 };
@@ -226,9 +229,9 @@ impl<'a> Code<'a> {
             Machine::Arm64 => {
                 let word = |at: usize| u32_at(bytes, at).unwrap_or(0);
                 for at in (0..bytes.len().saturating_sub(7)).step_by(4) {
-                    // adrp x16, page; ldr x17, [x16, rest]
+                    // adrp x16, page; ldr x17, [x16, rest]. On macOS both x16.
                     let (page, load) = (word(at), word(at + 4));
-                    if page & 0x9f00_001f != 0x9000_0010 || load & 0xffc0_03ff != 0xf940_0211 {
+                    if page & 0x9f00_001f != 0x9000_0010 || load & 0xffc0_03fe != 0xf940_0210 {
                         continue;
                     }
                     let here = part.address + at as u64;
@@ -348,6 +351,16 @@ impl<'a> Code<'a> {
                     registers[into] = Some(Argument::Number(0));
                     first + 2
                 }
+                // mov register, register: without optimization, all arguments
+                // come from another one.
+                0x89 if direct && rex & 8 != 0 => {
+                    registers[other] = registers[into];
+                    first + 2
+                }
+                0x8b if direct && rex & 8 != 0 => {
+                    registers[into] = registers[other];
+                    first + 2
+                }
                 // mov, lea, and arithmetic, which change the register.
                 0x89 | 0x01 | 0x29 | 0x31 | 0x09 | 0x21 if direct => {
                     registers[other] = None;
@@ -435,6 +448,9 @@ fn arm64(code: &[u8], from: usize, base: u64) -> [Option<Argument>; 16] {
         } else if word & 0x7fff_ffe0 == 0x2a1f_03e0 {
             // mov register, zero
             registers[into] = Some(Argument::Number(0));
+        } else if word & 0xffe0_ffe0 == 0xaa00_03e0 {
+            // mov register, register
+            registers[into] = registers[(word >> 16 & 31) as usize];
         } else if word & 0xfc00_0000 == 0x9400_0000 || word & 0xffff_fc1f == 0xd63f_0000 {
             registers = [None; 32];
         } else if changes_first(word) {
@@ -456,6 +472,70 @@ fn changes_first(word: u32) -> bool {
     }
 }
 
+/// What the AES instructions of the processor are used for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Aes {
+    None,
+    /// Some are there. They also make a fast hash that keeps no secret.
+    Unclear,
+    /// Those that make the keys of the rounds, too, which nothing else needs.
+    Encrypts,
+}
+
+/// `code` is where the file has its code.
+pub(super) fn aes(object: &object::File, bytes: &[u8], code: &[std::ops::Range<usize>]) -> Aes {
+    let parts = code.iter().filter_map(|range| bytes.get(range.clone()));
+    let of = |part: &[u8]| match object.architecture() {
+        object::Architecture::X86_64 | object::Architecture::I386 => aes_of_intel(part),
+        object::Architecture::Aarch64 => {
+            // aese register, register
+            let words = part.as_chunks::<4>().0.iter();
+            let mut words = words.map(|word| u32::from_le_bytes(*word));
+            match words.any(|word| word & 0xffff_fc00 == 0x4e28_4800) {
+                true => Aes::Unclear,
+                false => Aes::None,
+            }
+        }
+        _ => Aes::None,
+    };
+    parts.map(of).max().unwrap_or(Aes::None)
+}
+
+fn aes_of_intel(code: &[u8]) -> Aes {
+    let mut found = Aes::None;
+    for at in 1..code.len().saturating_sub(4) {
+        // Before the number of the instruction are 66, perhaps with a register
+        // prefix, or the three bytes of the newer form, which end in what stands
+        // for 66.
+        let (map, rest) = match code[at] {
+            0x0f => {
+                let before = match code[at - 1] {
+                    0x40..=0x4f if at > 1 => code[at - 2],
+                    byte => byte,
+                };
+                if before != 0x66 {
+                    continue;
+                }
+                (code[at + 1], at + 2)
+            }
+            0xc4 if code[at + 2] & 3 == 1 => match code[at + 1] & 0x1f {
+                2 => (0x38, at + 3),
+                3 => (0x3a, at + 3),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        match (map, code[rest]) {
+            // aeskeygenassist
+            (0x3a, 0xdf) => return Aes::Encrypts,
+            // aesenc, aesenclast, aesdec, aesdeclast
+            (0x38, 0xdc..=0xdf) => found = Aes::Unclear,
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Where the addresses of these functions are put when the program is loaded.
 pub(super) fn slots(
     object: &object::File,
@@ -468,6 +548,10 @@ pub(super) fn slots(
         if let Ok(file) = PeFile::<object::pe::ImageNtHeaders64>::parse(bytes) {
             windows_slots(&file, wanted, budget, &mut slots)?;
         }
+        return Some(slots);
+    }
+    if let object::File::MachO64(file) = object {
+        apple_slots(file, wanted, budget, &mut slots)?;
         return Some(slots);
     }
     let table = object.dynamic_symbol_table();
@@ -488,6 +572,49 @@ pub(super) fn slots(
         }
     }
     Some(slots)
+}
+
+fn apple_slots(
+    file: &MachOFile64<object::Endianness>,
+    wanted: &HashMap<String, usize>,
+    budget: &Budget,
+    slots: &mut HashMap<u64, usize>,
+) -> Option<()> {
+    let endian = file.endian();
+    let Ok(mut commands) = file.macho_load_commands() else {
+        return Some(());
+    };
+    let mut table = None;
+    while let Ok(Some(command)) = commands.next() {
+        budget.spend(16)?;
+        if let Ok(Some(known)) = command.dysymtab() {
+            table = known.indirect_symbols(endian, file.data()).ok();
+        }
+    }
+    let Some(table) = table else {
+        return Some(());
+    };
+    for section in file.sections().take(MAX_SEGMENTS) {
+        let own = section.macho_section();
+        // Stubs are code, which is read like all other.
+        if section.kind() == SectionKind::Text {
+            continue;
+        }
+        let entries = own.indirect_symbols(endian, table).unwrap_or_default();
+        for (at, entry) in (section.address()..).step_by(8).zip(entries) {
+            budget.spend(32)?;
+            let index = object::SymbolIndex(entry.get(endian).0 as usize);
+            let Ok(symbol) = file.symbol_by_index(index) else {
+                continue;
+            };
+            let name = symbol.name().unwrap_or_default();
+            budget.spend(name.len())?;
+            if let Some(index) = wanted.get(name.strip_prefix('_').unwrap_or(name)) {
+                slots.insert(at, *index);
+            }
+        }
+    }
+    Some(())
 }
 
 fn windows_slots<Pe: ImageNtHeaders>(

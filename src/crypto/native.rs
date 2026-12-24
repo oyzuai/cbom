@@ -10,8 +10,8 @@ mod calls;
 mod names;
 
 use super::{
-    algorithms::{curve, named, tls},
-    Cryptography, Evidence, File, Occurrence,
+    algorithms::{curve, named, tls, Algorithm},
+    marks, Cryptography, Evidence, File, Occurrence,
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
@@ -30,7 +30,9 @@ const DAMAGED: &str = "has a damaged list of its functions";
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
 const NAMELESS: &str =
-    "has no names of the functions in it, so cryptography that it brings itself can't be ruled out";
+    "has no names of its own functions, so of the cryptography it brings itself only what has fixed tables is told, and not RC4 or X25519";
+const BY_PROCESSOR: &str =
+    "uses the AES instructions of the processor, for encryption or only to spread a hash table";
 /// The names of a file are read once, and no real one has this many.
 const MAX_SYMBOLS: usize = 4_000_000;
 const MAX_PROCESSORS: usize = 32;
@@ -81,8 +83,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     }
     let names = Names::read(&object, file)?;
     into.needs(&object, file);
-    let known = found(into, file, &object, &names);
-    if !names.says_what_it_has && !known {
+    found(into, file, &object, &names);
+    if !names.says_what_it_has {
         into.missed(file.path, NAMELESS);
     }
     Ok(())
@@ -102,9 +104,7 @@ pub(super) fn libraries(into: &mut Cryptography, file: &File) {
         return into.missed(file.path, BROKEN);
     };
     match Names::read(&object, file) {
-        Ok(names) => {
-            found(into, file, &object, &names);
-        }
+        Ok(names) => found(into, file, &object, &names),
         Err(why) => into.missed(file.path, why),
     }
 }
@@ -172,12 +172,11 @@ impl Names {
             name.split('@').next().unwrap_or(name).to_owned()
         };
         let relocatable = object.kind() == ObjectKind::Relocatable;
+        names.says_what_it_has = relocatable;
         let mut count = 0;
-        let all = object
-            .symbols()
-            .map(|symbol| (symbol, relocatable || apple));
+        let all = object.symbols().map(|symbol| (symbol, false));
         let dynamic = object.dynamic_symbols().map(|symbol| (symbol, true));
-        for (symbol, is_seen) in all.chain(dynamic) {
+        for (symbol, is_dynamic) in all.chain(dynamic) {
             count += 1;
             // Reading a name goes through it to its end.
             let name = symbol.name().unwrap_or_default();
@@ -191,10 +190,14 @@ impl Names {
                 names.calls.insert(plain(name));
             } else if symbol.is_definition() {
                 let is_code = symbol.kind() == SymbolKind::Text;
-                names.says_what_it_has |= is_code;
-                if is_seen && symbol.is_global() {
+                // Those it offers stay when the others are taken out. A program
+                // for macOS has both in one list.
+                let offered = is_dynamic || apple && symbol.is_global();
+                names.says_what_it_has |= is_code && !offered;
+                if (offered || relocatable) && symbol.is_global() {
                     names.offers.insert(plain(name));
-                } else if is_code {
+                } else if is_code && !name.ends_with("__thunk") {
+                    // A thunk is the linker's way to somewhere far.
                     names.has.insert(plain(name), symbol.address());
                 }
             }
@@ -218,9 +221,6 @@ impl Names {
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
-        // What uses the C library as a library of its own has no other code in it
-        // than what was compiled for it, as far as this can tell.
-        names.says_what_it_has |= relocatable || !names.calls.is_empty();
         Ok(names)
     }
 }
@@ -241,8 +241,8 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
     is_library || of_system
 }
 
-/// Everything the names tell. Returns whether a library is known to be in it.
-fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) -> bool {
+/// Everything that the names tell, and the fixed tables of what has no name.
+fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
     let code = Code::read(object, file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
         true => Evidence::DependencyCall,
@@ -258,6 +258,8 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     };
     let mut reasons = BTreeSet::new();
     let mut any = false;
+    // What is in the file itself, by a name.
+    let mut own: Vec<Algorithm> = Vec::new();
 
     // What it calls, in the order of the names.
     let called: Vec<(&str, Meaning, Evidence)> = names
@@ -300,13 +302,17 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         if callers.is_empty() {
             callers.insert(None);
         }
-        let uses = |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Option<&str>>| {
-            for (algorithm, function) in all {
-                for caller in callers {
-                    into.found(*algorithm, *function, place(*evidence, name, *caller));
+        let mut uses =
+            |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Option<&str>>| {
+                for (algorithm, function) in all {
+                    if *evidence == Evidence::Linked {
+                        own.push(*algorithm);
+                    }
+                    for caller in callers {
+                        into.found(*algorithm, *function, place(*evidence, name, *caller));
+                    }
                 }
-            }
-        };
+            };
         match meaning {
             Meaning::Uses(all) => uses(into, all, &callers),
             Meaning::Tls(version) => {
@@ -365,6 +371,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         match function(name) {
             Some(Meaning::Uses(all)) => {
                 for (algorithm, _) in all {
+                    own.push(algorithm);
                     into.found(algorithm, None, place(Evidence::LibraryName, name, None));
                 }
                 any = true;
@@ -384,7 +391,22 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     }
     for name in names.offers.iter().chain(names.has.keys()) {
         if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
+            own.push(algorithm);
             into.found(algorithm, None, place(Evidence::Linked, name, None));
+        }
+    }
+    match unnamed(object, file, &own) {
+        Some((all, by_processor)) => {
+            for algorithm in all {
+                into.found(algorithm, None, place(Evidence::Linked, "constants", None));
+                any = true;
+            }
+            if by_processor {
+                reasons.insert(BY_PROCESSOR);
+            }
+        }
+        None => {
+            reasons.insert(WORK);
         }
     }
 
@@ -407,13 +429,62 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                 file.path,
                 format!("has {library} built in, and which of it is used can't be told"),
             );
-            any = true;
         }
     }
     for reason in reasons {
         into.missed(file.path, reason);
     }
-    any
+}
+
+/// Algorithms whose code is there and that no name gives away, and whether the
+/// AES instructions are used for something that can't be told.
+fn unnamed(
+    object: &object::File,
+    file: &File,
+    own: &[Algorithm],
+) -> Option<(BTreeSet<Algorithm>, bool)> {
+    file.budget.spend(file.bytes.len())?;
+    let code: Vec<_> = object
+        .sections()
+        .filter(|section| section.kind() == SectionKind::Text)
+        .filter_map(|section| {
+            let (at, size) = section.file_range()?;
+            let at = usize::try_from(at).ok()?;
+            Some(at..at.checked_add(usize::try_from(size).ok()?)?)
+        })
+        .collect();
+    let arm = object.architecture() == object::Architecture::Aarch64;
+    let mut searched = 0;
+    for range in &code {
+        searched += range.len().min(file.bytes.len());
+    }
+    file.budget.spend(searched)?;
+    let mut found: BTreeSet<_> = marks::find(file.bytes, if arm { &code } else { &[] })
+        .iter()
+        .filter_map(|mark| match mark.name.strip_prefix("EC-") {
+            Some(on) => Some(named("EC")?.with(Some(curve(on)?))),
+            None => named(mark.name),
+        })
+        .collect();
+    let aes = calls::aes(object, file.bytes, &code);
+    if aes == calls::Aes::Encrypts {
+        found.extend(named("AES"));
+    }
+    let is_aes = |one: &Algorithm| one.name == "AES" || one.family == Some("AES");
+    let told = own.iter().chain(&found).any(is_aes);
+    found.retain(|mark| {
+        !own.iter().any(|one| {
+            // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
+            let same = one.name.starts_with(mark.name) || one.family == Some(mark.name);
+            let curve = one.parameter == mark.parameter;
+            if mark.name == "EC" {
+                curve
+            } else {
+                same
+            }
+        })
+    });
+    Some((found, aes == calls::Aes::Unclear && !told))
 }
 
 /// The algorithms that an argument names.
@@ -433,6 +504,15 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             .and_then(|at| code.text(at))
             .map(|text| spelled(&text))
             .unwrap_or_default(),
+        By::NameAndMore => {
+            let name = address.and_then(|at| code.text(at)).unwrap_or_default();
+            let more = match name.to_ascii_uppercase().as_str() {
+                "EC" => By::Curve,
+                "RSA" => By::Bits("RSA"),
+                _ => return chosen(code, arguments, argument, By::Name),
+            };
+            chosen(code, arguments, argument + 1, more)
+        }
         By::WideName => address
             .and_then(|at| code.wide_text(at))
             .map(|text| windows(&text))

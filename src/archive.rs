@@ -222,6 +222,7 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
 
 pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io::Result<()> {
     skip(input, AR.len() as u64)?;
+    let mut long_names = Vec::new();
     loop {
         let mut header = Vec::with_capacity(60);
         (&mut *input).take(60).read_to_end(&mut header)?;
@@ -236,10 +237,29 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
             .and_then(|size| size.trim().parse().ok())
             .ok_or_else(damaged)?;
         let name = String::from_utf8_lossy(&header[..16]);
-        let name = name.trim_end();
+        let mut name = name.trim_end().to_owned();
         let mut content = (&mut *input).take(size);
+        if name == "//" && size <= MAX_ATTRIBUTES {
+            content.read_to_end(&mut long_names)?;
+        } else if let Some(length) = name.strip_prefix("#1/") {
+            // The BSD form has the name before the content.
+            let length = length.parse().ok();
+            let length = length.filter(|length| *length <= size.min(MAX_ATTRIBUTES));
+            let mut own = Vec::new();
+            (&mut content)
+                .take(length.ok_or_else(damaged)?)
+                .read_to_end(&mut own)?;
+            name = text(&own);
+        } else if let Some(at) = name.strip_prefix('/').and_then(|at| at.parse().ok()) {
+            // GNU's has it in the table that comes first.
+            let rest: Option<&[u8]> = long_names.get(at..);
+            let end = rest.and_then(|rest| rest.iter().position(|byte| *byte == b'\n'));
+            if let (Some(rest), Some(end)) = (rest, end) {
+                name = text(&rest[..end]);
+            }
+        }
         // The list of symbols and the table of long names.
-        if !matches!(name, "/" | "//" | "/SYM64/" | "__.SYMDEF") {
+        if !matches!(&*name, "/" | "//" | "/SYM64/") && !name.starts_with("__.SYMDEF") {
             each(name.trim_end_matches('/'), &mut content);
         }
         let rest = content.limit();

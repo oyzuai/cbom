@@ -26,6 +26,8 @@ pub(super) enum Meaning {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum By {
     Name,
+    /// The same, and the next argument is the curve or the size.
+    NameAndMore,
     /// In letters of two bytes, as Windows has them.
     WideName,
     /// A curve by its name.
@@ -606,7 +608,7 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(super) fn function(name: &str) -> Option<Meaning> {
-    use By::{Bits, Curve, Name, Number, WideName};
+    use By::{Bits, Curve, Name, NameAndMore, Number, WideName};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
@@ -647,7 +649,7 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         | "EVP_PKEY_CTX_new_from_name"
         | "EVP_Q_digest"
         | "EVP_Q_mac" => Chooses(1, Name),
-        "EVP_PKEY_Q_keygen" => Chooses(2, Name),
+        "EVP_PKEY_Q_keygen" => Chooses(2, NameAndMore),
         "EVP_EC_gen" => Chooses(0, Curve),
         "EVP_PKEY_CTX_new_id" | "EVP_PKEY_new_raw_private_key" | "EVP_PKEY_new_raw_public_key" => {
             Chooses(0, Number(KEYS))
