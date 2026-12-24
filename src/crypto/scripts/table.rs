@@ -60,6 +60,20 @@ pub(super) enum Ask {
     ByKey,
     /// It runs what it puts together.
     Runs,
+    /// It runs a program: the whole command is here, or one word of it in each of
+    /// those from here on.
+    Command(usize),
+    Words(usize),
+    /// It opens a file, or runs a program if there is a `|`.
+    Pipe,
+    /// It runs another file.
+    Loads,
+    /// It calls what was compiled from another language.
+    Compiled,
+    /// The same by its own name, if that is one of a library for cryptography.
+    CompiledByName,
+    /// `ini_set("session.hash_function", "sha256")`
+    Setting,
     /// It is encoded, and only a program that isn't there can read it.
     Hidden,
     /// One of [`SODIUM`].
@@ -192,6 +206,30 @@ pub(super) const PHP: &[Row] = &[
     ("", "call_user_func", Call(At(0)), None),
     ("", "call_user_func_array", Call(At(0)), None),
     ("", "array_map", Call(At(0)), None),
+    ("ReflectionFunction", "new", Call(At(0)), None),
+    ("Closure", "fromCallable", Call(At(0)), None),
+    ("", "ini_set", Setting, None),
+    ("", "exec", Command(0), None),
+    ("", "shell_exec", Command(0), None),
+    ("", "system", Command(0), None),
+    ("", "passthru", Command(0), None),
+    ("", "popen", Command(0), None),
+    ("", "proc_open", Command(0), None),
+    ("", "pcntl_exec", Words(0), None),
+    (
+        "Symfony\\Component\\Process\\Process",
+        "new",
+        Command(0),
+        None,
+    ),
+    (
+        "Symfony\\Component\\Process\\Process",
+        "fromShellCommandline",
+        Command(0),
+        None,
+    ),
+    ("FFI", "cdef", Compiled, None),
+    ("FFI", "load", Compiled, None),
     ("", "eval", Runs, None),
     ("", "create_function", Runs, None),
     ("", "sg_load", Hidden, None),
@@ -886,7 +924,40 @@ pub(super) const RUBY: &[Row] = &[
     ("?", "dsa_sign_asn1", Is("ECDSA"), SIGN),
     ("?", "dsa_verify_asn1", Is("ECDSA"), VERIFY),
     ("?", "dh_compute_key", Is("ECDH"), DERIVE),
+    // The passwords of Unix, by the beginning of the salt.
+    ("?", "crypt", Later, None),
+    (
+        "",
+        "attr_encrypted",
+        Cipher(Key("algorithm"), Some("aes-256-gcm")),
+        None,
+    ),
     ("", "eval", Runs, None),
+    ("", "instance_eval", Runs, None),
+    ("", "class_eval", Runs, None),
+    ("", "module_eval", Runs, None),
+    ("", "load", Loads, None),
+    ("", "require", Loads, None),
+    ("", "require_relative", Loads, None),
+    ("", "system", Words(0), None),
+    ("", "exec", Words(0), None),
+    ("", "spawn", Words(0), None),
+    ("", "open", Pipe, None),
+    ("Kernel", "system", Words(0), None),
+    ("Kernel", "exec", Words(0), None),
+    ("Kernel", "spawn", Words(0), None),
+    ("Kernel", "open", Pipe, None),
+    ("Kernel", "load", Loads, None),
+    ("Kernel", "require", Loads, None),
+    ("Process", "spawn", Words(0), None),
+    ("Process", "exec", Words(0), None),
+    ("PTY", "spawn", Words(0), None),
+    ("IO", "popen", Command(0), None),
+    // Each of these is a command by itself.
+    ("Open3", "pipeline*", Command(usize::MAX), None),
+    ("Open3", "", Words(0), None),
+    ("", "ffi_lib", Compiled, None),
+    ("Fiddle", "dlopen", Compiled, None),
 ];
 
 pub(super) const PERL: &[Row] = &[
@@ -1137,6 +1208,22 @@ pub(super) const PERL: &[Row] = &[
     ("Crypt::URandom", "", Nothing, None),
     ("Crypt::Random*", "", Nothing, None),
     ("IO::Socket::SSL", "", Tls, None),
+    (
+        "Net::SSLeay",
+        "EVP_get_digestbyname",
+        Hash(At(0), None),
+        None,
+    ),
+    (
+        "Net::SSLeay",
+        "EVP_get_cipherbyname",
+        Cipher(At(0), None),
+        None,
+    ),
+    ("Net::SSLeay", "EVP_md5", Is("MD5"), None),
+    ("Net::SSLeay", "EVP_sha1", Is("SHA-1"), None),
+    ("Net::SSLeay", "EVP_sha256", Is("SHA-256"), None),
+    ("Net::SSLeay", "EVP_sha512", Is("SHA-512"), None),
     ("Net::SSLeay", "", Tls, None),
     ("Net::SSL", "", Tls, None),
     ("Net::HTTPS", "", Tls, None),
@@ -1150,7 +1237,22 @@ pub(super) const PERL: &[Row] = &[
     ("?", "use_sha512_hash", Is("SHA-512"), None),
     ("?", "use_pkcs1_oaep_padding", Is("RSAES-OAEP"), None),
     ("?", "use_pkcs1_pss_padding", Is("RSASSA-PSS"), None),
+    ("IPC::Open2", "open2", Words(2), None),
+    ("IPC::Open2", "", Nothing, None),
+    ("IPC::Open3", "open3", Words(3), None),
+    ("IPC::Open3", "", Nothing, None),
+    ("IPC::Run", "run", Words(0), None),
+    ("IPC::Run", "", Nothing, None),
+    ("IPC::System::Simple", "system*", Words(0), None),
+    ("IPC::System::Simple", "capture*", Words(0), None),
+    ("IPC::System::Simple", "", Nothing, None),
+    ("FFI::Platypus", "new", Compiled, None),
+    ("FFI::Platypus", "", Nothing, None),
     ("", "crypt", Later, None),
+    ("", "system", Words(0), None),
+    ("", "exec", Words(0), None),
+    ("", "readpipe", Command(0), None),
+    ("", "open", Pipe, None),
     ("", "eval", Runs, None),
 ];
 
@@ -1246,7 +1348,19 @@ pub(super) const LUA: &[Row] = &[
     ("ssl", "newcontext", Tls, None),
     ("ssl.https", "", Tls, None),
     ("ssl*", "", Nothing, None),
+    // What Redis gives to its scripts.
+    ("redis", "sha1hex", Is("SHA-1"), None),
+    ("kong.tools.sha256", "", Is("SHA-256"), None),
+    ("os", "execute", Command(0), None),
+    ("io", "popen", Command(0), None),
+    ("package", "loadlib", Compiled, None),
+    ("ffi", "load", Compiled, None),
+    ("ffi.C", "", CompiledByName, None),
     ("", "loadstring", Runs, None),
+    ("", "load", Runs, None),
+    ("", "loadfile", Loads, None),
+    ("", "dofile", Loads, None),
+    ("", "require", Loads, None),
 ];
 
 /// Packages that do cryptography by themselves, by the names their registries
@@ -1436,6 +1550,29 @@ pub(super) fn is_library(language: Language, class: &str) -> bool {
             && (language == Language::Php || begins(of, &class))
     };
     all(language).iter().any(|(of, ..)| is_class(of)) || is_rooted(language, &class)
+}
+
+/// Whether a function of C has a name like those of the libraries for
+/// cryptography.
+pub(super) fn is_compiled(name: &str) -> bool {
+    const BEGINS: &[&str] = &[
+        "AES_", "BF_", "BN_", "CAST_", "CMAC", "DES_", "DH_", "DSA_", "EC", "ENGINE_", "EVP_",
+        "HMAC", "MD4", "MD5", "PEM_", "PKCS", "RAND_", "RC", "RIPEMD", "RSA_", "SHA", "SSL_",
+        "TLS_", "X509", "crypto_", "crypt", "gcry_", "gnutls_", "mbedtls_", "sodium_",
+    ];
+    BEGINS.iter().any(|start| name.starts_with(start))
+}
+
+/// Whether a function says by its own name that it digests.
+pub(super) fn is_digest(name: &str) -> bool {
+    let small = name.to_ascii_lowercase().replace('_', "");
+    let whole = small.strip_prefix("hmac").unwrap_or(&small);
+    let mut ends = ["hex", "bin", "base64", "sum"].iter();
+    let short = ends.find_map(|end| whole.strip_suffix(end));
+    matches!(
+        short.unwrap_or(whole),
+        "md4" | "md5" | "sha1" | "sha224" | "sha256" | "sha384" | "sha512" | "ripemd160"
+    )
 }
 
 /// What every class has, and what only asks something about it.

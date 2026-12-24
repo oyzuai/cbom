@@ -392,6 +392,19 @@ fn scripts_that_ask_for_too_much_end_somewhere() {
     ] {
         is_cheap(name, text.as_bytes());
     }
+    // Words behind each other, of which none is in another.
+    for part in ["a::b", "A::A::", "end::", "Digest::MD5::"] {
+        is_cheap("a.rb", part.repeat(300_000 / part.len()).as_bytes());
+    }
+    for part in ["()", "(", "@a()", "@a(", "<x-a :b=\"c\""] {
+        is_cheap(
+            "a.blade.php",
+            part.repeat(4_000_000 / part.len()).as_bytes(),
+        );
+    }
+    let long = "md5 a\n".repeat(100_000);
+    let many = "eval(x)\n".repeat(200_000);
+    is_cheap("a.rb", format!("x=<<'A'\n{long}A\n{many}").as_bytes());
 }
 
 /// Constants are kept until all files are read.
@@ -415,4 +428,157 @@ fn many_files_with_many_constants_end_somewhere() {
             .unwrap();
     }
     is_cheap("constants.zip", &archive.finish().unwrap().into_inner());
+}
+
+#[test]
+fn commands_that_a_program_runs_are_read() {
+    for (name, text) in [
+        ("a.php", "<?php exec('openssl md5 x');"),
+        ("a.php", "<?php $a = 'openssl'; echo `$a dgst -md5 x`;"),
+        ("a.php", "<?php proc_open(['openssl', 'md5', 'x'], $b, $c);"),
+        ("a.rb", "system 'openssl', 'md5', 'x'"),
+        ("a.rb", "a = `openssl md5 #{b}`"),
+        ("a.rb", "x = %x(openssl md5 x)"),
+        (
+            "a.rb",
+            "Open3.capture2e({ 'A' => 'b' }, 'openssl', 'md5', chdir: a)",
+        ),
+        ("a.rb", "system(<<~A)\n  openssl md5 x\nA\n"),
+        ("a.pl", "my $a = qx{openssl md5 x};"),
+        ("a.pl", "my $a; system('openssl', 'md5', $a);"),
+        ("a.pl", "my $a; open($a, '-|', 'openssl', 'md5', 'x');"),
+        ("a.pl", "my $a; open(F, 'openssl md5 x|');"),
+        ("a.lua", "os.execute('openssl md5 x')"),
+        ("a.lua", "local a = io.popen('openssl md5 ' .. b)"),
+    ] {
+        has(name, text, &["MD5"]);
+    }
+    let runs = "runs a command that is only known when it runs";
+    for (name, text) in [
+        ("a.php", "<?php shell_exec($a);"),
+        ("a.php", "<?php echo `$a`;"),
+        ("a.rb", "system(a)"),
+        ("a.rb", "Open3.pipeline(['openssl', 'md5'], ['b'])"),
+        ("a.pl", "my $a = shift; my $b = `$a`;"),
+        ("a.lua", "os.execute(a)"),
+    ] {
+        says(name, text, runs);
+    }
+    // What has nothing to do with it is no reason to look further.
+    has("a.php", "<?php exec('git ' . $a);", &[]);
+}
+
+#[test]
+fn templates_have_php_in_many_places() {
+    for text in [
+        "@php md5($a); @endphp",
+        "@php(md5($a))",
+        "@foreach (md5($a) as $b) x @endforeach",
+        "<?= md5($a) ?>",
+        "<x-a c=\"d\" :b=\"md5($a)\"/>",
+        "(a) @if ((b) && md5($a)) (c",
+    ] {
+        has("a.blade.php", text, &["MD5"]);
+    }
+    // This is JavaScript, and a remark.
+    has("a.blade.php", "<a :b=\"md5($a)\"> {{-- md5($a) --}}", &[]);
+}
+
+#[test]
+fn names_that_stand_for_others() {
+    for (name, text) in [
+        ("a.php", "<?php use function md5 as h; h($a);"),
+        (
+            "a.php",
+            "<?php use A\\{function b, C}; ('md5')($a); b(new C);",
+        ),
+        (
+            "a.php",
+            "<?php $a = new ReflectionFunction('md5'); $a->invoke(1);",
+        ),
+        (
+            "a.php",
+            "<?php ini_set('session.hash_function', 'md5'); ini_set('a', $b);",
+        ),
+        ("a.rb", "include OpenSSL\nDigest.new('md5')"),
+        ("a.rb", "Object.const_get('Digest::MD5').new"),
+        ("a.rb", "'Digest::MD5'.constantize.new"),
+        ("a.rb", "Digest::MD5.send(:hexdigest, a)"),
+        ("a.rb", "config.hash_digest_class = Digest::MD5"),
+        (
+            "a.pl",
+            "use Net::SSLeay; $a = Net::SSLeay::EVP_get_digestbyname('md5');",
+        ),
+        ("a.lua", "ngx[\"md5\"](1)"),
+        ("a.lua", "local a = _G[\"ngx\"][\"md5\"](1)"),
+        ("a.lua", "_G.ngx.md5(1)"),
+    ] {
+        has(name, text, &["MD5"]);
+    }
+    has(
+        "a.rb",
+        "attr_encrypted :a, algorithm: 'des-ede3-cbc'",
+        &["3DES-CBC"],
+    );
+    // One library is not another because both are used.
+    has(
+        "a.rb",
+        "class A\n include JWT::B\n def a; OpenSSL::HMAC.digest('md5', b, c); end\nend",
+        &["HMAC-MD5"],
+    );
+    has(
+        "a.rb",
+        "begin\nrescue OpenSSL::Digest::DigestError\nend",
+        &[],
+    );
+    has("a.lua", "return redis.sha1hex(a)", &["SHA-1"]);
+}
+
+#[test]
+fn what_is_somewhere_else_is_said() {
+    let loads = "runs another file, and which one is only known when it runs";
+    let runs = "puts code together and runs it";
+    let compiled = "calls compiled code of another language";
+    for (name, text, reason) in [
+        ("a.php", "<?php include $a;", loads),
+        ("a.php", "<?php require_once $a . '.php';", loads),
+        ("a.php", "<?php $GLOBALS['f'] = 'md5';", CHOSEN),
+        ("a.rb", "load a", loads),
+        ("a.rb", "instance_eval(a)", runs),
+        ("a.rb", "A.class_eval \"def #{a}; end\"", runs),
+        ("a.rb", "x.send(:md5)", "calls md5"),
+        (
+            "a.rb",
+            "'a'.crypt('ab')",
+            "uses cryptography that its settings choose",
+        ),
+        ("a.pl", "my $a = shift; do $a;", loads),
+        ("a.lua", "dofile(a)", loads),
+        ("a.lua", "kong.md5(1)", "calls md5"),
+        ("a.lua", "local ffi = require 'ffi'\nffi.C.MD5(a)", compiled),
+        ("a.lua", "local a = require('ffi').load('crypto')", compiled),
+    ] {
+        says(name, text, reason);
+    }
+    for (name, text) in [
+        (
+            "a.php",
+            "<?php require __DIR__ . '/../a.php'; include 'b.php';",
+        ),
+        (
+            "a.rb",
+            "require File.expand_path('../a', __FILE__)\nload 'a.rb'",
+        ),
+        (
+            "a.rb",
+            "instance_eval(&a)\nA.class_eval do\n b\nend\nclass_eval <<-A\n def b; end\nA\n",
+        ),
+        ("a.pl", "my $a = do { 1 }; require A::B; do 'a.pl';"),
+        (
+            "a.lua",
+            "local a = require('a.b')\nlocal ffi = require 'ffi'\nffi.C.getpid()",
+        ),
+    ] {
+        has(name, text, &[]);
+    }
 }

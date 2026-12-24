@@ -40,6 +40,8 @@ pub(super) struct Shape<'a> {
     pub classes: Vec<Class>,
     /// Names of PHP that stand for others, in small letters.
     pub imports: HashMap<Vec<u8>, String>,
+    /// The same for functions, which can have the names of classes.
+    pub functions_imported: HashMap<Vec<u8>, String>,
     /// Where each namespace of PHP begins.
     pub namespaces: Vec<(u32, String)>,
     /// The names of all classes, as they are compared.
@@ -237,9 +239,11 @@ fn php<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<()> {
 /// `use A\B;`, `use A\B as C;`, `use A\{B, C as D};`, `use function a\b;`
 fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
     let mut at = start;
+    let mut is_function = program.text(at) == b"function";
     if matches!(program.text(at), b"function" | b"const") {
         at += 1;
     }
+    let all_functions = is_function;
     let mut before = String::new();
     while program.kind(at) == Some(Kind::Name) {
         program.budget.spend(1)?;
@@ -248,6 +252,7 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
         if program.text(at + 1) == b"\\" && program.is_open(at + 2, b"{") {
             before = format!("{name}\\");
             at += 3;
+            is_function = all_functions || program.text(at) == b"function";
             at += u32::from(matches!(program.text(at), b"function" | b"const"));
             continue;
         }
@@ -259,11 +264,17 @@ fn imports(program: &Program, start: u32, shape: &mut Shape) -> Option<()> {
             at += 2;
         }
         let short = short.to_ascii_lowercase().into_bytes();
-        shape.imports.entry(short).or_insert(name);
+        let all = match is_function {
+            true => &mut shape.functions_imported,
+            false => &mut shape.imports,
+        };
+        all.entry(short).or_insert(name);
         if program.text(at) != b"," {
             break;
         }
         at += 1;
+        is_function = all_functions || program.text(at) == b"function";
+        at += u32::from(is_function && !all_functions);
     }
     Some(())
 }
@@ -391,7 +402,15 @@ fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> 
                 if let Some(name) = program.fixed(at) {
                     shape.modules.push((index, name.to_owned()));
                 } else if program.kind(at) == Some(Kind::Name) {
-                    shape.modules.push((index, text(program.text(at))));
+                    let mut name = text(program.text(at));
+                    let mut at = at;
+                    while program.text(at + 1) == b"::" && program.kind(at + 2) == Some(Kind::Name)
+                    {
+                        program.budget.spend(1)?;
+                        at += 2;
+                        name = short(&format!("{name}::{}", text(program.text(at))));
+                    }
+                    shape.modules.push((index, name));
                 }
             }
             b"def" => {

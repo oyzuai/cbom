@@ -97,7 +97,8 @@ pub(super) struct Scanner<'a> {
     behind: usize,
     /// Texts that begin on the next line: the word that ends each, whether it can
     /// be indented, and whether there are values in it.
-    pub waiting: Vec<(Vec<u8>, bool, bool)>,
+    /// The last is the token that stands for them.
+    pub waiting: Vec<(Vec<u8>, bool, bool, usize)>,
     /// `?` that still wait for their `:`.
     pub choices: u32,
 }
@@ -499,12 +500,16 @@ impl<'a> Scanner<'a> {
     /// The texts that waited for this line to begin.
     pub fn waited(&mut self) -> Option<()> {
         let mut waiting = std::mem::take(&mut self.waiting).into_iter();
-        let (word, is_indented, has_values) = waiting.next()?;
+        let (word, is_indented, has_values, token) = waiting.next()?;
         self.waiting = waiting.collect();
         let (end, next) = self.lines(self.at, &word, is_indented)?;
         if has_values {
+            self.tokens[token].pair = self.tokens.len() as u32;
             self.open(Frame::Parts(Stop::Place(end, next)), 0);
         } else {
+            let text = String::from_utf8_lossy(&self.bytes[self.at..end]);
+            self.tokens[token].text = self.texts.len() as u32;
+            self.texts.push(text.replace(HOLE, "\u{fffd}"));
             self.at = next;
             self.behind = next;
             if !self.waiting.is_empty() {

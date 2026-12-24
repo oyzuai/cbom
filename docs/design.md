@@ -108,6 +108,9 @@ runs. A constant can be in another file, so those wait until all are read. A cla
 function of the file's own is not the library's, also when it has the same name. What
 is in `vendor/`, `gems/` and the like is a dependency's.
 The JavaScript in a page goes to its own reader, with a value where the PHP or Ruby was.
+A command that the program runs, as in `exec("openssl …")` or between backticks, goes to
+the reader for shell scripts. Commands, files and code that the program only puts together
+when it runs are reported as not known, and so are calls into compiled C code.
 
 A phar is a PHP program with an archive behind it. The walk opens it like any other
 (`src/phar.rs`).

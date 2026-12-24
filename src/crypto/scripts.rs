@@ -65,6 +65,9 @@ const LOOK: usize = 256;
 const KEY_DECIDES: &str = "uses a key whose kind is not told";
 const SETTINGS: &str = "uses cryptography that its settings choose";
 const RUNS: &str = "puts code together and runs it, and what that does is not known";
+const COMMAND: &str = "runs a command that is only known when it runs";
+const LOADS: &str = "runs another file, and which one is only known when it runs";
+const COMPILED: &str = "calls compiled code of another language, and what that does is not known";
 const HIDDEN: &str = "is encoded PHP, which is not read";
 
 /// Which of the languages a file is in, by the end of its name in small letters
@@ -151,6 +154,8 @@ enum What {
     Bare,
     /// A cipher in this mode.
     In(&'static str),
+    /// What the sessions of PHP took: a name, or a number for the two oldest.
+    Session,
     /// The mode of this cipher, and its number of bits.
     Mode(&'static str, Option<&'static str>),
     /// This with a digest.
@@ -165,6 +170,11 @@ impl What {
     fn meaning(self, name: &str) -> Meaning {
         match self {
             Self::Digest => names::digest(name),
+            Self::Session => names::digest(match name {
+                "0" => "md5",
+                "1" => "sha1",
+                name => name,
+            }),
             Self::Mac => names::mac(name),
             Self::Cipher => names::cipher(name),
             Self::Token => names::token(name),
@@ -401,13 +411,20 @@ fn around_blade(bytes: &[u8]) -> Vec<(usize, usize)> {
     let mut around = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
-        let pairs: [(&[u8], &[u8]); 4] = [
+        let pairs: [(&[u8], &[u8]); 5] = [
             (b"{{", b"}}"),
             (b"{!!", b"!!}"),
             (b"@php", b"@endphp"),
             (b"<?php", b"?>"),
+            (b"<?=", b"?>"),
         ];
-        let begins = |at: usize| pairs.iter().find(|(open, _)| bytes[at..].starts_with(open));
+        let begins = |at: usize| {
+            let mut pairs = pairs.iter();
+            pairs.find(|(open, _)| match *open {
+                b"@php" => is_php_block(&bytes[at..]),
+                open => bytes[at..].starts_with(open),
+            })
+        };
         let found = (at..bytes.len()).find_map(|at| Some((at, begins(at)?)));
         let Some((open, (_, close))) = found else {
             around.push((at, bytes.len()));
@@ -445,8 +462,46 @@ fn is_encoded(bytes: &[u8]) -> bool {
     marks.iter().any(|mark| contains(start, mark))
 }
 
+/// Whether `@php` begins here, and not `@php(…)` or a longer name.
+fn is_php_block(rest: &[u8]) -> bool {
+    rest.strip_prefix(b"@php").is_some_and(|rest| {
+        let spaces = rest.iter().take_while(|byte| **byte == b' ').count();
+        !rest.first().is_some_and(u8::is_ascii_alphanumeric) && rest.get(spaces) != Some(&b'(')
+    })
+}
+
+/// The brackets of each `@name(…)`. There can be many others.
+fn brackets(bytes: &[u8]) -> Vec<(u32, u32)> {
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    // Those that are still open, and how many were open around each.
+    let mut open: Vec<(u32, u32)> = Vec::new();
+    let mut depth = 0_u32;
+    for (at, byte) in (0_u32..).zip(bytes) {
+        match byte {
+            b'(' => {
+                let before = bytes[..at as usize].trim_ascii_end();
+                let letters = before.iter().rev();
+                let word = letters.take_while(|b| b.is_ascii_alphabetic()).count();
+                if word > 0 && before[..before.len() - word].last() == Some(&b'@') {
+                    open.push((pairs.len() as u32, depth));
+                    pairs.push((at, 0));
+                }
+                depth += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if let Some((pair, _)) = open.pop_if(|(_, around)| *around == depth) {
+                    pairs[pair as usize].1 = at;
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs
+}
+
 /// The PHP in a template, at the lines where it is: `{{ a }}`, `{!! a !!}`,
-/// `@if (a)` and `@php … @endphp`.
+/// `@if (a)`, `@php … @endphp` and `<x-name :b="a">`.
 fn blade(bytes: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = b"<?php ".to_vec();
     let blank = |from: usize, to: usize, out: &mut Vec<u8>| {
@@ -459,16 +514,8 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
         let rest = &bytes[from..];
         rest.windows(end.len()).position(|part| part == end)
     };
-    // Each open bracket, with the one that closes it.
-    let mut pairs = HashMap::new();
-    let mut open = Vec::new();
-    for (at, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'(' => open.push(at),
-            b')' => pairs.extend(open.pop().map(|open| (open, at))),
-            _ => {}
-        }
-    }
+    let pairs = brackets(bytes);
+    let mut is_component = false;
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
@@ -477,11 +524,14 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
             (b"{{{", b"}}}", true),
             (b"{{", b"}}", true),
             (b"{!!", b"!!}", true),
-            (b"@php\n", b"@endphp", true),
-            (b"@php\r", b"@endphp", true),
+            (b"@php", b"@endphp", true),
             (b"<?php", b"?>", true),
+            (b"<?=", b"?>", true),
         ];
-        let pair = PAIRS.iter().find(|(begin, ..)| rest.starts_with(begin));
+        let pair = PAIRS.iter().find(|(begin, ..)| match *begin {
+            b"@php" => is_php_block(rest),
+            begin => rest.starts_with(begin),
+        });
         if let Some((begin, end, is_code)) = pair {
             let from = at + begin.len();
             let length = find(from, end);
@@ -504,19 +554,43 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
         if rest[0] == b'@' && word > 0 {
             let space = rest[1 + word..].iter().take_while(|b| **b == b' ').count();
             let open = at + 1 + word + space;
-            if let Some(end) = pairs.get(&open) {
+            let pair = pairs.binary_search_by_key(&(open as u32), |pair| pair.0);
+            let end = pair.map_or(0, |pair| pairs[pair].1) as usize;
+            if end > open {
                 // `@foreach ($a as $b)` is no value by itself.
-                let is_loop = matches!(&rest[1..1 + word], b"foreach" | b"forelse" | b"for");
-                if is_loop {
-                    blank(open, end + 1, &mut out);
-                } else {
-                    out.extend(b";a");
-                    out.extend(&bytes[open..=*end]);
-                    out.push(b';');
-                }
+                out.extend(match &rest[1..1 + word] {
+                    b"foreach" | b"forelse" => &b";foreach"[..],
+                    b"for" => b";for",
+                    _ => b";a",
+                });
+                out.extend(&bytes[open..=end]);
+                out.push(b';');
                 at = end + 1;
                 continue;
             }
+        }
+        // Components take values of PHP, and other elements those of JavaScript.
+        match rest[0] {
+            b'<' => {
+                let begins: [&[u8]; 3] = [b"<x-", b"<x:", b"<livewire:"];
+                is_component = begins.iter().any(|begin| rest.starts_with(begin));
+            }
+            b'>' => is_component = false,
+            b':' if is_component && at > 0 && bytes[at - 1].is_ascii_whitespace() => {
+                let is_name = |b: &&u8| b.is_ascii_alphanumeric() || b"-_.".contains(b);
+                let equals = 1 + rest[1..].iter().take_while(is_name).count();
+                let quote = rest.get(equals + 1).copied();
+                let quote = quote.filter(|b| rest[equals] == b'=' && b"\"'".contains(b));
+                let from = at + equals + 2;
+                if let Some(length) = quote.and_then(|quote| find(from, &[quote])) {
+                    out.push(b';');
+                    out.extend(&bytes[from..from + length]);
+                    out.push(b';');
+                    at = from + length + 1;
+                    continue;
+                }
+            }
+            _ => {}
         }
         blank(at, at + 1, &mut out);
         at += 1;
@@ -550,6 +624,7 @@ fn code(
     };
     let mut reader = Reader {
         into,
+        file,
         path,
         program: &program,
         lines: bytes
@@ -574,6 +649,8 @@ fn code(
             reader.used(&found);
         }
         reader.word(index);
+        reader.quoted(index);
+        reader.loads(index);
     }
     reader.modules();
     reader.constants();
@@ -585,6 +662,7 @@ fn code(
 
 struct Reader<'a, 'b> {
     into: &'a mut Cryptography,
+    file: &'a File<'a>,
     path: &'a str,
     program: &'a Program<'b>,
     /// Where each line ends.
@@ -670,6 +748,12 @@ impl Reader<'_, '_> {
     fn row(&mut self, found: &Use) -> Option<(String, &'static Row)> {
         let language = self.program.language;
         let name = &*found.name;
+        // Every object of Ruby has these.
+        if language == Language::Ruby && name.ends_with("_eval") {
+            let is_own = self.program.has_function(name);
+            let row = table::find(language, "", name).filter(|_| !is_own);
+            return Some((String::new(), row?));
+        }
         let Some(class) = &found.class else {
             return Some((String::new(), table::find(language, "?", name)?));
         };
@@ -685,8 +769,15 @@ impl Reader<'_, '_> {
                 let names = modules.filter(|(_, name)| name.starts_with(char::is_uppercase));
                 names.map(|(_, module)| format!("{module}::{class}"))
             });
-            let all = [class.clone()].into_iter();
-            for class in all.chain(included.into_iter().flatten()) {
+            let included = included.into_iter().flatten();
+            // `Digest` is another one behind `include OpenSSL`, but not every class
+            // is one of what is included.
+            let is_known = table::is_library(language, class);
+            let included = included.filter(|class| {
+                let row = table::find(language, class, name);
+                row.is_some_and(|row| !is_known || !row.0.contains('*'))
+            });
+            for class in included.chain([class.clone()]) {
                 let is_one = match class == *found.class.as_deref().unwrap_or_default() {
                     true => table::is_library(language, &class),
                     // Much that has nothing to do with it is asked for beside it.
@@ -696,7 +787,7 @@ impl Reader<'_, '_> {
                     self.used.insert(class.clone());
                     let row = table::find(language, &class, name);
                     // What it does was said when it was made.
-                    if row.is_none() && !found.is_made {
+                    if row.is_none() && !found.is_made && !name.is_empty() {
                         self.strange(&class, name);
                     }
                     return Some((class, row?));
@@ -755,6 +846,7 @@ impl Reader<'_, '_> {
     fn symbol(&self, class: &str, name: &str) -> String {
         match (class, self.program.language) {
             ("", _) => name.to_owned(),
+            (class, _) if name.is_empty() => class.to_owned(),
             (class, Language::Php) if name == "new" => format!("new {class}"),
             (class, Language::Php | Language::Perl) => format!("{class}::{name}"),
             (class, _) => format!("{class}.{name}"),
@@ -765,9 +857,27 @@ impl Reader<'_, '_> {
         if self.program.budget.spend(64).is_none() {
             return;
         }
+        if let Some(found) = self.sent(found) {
+            return self.used(&found);
+        }
         let Some((class, row)) = self.row(found) else {
+            // `kong.md5(a)`
+            let is_shared = self.program.language == Language::Lua
+                && found.class.as_ref().is_some_and(|class| !class.is_empty())
+                && self.program.is_shared(found.token);
+            if is_shared && table::is_digest(&found.name) {
+                self.nobody(&found.name);
+            }
             return;
         };
+        // A class that is only named says no more than its name.
+        let is_told = matches!(
+            row.2,
+            Ask::Is(_) | Ask::All(_) | Ask::DigestByName | Ask::CipherByName | Ask::TokenByName
+        );
+        if found.name.is_empty() && !(is_told && row.1.is_empty()) {
+            return;
+        }
         if table::reflects(&found.name) {
             return;
         }
@@ -791,7 +901,43 @@ impl Reader<'_, '_> {
             _ => return self.ask(row.2, row.3, found, 0, place),
         };
         let name = class.rsplit([':', '\\']).next().unwrap_or(&class);
+        // `rescue OpenSSL::Digest::DigestError`
+        if found.name.is_empty() && by_name.meaning(name).is_none() {
+            return;
+        }
         told(self.into, by_name, name, row.3, place);
+    }
+
+    /// What `a.send(:b, c)` and `a.method(:b)` of Ruby call.
+    fn sent(&mut self, found: &Use) -> Option<Use> {
+        const SENDS: &[&str] = &["send", "public_send", "__send__", "method"];
+        if self.program.language != Language::Ruby || !SENDS.contains(&&*found.name) {
+            return None;
+        }
+        let (from, to) = *found.arguments.first()?;
+        let name = self.program.fixed(from).filter(|_| to == from + 1)?;
+        if SENDS.contains(&name) {
+            return None;
+        }
+        let sent = Use {
+            class: found.class.clone(),
+            name: name.to_owned(),
+            token: found.token,
+            last: found.last,
+            arguments: found.arguments[1..].to_vec(),
+            is_made: found.is_made,
+        };
+        let is_known = self.program.has_function(name) || self.row(&sent).is_some();
+        if !is_known && table::is_digest(name) {
+            self.nobody(name);
+        }
+        Some(sent)
+    }
+
+    /// Something that digests, of which it isn't known what has it.
+    fn nobody(&mut self, name: &str) {
+        let reason = format!("calls {name}, and what that is was not found");
+        self.into.missed(self.path, reason);
     }
 
     /// What is given at one place, or by one name.
@@ -1020,23 +1166,222 @@ impl Reader<'_, '_> {
                 }
             }
             Ask::Hidden => self.into.missed(self.path, HIDDEN),
+            Ask::Compiled => self.into.missed(self.path, COMPILED),
+            Ask::CompiledByName => {
+                if table::is_compiled(&found.name) {
+                    self.into.missed(self.path, COMPILED);
+                }
+            }
+            Ask::Setting => {
+                let first = self.argument(Given::At(0), found, skip);
+                let name = first.and_then(|(from, _)| self.program.fixed(from));
+                if name == Some("session.hash_function") {
+                    let given = self.argument(Given::At(1), found, skip);
+                    self.text(What::Session, given, None, function, place);
+                }
+            }
+            Ask::Loads => {
+                if let Some(range) = self.argument(Given::At(0), found, skip) {
+                    self.other_file(range);
+                }
+            }
+            Ask::Command(at) => {
+                let all = found.arguments.get(at.saturating_add(skip)..);
+                let one = all.map_or(&[][..], |all| &all[..all.len().min(1)]);
+                self.command(one, found.last, &place);
+            }
+            Ask::Words(at) => {
+                let all = found.arguments.get(at + skip..).unwrap_or_default();
+                self.command(all, found.last, &place);
+            }
+            Ask::Pipe => self.pipe(found, &place),
             Ask::Runs => {
                 // `eval { … }` of Perl only catches what goes wrong.
                 let first = self.argument(Given::At(0), found, skip);
+                // The code that stands behind it was read.
+                let is_ruby = self.program.language == Language::Ruby;
+                let is_given =
+                    first.is_none_or(|(from, _)| matches!(self.program.text(from), b"&" | b"**"));
+                if is_ruby && is_given {
+                    return;
+                }
                 let is_block = first.is_some_and(|(from, _)| self.program.is_open(from, b"{"))
                     || self.program.is_open(found.last + 1, b"{");
-                let values = first.map(|(from, to)| self.program.value_of(from, to));
+                let program = self.program;
+                let values = first.map(|(from, to)| program.value_of(from, to));
                 let is_plain = values.is_some_and(|values| {
                     !values.open
                         && values.known.iter().all(|value| {
                             matches!(value, Value::Text(text)
-                                if is_harmless(text))
+                                if program.budget.spend(text.len()).is_some() && is_harmless(text))
                         })
                 });
                 if !is_block && !is_plain {
                     self.into.missed(self.path, RUNS);
                 }
             }
+        }
+    }
+
+    /// A program that is run, by its whole command or by its words.
+    fn command(&mut self, given: &[(u32, u32)], token: u32, place: &Occurrence) {
+        let program = self.program;
+        let mut words: Vec<(u32, u32)> = Vec::new();
+        for (from, to) in given {
+            // `chdir: a`, and what else says how it is run.
+            let is_option = program.language != Language::Php
+                && (program.find_sign(*from, *to, b"=>").is_some()
+                    || program.text(from + 1) == b":" && program.kind(*from) == Some(Kind::Name));
+            let values = program.value_of(*from, *to);
+            match values.known.first() {
+                _ if is_option => {}
+                Some(Value::List(from, to)) if !values.open && values.known.len() == 1 => {
+                    let parts = program.parts(*from, *to);
+                    // The settings of the program: `{"A" => "b"}`
+                    let mut parts_of = parts.iter();
+                    if !parts_of.any(|(from, to)| program.find_sign(*from, *to, b"=>").is_some()) {
+                        words.extend(parts.into_iter().take(1_000));
+                    }
+                }
+                _ => words.push((*from, *to)),
+            }
+        }
+        let is_whole = words.len() == 1 && given.len() == 1;
+        let mut commands = Vec::new();
+        if let ([(from, to)], true) = (&*words, is_whole) {
+            let values = program.value_of(*from, *to);
+            commands = self.texts(values);
+        } else if !words.is_empty() {
+            let mut whole = String::new();
+            for (from, to) in words {
+                let values = program.value_of(from, to);
+                let word = match values.known.first() {
+                    Some(Value::Text(text)) if !values.open && values.known.len() == 1 => {
+                        text.replace('\'', "'\\''")
+                    }
+                    _ => HOLE.to_string(),
+                };
+                whole.push_str(&format!("'{word}' "));
+            }
+            commands.push(whole);
+        }
+        if commands.is_empty() {
+            self.into.missed(self.path, COMMAND);
+        }
+        self.run(&commands, token, place.caller.clone());
+    }
+
+    /// The texts that a command can be. It is said if there can be others.
+    fn texts(&mut self, values: Values) -> Vec<String> {
+        let mut is_open = values.open;
+        let mut texts = Vec::new();
+        for value in values.known {
+            match value {
+                Value::Text(text) => texts.push(text),
+                _ => is_open = true,
+            }
+        }
+        if is_open && !texts.is_empty() {
+            self.into.missed(self.path, COMMAND);
+        }
+        texts
+    }
+
+    fn run(&mut self, commands: &[String], token: u32, caller: Option<String>) {
+        let place = self.place(token, String::new());
+        let line = place.line.unwrap_or(1);
+        for command in commands {
+            settings::command(self.into, self.file, command, line, caller.clone());
+        }
+    }
+
+    /// `` `ls` ``
+    fn quoted(&mut self, index: u32) {
+        if let Some(values) = self.program.command(index) {
+            let commands = self.texts(values);
+            if commands.is_empty() {
+                self.into.missed(self.path, COMMAND);
+            }
+            let caller = self.program.caller(index);
+            self.run(&commands, index, caller);
+        }
+    }
+
+    /// `open(F, "ls |")`, `open(F, "-|", "ls", "-l")` and `open("| ls")`
+    fn pipe(&mut self, found: &Use, place: &Occurrence) {
+        let is_perl = self.program.language == Language::Perl;
+        let all = found.arguments.get(usize::from(is_perl)..);
+        let Some([first, rest @ ..]) = all else {
+            return;
+        };
+        for value in self.program.value_of(first.0, first.1).known {
+            let Value::Text(text) = value else { continue };
+            let text = text.trim();
+            match text.strip_prefix('|').or_else(|| text.strip_suffix('|')) {
+                None => {}
+                // It runs itself once more.
+                Some("-") if rest.is_empty() => {}
+                Some("-") => self.command(rest, found.last, place),
+                Some(command) if is_perl || text.starts_with('|') => {
+                    self.run(&[command.to_owned()], found.last, place.caller.clone());
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// `include $a;` of PHP, `do $a;` and `require $a;` of Perl.
+    fn loads(&mut self, index: u32) {
+        let program = self.program;
+        if program.kind(index) != Some(Kind::Name) || program.is_member(index) {
+            return;
+        }
+        let loads = match program.language {
+            Language::Php => matches!(
+                &*program.text(index).to_ascii_lowercase(),
+                b"include" | b"include_once" | b"require" | b"require_once"
+            ),
+            Language::Perl => {
+                matches!(program.text(index), b"do" | b"require")
+                    && program.kind(index + 1) == Some(Kind::Variable)
+            }
+            _ => false,
+        };
+        if loads && program.text(index + 1) != b"=>" {
+            self.other_file((index + 1, program.value_end(index + 1)));
+        }
+    }
+
+    /// The name of a file says enough, since that is read too if it is there.
+    fn other_file(&mut self, (from, to): (u32, u32)) {
+        let program = self.program;
+        let has_name = |text: &str| {
+            let name = text.trim_end_matches('/').rsplit(['/', '\\']).next();
+            let name = name.and_then(|name| name.split('.').next());
+            name.is_some_and(|name| name.contains(char::is_alphanumeric))
+        };
+        // `File.expand_path("a/b", x)` and `File.join(x, "b")`
+        let last = (from..to)
+            .rev()
+            .take(20)
+            .find(|at| !matches!(program.kind(*at), Some(Kind::Close | Kind::End)));
+        let is_path = [&b"expand_path"[..], b"join", b"realpath", b"dirname"];
+        let is_path = (from..to)
+            .take(20)
+            .any(|at| is_path.contains(&program.text(at)));
+        let ends = |at: Option<u32>| at.and_then(|at| program.fixed(at)).is_some_and(has_name);
+        if is_path
+            && (ends(last) || ends((from..to).take(20).find(|at| program.fixed(*at).is_some())))
+        {
+            return;
+        }
+        let values = program.value_of(from, to);
+        let is_told = |value: &Value| match value {
+            Value::Text(text) => has_name(text),
+            _ => false,
+        };
+        if values.open || !values.known.iter().all(is_told) {
+            self.into.missed(self.path, LOADS);
         }
     }
 
@@ -1284,6 +1629,9 @@ impl Reader<'_, '_> {
     fn word(&mut self, index: u32) {
         let program = self.program;
         let kind = program.kind(index);
+        if program.language == Language::Php && program.text(index) == b"$GLOBALS" {
+            return self.global(index);
+        }
         if !matches!(kind, Some(Kind::Name | Kind::Text)) {
             return;
         }
@@ -1334,6 +1682,28 @@ impl Reader<'_, '_> {
                     report(self.into, algorithm, None, place.clone());
                 }
             }
+        }
+    }
+
+    /// `$GLOBALS["a"] = "md5";`, which any other file can use as `$a`.
+    fn global(&mut self, index: u32) {
+        let program = self.program;
+        if !program.is_open(index + 1, b"[") {
+            return;
+        }
+        let after = program.next(index + 1);
+        if program.text(after) != b"=" {
+            return;
+        }
+        let values = program.value_of(after + 1, program.value_end(after + 1));
+        let names_one = values.known.iter().any(|value| match value {
+            Value::Text(text) => {
+                What::Digest.meaning(text).is_some() || What::Cipher.meaning(text).is_some()
+            }
+            _ => false,
+        });
+        if names_one {
+            self.into.missed(self.path, CHOSEN);
         }
     }
 
@@ -1434,6 +1804,34 @@ fn tls_version(word: &[u8]) -> Option<Option<&'static str>> {
     Some(Some(version))
 }
 
+/// What Composer runs by these names: `"test": ["@php a.php", "openssl …"]`. Those
+/// with other signs are functions, or other names of these.
+fn commands(into: &mut Cryptography, file: &File, scripts: &serde_json::Value) {
+    let all = scripts.as_object().into_iter().flat_map(|all| all.values());
+    for command in all.flat_map(|value| match value.as_array() {
+        Some(all) => all.iter().collect(),
+        None => vec![value],
+    }) {
+        let Some(command) = command.as_str() else {
+            continue;
+        };
+        let command = command.strip_prefix("@php ").unwrap_or(command);
+        if !command.starts_with('@') && (command.contains(' ') || !command.contains("::")) {
+            settings::command(into, file, command, 1, None);
+        }
+    }
+}
+
+/// Whether a file is one that [`package`] reads, by its name in small letters.
+pub(super) fn is_about(path: &str, name: &str) -> bool {
+    let is_gem = path.contains(".gem!/") && !path.contains("!/data.tar");
+    match name {
+        "checksums.yaml" | "metadata" => is_gem,
+        "composer.json" | "meta.json" | "mymeta.json" | "meta.yml" | "mymeta.yml" => true,
+        _ => false,
+    }
+}
+
 /// The files in which packages say what they are and need. They name packages for
 /// cryptography, which uses none. `true` for one of these.
 pub(super) fn package(into: &mut Cryptography, file: &File, name: &str) -> bool {
@@ -1453,6 +1851,7 @@ pub(super) fn package(into: &mut Cryptography, file: &File, name: &str) -> bool 
             let Some(whole) = whole.filter(serde_json::Value::is_object) else {
                 return false;
             };
+            commands(into, file, &whole["scripts"]);
             whole["name"].as_str().map(str::to_owned)
         }
         "meta.yml" | "mymeta.yml" => value("name:"),

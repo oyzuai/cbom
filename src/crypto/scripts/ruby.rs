@@ -391,8 +391,9 @@ impl Scanner<'_> {
             return None;
         }
         self.lines(start, word, is_indented)?;
+        let has_values = quote != Some(b'\'');
         self.waiting
-            .push((word.to_vec(), is_indented, quote != Some(b'\'')));
+            .push((word.to_vec(), is_indented, has_values, self.tokens.len()));
         self.at += 2 + usize::from(is_indented) + length;
         self.push(Kind::Text, start);
         Some(())

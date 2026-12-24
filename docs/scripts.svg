@@ -33,7 +33,7 @@
   <rect x="380" y="190" width="220" height="80" rx="6"/>
   <text x="490" y="218" text-anchor="middle">Not known, or not read</text>
   <text class="small" x="490" y="239" text-anchor="middle">a name that is open, eval,</text>
-  <text class="small" x="490" y="256" text-anchor="middle">broken code, hidden code</text>
+  <text class="small" x="490" y="256" text-anchor="middle">commands, broken or hidden code</text>
   <rect x="60" y="190" width="220" height="80" rx="6"/>
   <text x="170" y="218" text-anchor="middle">Constants of other files</text>
   <text class="small" x="170" y="239" text-anchor="middle">looked up when all files are read</text>

@@ -756,6 +756,7 @@ fn kind(file: &File) -> Kind {
     // is told about one has a reader of its own.
     let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
+    let is_package = is_package || scripts::is_about(file.path, name);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
     }

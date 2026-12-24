@@ -54,6 +54,15 @@ impl Values {
         }
     }
 
+    /// What it takes to copy them.
+    fn cost(&self) -> usize {
+        let long = |value: &Value| match value {
+            Value::Text(text) => text.len() / 16,
+            _ => 0,
+        };
+        self.known.iter().map(|value| 32 + long(value)).sum()
+    }
+
     fn add(&mut self, other: Self) {
         self.open |= other.open;
         self.known.extend(other.known);
@@ -264,13 +273,17 @@ impl<'a> Program<'a> {
         let Some(before) = index.checked_sub(1) else {
             return false;
         };
-        // `::A` of Ruby begins a name.
+        // `::A` of Ruby begins a name. Any word right before it is one too, so that
+        // nobody has to ask what is before that.
         self.is_member_sign(before)
             && (self.text(before) != b"::"
                 || self.language != Language::Ruby
-                || before
-                    .checked_sub(1)
-                    .is_some_and(|of| self.ends_value(of) && !self.is_spaced(before)))
+                || before.checked_sub(1).is_some_and(|of| {
+                    !matches!(
+                        self.kind(of),
+                        Some(Kind::Open | Kind::Sign | Kind::End) | None
+                    ) && !self.is_spaced(before)
+                }))
     }
 
     /// Whether a word is one of the language, and stands for nothing.
@@ -1085,7 +1098,7 @@ impl<'a> Program<'a> {
     fn name(&self, name: Name<'a>, depth: usize) -> Values {
         match self.known.borrow().get(&name) {
             Some(Some(known)) => {
-                self.budget.spend(known.known.len() * 32);
+                self.budget.spend(known.cost());
                 return (**known).clone();
             }
             Some(None) => {
@@ -1352,7 +1365,8 @@ impl<'a> Program<'a> {
             return self.value_new(start, end, depth);
         }
         if let Some(seen) = self.seen.borrow().get(&(start, end)) {
-            self.budget.spend(4);
+            self.budget
+                .spend(4 + seen.as_ref().map_or(0, |seen| seen.cost()));
             return seen
                 .as_ref()
                 .map_or_else(Values::open, |seen| (**seen).clone());
@@ -1517,7 +1531,15 @@ impl<'a> Program<'a> {
         let begins = match self.kind(start) {
             // `(new A)->b()`
             Some(Kind::Open) if self.is_open(start, b"(") => {
-                !self.ends_value(start.wrapping_sub(1)) && self.is_member_sign(self.next(start))
+                let after = self.next(start);
+                // `("md5")($a)`
+                let is_called = self.language == Language::Php && self.is_open(after, b"(");
+                !self.ends_value(start.wrapping_sub(1)) && (self.is_member_sign(after) || is_called)
+            }
+            // `"Digest::MD5".constantize`
+            Some(Kind::Text | Kind::Open) if self.language == Language::Ruby => {
+                (self.kind(start) == Some(Kind::Text) || self.is_parts(start))
+                    && self.is_member_sign(self.next(start))
             }
             Some(Kind::Name) => {
                 !self.is_word(start)
@@ -1535,8 +1557,29 @@ impl<'a> Program<'a> {
             Some(Kind::Variable) => !self.is_member(start),
             _ => false,
         };
-        if begins {
-            self.follow(start, self.count(), MAX_DEPTH, visitor);
+        if !begins {
+            return;
+        }
+        let mut is_used = false;
+        let (values, _) = self.follow(start, self.count(), MAX_DEPTH, &mut |found| {
+            is_used = true;
+            visitor(found);
+        });
+        // `x = Digest::MD5` names a class, for which there is some reason.
+        let is_class = self.language == Language::Ruby
+            && self.text(start).first().is_some_and(u8::is_ascii_uppercase)
+            && self.before(start) != b"module";
+        if let (false, true, Some(Value::Name(class))) = (is_used, is_class, values.known.first()) {
+            if (self.is_library)(self.language, class) {
+                visitor(Use {
+                    class: Some(class.clone()),
+                    name: String::new(),
+                    token: start,
+                    last: start,
+                    arguments: Vec::new(),
+                    is_made: false,
+                });
+            }
         }
     }
 
@@ -1557,11 +1600,12 @@ impl<'a> Program<'a> {
         let spaces = &self.shape.namespaces;
         let space = spaces.partition_point(|(at, _)| *at <= index);
         let space = space.checked_sub(1).map_or("", |space| &*spaces[space].1);
-        let imported = self.shape.imports.get(small.as_bytes());
+        let imported = match is_function && rest.is_none() {
+            true => self.shape.functions_imported.get(small.as_bytes()),
+            false => self.shape.imports.get(small.as_bytes()),
+        };
         let base = match (imported, rest) {
-            (Some(whole), _) if !is_function || rest.is_some() || whole.contains('\\') => {
-                whole.clone()
-            }
+            (Some(whole), _) => whole.clone(),
             _ if first.eq_ignore_ascii_case("namespace") => {
                 return format!("{space}\\{}", rest.unwrap_or_default());
             }
@@ -1640,7 +1684,11 @@ impl<'a> Program<'a> {
         let mut values = match self.kind(start) {
             Some(Kind::Text) => match self.fixed(start) {
                 Some(text) => Values::one(Value::Text(text.to_owned())),
-                None => Values::open(),
+                // The lines of `<<WORD` are a text of their own.
+                None => match self.pair(start) {
+                    0 => Values::open(),
+                    lines => self.template(lines, depth),
+                },
             },
             Some(Kind::Number) => match self.number(start) {
                 Some(number) => Values::one(Value::Number(number)),
@@ -1759,8 +1807,10 @@ impl<'a> Program<'a> {
                 given = self.bare(at, end);
                 // A name of Ruby is a call by itself.
                 if given.is_none() && self.language == Language::Ruby {
-                    if let Some((Some(class), ..)) = &called {
-                        given = (!class.is_empty()).then(|| (Vec::new(), at));
+                    if let Some((class, name, _)) = &called {
+                        let has_class = class.as_ref().is_some_and(|class| !class.is_empty());
+                        let is_call = has_class || name.ends_with("constantize");
+                        given = is_call.then(|| (Vec::new(), at));
                     }
                 }
             }
@@ -1819,6 +1869,16 @@ impl<'a> Program<'a> {
             let is_part =
                 self.is_open(at, b"[") || self.is_open(at, b"{") && self.language == Language::Perl;
             if is_part && !self.is_spaced(at) {
+                // `ngx["md5"]` is `ngx.md5`.
+                if let Some((class, name)) = self.keyed(&values, at) {
+                    values = Values::one(Value::Name(match &*class {
+                        "" => name.clone(),
+                        class => format!("{class}.{name}"),
+                    }));
+                    called = Some((Some(class), name, at + 1));
+                    at += 3;
+                    continue;
+                }
                 called = None;
                 values = self.element(&values, at, depth);
                 at = self.next(at);
@@ -1851,6 +1911,42 @@ impl<'a> Program<'a> {
             }
         }
         (values, at)
+    }
+
+    /// What has the name in `a["b"]`, where that is a module of Lua, and the name.
+    fn keyed(&self, of: &Values, open: u32) -> Option<(String, String)> {
+        if self.language != Language::Lua || of.known.len() != 1 || self.pair(open) != open + 2 {
+            return None;
+        }
+        let Some(Value::Name(class)) = of.known.first() else {
+            return None;
+        };
+        let name = self.fixed(open + 1)?;
+        let is_short = class.len() < MAX_LONG && name.len() < MAX_LONG;
+        is_short.then(|| (inside_all(class).to_owned(), name.to_owned()))
+    }
+
+    /// Whether a name of Lua is one that every file has.
+    pub fn is_shared(&self, index: u32) -> bool {
+        self.owner(self.scope(index), self.text(index)).is_none()
+    }
+
+    /// What a command is made of that stands between its own quotes, as in
+    /// `` `ls` ``, `%x(ls)` and `qx{ls}`.
+    pub fn command(&self, index: u32) -> Option<Values> {
+        let text = self.text(index);
+        if self.is_parts(index) {
+            let is_command = [&b"`"[..], b"%x", b"qx"]
+                .iter()
+                .any(|start| text.starts_with(start));
+            return is_command.then(|| self.value_of(index, self.next(index)));
+        }
+        // The lines of one are somewhere else: <<`WORD`
+        let is_lines = self.kind(index) == Some(Kind::Text)
+            && matches!(self.language, Language::Ruby | Language::Perl)
+            && text.starts_with(b"<<")
+            && text.ends_with(b"`");
+        is_lines.then(|| self.value_of(index, index + 1))
     }
 
     /// What a call can be of: the function that is named, or the ones that a name
@@ -2020,6 +2116,10 @@ impl<'a> Program<'a> {
             }
             _ => None,
         };
+        let class = class.map(|class| match self.language {
+            Language::Lua => inside_all(&class).to_owned(),
+            _ => class,
+        });
         let long = class.as_ref().filter(|class| class.len() < MAX_LONG);
         match self.language {
             Language::Php => {
@@ -2084,6 +2184,7 @@ impl<'a> Program<'a> {
                 }
                 let whole = match long {
                     _ if is_made(of) => of.clone(),
+                    Some(class) if class.is_empty() => Values::one(Value::Name(name.clone())),
                     Some(class) => Values::one(Value::Name(format!("{class}.{name}"))),
                     None => Values::open(),
                 };
@@ -2168,6 +2269,11 @@ impl<'a> Program<'a> {
             "upper", "value",
         ];
         let small = name.to_ascii_lowercase();
+        if self.language == Language::Ruby {
+            if let Some(class) = self.named(callee, class, name, arguments, depth) {
+                return class;
+            }
+        }
         if class == Some("") {
             if self.by_name.contains_key(name.as_bytes()) {
                 return self.result(name.as_bytes(), depth);
@@ -2218,6 +2324,41 @@ impl<'a> Program<'a> {
             return Values::one(same.unwrap_or_else(|| Value::Object(class.to_owned())));
         }
         Values::open()
+    }
+
+    /// The class of Ruby that a text names: `Object.const_get("Digest::MD5")` and
+    /// `"Digest::MD5".constantize`.
+    fn named(
+        &self,
+        callee: &Values,
+        class: Option<&str>,
+        name: &str,
+        arguments: &[(u32, u32)],
+        depth: usize,
+    ) -> Option<Values> {
+        let (texts, class) = match (name, arguments) {
+            ("constantize" | "safe_constantize", []) => (callee.clone(), ""),
+            ("const_get", [(from, to), ..]) => {
+                let class = class.filter(|class| !matches!(*class, "Object" | "Kernel" | "Module"));
+                (self.value(*from, *to, depth), class.unwrap_or_default())
+            }
+            _ => return None,
+        };
+        let names = texts.known.into_iter().filter_map(|value| match value {
+            Value::Text(name) if name.contains(HOLE) => None,
+            Value::Text(name) if class.is_empty() => {
+                Some(Value::Name(name.trim_start_matches("::").to_owned()))
+            }
+            Value::Text(name) if class.len() < MAX_LONG => {
+                Some(Value::Name(format!("{class}::{name}")))
+            }
+            _ => None,
+        });
+        let known: BTreeSet<_> = names.collect();
+        Some(Values {
+            open: texts.open || known.is_empty(),
+            known,
+        })
     }
 
     /// What a class makes from these.
@@ -2288,6 +2429,14 @@ impl<'a> Program<'a> {
             return Values::one(Value::Text(String::new()));
         }
         joined(parts)
+    }
+}
+
+/// Everything of Lua that has no `local` is also in `_G`.
+fn inside_all(class: &str) -> &str {
+    match class {
+        "_G" => "",
+        class => class.strip_prefix("_G.").unwrap_or(class),
     }
 }
 
