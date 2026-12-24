@@ -1,0 +1,342 @@
+//! The settings of Apache: a name and values in each line, and groups that look
+//! like XML.
+
+use super::{
+    super::Evidence,
+    lines::{joined, variables},
+    meaning::{
+        alone, is_open, low, names_any, switch, CipherList, Reader, Setting, CHOSEN, KEYED, LEFT,
+        UNKNOWN,
+    },
+    names::{self, Algorithms},
+};
+
+/// Whether a text is one, by its groups or by names that no other program has.
+/// Where its path says so too, including others is enough.
+pub(super) fn is_apache(text: &str, is_named: bool) -> bool {
+    const STARTS: &[&str] = &[
+        "<directory",
+        "<elseif",
+        "<files",
+        "<if",
+        "<ifdefine",
+        "<ifmodule",
+        "<limit",
+        "<location",
+        "<macro",
+        "<mdomain",
+        "<mdomainset",
+        "<proxy",
+        "<virtualhost",
+        "authdigestalgorithm",
+        "authldapurl",
+        "authtype",
+        "gnutlsenable",
+        "gnutlspriorities",
+        "loadmodule",
+        "mdomain",
+        "mdprivatekeys",
+        "nssciphersuite",
+        "nssengine",
+        "nssprotocol",
+        "requestheader",
+        "rewritecond",
+        "secrule",
+        "serverroot",
+        "sessioncryptopassphrase",
+        "sslcertificatefile",
+        "sslciphersuite",
+        "sslengine",
+        "sslopensslconfcmd",
+        "sslprotocol",
+        "sslproxyciphersuite",
+        "sslproxyengine",
+        "sslproxyprotocol",
+        "tlsengine",
+        "tlsprotocol",
+    ];
+    text.lines().any(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let word = words.next().unwrap_or_default();
+        let value = words.next();
+        // An include alone is also what a sentence can begin with.
+        let is_path = value.is_some_and(|value| value.contains(['/', '*', '.', '$']));
+        // All have a value behind them.
+        value.is_some()
+            && (STARTS.iter().any(|start| word.eq_ignore_ascii_case(start))
+                || is_named
+                    && is_path
+                    && ["include", "includeoptional"]
+                        .iter()
+                        .any(|start| word.eq_ignore_ascii_case(start)))
+    })
+}
+
+/// How connections are made or checked, which chooses no algorithm.
+const HOW: &[&str] = &[
+    "sslca",
+    "sslcompression",
+    "sslcryptodevice",
+    "sslfips",
+    "sslhonorcipherorder",
+    "sslinsecurerenegotiation",
+    "sslocsp",
+    "ssloptions",
+    "sslpassphrasedialog",
+    "sslproxyca",
+    "sslproxycheck",
+    "sslproxymachine",
+    "sslproxyverify",
+    "sslrandomseed",
+    "sslreneg",
+    "sslrequire",
+    "sslsession",
+    "sslstapling",
+    "sslstrictsni",
+    "sslusername",
+    "sslusestapling",
+    "sslverify",
+    "tlshonorclientorder",
+    "tlsoptions",
+    "tlsproxyca",
+    "tlsproxymachine",
+    "tlssessioncache",
+    "tlsstrictsni",
+];
+
+pub(super) fn read(reader: &mut Reader, text: &str) {
+    // A session's passphrase, and whether a cipher is named for it.
+    let (mut secret, mut has_cipher) = (None, false);
+    let (mut domain, mut has_keys) = (None, false);
+    for (line, row) in joined(text) {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        expression(reader, row, line);
+        if let Some(group) = row.strip_prefix('<') {
+            let name = group.split_ascii_whitespace().next().unwrap_or_default();
+            if ["mdomain", "mdomainset"].contains(&&*name.to_ascii_lowercase()) {
+                domain.get_or_insert(line);
+            }
+            continue;
+        }
+        let words = words(row);
+        let Some((name, values)) = words.split_first() else {
+            continue;
+        };
+        let known = low(name);
+        match &*known {
+            "sessioncryptopassphrase" | "sessioncryptopassphrasefile" => {
+                secret.get_or_insert(line);
+            }
+            "sessioncryptocipher" => has_cipher = true,
+            "mdomain" => {
+                domain.get_or_insert(line);
+            }
+            "mdprivatekeys" => has_keys = true,
+            _ => {}
+        }
+        directive(reader, name, &known, values, line);
+    }
+    // Another file can have the rest, so the defaults aren't taken for it.
+    if let Some(line) = secret.filter(|_| !has_cipher) {
+        reader.missed("SessionCryptoPassphrase", line, KEYED);
+    }
+    if let Some(line) = domain.filter(|_| !has_keys) {
+        reader.missed("MDomain", line, KEYED);
+    }
+}
+
+/// Functions of an expression: `<If "md5(%{REQUEST_URI}) == 'a'">`, and
+/// `%{sha1:a}` where a text can have one in it.
+fn expression(reader: &mut Reader, row: &str, line: u32) {
+    if !row.contains(['(', ':']) {
+        return;
+    }
+    let row = row.to_ascii_lowercase();
+    let is_expression = ["<if ", "<elseif ", "require ", "setenvifexpr "]
+        .iter()
+        .any(|start| row.starts_with(start))
+        || row.contains("expr");
+    for (name, algorithm) in [("md5", "MD5"), ("sha1", "SHA-1")] {
+        let is_used = row.match_indices(name).any(|(at, _)| {
+            let (before, behind) = (&row[..at], &row[at + name.len()..]);
+            let is_apart = !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            is_apart && is_expression && behind.trim_start().starts_with('(')
+                || before.ends_with("%{") && behind.starts_with(':')
+        });
+        if is_used {
+            let found = names::algorithms(algorithm).unwrap_or_default();
+            reader.set(&found, name, line);
+        }
+    }
+}
+
+/// What blanks part, unless they are in quotes.
+fn words(row: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = row.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let word;
+        if matches!(first, '"' | '\'') {
+            let mut before = first;
+            let end = rest[1..].find(|c| {
+                let ends = c == first && before != '\\';
+                before = c;
+                ends
+            });
+            let end = end.map_or(rest.len(), |end| end + 1);
+            word = &rest[1..end];
+            rest = rest.get(end + 1..).unwrap_or_default();
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            (word, rest) = rest.split_at(end);
+        }
+        words.push(variables(word));
+        rest = rest.trim_start();
+    }
+    words
+}
+
+fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], line: u32) {
+    let value = values.join(" ");
+    let first = values.first().map_or("", String::as_str);
+    let is_on = || switch(first) != Some(false);
+    let mut setting = |name: &str, value: &str, tls: bool| {
+        reader.setting(&Setting {
+            name,
+            shown: name,
+            value,
+            line,
+            tls,
+            named: false,
+            kind: "",
+            beside: &alone,
+        });
+    };
+    match known {
+        "include" | "includeoptional" => reader.includes(&value, line),
+        "sslengine" | "sslproxyengine" | "nssengine" | "nssproxyengine" | "gnutlsenable"
+        | "gnutlsproxyengine" | "tlsproxyengine"
+            if is_on() =>
+        {
+            reader.tls(name, line);
+        }
+        "sslengine" | "sslproxyengine" | "nssengine" | "nssproxyengine" | "gnutlsenable"
+        | "gnutlsproxyengine" | "tlsproxyengine" => {}
+        "sslcertificatefile"
+        | "sslcertificatekeyfile"
+        | "sslrequiressl"
+        | "tlscertificate"
+        | "tlsengine" => {
+            reader.tls(name, line);
+        }
+        "sslprotocol" | "sslproxyprotocol" | "tlsprotocol" | "tlsproxyprotocol" | "nssprotocol" => {
+            setting(name, &value, true);
+        }
+        "sslciphersuite" | "sslproxyciphersuite" => {
+            // The versions that the list is for can come first.
+            let list = match values {
+                [_, list, ..] => list,
+                _ => &value,
+            };
+            setting(name, list, true);
+        }
+        "sslopensslconfcmd" => {
+            if let Some((command, value)) = values.split_first() {
+                setting(command, &value.join(" "), true);
+            }
+        }
+        // The rest of the program's own list stays on.
+        "tlsciphersprefer" | "tlsproxyciphersprefer" => {
+            let list = CipherList::of(&value);
+            reader.cipher_list(&list, name, line, Evidence::Config);
+            reader.missed(name, line, LEFT);
+        }
+        "tlscipherssuppress" | "tlsproxycipherssuppress" | "gnutlspriorities" => {
+            reader.tls(name, line);
+            reader.missed(name, line, LEFT);
+        }
+        "sessioncryptocipher" | "authdigestalgorithm" => algorithm(reader, name, first, line),
+        "authtype" if first.eq_ignore_ascii_case("digest") => algorithm(reader, name, "MD5", line),
+        "mdprivatekeys" => private_keys(reader, name, values, line),
+        "ldaptrustedmode" => encrypted(reader, name, first, line),
+        "authldapurl" => {
+            if first.starts_with("ldaps:") {
+                reader.tls(name, line);
+            } else if let Some(mode) = values.get(1) {
+                encrypted(reader, name, mode, line);
+            }
+        }
+        "oidccryptopassphrase" => reader.missed(name, line, KEYED),
+        // They are told at the end.
+        "sessioncryptopassphrase" | "sessioncryptopassphrasefile" | "sessioncryptodriver" => {}
+        _ if known.starts_with("oidc") => setting(name, &value, false),
+        "define" | "setenv" | "phpvalue" | "phpadminvalue" | "phpflag" | "phpadminflag" => {
+            if let Some((name, value)) = values.split_first() {
+                setting(name, &value.join(" "), false);
+            }
+        }
+        // ModSecurity can hash what it compares.
+        "secrule" | "secaction" => {
+            for part in value.split(',').map(str::trim) {
+                match part.strip_prefix("t:") {
+                    Some("sha1") => algorithm(reader, "t:sha1", "SHA-1", line),
+                    Some("md5") => algorithm(reader, "t:md5", "MD5", line),
+                    _ => {}
+                }
+            }
+        }
+        _ if HOW.iter().any(|start| known.starts_with(start)) => {}
+        _ if names_any(name) || known.starts_with("nsscipher") => {
+            reader.missed(name, line, UNKNOWN);
+        }
+        _ => {}
+    }
+}
+
+fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {
+    let value = value
+        .strip_suffix("-sess")
+        .filter(|value| *value == "MD5")
+        .unwrap_or(value);
+    match names::algorithms(value) {
+        Some(algorithms) => reader.set(&algorithms, name, line),
+        None if is_open(value) => reader.missed(name, line, CHOSEN),
+        None => reader.missed(name, line, UNKNOWN),
+    }
+}
+
+/// How LDAP is asked.
+fn encrypted(reader: &mut Reader, name: &str, mode: &str, line: u32) {
+    match &*mode.to_ascii_uppercase() {
+        "SSL" | "TLS" | "STARTTLS" => {
+            reader.tls(name, line);
+        }
+        _ if is_open(mode) => reader.missed(name, line, CHOSEN),
+        _ => {}
+    }
+}
+
+/// `MDPrivateKeys RSA 3072`, `MDPrivateKeys secp256r1 rsa3072`
+fn private_keys(reader: &mut Reader, name: &str, values: &[String], line: u32) {
+    let mut values = values.iter().peekable();
+    while let Some(value) = values.next() {
+        let is_size = |next: &&String| next.bytes().all(|byte| byte.is_ascii_digit());
+        let size = values.next_if(|next| value.eq_ignore_ascii_case("rsa") && is_size(next));
+        if value.eq_ignore_ascii_case("default") {
+            reader.missed(name, line, KEYED);
+            continue;
+        }
+        let found: Option<Algorithms> = match size {
+            Some(size) => names::algorithms(&format!("RSA{size}")),
+            None => names::algorithms(value),
+        };
+        match found {
+            Some(algorithms) => reader.set(&algorithms, name, line),
+            None if is_open(value) => reader.missed(name, line, CHOSEN),
+            None => reader.missed(name, line, UNKNOWN),
+        }
+    }
+}

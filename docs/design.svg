@@ -11,10 +11,11 @@
   <text x="85" y="145" text-anchor="middle">Artifact</text>
   <text class="small" x="85" y="167" text-anchor="middle">program, package,</text>
   <text class="small" x="85" y="184" text-anchor="middle">image or folder</text>
-  <rect x="200" y="115" width="150" height="90" rx="6"/>
+  <rect x="200" y="115" width="150" height="107" rx="6"/>
   <text x="275" y="145" text-anchor="middle">Walk</text>
   <text class="small" x="275" y="167" text-anchor="middle">unpacks, never runs,</text>
-  <text class="small" x="275" y="184" text-anchor="middle">keeps the limits</text>
+  <text class="small" x="275" y="184" text-anchor="middle">keeps the limits,</text>
+  <text class="small" x="275" y="201" text-anchor="middle">tells layers apart</text>
   <rect x="400" y="20" width="220" height="336" rx="6"/>
   <text x="510" y="45" text-anchor="middle">Cryptography detector</text>
   <g>
@@ -22,7 +23,7 @@
     <rect x="420" y="94" width="180" height="31" rx="4"/><text x="510" y="115" text-anchor="middle">Java classes</text>
     <rect x="420" y="132" width="180" height="31" rx="4"/><text x="510" y="153" text-anchor="middle">.NET assemblies</text>
     <rect x="420" y="170" width="180" height="31" rx="4"/><text x="510" y="191" text-anchor="middle">JavaScript, TypeScript</text>
-    <rect x="420" y="208" width="180" height="31" rx="4"/><text x="510" y="229" text-anchor="middle">Rust programs</text>
+    <rect x="420" y="208" width="180" height="31" rx="4"/><text x="510" y="229" text-anchor="middle">Native and Rust programs</text>
     <rect x="420" y="246" width="180" height="31" rx="4"/><text x="510" y="267" text-anchor="middle">Certificates and keys</text>
     <rect x="420" y="284" width="180" height="50" rx="4"/><text x="510" y="305" text-anchor="middle">Settings, scripts</text><text class="small" x="510" y="323" text-anchor="middle">the rest is not read</text>
   </g>

@@ -2,10 +2,7 @@
 //! where it wasn't stripped, and which code refers to what.
 
 use crate::Budget;
-use object::{
-    read::macho::{FatArch, MachOFatFile32},
-    Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionKind, SymbolKind,
-};
+use object::{Object, ObjectSection, ObjectSegment, ObjectSymbol, SectionKind, SymbolKind};
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Write,
@@ -17,9 +14,7 @@ const MAX_SYMBOLS: usize = 8_000_000;
 /// Types can be in a name over and over. Its start says what is needed.
 const MAX_NAME: usize = 16 << 10;
 /// The same for one as the compiler wrote it. No real one is near this.
-const MAX_RAW: usize = 4 * MAX_NAME;
-/// How many parts of a file are read, each for another processor.
-const MAX_SLICES: usize = 16;
+pub(super) const MAX_RAW: usize = 4 * MAX_NAME;
 const MAX_PARTS: usize = 256;
 /// More uses than anyone reads. The first ones are kept.
 const MAX_USES: usize = 200_000;
@@ -64,30 +59,6 @@ pub(super) struct Use {
     pub function: usize,
     /// The numbers that code sets up shortly before.
     pub numbers: Vec<u32>,
-}
-
-/// The programs in one file, since a Mach-O file can have one for each
-/// processor, and whether there are more.
-pub(super) fn slices(bytes: &[u8]) -> (Vec<Range<usize>>, bool) {
-    let fat = MachOFatFile32::parse(bytes).ok();
-    let mut parts: Vec<_> = fat
-        .iter()
-        .flat_map(|fat| fat.arches().iter().take(MAX_SLICES))
-        .filter_map(|arch| {
-            let (start, size) = arch.file_range();
-            let start = usize::try_from(start).ok()?;
-            let end = start.checked_add(usize::try_from(size).ok()?)?;
-            (end <= bytes.len()).then_some(start..end)
-        })
-        .collect();
-    let all = fat.map_or(0, |fat| fat.arches().len());
-    let is_more = parts.len() < all;
-    // Those of a real one are apart, so nothing is read twice.
-    parts.sort_unstable_by_key(|part| part.start);
-    if parts.is_empty() || parts.windows(2).any(|pair| pair[0].end > pair[1].start) {
-        parts = std::iter::once(0..bytes.len()).collect();
-    }
-    (parts, is_more)
 }
 
 impl<'a> Program<'a> {

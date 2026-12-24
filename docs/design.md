@@ -10,6 +10,27 @@ that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
 Reaching one is reported as something that wasn't read.
 
+**What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
+reader for each format. It gives the files in a package back to the walk, so every
+limit holds for them too, and pays for each step it takes, so that millions of empty
+entries have an end. Scripts that run when a package is installed, and its signature,
+are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files are
+opened by libraries, which get no more memory than the header asks for, and nothing
+at all if that is too much.
+
+Whatever stands behind the end of something is a file too, called `(behind the end)`.
+No decoder decides that the rest doesn't matter: each reads one stream, and the walk
+goes on with what is left. A member of an `ar` archive that calls itself a table of
+names is only passed over if it is one.
+
+**Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
+link to something that is in it says nothing new. One that leads out of it is reported,
+since nobody has seen what is there. The layers of an image count as one here, and so
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
+because the system makes what is in those.
+
+![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
 reports the file. So a picture has to begin like one, text has to be text to its end,
@@ -20,7 +41,8 @@ it is only made when nothing is left over.
 It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
-digest of an artifact.
+digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
+source and `Cargo.lock`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -33,21 +55,31 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+- *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
+  in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
+  whatever has no reader of its own. Three things show what they use, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
   around a module (see below).
 - *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
   for, and most releases have none (see below).
+- *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
+  names are followed through the whole program (see below). A table of libraries
+  (`crypto/python/libraries.rs`) says what each call uses.
+- *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
+  the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
-- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
-  Dockerfiles, nginx, OpenSSL, SSH, shell and SQL each have a reader, and one table
-  says what a setting means. [settings.md](settings.md) describes it.
+- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
+  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
+  [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
@@ -79,6 +111,34 @@ method. One that is in another array, or that goes to a method of the platform t
 isn't known to only read it, can get anything. A method that the platform can call has
 open parameters.
 
+![The parts of an Android app: its classes go the same way as Java's, and are then given the names that the mapping file has. The signature, the texts and the settings are read by themselves](android.svg)
+
+An Android app has the same classes in another form. Its code works on numbered
+registers and not on a stack, so `crypto/java/dex/flow.rs` follows it by itself, and
+tells what it finds in the same words. From there on it is a Java program. What only
+Android has is read too:
+
+- Keys in the phone's own store are described by a builder (`KeyGenParameterSpec`),
+  whose modes, digests, sizes and curves belong to the key.
+- The certificates and algorithms that the app is signed with are in a block between
+  its files and the list of them, which no zip tool shows. The walk hands it on as
+  `app.apk!/(signature)`.
+- An app that is made smaller has names of a few letters. If its mapping file is in
+  the bundle or beside the app, the names and lines of the source are given back. If
+  not, the app is reported as one with shortened names. The file has to be of this
+  very app: the shrinker writes the same number into both. Without one, the names
+  have to fit, and the methods of a sample of the classes too, since every app has a
+  class called `a`.
+- A cryptography library in such an app has shortened names too. So an app with some
+  is only read once all files are known, and the mapping then says first which classes
+  are of a library. The shrinker also moves parts of a library into the classes that
+  use it, which the mapping says as well.
+- An app has the libraries it uses among its own classes, with nothing that says
+  which these are. Well-known ones are told by their names, and others are taken for
+  the app's own.
+- An app can say how its connections are secured (`network-security-config`). That
+  isn't understood yet, and is reported as not read.
+
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
 JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
@@ -95,6 +155,113 @@ the file, line and function it was written in, and tells the program's own calls
 those of a library in the bundle. Only the places of finds are looked up. A map is
 taken at its word, so it changes what is said about a find and never removes one.
 
+![Electron keeps sizes, a list and the files. Bun keeps the files, a list and a mark at the end. Deno keeps two marks with everything in between. Node keeps a start, the script and other files](packed.svg)
+
+An app in one file (`src/packed.rs`) is opened by the walk, so that every reader gets
+what is in it: the archive of an Electron app, and programs that Bun, Deno and Node
+make from scripts. Each has a list of its files and keeps them as they are. The files
+are handed on while the list is read, so that a long list needs no memory. These
+layouts change between versions, so a list that stops making sense is reported as
+scripts that could not be taken out, whatever came before that. Where there is both
+the source and the script made from it, the script is read, because it is what runs,
+and the source map leads back.
+
+![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
+
+A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
+`LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
+scripts have a `connections.rs` each, with the libraries they know and where these take
+the address. An address that isn't known, and one with `https:` that goes to something
+unknown, are reported as not read.
+
+PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
+and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
+and functions, `scripts/program.rs` follows what a name stands for, and
+`scripts/table.rs` lists the calls that use cryptography and which argument decides
+what they do. A name has every value that the file gives it anywhere. It is open when
+it can have another one, such as the parameter of a method that other files can call,
+and then the answer lists what is known and says that an algorithm is chosen when it
+runs. A constant can be in another file, so those wait until all are read. A class or
+function of the file's own is not the library's, also when it has the same name. What
+is in `vendor/`, `gems/` and the like is a dependency's.
+The JavaScript in a page goes to its own reader, with a value where the PHP or Ruby was.
+A command that the program runs, as in `exec("openssl …")` or between backticks, goes to
+the reader for shell scripts. Commands, files and code that the program only puts together
+when it runs are reported as not known, and so are calls into compiled C code.
+
+A phar is a PHP program with an archive behind it. The walk opens it like any other
+(`src/phar.rs`).
+
+What this doesn't do: names other than constants are not followed from one file to
+another, so a helper in another file that is given the algorithm is reported as one
+that chooses it when it runs. A library that isn't in the table is only seen when its
+own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
+packed with bzip2 are reported as not read.
+
+![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
+
+Python is read the other way around. Each file is parsed once (`lexer.rs`,
+`parser.rs`) and lowered to what every name, field, parameter and result can be
+(`module.rs`), without its order: `if` and `else` both count. Nothing but that is
+kept. `folders.rs` holds the folders of all files as one tree, so a deep path costs
+nothing. After the last file `flow.rs` follows every call back to where its function
+came from, so it doesn't matter how a library was imported or renamed. When that ends
+at a known library, `ask.rs` follows the arguments that the table names. What ends
+at nothing in the artifact is open, as in Java.
+
+- A parameter is open when others can call its function. When all callers are known,
+  it is only what they give.
+- An attribute that is set from outside of its class, and a list or dictionary that
+  is changed by who gets it, count as well (`changes.rs`). When it is given to code
+  that isn't there, what is in it is open.
+- A name is compared as Python does it, in its plain letters. A module or function
+  that is asked for by a text (`globals()["name"]`, `sys.modules["name"]`) is
+  followed, and one asked for by anything else is reported.
+- A program that Python starts (`subprocess`, `os.system`) is put together word by
+  word (`commands.rs`), with a mark for what can't be told, and read by the reader
+  for shell scripts.
+- A connection to an `https` address is TLS, also when a library such as `requests`
+  opens it (`connections.rs`). An address that isn't known is reported.
+- A project's own class named `AES` or method named `sha256` is not a library, because
+  its name ends in the project. A name in a comment or a text is not a use.
+- A checkout and a wheel give the same finds: callers are spelled by the name a
+  module is imported by, not by its path.
+- Compiled files (`.pyc`) aren't decompiled. One that says it was made from a source
+  next to it is read with that. Any other is reported as not read.
+- Code that is made when it runs (`exec`, a module whose name isn't known) can't be
+  followed, and is reported. So is each library that is asked for and isn't there.
+
+![A native program is looked at in three ways: the functions it names, the arguments of their calls, and fixed tables](native.svg)
+
+A native program has to name each function it takes from a library, also when it was
+stripped. `native/names.rs` knows what those of OpenSSL, GnuTLS, libgcrypt, Nettle,
+libsodium, Mbed TLS, wolfSSL, Windows and macOS stand for. Many functions take the
+algorithm as a name or a number, so `native/calls.rs` finds their calls and looks at
+what was put into the registers right before. Where that can't be told, the names in
+the program's data are listed as only being there. Cryptography that a program brings
+itself is known by the names of its functions, or by the numbers and tables that an
+algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
+can be anything, so a program with code of its own is always reported as read in part.
+Libraries that a program needs and that aren't in the artifact are named, and so are
+those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+do without its list of sections, and then `native/loaded.rs` reads what the one who
+loads it reads.
+
+**Container images** (`src/image.rs`) are archives of layers, which lie on each other
+in the order that a document in the image gives. The walk remembers the paths in each
+layer, as digests, and the marks that delete files of the layers below. So each find
+has its layer, whether that came with the base image, and which later layer replaces or
+deletes the file. A base image is told by the image's history: it ends by saying what
+to run, and what is built on it follows. If the history doesn't show that, nothing is
+said about it. A layer that is named and isn't there is reported as not read.
+
+Every part of an image has its digest computed while it is read. One that is not what
+the image says is reported, and nothing that the image says about it is repeated: not
+its digest, and for the image's settings not its history. Images for several
+processors can share a layer, so where a find is told for each of them, if they differ.
+Text of an image goes into a report only as far as it can't carry a secret or act on
+a terminal: the name of an instruction, and of a command the program.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`
@@ -105,6 +272,7 @@ and the names of source files in the messages of a panic. Both only show that it
 there. Code that was built into its caller, or that can't panic, can leave nothing,
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
+What is in C in such a program, or taken from a library, is read as in any native one.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -145,7 +313,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER and Go tables are written here.
+- The parsers for class files, Android's files, .NET metadata, DER, Go tables and
+  packages are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust. Programs are taken apart with `object`, and the names of Rust
   with `rustc-demangle`, which are what the compiler's own tools use.

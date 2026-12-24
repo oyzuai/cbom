@@ -13,6 +13,26 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
+/// An apk with these parts in the block of its signature.
+pub fn signed(files: &[(&str, &[u8])], parts: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut zip = zip(files);
+    let end = zip.len() - 22;
+    let list = u32::from_le_bytes(zip[end + 16..end + 20].try_into().unwrap());
+    let mut block = Vec::new();
+    for (id, value) in parts {
+        block.extend((value.len() as u64 + 4).to_le_bytes());
+        block.extend(id.to_le_bytes());
+        block.extend(*value);
+    }
+    let size = (block.len() as u64 + 24).to_le_bytes();
+    let block = [&size, &*block, &size, b"APK Sig Block 42"].concat();
+    let moved = list + block.len() as u32;
+    zip[end + 16..end + 20].copy_from_slice(&moved.to_le_bytes());
+    let list = list as usize;
+    zip.splice(list..list, block);
+    zip
+}
+
 /// The same with other bytes of the same length everywhere, to write what a
 /// proper archiver refuses to.
 pub fn renamed(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
@@ -123,6 +143,12 @@ impl Class {
         vec![0x13, high, low]
     }
 
+    /// The instruction that takes this class as a value.
+    pub fn load_class(&mut self, name: &str) -> Vec<u8> {
+        let [high, low] = self.class(name).to_be_bytes();
+        vec![0x13, high, low]
+    }
+
     /// The instruction that calls this method.
     pub fn call(&mut self, class: &str, name: &str, kind: &str) -> Vec<u8> {
         let class = self.class(class);
@@ -131,6 +157,13 @@ impl Class {
         let method = self.add(10, &[class.to_be_bytes(), member.to_be_bytes()].concat());
         let [high, low] = method.to_be_bytes();
         vec![0xb8, high, low]
+    }
+
+    /// The same for a method that an object has.
+    pub fn call_on(&mut self, class: &str, name: &str, kind: &str) -> Vec<u8> {
+        let mut call = self.call(class, name, kind);
+        call[0] = 0xb6;
+        call
     }
 
     /// The instructions that take the text in a field, and put one there.
@@ -377,6 +410,50 @@ pub fn elf(addresses: &[u64], bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A library for Linux with these parts, each with its kind, flags, contents, the
+/// part it belongs to, and the size of its rows.
+pub fn library(machine: u16, parts: &[(u32, u64, &[u8], u32, u64)]) -> Vec<u8> {
+    let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+    out.resize(16, 0);
+    out.extend(3_u16.to_le_bytes());
+    out.extend(machine.to_le_bytes());
+    out.extend(1_u32.to_le_bytes());
+    for value in [0_u64, 0, 64] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend([0; 4]);
+    // Behind them is one with their names, which are empty.
+    let mut parts = parts.to_vec();
+    parts.push((3, 0, &[0], 0, 0));
+    for value in [64, 56, 0, 64, parts.len() as u16 + 1, parts.len() as u16] {
+        out.extend(value.to_le_bytes());
+    }
+    out.resize(128, 0);
+    let mut at = 128 + 64 * parts.len();
+    let mut last: (&[u8], usize) = (&[], at);
+    let mut all = Vec::new();
+    for (kind, flags, contents, link, row) in &parts {
+        // Several can be the same bytes.
+        if last.0.as_ptr() != contents.as_ptr() {
+            last = (contents, at);
+            all.extend_from_slice(contents);
+            at += contents.len();
+        }
+        out.extend([0; 4]);
+        out.extend(kind.to_le_bytes());
+        for value in [*flags, last.1 as u64, last.1 as u64, contents.len() as u64] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(link.to_le_bytes());
+        out.extend([0; 4]);
+        for value in [1, *row] {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    out.extend(all);
+    out
+}
+
 /// Enough for a program to look like one of Go's.
 pub const GO: &[u8] = b"\0runtime.main\0\xff Go buildinf:\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
@@ -453,4 +530,167 @@ pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
     out[40..48].copy_from_slice(&start.to_le_bytes());
     out[58..64].copy_from_slice(&[64, 0, 6, 0, 5, 0]);
     out
+}
+
+/// An Android file whose classes are all the same one, and whose methods
+/// all have the same name and code.
+pub struct Dex<'a> {
+    pub name: &'a [u8],
+    /// Further texts, which are types too: the first is number 3 and type 2.
+    pub texts: Vec<&'a [u8]>,
+    /// The parameters of each type of a method, by the number of their type.
+    pub kinds: Vec<Vec<u16>>,
+    /// The type that all of them give back.
+    pub back: usize,
+    pub classes: usize,
+    pub methods: usize,
+    pub registers: u16,
+    pub code: Vec<u16>,
+    /// The first and last place of each stretch with handlers, and these.
+    pub handled: Vec<(u32, u16)>,
+    pub handlers: Vec<u8>,
+    /// The program that tells the lines.
+    pub lines: Vec<u8>,
+}
+
+impl Default for Dex<'_> {
+    fn default() -> Self {
+        Self {
+            name: b"LMain;",
+            texts: Vec::new(),
+            kinds: vec![Vec::new()],
+            back: 1,
+            classes: 1,
+            methods: 1,
+            registers: 4,
+            // Gives nothing back.
+            code: vec![0x0e],
+            handled: Vec::new(),
+            handlers: Vec::new(),
+            lines: vec![1, 0, 0],
+        }
+    }
+}
+
+/// A number in the form that takes as few bytes as it needs.
+pub fn leb(mut number: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while number > 0x7f {
+        out.push(number as u8 | 0x80);
+        number >>= 7;
+    }
+    out.push(number as u8);
+    out
+}
+
+impl Dex<'_> {
+    pub fn build(&self) -> Vec<u8> {
+        let mut texts: Vec<&[u8]> = vec![self.name, b"V", b"a"];
+        texts.extend(&self.texts);
+        let types: Vec<usize> = [0, 1].into_iter().chain(3..texts.len()).collect();
+        let sizes = [
+            texts.len() * 4,
+            types.len() * 4,
+            self.kinds.len() * 12,
+            0,
+            8,
+            self.classes * 32,
+        ];
+        let counts = [
+            texts.len(),
+            types.len(),
+            self.kinds.len(),
+            0,
+            1,
+            self.classes,
+        ];
+        let data = 0x70 + sizes.iter().sum::<usize>();
+        let mut lists: [Vec<u8>; 6] = Default::default();
+        let mut rest = Vec::new();
+        let put = |list: &mut Vec<u8>, number: usize| {
+            list.extend((number as u32).to_le_bytes());
+        };
+        for text in &texts {
+            put(&mut lists[0], data + rest.len());
+            rest.extend(leb(text.len()));
+            rest.extend(*text);
+            rest.push(0);
+        }
+        for text in types {
+            put(&mut lists[1], text);
+        }
+        let mut before = None;
+        for kind in &self.kinds {
+            rest.resize(rest.len().next_multiple_of(4), 0);
+            put(&mut lists[2], 1);
+            put(&mut lists[2], self.back);
+            // Those that are the same are there once.
+            let at = match before {
+                Some((known, at)) if known == kind => at,
+                _ => {
+                    let at = data + rest.len();
+                    put(&mut rest, kind.len());
+                    rest.extend(kind.iter().flat_map(|of| of.to_le_bytes()));
+                    at
+                }
+            };
+            before = Some((kind, at));
+            put(&mut lists[2], at);
+        }
+        put(&mut lists[4], 0);
+        put(&mut lists[4], 2);
+        let lines = data + rest.len();
+        rest.extend(&self.lines);
+        rest.resize(rest.len().next_multiple_of(4), 0);
+        let code = data + rest.len();
+        for number in [self.registers, 0, 0, self.handled.len() as u16] {
+            rest.extend(number.to_le_bytes());
+        }
+        put(&mut rest, lines);
+        put(&mut rest, self.code.len());
+        rest.extend(self.code.iter().flat_map(|unit| unit.to_le_bytes()));
+        if !self.handled.is_empty() {
+            rest.resize(rest.len().next_multiple_of(4), 0);
+            for (start, count) in &self.handled {
+                put(&mut rest, *start as usize);
+                rest.extend(count.to_le_bytes());
+                // All of them have the same, behind the count of lists.
+                rest.extend([1, 0]);
+            }
+            rest.push(1);
+            rest.extend(&self.handlers);
+        }
+        let methods = data + rest.len();
+        rest.extend([0, 0]);
+        rest.extend(leb(self.methods));
+        rest.push(0);
+        for _ in 0..self.methods {
+            // Static, and at the same number as the one before.
+            rest.extend([0, 8]);
+            rest.extend(leb(code));
+        }
+        for _ in 0..self.classes {
+            for number in [0, 1, u32::MAX as usize, 0, u32::MAX as usize, 0, methods, 0] {
+                put(&mut lists[5], number);
+            }
+        }
+        rest.resize(rest.len().next_multiple_of(4), 0);
+        let map = data + rest.len();
+        put(&mut rest, 0);
+
+        let mut out = b"dex\n039\0".to_vec();
+        out.resize(0x20, 0);
+        for number in [data + rest.len(), 0x70, 0x1234_5678, 0, 0, map] {
+            put(&mut out, number);
+        }
+        let mut at = 0x70;
+        for (count, size) in counts.into_iter().zip(sizes) {
+            put(&mut out, count);
+            put(&mut out, at);
+            at += size;
+        }
+        put(&mut out, rest.len());
+        put(&mut out, data);
+        [&*out, &lists.concat(), &rest].concat()
+    }
 }

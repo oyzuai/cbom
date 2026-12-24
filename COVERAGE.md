@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -35,6 +35,13 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| Linux packages | deb | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | rpm | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | rpm compressed with bzip2 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | apk | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | Arch package | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
@@ -44,8 +51,18 @@ the lists under the table say what is known to go wrong.
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Node.js | Archive of an Electron app | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Program made by Bun | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | In part, and it says so | 3 of 3 | 4 of 6, 2 in part | 4 of 4 | 2 of 2 | 2 of 3 | – | – | – |
 | Rust | Program for macOS on ARM | In part, and it says so | 2 of 3, 1 in part | 5 of 6, 1 in part | 4 of 4 | 2 of 2 | 2 of 3 | – | – | – |
 | Rust | Program for Linux on ARM, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 2 in part | – | – | – |
@@ -53,7 +70,14 @@ the lists under the table say what is known to go wrong.
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – |
 | Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
-| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -62,8 +86,35 @@ the lists under the table say what is known to go wrong.
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
+| .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
+| .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
+| .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| CloudFormation | Template | In part, and it says so | 2 of 2 | 1 of 1 | 3 of 3 | – | – | 1 of 1 | – | – |
+| Ansible | Playbook and templates | In part, and it says so | 1 of 1 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | 2 of 2 | – | – |
+| PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | App with its dependencies and a page | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Ruby | Gem | In part, and it says so | 5 of 5 | 5 of 5 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | App with its gems | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | Gem without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Perl | CPAN package | In part, and it says so | 4 of 4 | 5 of 5 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
+| Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -71,8 +122,8 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. Python is not read yet.
-  In: Python (Wheel).
+- MD5. Compiled Python is not read without its source.
+  In: Python (Wheel with only compiled files).
 - PBKDF2. It was built into the code that uses it, and its name is gone.
   In: Rust (Program for Linux on x86-64); Rust (Program for macOS on ARM).
 - HKDF. Nothing that is left tells it.
@@ -81,8 +132,8 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - PBKDF2. Nothing that is left tells it.
   In: Rust (Program for Windows, without its names).
-- MD5. Native code is not read yet.
-  In: C and C++ (Program for Linux that uses OpenSSL).
+- RC2-ECB. The call is looked up by its name, which is reported.
+  In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 
 ## Found in part
 
@@ -94,6 +145,10 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
+- HMAC-SHA-256 is reported as HMAC. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
+- PBKDF2-SHA-256 is reported as PBKDF2. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
 - SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
   In: Node.js (Bundle made by esbuild, minified); Node.js (Bundle made by webpack, minified).
 - HMAC-SHA-256 is reported as HMAC. Which size of it, or which digest it is used with, was built into its caller.
@@ -160,25 +215,27 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | Not yet |
-| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
-| PHP | Composer packages, phar | Not yet | Not yet |
-| Ruby | Gems | Not yet | Not yet |
+| PHP | Composer packages, phar, apps | **Started** | **Started** |
+| Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
-| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
+| Perl | CPAN packages | **Started** | Not yet |
+| Lua | Rocks, OpenResty apps | **Started** | Not yet |
+| R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
-| PowerShell, batch files | – | – | Not yet |
+| PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
 
 ### Packages and apps
@@ -186,15 +243,15 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Container images | Docker and OCI archives | **Started** | – |
-| Linux packages | deb, rpm, apk, Arch | Not yet | – |
+| Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | Not yet | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
-| Android apps | apk, aab, aar | Not yet | – |
+| Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
-| Disk images and firmware | iso, squashfs, qcow2, UEFI | Not yet | – |
+| Disk images and firmware | iso, squashfs, qcow2, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
 ### Settings and keys
@@ -204,12 +261,15 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
-| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
-| Ansible, Chef, Puppet | – | – | Not yet |
+| CloudFormation | Templates | **Started** | **Started** |
+| Pulumi, Bicep | Templates | Not yet | Not yet |
+| Ansible | Playbooks, roles, vaults | **Started** | **Started** |
+| Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
-| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
-| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
+| Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
+| Settings of Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
@@ -222,16 +282,40 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
 - JavaScript is followed inside each file. A name that one file hands to
-  another is reported as chosen when the program runs, and an address that
-  begins with `https:` is not reported as a use of TLS.
+  another is reported as chosen when the program runs.
+- An address without its beginning, such as `/a` in the script of a page, is not
+  reported. It goes to where the page came from.
+- Connections go by lists of libraries. One that isn't in them is only reported
+  if it is given an address with `https:` in a usual way.
+- `curl https://…` in a shell script is not reported as a use of TLS.
+- PHP's functions for files, such as `file_get_contents`, also open addresses. One
+  that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
   not read.
 - An algorithm that a program has its own code for, instead of asking a known
-  library for it, is not recognised.
+  library for it, is recognised only in native code, by the names of its
+  functions or by its fixed tables. RC4 and X25519 have none.
+- The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
+  only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
-- A name that others give to a public method of a Java library is not known, and
-  only the names that are given inside the artifact are listed.
+- A Java method that is looked up by its name is reported if it can be one that
+  gives an algorithm. That is said for each file, and not which algorithm it is.
+- A list of shortened names is believed if it has the number that the Android app
+  says, or its classes with their methods. One that was changed by hand, or an app
+  that moved a library below a name of its own, can hide the library.
+- Android code in the assets of an app, which the app may load by itself, is
+  taken for a part of the app.
+- A name that others give to a public method of a Java or Python library is not
+  known, and only the names that are given inside the artifact are listed.
+- A compiled Python file that was made by the date of its source is taken for that
+  source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
+- The sums in LZ4 files and in the headers of packages are not checked, so a
+  change there isn't noticed. What is in them is read as it is.
+- The sums that packages keep of their files, such as `md5sums` in a deb and the
+  digests in the headers of an rpm, are cryptography in use that isn't listed.
+- Frames that LZ4 and Zstandard tell every reader to skip are skipped without
+  saying so.

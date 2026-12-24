@@ -7,6 +7,7 @@
 use crate::{
     contents::{around, sha256},
     crypto::MAX_OCCURRENCES,
+    image::Layers,
     TOOL,
 };
 use serde_json::{json, Map, Value};
@@ -22,18 +23,22 @@ pub struct Artifact<'a> {
     pub is_source: bool,
 }
 
-type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Value)>;
+type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
 
 /// The whole bill. The same answers give the same bill.
 pub fn bill(artifacts: &[Artifact]) -> Value {
     let mut merged: BTreeMap<String, Uses> = BTreeMap::new();
     let (mut components, mut compositions) = (Vec::new(), Vec::new());
     let mut dependencies = Vec::new();
+    let layers: Vec<_> = artifacts.iter().map(|one| Layers::of(one.answer)).collect();
     for (index, artifact) in artifacts.iter().enumerate() {
         let reference = format!("artifact:{}:{}", index + 1, artifact.name);
         let record = record(artifact.answer);
+        let mut properties = coverage(record);
+        let lines = Layers::lines(artifact.answer);
+        properties.extend(lines.iter().map(|line| property("layer", line)));
         let mut component = json!({"type": "file", "bom-ref": reference, "name": artifact.name,
-            "properties": coverage(record)});
+            "properties": properties});
         if artifact.is_source {
             let properties = component["properties"].as_array_mut();
             properties
@@ -59,7 +64,10 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             } else {
                 uses.insert(asset.clone());
             }
-            merged.entry(asset).or_default().push((artifact, finding));
+            merged
+                .entry(asset)
+                .or_default()
+                .push((artifact, &layers[index], finding));
         }
         let mut dependency = json!({"ref": reference, "dependsOn": uses});
         if !has.is_empty() {
@@ -259,28 +267,28 @@ fn reference_of(finding: &Value) -> String {
 }
 
 fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
-    let first = uses[0].1;
+    let first = uses[0].2;
     let all = |key: &str| -> BTreeSet<&str> {
         let lists = uses
             .iter()
-            .filter_map(|(_, finding)| finding[key].as_array());
+            .filter_map(|(.., finding)| finding[key].as_array());
         lists.flatten().filter_map(Value::as_str).collect()
     };
     let mut properties = Vec::new();
     let evidence: BTreeSet<_> = uses
         .iter()
-        .flat_map(|(_, finding)| words(finding, "occurrences", "evidence"))
+        .flat_map(|(.., finding)| words(finding, "occurrences", "evidence"))
         .collect();
     properties.extend(evidence.iter().map(|word| property("evidence", word)));
     let ships: BTreeSet<_> = uses
         .iter()
-        .flat_map(|(_, finding)| words(finding, "occurrences", "ships"))
+        .flat_map(|(.., finding)| words(finding, "occurrences", "ships"))
         .collect();
     properties.extend(ships.iter().map(|word| property("ships", word)));
     // In another artifact something else may use it.
     if uses
         .iter()
-        .all(|(_, finding)| finding["part_of"].is_array())
+        .all(|(.., finding)| finding["part_of"].is_array())
     {
         properties.extend(all("part_of").iter().map(|word| property("part-of", word)));
     }
@@ -349,7 +357,7 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
     };
     let mut occurrences = Vec::new();
-    for (artifact, finding) in uses {
+    for (artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
         for place in shown(places) {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
@@ -358,6 +366,10 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             if let Some(source) = place["source"].as_str() {
                 context = format!("{context} at {source}");
+            }
+            let layer = layers.place(place["location"].as_str().unwrap_or_default());
+            if let Some(layer) = layer {
+                context = format!("{context}, {layer}");
             }
             if let Some(answer) = shipping(place) {
                 context = format!("{context}; {answer}");

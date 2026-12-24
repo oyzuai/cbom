@@ -2,6 +2,11 @@
 //! come down to. Each reader fills one of these, and what the settings mean is
 //! told in one place.
 
+mod ansible;
+mod cloudformation;
+
+pub(super) use cloudformation::function;
+
 use super::{
     meaning::{self, low, names_any, Reader, Setting, BESIDE, KEYED, OPEN, OPEN_NAMED, UNKNOWN},
     names, word, Format,
@@ -19,7 +24,7 @@ const SHOWN: usize = 3;
 /// In Kubernetes they have at most 253 letters.
 const MAX_NAME: usize = 1 << 8;
 
-fn cut(name: &str) -> Cow<'_, str> {
+pub(super) fn cut(name: &str) -> Cow<'_, str> {
     shortened(name, MAX_NAME)
 }
 
@@ -44,6 +49,10 @@ struct Level {
     is_label: bool,
     /// What belongs together: a resource, or a document.
     thing: usize,
+    /// It is in a list of tasks, as Ansible has them.
+    is_task: bool,
+    /// How many settings were before it.
+    start: usize,
 }
 
 struct Leaf {
@@ -71,6 +80,7 @@ pub(super) struct Tree {
     levels: Vec<Level>,
     leaves: Vec<Leaf>,
     things: Vec<Thing>,
+    modules: Vec<ansible::Module>,
 }
 
 impl Tree {
@@ -84,9 +94,12 @@ impl Tree {
                 named: false,
                 is_label: false,
                 thing: 0,
+                is_task: false,
+                start: 0,
             }],
             leaves: Vec::new(),
             things: vec![Thing::default()],
+            modules: Vec::new(),
         }
     }
 
@@ -111,6 +124,8 @@ impl Tree {
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
+            is_task: false,
+            start: self.leaves.len(),
         });
         Some(self.levels.len() - 1)
     }
@@ -274,10 +289,22 @@ impl Tree {
         let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
         for leaf in &self.leaves {
             let low = low(&leaf.name);
-            if BESIDE.iter().any(|names| names.contains(&&*low)) {
+            if BESIDE.iter().any(|names| names.contains(&&*low))
+                || FILES.contains(&&*low)
+                || RUNS_IN.contains(&&*low)
+            {
                 beside
                     .entry((leaf.level, low))
                     .or_insert_with(|| cut(&leaf.value));
+            }
+        }
+        // `defaults: {run: {shell: pwsh}}` counts for what `defaults` is in.
+        for (at, level) in self.levels.iter().enumerate() {
+            let up = &self.levels[level.up];
+            if &*level.name == "run" && &*up.name == "defaults" {
+                if let Some(shell) = beside.get(&(at, "shell".to_owned())).cloned() {
+                    beside.insert((up.up, DEFAULT.to_owned()), shell);
+                }
             }
         }
         let mut said = vec![false; self.things.len()];
@@ -296,7 +323,10 @@ impl Tree {
             }
             let before = reader.said;
             reader.caller = thing.caller().or_else(|| outer.clone());
-            if matches!(&*leaf.name, "command" | "args" | "entrypoint") {
+            let is_words = list.len() > 1 || !level.is_task;
+            if &*leaf.name == "argv" && level.is_task
+                || matches!(&*leaf.name, "command" | "args" | "entrypoint") && is_words
+            {
                 let words = list.iter().map(|leaf| leaf.value.clone()).collect();
                 super::shell::command(reader, words, leaf.line);
             } else if thing.kind == "Secret" && matches!(&*level.name, "data" | "stringData") {
@@ -310,6 +340,10 @@ impl Tree {
                         let find = |name: &&str| beside.get(&(leaf.level, (*name).to_owned()));
                         names.iter().find_map(find).map(|value| &**value)
                     };
+                    let own = |names: &[&str]| find(names).map(str::to_owned);
+                    if self.task(reader, leaf, &own) {
+                        continue;
+                    }
                     // `- name: TLS_MIN_VERSION` with its `value` beside it.
                     let pair = (&*leaf.name == "value")
                         .then(|| find(&["name", "key"]))
@@ -328,7 +362,12 @@ impl Tree {
                         kind: &thing.kind,
                         beside: &find,
                     };
-                    self.one(reader, &setting, leaf);
+                    let within = |level, name: &str| {
+                        let value = beside.get(&(level, name.to_owned()));
+                        value.map(|value| &**value)
+                    };
+                    let script = self.script(leaf, &within);
+                    self.one(reader, &setting, leaf, script);
                 }
             }
             said[level.thing] |= reader.said != before;
@@ -341,9 +380,68 @@ impl Tree {
             }
         }
         reader.caller = outer;
+        for module in &self.modules {
+            module.tell(reader);
+        }
     }
 
-    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf) {
+    /// The language of a step in a pipeline, if that is what a setting is.
+    fn script<'a>(
+        &self,
+        leaf: &Leaf,
+        beside: &dyn Fn(usize, &str) -> Option<&'a str>,
+    ) -> Option<Format> {
+        let of = |shell: &str| {
+            let shell = shell.to_ascii_lowercase();
+            let program = shell.split_whitespace().next().unwrap_or_default();
+            match program {
+                "pwsh" | "powershell" => Format::Powershell,
+                "cmd" => Format::Batch,
+                _ => Format::Shell,
+            }
+        };
+        let level = &self.levels[leaf.level];
+        match &*low(&leaf.name) {
+            "pwsh" | "powershell" => Some(Format::Powershell),
+            // `task: PowerShell@2`, with its script in `inputs`.
+            "script" | "inline" if &*level.name == "inputs" => {
+                let task = beside(level.up, "task")?.to_ascii_lowercase();
+                match task.split('@').next().unwrap_or_default() {
+                    "powershell" | "azurepowershell" => Some(Format::Powershell),
+                    "azurecli" => match beside(leaf.level, "scripttype") {
+                        Some("ps" | "pscore") => Some(Format::Powershell),
+                        Some("batch") => Some(Format::Batch),
+                        _ => Some(Format::Shell),
+                    },
+                    _ => Some(Format::Shell),
+                }
+            }
+            "run" => {
+                if let Some(shell) = beside(leaf.level, "shell") {
+                    return Some(of(shell));
+                }
+                // The job or the whole workflow says it for all steps.
+                let mut at = leaf.level;
+                while at != 0 {
+                    at = self.levels[at].up;
+                    if let Some(shell) = beside(at, DEFAULT) {
+                        return Some(of(shell));
+                    }
+                    let machine = beside(at, "runson").unwrap_or_default();
+                    if machine.to_ascii_lowercase().starts_with("windows") {
+                        return Some(Format::Powershell);
+                    }
+                }
+                Some(Format::Shell)
+            }
+            // `actions/github-script` has JavaScript there.
+            "script" if &*level.name == "with" => None,
+            "script" | "beforescript" | "afterscript" => Some(Format::Shell),
+            _ => None,
+        }
+    }
+
+    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf, script: Option<Format>) {
         let Setting {
             name, value, line, ..
         } = *setting;
@@ -351,11 +449,40 @@ impl Tree {
         if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
             return;
         }
+        if value.starts_with("$ANSIBLE_VAULT;") {
+            return super::vault(reader, value, line);
+        }
         let low = low(name);
-        let is_script = matches!(&*low, "run" | "script" | "beforescript" | "afterscript");
-        if is_script || value.trim_end().contains('\n') {
-            let format = is_script.then_some(Format::Shell);
-            return super::embedded(reader, name, value, line, leaf.flat, format);
+        let level = &self.levels[leaf.level];
+        match (setting.kind, &*low, &*level.name) {
+            (_, "location", "Parameters")
+                if matches!(&*self.levels[level.up].name, "Transform" | "Fn::Transform") =>
+            {
+                return reader.includes(value, line);
+            }
+            ("AWS::CloudFormation::Stack", "templateurl", _)
+            | ("AWS::Serverless::Application", "location", _)
+            // Envoy watches these.
+            | (_, "path", "path_config_source") => return reader.includes(value, line),
+            (_, "apitype", "ads_config") => {
+                return reader.missed("ads_config", line, REMOTE);
+            }
+            (_, "apitype", "api_config_source")
+                if matches!(
+                    &*self.levels[level.up].name,
+                    "cds_config" | "config_source" | "lds_config"
+                ) =>
+            {
+                return reader.missed("api_config_source", line, REMOTE);
+            }
+            _ => {}
+        }
+        // The name of the file that it goes into says more.
+        let file = (setting.beside)(&FILES[..4]).unwrap_or(&level.name);
+        let is_file = low == "content" && file.contains(['.', '/']);
+        let name = if is_file { file } else { name };
+        if script.is_some() || value.trim_end().contains('\n') {
+            return super::embedded(reader, name, value, line, leaf.flat, script);
         }
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
@@ -393,6 +520,14 @@ impl Tree {
     }
 }
 
+const REMOTE: &str = "takes settings from another program when it runs";
+/// Where the content beside one of these goes.
+/// What says which language the scripts of a pipeline are in.
+const RUNS_IN: &[&str] = &["runson", "scripttype", "shell", "task"];
+const DEFAULT: &str = "defaults.run.shell";
+
+const FILES: &[&str] = &["path", "dest", "destfile", "filename", "state"];
+
 fn is_flag(name: &str) -> bool {
     let rest = name.strip_prefix("--").unwrap_or_default();
     !rest.is_empty()
@@ -429,12 +564,19 @@ impl Thing {
         let line = self.line;
         match &*self.kind {
             // What Amazon makes when nothing else is said, by its documentation.
-            "aws_kms_key" | "aws_kms_external_key" | "aws_kms_replica_key" => {
+            "aws_kms_key"
+            | "aws_kms_external_key"
+            | "aws_kms_replica_key"
+            | "AWS::KMS::Key"
+            | "AWS::KMS::ReplicaKey" => {
                 let algorithms = names::algorithms("SYMMETRIC_DEFAULT").unwrap_or_default();
                 reader.set(&algorithms, &self.kind, line);
             }
             // The issuer makes a key, and its default says of which kind.
-            "Certificate" | "aws_acm_certificate" | "google_kms_crypto_key" => {
+            "AWS::CertificateManager::Certificate"
+            | "Certificate"
+            | "aws_acm_certificate"
+            | "google_kms_crypto_key" => {
                 reader.missed(&self.kind, line, KEYED);
             }
             // They take what the key beside them has.

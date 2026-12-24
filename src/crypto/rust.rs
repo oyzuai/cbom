@@ -162,6 +162,7 @@ enum Whose {
 }
 
 /// The names of the project's own crates and of those it depends on.
+#[derive(Default)]
 struct Crates {
     own: BTreeSet<String>,
     others: BTreeSet<String>,
@@ -378,35 +379,31 @@ struct Thing {
 const STRIPPED: &str =
     "has no names of its functions, so cryptography that leaves no other trace is not found";
 const BUILT_IN: &str = "has no names for functions that were built into others, so cryptography that leaves no other trace is not found";
-const OWN_CODE: &str =
-    "has code of its own, of which only what known names and fixed numbers show is told";
-const MORE_SLICES: &str = "has parts for more processors that are not read";
 const LOST_NAMES: &str = "has names that are broken or too long to be read";
-const C_CODE: &str = "the C code linked into it is not read yet";
-const C_LIBRARY: &str = "the cryptography library in C that it uses is not read yet";
 
-pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    let mut any = false;
-    let (parts, is_more) = program::slices(file.bytes);
-    if is_more {
-        into.missed(file.path, MORE_SLICES);
-    }
-    for part in parts {
-        let bytes = &file.bytes[part];
-        if !is_program(bytes) {
-            into.missed(
-                file.path,
-                "has a part for another processor that is not read",
-            );
-            continue;
+/// Reads what is Rust in a program. The rest of it is read as any native one.
+pub(super) fn read(into: &mut Cryptography, file: &File) -> Callers {
+    Reader::new(into, file, file.bytes).read(into)
+}
+
+/// What the rest of a program is read with: what was found, and whose code each
+/// function is.
+pub(super) struct Callers {
+    pub(super) found: Vec<Algorithm>,
+    crates: Crates,
+}
+
+impl Callers {
+    /// The name of a function as it is in the source, and whether that is code of
+    /// a dependency.
+    pub(super) fn told(&self, raw: &str, budget: &Budget) -> (String, bool) {
+        if budget.spend(raw.len() * 4).is_none() || raw.len() > program::MAX_RAW {
+            return (crate::printable(&super::name(raw)), false);
         }
-        any = true;
-        Reader::new(into, file, bytes).read(into);
-    }
-    if any {
-        Ok(())
-    } else {
-        Err("could not be taken apart")
+        let mut name = String::new();
+        let is_rust = plain(raw, &mut name);
+        let is_other = is_rust && self.crates.whose(&name) != Whose::Own;
+        (name, is_other)
     }
 }
 
@@ -474,7 +471,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn read(mut self, into: &mut Cryptography) {
+    fn read(mut self, into: &mut Cryptography) -> Callers {
         let program = Program::read(self.bytes, self.file.budget);
         let arm64 = program.as_ref().map(Program::arm64).unwrap_or_default();
         let marks = marks::find(self.bytes, &arm64);
@@ -523,7 +520,6 @@ impl<'a> Reader<'a> {
             let place = self.place(Evidence::Linked, &symbol, None);
             self.found((algorithm, None), place);
         }
-        into.missed(self.file.path, OWN_CODE);
         // Both can hide crates that nothing else shows, unless the list has them.
         if let (false, Some(has_names)) = (self.listed, has_names) {
             into.missed(self.file.path, if has_names { BUILT_IN } else { STRIPPED });
@@ -531,7 +527,10 @@ impl<'a> Reader<'a> {
         self.files();
         self.only_there();
         self.unknown(into, &whole, has_names == Some(true));
-        self.write(into);
+        let crates = std::mem::take(&mut self.crates);
+        let found = self.out.keys().copied().collect();
+        self.write(into, &crates);
+        Callers { found, crates }
     }
 
     /// Reads every name once. `false` if there are none of Rust's, and `None` if
@@ -549,7 +548,7 @@ impl<'a> Reader<'a> {
         let mut name = String::new();
         let mut last = "";
         let mut kept = 0;
-        let (mut c_code, mut crates) = (false, BTreeSet::new());
+        let mut crates = BTreeSet::new();
         for (address, raw) in program.symbols() {
             if raw == last {
                 continue;
@@ -562,7 +561,6 @@ impl<'a> Reader<'a> {
                 break;
             }
             if !plain(raw, &mut name) {
-                c_code |= is_c_library(raw);
                 continue;
             }
             any = true;
@@ -589,9 +587,6 @@ impl<'a> Reader<'a> {
                 whole.says.extend(&says);
                 telling.push((address, name.clone(), says));
             }
-        }
-        if c_code {
-            into.missed(self.file.path, C_LIBRARY);
         }
         crates.retain(|name| !self.crates.own.contains(name) && !STANDARD.contains(&&**name));
         self.crates.others.extend(crates);
@@ -702,24 +697,6 @@ impl<'a> Reader<'a> {
     /// Names what sounds like cryptography and isn't known.
     fn unknown(&self, into: &mut Cryptography, whole: &Whole, has_names: bool) {
         let has = |name: &str| self.crates.others.contains(name);
-        let libraries = c_libraries(self.bytes);
-        for name in &libraries {
-            into.missed(
-                self.file.path,
-                format!("uses {name}, whose cryptography is not read yet"),
-            );
-        }
-        if libraries.is_empty() && IN_C.iter().any(|name| has(name)) {
-            into.missed(self.file.path, C_LIBRARY);
-        }
-        if whole
-            .says
-            .iter()
-            .any(|says| matches!(says, Says::Is("ECDSA-secp256k1", _)))
-            && has("secp256k1_sys")
-        {
-            into.missed(self.file.path, C_CODE);
-        }
         let both =
             has("curve25519_dalek") || self.sources.iter().any(|s| s.0 == "curve25519-dalek");
         // One use of the cipher in both, and it is weak only in one.
@@ -738,6 +715,15 @@ impl<'a> Reader<'a> {
             into.missed(
                 self.file.path,
                 "computes on Curve25519, and whether for a key exchange (X25519) could not be told",
+            );
+        }
+        // The program's own names, or what it takes from the library, tell more of
+        // OpenSSL.
+        let mut in_c = IN_C.iter().filter(|name| **name != "openssl_sys");
+        if let Some(name) = in_c.find(|name| has(name)) {
+            into.missed(
+                self.file.path,
+                format!("has a library in C in it ({name}), and which of its cryptography is used can't be told"),
             );
         }
         let unknown: Vec<_> = self
@@ -765,7 +751,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Hands over what was found, without what says less than something else.
-    fn write(mut self, into: &mut Cryptography) {
+    fn write(mut self, into: &mut Cryptography, crates: &Crates) {
         if self.kept > MAX_NAMES {
             into.missed(self.file.path, MORE_PLACES);
         }
@@ -811,7 +797,7 @@ impl<'a> Reader<'a> {
             }
         }
         self.out.retain(|algorithm, _| !less.contains(algorithm));
-        let (versions, groups) = (versions(&self.sources), self.crates.groups());
+        let (versions, groups) = (versions(&self.sources), crates.groups());
         for (algorithm, places) in self.out {
             let calls = places
                 .iter()
@@ -909,71 +895,6 @@ fn key_size(numbers: &[u32]) -> Option<&'static str> {
         .all(|other| other == first)
         .then(|| super::algorithms::size(*first as i32))?
 }
-
-/// Functions of the libraries in C that Rust programs are built with.
-fn is_c_library(name: &str) -> bool {
-    let name = name.trim_start_matches('_');
-    [
-        "EVP_",
-        "SSL_CTX_",
-        "aws_lc_",
-        "crypto_aead_",
-        "crypto_sign_",
-        "mbedtls_",
-        "wolfSSL_",
-    ]
-    .iter()
-    .any(|start| name.starts_with(start))
-}
-
-/// The libraries that a text of the program shows it uses.
-fn c_libraries(bytes: &[u8]) -> BTreeSet<&'static str> {
-    static TEXTS: LazyLock<AhoCorasick> = LazyLock::new(|| {
-        AhoCorasick::new(C_LIBRARIES.iter().map(|(text, _)| text)).expect("they are fixed and few")
-    });
-    let all = TEXTS.find_iter(bytes);
-    all.map(|found| C_LIBRARIES[found.pattern().as_usize()].1)
-        .collect()
-}
-
-/// Names of functions and files, and the library they belong to. A program for
-/// Windows has a number in front of a function's name, so any byte can be there.
-const C_LIBRARIES: &[(&str, &str)] = &[
-    ("\0EVP_", "OpenSSL"),
-    ("\0SSL_CTX_", "OpenSSL"),
-    ("OpenSSL 1.", "OpenSSL"),
-    ("OpenSSL 3.", "OpenSSL"),
-    ("OpenSSL 4.", "OpenSSL"),
-    ("aws-lc-sys", "AWS-LC"),
-    ("aws-lc-fips-sys", "AWS-LC"),
-    ("\0sodium_init", "libsodium"),
-    ("\0gcry_", "Libgcrypt"),
-    ("libgcrypt.so", "Libgcrypt"),
-    ("\0gnutls_", "GnuTLS"),
-    ("libgnutls.so", "GnuTLS"),
-    ("libnettle.so", "Nettle"),
-    ("\0nettle_", "Nettle"),
-    ("libnss3.so", "NSS"),
-    ("libfreebl", "NSS"),
-    ("\0botan_", "Botan"),
-    ("libbotan-", "Botan"),
-    ("\0mbedtls_", "Mbed TLS"),
-    ("libmbedcrypto", "Mbed TLS"),
-    ("\0wolfSSL_", "wolfSSL"),
-    ("\0_CCCrypt", "CommonCrypto"),
-    ("\0_CCHmac", "CommonCrypto"),
-    ("\0_CCKeyDerivationPBKDF", "CommonCrypto"),
-    ("\0_CC_SHA", "CommonCrypto"),
-    ("\0_CC_MD5", "CommonCrypto"),
-    ("\0_SecKeyCreate", "Apple's Security framework"),
-    ("\0_SSLHandshake", "Apple's Security framework"),
-    ("BCryptOpenAlgorithmProvider", "Windows CNG"),
-    ("BCryptHash", "Windows CNG"),
-    ("BCryptEncrypt", "Windows CNG"),
-    ("NCryptOpenStorageProvider", "Windows CNG"),
-    ("CryptAcquireContext", "Windows CryptoAPI"),
-    ("AcquireCredentialsHandle", "Windows SChannel"),
-];
 
 /// Crates that bring a library in C.
 const IN_C: &[&str] = &[

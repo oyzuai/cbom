@@ -11,17 +11,22 @@
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
 //! Nothing of a private key is ever written but what kind it is.
 
+mod address;
 mod algorithms;
+mod android;
 mod dotnet;
 mod go;
 mod java;
 mod marks;
 mod material;
+mod native;
 mod node;
+mod python;
 mod rust;
+mod scripts;
 mod settings;
 
-use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
+use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 use algorithms::Algorithm;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,6 +98,15 @@ struct Occurrence {
     source: Option<String>,
 }
 
+impl Occurrence {
+    /// What it takes in memory.
+    fn size(&self) -> usize {
+        let more = [&self.caller, &self.source].into_iter().flatten();
+        let texts = self.symbol.len() + more.map(String::len).sum::<usize>();
+        size_of::<Self>() + self.location.len() + texts
+    }
+}
+
 #[derive(Default, Debug)]
 struct Places(BTreeSet<Occurrence>);
 
@@ -106,9 +120,7 @@ impl Places {
         place.source = place
             .source
             .map(|source| shortened(&source, MAX_NAME).into_owned());
-        let more = [&place.caller, &place.source].into_iter().flatten();
-        let texts = place.symbol.len() + more.map(String::len).sum::<usize>();
-        let size = size_of::<Occurrence>() + place.location.len() + texts;
+        let size = place.size();
         // The first few are what a reader needs most.
         let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
         if fits || self.0.len() < 2 {
@@ -204,7 +216,7 @@ impl Finding {
 }
 
 /// Finds the cryptography in one artifact at a time.
-/// Where a script is when it runs can't be told, so only its own name counts.
+/// Where a file is when it is used can't be told, so only its own name counts.
 fn script_name(path: &str) -> String {
     name(path.rsplit('/').next().unwrap_or(path))
 }
@@ -221,14 +233,19 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    /// The libraries that programs need, until all files are known.
+    native: native::Later,
     /// The same for JavaScript.
     node: node::Later,
+    /// The same for Python files.
+    python: python::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
-    /// Scripts that others run, with the place that does, and the names of all
-    /// texts that were read.
-    scripts: BTreeMap<String, String>,
+    /// Scripts and settings that others run or include, why that matters, and the
+    /// place that does. Then the names of all texts that were read, alone and
+    /// with their folder.
+    needed: BTreeMap<(String, &'static str), String>,
     texts: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
@@ -238,6 +255,8 @@ pub struct Cryptography {
     names_all: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// What PHP, Ruby, Perl and Lua leave for the end.
+    shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -250,20 +269,32 @@ enum Kind {
     Go,
     GoSource,
     Java,
+    /// All classes of an Android app, or a part of them.
+    Android,
+    /// Something else that Android apps are made of.
+    AndroidPart(android::Kind),
     Dotnet,
+    /// Compiled, and none of the others.
+    Native,
     /// JavaScript or TypeScript.
     Script,
     /// A page or drawing with scripts in it.
     Page,
     /// What npm knows of a package.
     Package,
+    Python,
+    PythonCompiled,
+    Notebook,
+    /// What a Python package says about itself.
+    PythonPackage,
     /// Where each place of a bundle came from.
     Map,
-    Rust,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
     },
+    /// PHP, Ruby, Perl or Lua.
+    Shared(scripts::Language, scripts::Form),
     /// Text that might be, or hold, keys or settings.
     Text,
     /// Settings or a script in a language that is known.
@@ -350,22 +381,64 @@ impl Cryptography {
 
     /// A text with this path is read.
     fn text(&mut self, path: &str) {
-        let name = script_name(path);
-        if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
-            self.texts.insert(name);
+        let own = script_name(path);
+        let in_folder = path.rsplit_once('/').map(|(folders, _)| {
+            let folder = script_name(folders);
+            format!("{folder}/{own}")
+        });
+        for name in in_folder.into_iter().chain([own]) {
+            if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
+                self.texts.insert(name);
+            }
         }
     }
 
-    /// A script runs another one from this place.
-    fn runs(&mut self, path: &str, place: String) {
-        let name = script_name(path);
-        if self.scripts.contains_key(&name) {
+    /// A text runs or includes another one from this place, which is `reason`
+    /// for not knowing all if it isn't there.
+    fn needs(&mut self, path: &str, reason: &'static str, place: String) {
+        let path = path.trim_end_matches('/');
+        let mut name = script_name(path);
+        if name.contains(['*', '?', '[']) {
+            // Which files it means can only be told with their folder.
+            let folder = path.rsplit_once('/').map(|(folders, _)| folders);
+            name = format!("{}/{name}", script_name(folder.unwrap_or_default()));
+        }
+        let key = (name, reason);
+        if self.needed.contains_key(&key) {
             return;
         }
-        if self.keep(name.len() + place.len()) {
-            self.scripts.insert(name, place);
+        if self.keep(key.0.len() + place.len()) {
+            self.needed.insert(key, place);
         } else {
-            self.missed(&place, NO_SCRIPT);
+            self.missed(&place, reason);
+        }
+    }
+
+    /// Reports what was needed and is not there.
+    fn look_for_needed(&mut self) {
+        let texts = std::mem::take(&mut self.texts);
+        // Each looks at all texts in its folder.
+        let mut patterns = 0;
+        for ((name, reason), place) in std::mem::take(&mut self.needed) {
+            let begins = |start: &str| {
+                let start = start.to_owned();
+                texts
+                    .range(start.clone()..)
+                    .take_while(move |text| text.starts_with(&start))
+            };
+            let is_there = match name.split_once('*') {
+                Some((start, end)) if !end.contains(['*', '?', '[']) => {
+                    patterns += 1;
+                    let long = start.len() + end.len();
+                    patterns <= MAX_PATTERNS
+                        && begins(start).any(|text| text.len() >= long && text.ends_with(end))
+                }
+                // The name of a folder means all that is in it.
+                _ => texts.contains(&name) || begins(&format!("{name}/")).next().is_some(),
+            };
+            if !is_there {
+                self.missed(&place, reason);
+            }
         }
     }
 
@@ -396,15 +469,22 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "13"
+        crate::WALKER
     }
 
     fn covers(&self) -> &'static [&'static str] {
         &[
             "go",
             "java",
+            "android",
             "dotnet",
             "node",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "python",
+            "native",
             "rust",
             "settings",
             "shell",
@@ -467,16 +547,33 @@ impl Detector for Cryptography {
                     if !rust::is_program(file.bytes) {
                         return Err(why.into());
                     }
-                    rust::read(self, file)?;
+                    native::read(self, file)?;
                     self.missed(file.path, format!("has a Go program in it: {why}"));
                 }
             }
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
+            Kind::Android => java::read_dex(self, file)?,
+            // An app of which only these are read is not read.
+            Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Native => native::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
-            Kind::Rust => rust::read(self, file)?,
+            Kind::Shared(language, form) => {
+                scripts::read(self, file, &marks, language, form)?;
+                // `sshd_config.erb` is Ruby in the settings of SSH.
+                if let Some(format) = settings::around(file.path, file.bytes) {
+                    settings::known(self, file, format, &marks);
+                }
+            }
+            Kind::Python => python::read(self, file)?,
+            Kind::PythonCompiled => python::compiled(self, file)?,
+            Kind::Notebook => python::notebook(self, file)?,
+            Kind::PythonPackage => {
+                python::needs(self, file);
+                return Ok(());
+            }
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -494,7 +591,11 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Text => {
-                settings::read(self, file, &marks);
+                let name = file.name().to_ascii_lowercase();
+                let name = name.strip_suffix(".gz").unwrap_or(&name);
+                if !scripts::package(self, file, name) {
+                    settings::read(self, file, &marks);
+                }
                 return Ok(());
             }
             Kind::Map => {
@@ -519,14 +620,12 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        native::finish(self);
         go::finish(self);
         node::finish(self);
-        let texts = std::mem::take(&mut self.texts);
-        for (script, place) in std::mem::take(&mut self.scripts) {
-            if !texts.contains(&script) {
-                self.missed(&place, NO_SCRIPT);
-            }
-        }
+        scripts::finish(self);
+        python::finish(self);
+        self.look_for_needed();
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -580,6 +679,9 @@ impl Detector for Cryptography {
 }
 
 const NO_SCRIPT: &str = "runs a script that is not there";
+const NO_SETTINGS: &str = "includes settings that are not there";
+/// How many patterns such as `conf.d/*.conf` are looked for.
+const MAX_PATTERNS: usize = 100;
 const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
 /// The path of a program or library without `.exe` or `.dll`.
@@ -635,6 +737,47 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+/// What a system knows about time zones, terminals, languages and libraries, by
+/// how each begins, and where that is short also by the folder it is for.
+fn is_system_data(bytes: &[u8], path: &str) -> bool {
+    let has = |mark: &[u8]| bytes.starts_with(mark);
+    has(b"TZif")
+        || has(b"glibc-ld.so.cache")
+        || has(b"ld.so-1.7.0\0")
+        // Translations.
+        || has(&[0xde, 0x12, 0x04, 0x95])
+        || (has(&[0x1a, 0x01]) || has(&[0x1e, 0x02])) && path.contains("/terminfo/")
+        || path.contains("/locale/") && is_locale(bytes)
+}
+
+/// What a language and country has for dates, money and letters, as glibc has it:
+/// a mark, a count, where each part starts, and the parts, one behind the other.
+fn is_locale(bytes: &[u8]) -> bool {
+    let number = |bytes: &[u8]| bytes.first_chunk().map(|word| u32::from_le_bytes(*word));
+    let Some(count) = bytes.get(4..).and_then(number) else {
+        return false;
+    };
+    let count = count as usize;
+    let is_known = matches!(
+        bytes,
+        [_, 0x11, 0x03, 0x20, ..] | [_, 0x07, 0x09, 0x20, ..] | [_, 0x10, 0x05, 0x20, ..]
+    );
+    let Some(starts) = bytes
+        .get(8..)
+        .and_then(|rest| rest.get(..count.checked_mul(4)?))
+    else {
+        return false;
+    };
+    let starts: Vec<_> = starts.chunks(4).filter_map(number).collect();
+    let first = 8 + 4 * count;
+    is_known
+        && starts.first().is_some_and(|start| *start as usize == first)
+        && starts.is_sorted()
+        && starts
+            .last()
+            .is_some_and(|last| *last as usize <= bytes.len())
+}
+
 /// Lists of packages with a digest for each.
 const PACKAGES: &[&str] = &[
     "package-lock.json",
@@ -674,6 +817,8 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         || [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|end| name.ends_with(end))
+        // Types for Python, whose code is in another file.
+        || extension == "pyi"
         || name.ends_with(".deps.json")
         || extension == "xml" && is_documentation(bytes)
         || matches!(extension, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") && is_manual(bytes)
@@ -689,14 +834,12 @@ fn is_manual(bytes: &[u8]) -> bool {
 /// Code in text, by its first line or the end of its name.
 fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
-        "py" | "pyw" | "pyc" => "Python is not read yet",
+        "pyx" | "pxd" | "pxi" => "Cython is not read yet",
         "rs" => "Rust source is not read yet",
-        "rb" => "Ruby is not read yet",
-        "php" | "phtml" => "PHP is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
-        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
-        | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
-        | "cshtml" | "razor" | "astro" => "source code is not read yet",
+        | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
+        | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
+        | "astro" => "source code is not read yet",
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -717,23 +860,17 @@ fn kind(file: &File) -> Kind {
     if class && word(6).is_some_and(|major| major >= 45) {
         return Kind::Java;
     }
-    let native = class
-        || bytes.starts_with(b"\x7fELF")
-        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-        || bytes.starts_with(&[0xce, 0xfa, 0xed, 0xfe]);
-    if native || bytes.starts_with(b"MZ") {
+    if native::is_program(bytes) {
         return if dotnet::is_assembly(bytes) {
             Kind::Dotnet
         } else if go::is_program(bytes) {
             Kind::Go
-        } else if rust::is_program(bytes) {
-            Kind::Rust
         } else {
-            launcher(file).unwrap_or(Kind::Other("native code is not read yet"))
+            launcher(file).unwrap_or(Kind::Native)
         };
     }
-    if bytes.starts_with(b"dex\n") {
-        return Kind::Other("Android code is not read yet");
+    if java::dex::is_dex(bytes) {
+        return Kind::Android;
     }
     if bytes.starts_with(b"\0asm") {
         return Kind::Other("WebAssembly is not read yet");
@@ -745,14 +882,29 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    if bytes.is_empty() {
+    if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }
+    if let Some(what) = scripts::compiled(bytes) {
+        return Kind::Other(what);
+    }
+    if let Some((language, form)) = scripts::language(bytes, name, extension) {
+        return Kind::Shared(language, form);
+    }
     let is_text = settings::is_text(bytes);
+    // Some of it says that it is for a shell, which then starts Python.
+    match extension {
+        "pyc" | "pyo" => return Kind::PythonCompiled,
+        "ipynb" => return Kind::Notebook,
+        _ if python::is_source(bytes, extension) => return Kind::Python,
+        _ => {}
+    }
     // Lists of packages set nothing, whatever is in their names, and what npm
     // is told about one has a reader of its own.
     let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
+    let is_package = is_package || scripts::is_about(file.path, name);
+    let is_text = is_text || settings::is_wide(file.path, bytes);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
     }
@@ -768,10 +920,21 @@ fn kind(file: &File) -> Kind {
             return Kind::Other(what);
         }
     }
+    if let Some(kind) = android::kind(bytes, name, is_text) {
+        return Kind::AndroidPart(kind);
+    }
+    if is_text && python::is_about_package(file.path, bytes) {
+        return Kind::PythonPackage;
+    }
     let is_inert = if is_text {
-        is_prose(bytes, name, extension)
+        // The linker of GNU takes these for a library.
+        let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
+        is_script || is_prose(bytes, name, extension)
     } else {
-        is_media(bytes, extension) || is_about_code(bytes, extension)
+        is_system_data(bytes, file.path)
+            || is_media(bytes, extension)
+            || is_about_code(bytes, extension)
+            || android::is_inert(bytes, name)
     };
     if is_inert {
         let is_map = [".js.map", ".mjs.map", ".cjs.map"];

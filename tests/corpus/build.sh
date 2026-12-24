@@ -4,9 +4,10 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo 1.99 with cargo-zigbuild and zig, node 22 with npm (which fetches
-# the bundlers), python3, helm 3, terraform and bcprov.jar
+# gcc, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
+# the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
+# android.sh says what it needs for the Android apps.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,6 +16,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
+
+# The folder of the headers alone, without those of the system beside it.
+openssl_headers() {
+  mkdir -p "$work/headers" && cp -rL /usr/include/openssl "$work/headers"
+  cp -rL /usr/include/"$(gcc -print-multiarch)"/openssl "$work/headers" 2>/dev/null || true
+  echo "$work/headers"
+}
 
 go_program() { # folder, system, processor, name, more flags
   (cd "$here/src/go" && CGO_ENABLED=0 GOOS=$2 GOARCH=$3 \
@@ -75,6 +83,33 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+bash "$here/android.sh"
+# C. Zig is a compiler for other systems with all they need, except OpenSSL: a
+# library with the names of its functions takes its place.
+c="$here/src/c"
+mkdir "$work/c" && cd "$work/c"
+gcc -s -O2 "$c/planted.c" -lcrypto -lssl -o c-linux-amd64
+gcc -O0 "$c/planted.c" -lcrypto -lssl -o c-linux-names
+gcc -O2 -c "$c/own.c" -DLIBRARY -o a_member_with_a_long_name.o
+ar rcD libown.a a_member_with_a_long_name.o
+gcc -s -O2 "$c/own.c" -o c-own
+gcc -O2 "$c/clean.c" -o c-clean
+gcc -s -O2 "$c/small.c" -lcrypto -o server
+nm -Du c-linux-amd64 | sed -nE 's/ +U ([A-Za-z0-9_]+)@OPENSSL.*/void \1(void) {}/p' > openssl.c
+zig cc -target aarch64-linux-gnu -shared openssl.c -o libcrypto.so
+zig cc -target aarch64-linux-gnu -s -O2 -isystem "$(openssl_headers)" "$c/planted.c" ./libcrypto.so -o c-linux-arm64
+zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c-windows-amd64.exe
+zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
+for program in c-*; do pack "$program" "$program"; done
+cp libown.a "$out"
+mkdir -p base/usr/bin base/etc app/app
+cp c-linux-amd64 base/usr/bin/tool
+printf 'NAME="Planted"\n' > base/etc/os-release
+cp server app/app
+python3 -I "$here/layers.py" base app usr/bin/tool image-layers.tar
+pack image-layers.tar image-layers.tar
+cd "$here"
+
 # JavaScript as it is published, installed and bundled.
 node_src=$here/src/node
 packed() { tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=u+rw,go+r "$@"; }
@@ -102,6 +137,33 @@ cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
 (cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
 packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
+# The same program in one file, by each tool that makes one.
+npm install --silent --prefix "$work/apps" @electron/asar@4.3.4 bun@1.5.0 deno@2.9.10 postject@1.0.0-alpha.6
+(
+  cd "$work/shipped"
+  bin=$work/apps/node_modules/.bin
+  mkdir electron
+  cp dist/* package.json electron
+  "$bin/asar" pack electron "$out/node-electron.asar"
+  "$bin/bun" build --compile src/main.ts --outfile "$work/bun" > /dev/null
+  # Deno takes itself instead of fetching the smaller program that it uses else.
+  DENORT_BIN=$(echo "$work"/apps/node_modules/@deno/*/deno) "$bin/deno" compile --quiet --no-check \
+    --sloppy-imports --output "$work/deno" src/main.ts
+  "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error --bundle --platform=node \
+    --outfile=app.js
+  echo '{"main": "app.js", "output": "app.blob", "disableExperimentalSEAWarning": true}' > sea.json
+  node --experimental-sea-config sea.json 2> /dev/null
+  cp "$(command -v node)" "$work/node"
+  "$bin/postject" "$work/node" NODE_SEA_BLOB app.blob \
+    --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 > /dev/null
+)
+python3 -I "$here/cut.py" bun "$work/bun" "$out/node-bun"
+python3 -I "$here/cut.py" deno "$work/deno" "$out/node-deno"
+python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
+
+"$here/scripts.sh" "$out"
+# `src/python/run.py` runs what is planted against the real libraries.
+python3 -I "$here/python.py" "$here/src/python" "$out"
 
 rust_program() { # program, target or nothing, profile, name
   local folder=$work/rust-$4 build=build
@@ -122,15 +184,6 @@ rust_program tls "" release rust-tls
 rust_program clean "" release rust-clean
 
 # What is not read yet.
-(cd "$here/src/python" && python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as wheel:
-    for name in ("planted.py", "planted-1.0.0.dist-info/METADATA"):
-        text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
-        wheel.writestr(zipfile.ZipInfo(name), text)
-' "$out/planted-1.0.0-py3-none-any.whl")
-gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
-pack "$work/native" native-openssl
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings
@@ -138,8 +191,14 @@ helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
+cp "$settings/envoy/envoy.yaml" "$out"
+cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
+cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \
@@ -167,4 +226,5 @@ printf '\177ELF not Go' > "$work/root/usr/bin/native"
 cp "$out/planted.jar" "$work/root/lib/app.jar"
 python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
+bash "$here/packages.sh" "$out"
 du -sh "$out"; ls -la "$out"

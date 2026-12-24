@@ -4,22 +4,30 @@
 //! one that doesn't has nothing to report. Certificates and keys in it are found
 //! as in any other file.
 
+mod apache;
+mod batch;
 mod docker;
+mod dotnet;
+mod haproxy;
 mod lines;
 mod meaning;
 mod names;
 mod nginx;
+mod powershell;
 mod shell;
 mod sql;
 mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod xml;
 mod yaml;
 
-use super::{material, Cryptography, Evidence, File, Occurrence};
+use super::{algorithms::size, material, Cryptography, Evidence, File, Occurrence};
+use crate::Budget;
 use aho_corasick::AhoCorasick;
-use meaning::{Reader, TOO_MUCH, UNKNOWN};
+pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
+use meaning::{Reader, BROKEN, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
 
 /// The languages that settings and scripts are written in.
@@ -30,22 +38,39 @@ pub(super) enum Format {
     Terraform,
     Docker,
     Nginx,
+    Apache,
+    Haproxy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Ssh,
+    /// `name:hash` in lines.
+    Passwords,
     Shell,
+    Powershell,
+    Batch,
+    /// What `reg export` writes.
+    Registry,
     Sql,
+    /// A file that Ansible has encrypted.
+    Vault,
+    /// XML for the classic .NET Framework.
+    Dotnet,
 }
 
 impl Format {
     /// It does something, and doesn't only say how.
     pub(super) fn is_code(self) -> bool {
-        matches!(self, Self::Shell | Self::Sql)
+        matches!(
+            self,
+            Self::Batch | Self::Powershell | Self::Shell | Self::Sql
+        )
     }
 }
 
 /// Larger ones are data, and not settings.
 const MAX_TEXT: usize = 16 << 20;
+/// Why a vault says nothing about what is in it.
+const HIDDEN: &str = "is encrypted, so what is in it can't be read";
 /// Texts in texts.
 const MAX_DEPTH: u8 = 6;
 
@@ -54,6 +79,26 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
+    if bytes.starts_with(VAULT) {
+        return Some(Format::Vault);
+    }
+    // `nginx.conf.j2` is what its name says before the end.
+    let inner = without_template(name);
+    if inner != name {
+        let folders = &path[..path.len() - name.len()];
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+        let text = template::without(&text);
+        return format(&format!("{folders}{inner}"), text.as_bytes());
+    }
+    // `nginx.conf.template` too, if that has a language of its own.
+    let inner = GENERAL.iter().find_map(|end| name.strip_suffix(end));
+    if let Some(inner) = inner.filter(|inner| inner.contains('.')) {
+        let folders = &path[..path.len() - name.len()];
+        let known = format(&format!("{folders}{inner}"), bytes);
+        if known.is_some_and(|known| known != Format::Yaml) {
+            return known;
+        }
+    }
     let first = bytes
         .split(|byte| *byte == b'\n')
         .next()
@@ -76,6 +121,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }
+    let is_passwords = [".htpasswd", "htpasswd", "shadow", "shadow-"].contains(&name);
+    if is_passwords && bytes.contains(&b':') {
+        return Some(Format::Passwords);
+    }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
     if is_ssh(name)
         || path.contains("sshd_config.d/")
@@ -87,6 +136,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with(".env") || name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if dotnet::is_config(name, bytes) {
+        return Some(Format::Dotnet);
+    }
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     // A text for people that is filled in.
     if name.ends_with(".md.gotmpl") {
@@ -96,21 +148,109 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
+        "ps1" | "psm1" | "psd1" => Some(Format::Powershell),
+        "bat" | "cmd" => Some(Format::Batch),
+        "reg" => Some(Format::Registry),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
+        "htpasswd" => Some(Format::Passwords),
         "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
-        // Those of nginx have no name of their own.
-        "conf" | "" | "vhost" | "nginx" | "inc" => {
-            let is_near = path.contains("nginx/") || name.starts_with("nginx");
-            let is_nginx = || {
-                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
-                nginx::is_nginx(&text)
-            };
-            (!extension.is_empty() || is_near)
-                .then(is_nginx)?
-                .then_some(Format::Nginx)
+        "htaccess" => Some(Format::Apache),
+        // Those of servers have no name of their own.
+        "conf" | "" | "vhost" | "nginx" | "inc" | "cfg" => {
+            let is_nginx = path.contains("nginx/") || name.starts_with("nginx");
+            let is_apache = ["apache2/", "httpd/", "apache/"]
+                .iter()
+                .any(|folder| path.contains(folder))
+                || matches!(name, "httpd.conf" | "apache2.conf");
+            if extension.is_empty() && !is_nginx && !is_apache {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+            if extension != "cfg" && nginx::is_nginx(&text, is_nginx) {
+                Some(Format::Nginx)
+            } else if extension != "cfg" && apache::is_apache(&text, is_apache) {
+                Some(Format::Apache)
+            } else {
+                haproxy::is_haproxy(&text).then_some(Format::Haproxy)
+            }
         }
         _ => None,
     }
+}
+
+/// How a file begins that Ansible has encrypted.
+const VAULT: &[u8] = b"$ANSIBLE_VAULT;";
+
+const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
+/// Templates of many kinds have these.
+const GENERAL: &[&str] = &[".template", ".tmpl", ".tpl"];
+const RUBY: &[&str] = &[".erb", ".epp"];
+
+/// The language of what a page of Ruby is in, if that is settings.
+pub(super) fn around(path: &str, bytes: &[u8]) -> Option<Format> {
+    let is_ruby = RUBY
+        .iter()
+        .any(|end| path.to_ascii_lowercase().ends_with(end));
+    is_ruby.then(|| format(path, bytes)).flatten()
+}
+
+/// The name of the file that a template is for.
+fn without_template(name: &str) -> &str {
+    let mut ends = JINJA.iter().chain(RUBY);
+    ends.find_map(|end| name.strip_suffix(end)).unwrap_or(name)
+}
+
+/// What a template puts into a text is marked in it.
+fn filled<'t>(reader: &mut Reader, text: &'t str, format: Format) -> Option<Cow<'t, str>> {
+    let path = reader.file.path.to_ascii_lowercase();
+    let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
+    if ends(JINJA) {
+        template::fill(reader, text, true).map(Cow::Owned)
+    } else if ends(RUBY) {
+        template::fill_ruby(text).map(Cow::Owned)
+    } else if ends(GENERAL) && format != Format::Yaml && text.contains("{{") {
+        template::fill(reader, text, false).map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(text))
+    }
+}
+
+/// `$ANSIBLE_VAULT;1.1;AES256`
+fn vault(reader: &mut Reader, text: &str, line: u32) {
+    let first = text.lines().next().unwrap_or_default().trim_end();
+    if first.split(';').nth(2) != Some("AES256") {
+        return reader.missed("ANSIBLE_VAULT", line, UNKNOWN);
+    }
+    for name in template::VAULT.split(' ') {
+        let algorithms = names::algorithms(name).unwrap_or_default();
+        reader.set(&algorithms, "ANSIBLE_VAULT", line);
+    }
+}
+
+/// UTF-16, which programs of Windows write, by the mark that it begins with.
+fn wide(bytes: &[u8]) -> Option<String> {
+    let (first, bytes) = bytes.split_first_chunk::<2>()?;
+    let read = match first {
+        [0xff, 0xfe] => u16::from_le_bytes,
+        [0xfe, 0xff] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let (units, _) = bytes.as_chunks::<2>();
+    let units = units.iter().map(|two| read(*two));
+    let text = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+    Some(text.collect())
+}
+
+/// Whether this is a script of Windows in UTF-16.
+pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
+    let is_marked = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
+    let is_known = |format| {
+        matches!(
+            format,
+            Format::Batch | Format::Powershell | Format::Registry
+        )
+    };
+    is_marked && format(path, b"").is_some_and(is_known)
 }
 
 /// A file in a language that is known.
@@ -123,7 +263,10 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if file.bytes.len() > MAX_TEXT {
         return into.missed(file.path, TOO_MUCH);
     }
-    let text = String::from_utf8_lossy(file.bytes);
+    let text = match wide(file.bytes) {
+        Some(text) => Cow::Owned(text),
+        None => String::from_utf8_lossy(file.bytes),
+    };
     let mut reader = Reader {
         into,
         file,
@@ -131,9 +274,98 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         flat: false,
         caller: None,
         depth: 0,
+        installed: false,
         said: 0,
     };
-    of(&mut reader, &text, format);
+    match filled(&mut reader, &text, format) {
+        Some(text) => of(&mut reader, &text, format),
+        None => reader.missed("", 1, BROKEN),
+    }
+}
+
+/// A program that code starts, as far as that is known.
+pub(super) enum Start {
+    /// As it is written for a shell.
+    Line(String),
+    /// Word by word, and whether these are all.
+    Words(Vec<String>, bool),
+}
+
+/// Where a program is started.
+pub(super) struct Place<'a> {
+    pub path: &'a str,
+    pub line: u32,
+    pub caller: &'a str,
+    /// It is in a package that others made.
+    pub installed: bool,
+    /// It is given something to read.
+    pub is_fed: bool,
+    /// Names and values that it finds in its environment.
+    pub settings: &'a [(String, String)],
+}
+
+/// A command in code of another language, which has a mark for each value that
+/// isn't known. Without one it is only the settings, which are for all of them.
+pub(super) fn started(
+    into: &mut Cryptography,
+    budget: &Budget,
+    place: &Place,
+    start: Option<Start>,
+) {
+    let file = File {
+        path: place.path,
+        bytes: &[],
+        budget,
+    };
+    let mut reader = Reader {
+        into,
+        file: &file,
+        before: place.line.saturating_sub(1),
+        flat: true,
+        caller: Some(place.caller.to_owned()),
+        depth: 0,
+        installed: place.installed,
+        said: 0,
+    };
+    for (name, value) in place.settings {
+        let work = 16 * (name.len() + value.len());
+        if budget.spend(work).is_none() {
+            reader.missed("", 1, TOO_MUCH);
+            break;
+        }
+        shell::set(&mut reader, name, value, 1);
+    }
+    match start {
+        Some(Start::Line(text)) => shell::read(&mut reader, &text),
+        Some(Start::Words(words, is_all)) => {
+            shell::started(&mut reader, words, is_all, place.is_fed);
+        }
+        None => {}
+    }
+}
+
+/// A command in a program of another language, which has it in this line.
+pub(super) fn command(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
+    line: u32,
+    caller: Option<String>,
+) {
+    let mut reader = Reader {
+        into,
+        file,
+        before: line.saturating_sub(1),
+        flat: true,
+        caller,
+        depth: 1,
+        installed: false,
+        said: 0,
+    };
+    if file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    of(&mut reader, text, Format::Shell);
 }
 
 fn of(reader: &mut Reader, text: &str, format: Format) {
@@ -147,11 +379,39 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Terraform => terraform::read(reader, &text),
         Format::Docker => docker::read(reader, &text),
         Format::Nginx => nginx::read(reader, &text),
+        Format::Apache => apache::read(reader, &text),
+        Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
+        Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
+        Format::Powershell => powershell::read(reader, &without_marks(&text)),
+        Format::Batch => batch::read(reader, &without_marks(&text)),
+        Format::Registry => batch::exported(reader, &text),
         Format::Sql => sql::read(reader, &text),
+        Format::Vault => {
+            vault(reader, &text, 1);
+            reader.missed("", 1, HIDDEN);
+        }
+        Format::Dotnet => dotnet::read(reader, &text),
     }
+}
+
+/// Without the marks that Amazon's machines want around a script.
+fn without_marks(text: &str) -> Cow<'_, str> {
+    const MARKS: &[&str] = &[
+        "<powershell>",
+        "</powershell>",
+        "<persist>true</persist>",
+        "<persist>false</persist>",
+        "<script>",
+        "</script>",
+    ];
+    if !text.contains("</powershell>") && !text.contains("</script>") {
+        return Cow::Borrowed(text);
+    }
+    let without = |text: String, mark: &&str| text.replace(mark, "");
+    Cow::Owned(MARKS.iter().fold(text.to_owned(), without))
 }
 
 /// A text in another, such as a file in a ConfigMap. It begins in this line, and
@@ -177,6 +437,7 @@ fn embedded(
         flat: flat || reader.flat,
         caller: reader.caller.clone(),
         depth: reader.depth + 1,
+        installed: reader.installed,
         said: 0,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
@@ -225,6 +486,13 @@ fn told(text: &str) -> Option<Format> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     };
+    // What Amazon's machines run when they start.
+    if word == "<powershell>" {
+        return Some(Format::Powershell);
+    }
+    if word == "<script>" && !text.contains("</script>\n<") {
+        return Some(Format::Batch);
+    }
     let (name, value) = first.split_once(':')?;
     let is_yaml = is_name(name)
         && (value.is_empty() || value.starts_with(' '))
@@ -557,7 +825,7 @@ const LONGEST: usize = 20;
 /// The first word for cryptography. It is written in many ways: `SHA-256`,
 /// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
-fn word(line: &[u8]) -> Option<&'static str> {
+pub(super) fn word(line: &[u8]) -> Option<&'static str> {
     let mut at = 0;
     while at < line.len() {
         let begins = line[at].is_ascii_alphanumeric()

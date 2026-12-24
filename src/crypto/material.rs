@@ -446,9 +446,21 @@ pub(super) fn key(
     what: &'static str,
     encrypted: bool,
 ) {
+    key_at(into, algorithm, what, encrypted, place(file, what));
+}
+
+/// A key that is written in this place.
+pub(super) fn key_at(
+    into: &mut Cryptography,
+    algorithm: &str,
+    what: &'static str,
+    encrypted: bool,
+    place: Occurrence,
+) {
+    let path = place.location.clone();
     let places = into.keys.entry((algorithm.to_owned(), what, encrypted));
-    if !places.or_default().add(place(file, what), &mut into.kept) {
-        into.missed(file.path, MORE_PLACES);
+    if !places.or_default().add(place, &mut into.kept) {
+        into.missed(&path, MORE_PLACES);
     }
 }
 
@@ -480,7 +492,14 @@ fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm) {
     into.missed(file.path, "has a private key behind a password");
 }
 
-fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
+/// An algorithm that something is signed with.
+pub(super) fn used(into: &mut Cryptography, file: &File, name: &str, symbol: &str) {
+    if let Some(algorithm) = named(name) {
+        into.found(algorithm, None, place(file, symbol));
+    }
+}
+
+pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
     let Some(certificate) = Certificate::read(der) else {
         return false;
     };

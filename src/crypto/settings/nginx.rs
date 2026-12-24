@@ -6,20 +6,35 @@ use super::{
     names,
 };
 
-/// Whether a text is one, by its blocks or what it says of TLS.
-pub(super) fn is_nginx(text: &str) -> bool {
+/// Whether a text is one, by its blocks or what it says of TLS. Where its name
+/// says so too, including others is enough.
+pub(super) fn is_nginx(text: &str, is_named: bool) -> bool {
     text.lines().map(str::trim).any(|line| {
-        let block = line.strip_suffix('{').map(str::trim);
+        let block = line.split_once('{').map(|(block, _)| block);
         let name = block.and_then(|block| block.split_whitespace().next());
         matches!(
             name,
             Some("server" | "http" | "location" | "upstream" | "stream")
-        ) || line.ends_with(';')
-            && ["ssl_", "proxy_ssl_", "grpc_ssl_"]
-                .iter()
-                .any(|start| line.starts_with(start))
+        ) || is_named && line.starts_with("include ") && line.contains(';')
+            || line.ends_with(';')
+                && ["ssl_", "proxy_ssl_", "grpc_ssl_"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
     })
 }
+
+/// They come with nginx, and set nothing here.
+const OWN_FILES: &[&str] = &[
+    "fastcgi.conf",
+    "fastcgi_params",
+    "koi-utf",
+    "koi-win",
+    "mime.types",
+    "proxy_params",
+    "scgi_params",
+    "uwsgi_params",
+    "win-utf",
+];
 
 /// Settings with texts for people, logs or other servers.
 const OTHERS: &[&str] = &[
@@ -169,6 +184,12 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         });
     };
     match base {
+        "include" => {
+            let file = value.rsplit('/').next().unwrap_or(&value);
+            if !OWN_FILES.contains(&file) {
+                reader.includes(&value, line);
+            }
+        }
         "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
             if let Some((command, value)) = values.split_first() {
