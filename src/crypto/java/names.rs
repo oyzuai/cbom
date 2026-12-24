@@ -120,6 +120,19 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
             None if upper.starts_with("ML-") => meaning("", name),
             None => Vec::new(),
         },
+        "KDF" if upper.starts_with("HKDF-") => {
+            let prf = meaning("Mac", &format!("HMAC{}", &upper[5..]));
+            one("HKDF").into_iter().chain(prf).collect()
+        }
+        "SecureRandom" => match &*upper {
+            "SHA1PRNG" | "DRBG" => one(&upper),
+            _ => Vec::new(),
+        },
+        "AlgorithmParameters" if upper == "OAEP" => one("RSAES-OAEP"),
+        "AlgorithmParameters" if upper == "PSS" => one("RSASSA-PSS"),
+        "AlgorithmParameters" if matches!(&*upper, "GCM" | "CCM") => one(&format!("AES-{upper}")),
+        "AlgorithmParameters" if upper == "PBES2" => one("PBES2"),
+        "AlgorithmParameters" if upper == "CHACHA20-POLY1305" => one("ChaCha20-Poly1305"),
         "KEM" if upper == "DHKEM" => one("HPKE"),
         "KeyAgreement" if matches!(upper.as_str(), "XDH" | "ECDHC") => one("ECDH"),
         _ => match upper.as_str() {
@@ -171,6 +184,8 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
 pub(super) fn is_nothing(on: &str, name: &str) -> bool {
     match on {
         "Digest" | "SignaturePadding" => name == "NONE",
+        // They are those of the system.
+        "SecureRandom" => name.starts_with("NativePRNG") || name == "Windows-PRNG",
         "EncryptionPadding" => matches!(name, "NoPadding" | "PKCS7Padding"),
         _ => false,
     }
@@ -375,6 +390,11 @@ mod tests {
             ("SecretKeyFactory", "PBKDF2WithHmacSHA", &["PBKDF2", "HMAC"]),
             ("KeyPairGenerator", "ML-KEM-768", &["ML-KEM-768"]),
             ("SSLContext", "TLSv1.3", &["TLS"]),
+            ("KDF", "HKDF-SHA384", &["HKDF", "HMAC-SHA-384"]),
+            ("SecureRandom", "DRBG", &["DRBG"]),
+            ("SecureRandom", "MD5", &[]),
+            ("AlgorithmParameters", "GCM", &["AES-GCM"]),
+            ("AlgorithmParameters", "PSS", &["RSASSA-PSS"]),
             ("Cipher", "SunJCE", &[]),
         ] {
             assert_eq!(names(on, name), expected, "{on} {name}");

@@ -830,6 +830,8 @@ the lists under the table say what is known to go wrong.
          \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Java that opens a TLS connection without saying so, such as its `HttpClient`\n\
+         \x20 does for an `https` address, is not listed as using TLS.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
