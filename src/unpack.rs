@@ -6,6 +6,7 @@
 //! Nothing that can't be read is passed over. Links, folders and devices have
 //! nothing to read, and are the only entries that are left out.
 
+mod cab;
 pub mod compress;
 pub mod cpio;
 pub mod disk;
@@ -15,6 +16,8 @@ mod flatpak;
 mod iso;
 mod lzo;
 mod machine;
+mod msi;
+mod ole;
 mod parts;
 pub mod program;
 pub mod rpm;
@@ -111,7 +114,12 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             behind(disk, end, out)
         }));
     }
-    let kinds: [Kind; 5] = [
+    let kinds: [Kind; 7] = [
+        (cab::is_cab, |disk, out| {
+            let end = cab::read(disk, &mut Default::default(), out)?;
+            behind(disk, end, out)
+        }),
+        (ole::is_ole, msi::read),
         (squashfs::is_squashfs, squashfs::read),
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
@@ -229,6 +237,15 @@ fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> 
         at += count as u64;
     }
     Ok(false)
+}
+
+/// Text of Windows, in UTF-8 or in what was usual before, of which only the letters
+/// of Western Europe are told apart.
+fn text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
+    }
 }
 
 /// The contents of a link are the path it leads to, and longer than this is none.

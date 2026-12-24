@@ -1,0 +1,279 @@
+//! Cabinets, in which Windows installers have their files: each folder is one stream
+//! that is compressed in blocks, with the files behind each other.
+
+use super::{
+    damaged,
+    disk::{array, bytes, has, u16_at, u32_at, Disk},
+    Meter, Out,
+};
+use lzxd::{Lzxd, WindowSize};
+use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+use std::{
+    collections::HashMap,
+    io::{self, Read},
+};
+
+/// What it costs to list one file.
+const LISTED: usize = 256;
+/// Of a block when it is unpacked. The one that comes before is needed for it.
+const BLOCK: usize = 32 << 10;
+const MAX_NAME: u64 = 1 << 10;
+
+pub fn is_cab(disk: &dyn Disk) -> bool {
+    has(disk, 0, b"MSCF\0\0\0\0")
+}
+
+/// By what they are called in a cabinet, the names of files where they belong.
+pub type Names = HashMap<String, String>;
+
+struct Folder {
+    start: u64,
+    blocks: u16,
+    how: u16,
+}
+
+struct File {
+    name: String,
+    folder: u16,
+    at: u64,
+    size: u64,
+}
+
+/// Those that have a name are taken out of the list of names. It returns where the
+/// cabinet ends.
+pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result<u64> {
+    let meter = out.meter();
+    let head: [u8; 36] = array(disk, 0)?;
+    let (folders, files) = (u16_at(&head, 26), u16_at(&head, 28));
+    let flags = u16_at(&head, 30);
+    let mut at = 36;
+    let (mut kept_folder, mut kept_block) = (0, 0);
+    if flags & 4 != 0 {
+        let kept: [u8; 4] = array(disk, at)?;
+        at += 4 + u64::from(u16_at(&kept, 0));
+        (kept_folder, kept_block) = (kept[2].into(), kept[3].into());
+    }
+    // The names of the cabinets before and after this one.
+    for flag in [1, 1, 2, 2] {
+        if flags & flag != 0 {
+            at += text(disk, at, &meter)?.len() as u64 + 1;
+        }
+    }
+    let mut all = Vec::new();
+    for _ in 0..folders {
+        let folder: [u8; 8] = array(disk, at)?;
+        at += 8 + kept_folder;
+        meter.pay(LISTED)?;
+        all.push((
+            Folder {
+                start: u32_at(&folder, 0).into(),
+                blocks: u16_at(&folder, 4),
+                how: u16_at(&folder, 6),
+            },
+            Vec::new(),
+        ));
+    }
+    let mut at = u64::from(u32_at(&head, 16));
+    for _ in 0..files {
+        let entry: [u8; 16] = array(disk, at)?;
+        let name = text(disk, at + 16, &meter)?;
+        at += 17 + name.len() as u64;
+        meter.pay(LISTED)?;
+        out.hold((LISTED + name.len()) as u64)?;
+        let name = super::text(&name);
+        let file = File {
+            folder: u16_at(&entry, 8),
+            name: names.remove(&name).unwrap_or(name.replace('\\', "/")),
+            at: u32_at(&entry, 4).into(),
+            size: u32_at(&entry, 0).into(),
+        };
+        match all.get_mut(usize::from(file.folder)) {
+            Some((_, files)) => files.push(file),
+            None if file.folder >= 0xfffd => {
+                out.missed(&file.name, "is partly in another cabinet");
+            }
+            None => return Err(damaged()),
+        }
+    }
+    for (folder, files) in all {
+        content(disk, &folder, files, kept_block, out)?;
+    }
+    Ok(u32_at(&head, 8).into())
+}
+
+fn text(disk: &dyn Disk, at: u64, meter: &Meter) -> io::Result<Vec<u8>> {
+    let size = disk.size().saturating_sub(at).min(MAX_NAME);
+    let mut text = bytes(disk, at, size, meter)?;
+    let end = text.iter().position(|byte| *byte == 0);
+    text.truncate(end.ok_or_else(damaged)?);
+    Ok(text)
+}
+
+fn content(
+    disk: &dyn Disk,
+    folder: &Folder,
+    mut files: Vec<File>,
+    kept: u64,
+    out: &mut dyn Out,
+) -> io::Result<()> {
+    let how = match folder.how & 0xf {
+        0 => How::Plain,
+        1 => How::Zip(Box::default()),
+        3 => How::Lzx(Box::new(Lzxd::new(match folder.how >> 8 & 0x1f {
+            15 => WindowSize::KB32,
+            16 => WindowSize::KB64,
+            17 => WindowSize::KB128,
+            18 => WindowSize::KB256,
+            19 => WindowSize::KB512,
+            20 => WindowSize::MB1,
+            21 => WindowSize::MB2,
+            _ => return Err(damaged()),
+        }))),
+        2 => {
+            for file in files {
+                out.missed(&file.name, "is compressed in a way that is not read yet");
+            }
+            return Ok(());
+        }
+        _ => return Err(damaged()),
+    };
+    let mut blocks = Blocks {
+        disk,
+        meter: out.meter(),
+        kept,
+        at: folder.start,
+        left: folder.blocks,
+        how,
+        room: vec![0; 2 * BLOCK],
+        given: BLOCK,
+        end: BLOCK,
+        done: 0,
+    };
+    files.sort_by_key(|file| (file.at, file.size));
+    // Files that are the same are kept once, under all of their names.
+    for same in files.chunk_by(|a, b| (a.at, a.size) == (b.at, b.size)) {
+        let (at, size) = (same[0].at, same[0].size);
+        if size > 0 && at < blocks.done {
+            for file in same {
+                out.missed(&file.name, "is a part of another file");
+            }
+            continue;
+        }
+        if size > 0 {
+            let between = at - blocks.done;
+            if io::copy(&mut (&mut blocks).take(between), &mut io::sink())? != between {
+                return Err(damaged());
+            }
+        }
+        match same {
+            [file] => out.file(&file.name, &mut Exactly(&mut blocks, size)),
+            _ => {
+                if size > out.memory() / 2 {
+                    return Err(io::Error::other(super::compress::TOO_MUCH));
+                }
+                let mut content = Vec::new();
+                Exactly(&mut blocks, size).read_to_end(&mut content)?;
+                for file in same {
+                    out.file(&file.name, &mut &content[..]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// This many bytes, and an error if there are fewer.
+pub struct Exactly<R>(pub R, pub u64);
+
+impl<R: Read> Read for Exactly<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let most = self.1.min(into.len() as u64) as usize;
+        if most == 0 {
+            return Ok(0);
+        }
+        let count = self.0.read(&mut into[..most])?;
+        if count == 0 {
+            return Err(damaged());
+        }
+        self.1 -= count as u64;
+        Ok(count)
+    }
+}
+
+enum How {
+    Plain,
+    Zip(Box<DecompressorOxide>),
+    Lzx(Box<Lzxd>),
+}
+
+struct Blocks<'a> {
+    disk: &'a dyn Disk,
+    meter: Meter,
+    /// How many bytes stand in front of each that only others use.
+    kept: u64,
+    at: u64,
+    left: u16,
+    how: How,
+    /// The block before, and this one.
+    room: Vec<u8>,
+    given: usize,
+    end: usize,
+    done: u64,
+}
+
+impl Blocks<'_> {
+    fn next(&mut self) -> io::Result<()> {
+        let head: [u8; 8] = array(self.disk, self.at)?;
+        let (size, whole) = (u16_at(&head, 4), usize::from(u16_at(&head, 6)));
+        let packed = self.at + 8 + self.kept;
+        let packed = bytes(self.disk, packed, size.into(), &self.meter)?;
+        self.at += 8 + self.kept + u64::from(size);
+        self.left -= 1;
+        // One without a size goes on in another cabinet.
+        if whole == 0 || whole > BLOCK {
+            return Err(damaged());
+        }
+        self.meter.pay(whole)?;
+        // Only a block that is full has another behind it.
+        self.room.copy_within(BLOCK.., 0);
+        match &mut self.how {
+            How::Plain => {
+                let packed = packed.get(..whole).ok_or_else(damaged)?;
+                self.room[BLOCK..BLOCK + whole].copy_from_slice(packed);
+            }
+            How::Zip(decoder) => {
+                let packed = packed.strip_prefix(b"CK").ok_or_else(damaged)?;
+                decoder.init();
+                let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+                let (_, _, count) = decompress(decoder, packed, &mut self.room, BLOCK, flags);
+                if count != whole {
+                    return Err(damaged());
+                }
+            }
+            How::Lzx(decoder) => {
+                let block = decoder.decompress_next(&packed, whole);
+                let block = block.map_err(|_| damaged())?;
+                self.room[BLOCK..BLOCK + whole].copy_from_slice(block);
+            }
+        }
+        (self.given, self.end) = (BLOCK, BLOCK + whole);
+        Ok(())
+    }
+}
+
+impl Read for Blocks<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if self.given == self.end {
+            if self.left == 0 || into.is_empty() {
+                return Ok(0);
+            }
+            self.next()?;
+        }
+        let rest = &self.room[self.given..self.end];
+        let count = rest.len().min(into.len());
+        into[..count].copy_from_slice(&rest[..count]);
+        self.given += count;
+        self.done += count as u64;
+        Ok(count)
+    }
+}
