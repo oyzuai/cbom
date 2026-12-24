@@ -94,6 +94,13 @@ There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
 
+Java opens an address with TLS if it starts with `https:`, and names nothing of
+cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
+itself and in well known libraries, and the address is followed to them like a name is,
+through `URL` and `URI` objects too. Only its start counts: `"https://" + host` is known.
+What a class loader or a file gives is on the machine already, and one that is only
+known when the program runs is reported.
+
 ![Two calls each give a cipher and a mode to the same two fields. The pieces that one call wrote are put together, and pieces of different calls are not](java-pieces.svg)
 
 A name can be put together when the program runs, as in `cipher + "/" + mode`. Each
@@ -169,7 +176,8 @@ and the source map leads back.
 A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
 `LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
 scripts have a `connections.rs` each, with the libraries they know and where these take
-the address. An address that isn't known, and one with `https:` that goes to something
+the address, and the shell reader has `settings/web.rs` for `curl https://…` and other
+programs. An address that isn't known, and one with `https:` that goes to something
 unknown, are reported as not read.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
