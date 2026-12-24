@@ -47,6 +47,8 @@ enum Evidence {
     OwnCall,
     /// Code of a dependency inside the artifact asks for it.
     DependencyCall,
+    /// The source has it, whether or not it is in what ships.
+    Source,
     /// The linker kept it, which it does only for code that can be reached.
     Linked,
     /// A certificate or key uses it.
@@ -60,6 +62,7 @@ impl Evidence {
         match self {
             Self::OwnCall => "own-call",
             Self::DependencyCall => "dependency-call",
+            Self::Source => "source",
             Self::Linked => "linked",
             Self::Certificate => "certificate",
             Self::LibraryName => "library-name",
@@ -194,6 +197,8 @@ pub struct Cryptography {
     launchers: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
+    /// A checkout is read, and not something that was built.
+    is_source: bool,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -231,12 +236,24 @@ impl Cryptography {
         }
     }
 
+    /// The same for a checkout. Some of what it has never ships, so its own
+    /// calls are only said to be in the source.
+    pub fn of_source(packages: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            is_source: true,
+            ..Self::new(packages)
+        }
+    }
+
     fn found(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
-        place: Occurrence,
+        mut place: Occurrence,
     ) -> &mut Finding {
+        if self.is_source && place.evidence == Evidence::OwnCall {
+            place.evidence = Evidence::Source;
+        }
         let finding = self.findings.entry(algorithm).or_default();
         finding
             .functions
@@ -289,13 +306,18 @@ impl Detector for Cryptography {
     }
 
     fn context(&self) -> Value {
-        json!(self.packages)
+        // Answers are kept by this too, and those of a checkout are others.
+        match self.is_source {
+            true => json!({"packages": self.packages, "source": true}),
+            false => json!(self.packages),
+        }
     }
 
     fn begin(&mut self) {
         let packages = std::mem::take(&mut self.packages);
         *self = Self {
             packages,
+            is_source: self.is_source,
             ..Self::default()
         };
     }

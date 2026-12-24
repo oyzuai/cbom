@@ -978,6 +978,17 @@ fn many_generators_before_many_sizes_end_somewhere() {
 }
 
 #[test]
+fn what_a_checkout_has_is_not_said_to_be_used() {
+    let mut detector = Cryptography::of_source([]);
+    for _ in 0..2 {
+        let answer = walk::bytes(&md5(), "A.class", &mut [&mut detector], Limits::default());
+        let found = answer["findings"].to_string();
+        assert!(found.contains(r#""evidence":"source""#), "{found}");
+        assert!(!found.contains("own-call"), "{found}");
+    }
+}
+
+#[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();
     let said = is_cheap("same.gz", &gzip(&made::elf(&vec![0x1000; 60_000], &bytes)));
