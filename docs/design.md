@@ -29,7 +29,11 @@ bytes at a place: a file on the disk of this machine, one in memory, a part of
 another, or the image of a virtual machine, which unpacks its pieces as they are
 asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
 say so if one is inside itself. What stands before the first and behind the last
-block of an image is shown as a file too, because a jar put there still opens.
+block of an image is shown as a file too, because a jar put there still opens. So is
+whatever stands between the partitions of a disk, what no table of a virtual disk
+leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
+where Linux and macOS keep signatures. An image that changes while it is read is reported, and
+gets no digest.
 
 Installers for Windows are read in the same way: an msi is a small file system with
 tables that say where the files of its cabinets go. One in a single file is a program
@@ -50,8 +54,9 @@ to `/Applications` is left out below, because a disk image has one to drop the a
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
-do the two parts of a Debian package. Links to `/dev`, `/proc`, `/run` and `/sys` are left
-out, because what is in those is made while the system runs.
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left
+out, because what is in those is made while the system runs. `/run` is too, but a
+container gets its keys there, so only a few places in it are left out.
 
 ![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
@@ -65,7 +70,8 @@ it is only made when nothing is left over.
 It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
-digest of an artifact.
+digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
+source and `Cargo.lock`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -78,10 +84,14 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+- *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
+  in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
+  whatever has no reader of its own. Three things show what they use, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
@@ -94,8 +104,8 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL
-  and the classic .NET Framework each have a reader, and one table says what a setting means.
+  Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
 
@@ -128,6 +138,34 @@ method. One that is in another array, or that goes to a method of the platform t
 isn't known to only read it, can get anything. A method that the platform can call has
 open parameters.
 
+![The parts of an Android app: its classes go the same way as Java's, and are then given the names that the mapping file has. The signature, the texts and the settings are read by themselves](android.svg)
+
+An Android app has the same classes in another form. Its code works on numbered
+registers and not on a stack, so `crypto/java/dex/flow.rs` follows it by itself, and
+tells what it finds in the same words. From there on it is a Java program. What only
+Android has is read too:
+
+- Keys in the phone's own store are described by a builder (`KeyGenParameterSpec`),
+  whose modes, digests, sizes and curves belong to the key.
+- The certificates and algorithms that the app is signed with are in a block between
+  its files and the list of them, which no zip tool shows. The walk hands it on as
+  `app.apk!/(signature)`.
+- An app that is made smaller has names of a few letters. If its mapping file is in
+  the bundle or beside the app, the names and lines of the source are given back. If
+  not, the app is reported as one with shortened names. The file has to be of this
+  very app: the shrinker writes the same number into both. Without one, the names
+  have to fit, and the methods of a sample of the classes too, since every app has a
+  class called `a`.
+- A cryptography library in such an app has shortened names too. So an app with some
+  is only read once all files are known, and the mapping then says first which classes
+  are of a library. The shrinker also moves parts of a library into the classes that
+  use it, which the mapping says as well.
+- An app has the libraries it uses among its own classes, with nothing that says
+  which these are. Well-known ones are told by their names, and others are taken for
+  the app's own.
+- An app can say how its connections are secured (`network-security-config`). That
+  isn't understood yet, and is reported as not read.
+
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
 JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
@@ -156,6 +194,12 @@ the source and the script made from it, the script is read, because it is what r
 and the source map leads back.
 
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
+
+A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
+`LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
+scripts have a `connections.rs` each, with the libraries they know and where these take
+the address. An address that isn't known, and one with `https:` that goes to something
+unknown, are reported as not read.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
@@ -203,6 +247,8 @@ at nothing in the artifact is open, as in Java.
 - A program that Python starts (`subprocess`, `os.system`) is put together word by
   word (`commands.rs`), with a mark for what can't be told, and read by the reader
   for shell scripts.
+- A connection to an `https` address is TLS, also when a library such as `requests`
+  opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
 - A checkout and a wheel give the same finds: callers are spelled by the name a
@@ -211,6 +257,37 @@ at nothing in the artifact is open, as in Java.
   next to it is read with that. Any other is reported as not read.
 - Code that is made when it runs (`exec`, a module whose name isn't known) can't be
   followed, and is reported. So is each library that is asked for and isn't there.
+
+![A native program is looked at in three ways: the functions it names, the arguments of their calls, and fixed tables](native.svg)
+
+A native program has to name each function it takes from a library, also when it was
+stripped. `native/names.rs` knows what those of OpenSSL, GnuTLS, libgcrypt, Nettle,
+libsodium, Mbed TLS, wolfSSL, Windows and macOS stand for. Many functions take the
+algorithm as a name or a number, so `native/calls.rs` finds their calls and looks at
+what was put into the registers right before. Where that can't be told, the names in
+the program's data are listed as only being there. Cryptography that a program brings
+itself is known by the names of its functions, or by the numbers and tables that an
+algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
+can be anything, so a program with code of its own is always reported as read in part.
+Libraries that a program needs and that aren't in the artifact are named, and so are
+those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+do without its list of sections, and then `native/loaded.rs` reads what the one who
+loads it reads.
+
+**Container images** (`src/image.rs`) are archives of layers, which lie on each other
+in the order that a document in the image gives. The walk remembers the paths in each
+layer, as digests, and the marks that delete files of the layers below. So each find
+has its layer, whether that came with the base image, and which later layer replaces or
+deletes the file. A base image is told by the image's history: it ends by saying what
+to run, and what is built on it follows. If the history doesn't show that, nothing is
+said about it. A layer that is named and isn't there is reported as not read.
+
+Every part of an image has its digest computed while it is read. One that is not what
+the image says is reported, and nothing that the image says about it is repeated: not
+its digest, and for the image's settings not its history. Images for several
+processors can share a layer, so where a find is told for each of them, if they differ.
+Text of an image goes into a report only as far as it can't carry a secret or act on
+a terminal: the name of an instruction, and of a command the program.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -251,8 +328,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER, Go tables, packages, disks
-  and file systems are written here.
+- The parsers for class files, Android's files, .NET metadata, DER, Go tables,
+  packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

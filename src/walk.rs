@@ -9,6 +9,7 @@ use crate::{
     archive::{self, Entry},
     bundle,
     contents::{self, Content, Contents, Hashed},
+    image::{self, Images},
     links::{self, Links},
     packed, phar, shortened,
     unpack::{
@@ -71,6 +72,7 @@ const WORK_PER_BYTE: u64 = 1 << 10;
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
+const CHANGED: &str = "changed while it was read";
 const TWICE: &str = "is an archive with more than one file of the same name, and only one was read";
 const UNLISTED: &str = "is an archive with files that its list of files leaves out";
 const MORE: &str = "is an archive with something between or behind its files that it does not list";
@@ -125,6 +127,7 @@ fn run(
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
         contents: Contents::default(),
+        images: Images::default(),
         links: Links::default(),
     };
     for detector in walk.detectors.iter_mut() {
@@ -146,6 +149,8 @@ struct Walk<'a, 'b> {
     /// Of the artifact, as far as it was opened.
     size: u64,
     contents: Contents,
+    /// What it says about the layers of container images.
+    images: Images,
     links: Links,
 }
 
@@ -327,6 +332,10 @@ impl Walk<'_, '_> {
 
     fn answer(&mut self, artifact: &str) -> Value {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
+        let mut images = std::mem::take(&mut self.images);
+        for (path, reason) in images.resolve(&self.contents) {
+            self.unread(&path, &reason);
+        }
         for detector in self.detectors.iter_mut() {
             let outcome = detector.finish();
             let mut state = outcome.state;
@@ -347,7 +356,13 @@ impl Walk<'_, '_> {
             findings[detector.name()] = json!(outcome.findings);
         }
         let containers = self.contents.answer(artifact, &findings);
-        json!({"detectors": detectors, "findings": findings, "containers": containers})
+        let images = images.answer(&findings);
+        let mut answer =
+            json!({"detectors": detectors, "findings": findings, "containers": containers});
+        if !images.is_empty() {
+            answer["images"] = json!(images);
+        }
+        answer
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
@@ -397,21 +412,27 @@ impl Walk<'_, '_> {
             }
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
+            let before = state(&file)?;
             self.allow(file.metadata()?.len());
             self.guarded(name, DAMAGED, |walk| {
                 let mut head = Vec::new();
                 (&mut file).take(HEAD).read_to_end(&mut head)?;
-                let before = walk.contents.inside;
+                let inside = walk.contents.inside;
                 // The image of a disk can be larger than memory.
                 let disk = OnDisk::new(file.try_clone()?)?;
                 let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
                 if is_image && walk.image(name, &disk, 0)? {
                     // The digest of the artifact itself is known already.
-                    if walk.contents.inside > before && !root.is_file() {
+                    let mut digest = None;
+                    if walk.contents.inside > inside && !root.is_file() {
                         file.seek(io::SeekFrom::Start(0))?;
-                        if let Some(digest) = Hashed::new(&mut file).finish() {
-                            walk.contents.add(name, Content::new(digest, false));
-                        }
+                        digest = Hashed::new(&mut file).finish();
+                    }
+                    // Both have to be about the same bytes.
+                    if state(&file)? != before {
+                        walk.unread(name, CHANGED);
+                    } else if let Some(digest) = digest {
+                        walk.contents.add(name, Content::new(digest, false));
                     }
                     return Ok(());
                 }
@@ -549,13 +570,17 @@ impl Walk<'_, '_> {
         }
         if archive::is_tar(head) {
             self.files += 1;
+            self.images.archive(path);
             return archive::tar(&mut whole, &mut |name, entry| match entry {
                 Entry::File(content) => self.inner(path, name, None, content, depth),
                 Entry::Missed(reason) => {
                     self.inner(path, name, Some(reason), &mut io::empty(), depth);
                 }
                 Entry::Empty => self.there(path, name),
-                Entry::Link(to) => self.link(path, name, to),
+                Entry::Link(to) => {
+                    self.images.entry(path, name);
+                    self.link(path, name, to);
+                }
             });
         }
         if head.starts_with(archive::AR) {
@@ -571,6 +596,12 @@ impl Walk<'_, '_> {
             self.unread(path, "is too large to be read whole");
             return Ok(());
         }
+        if bytes.len() >= archive::BLOCK && bytes.iter().all(|byte| *byte == 0) {
+            // A tar with nothing in it, such as a layer that only has settings.
+            self.images.empty(path, &bytes);
+            return Ok(());
+        }
+        self.images.file(path, &bytes);
         self.held += bytes.len() as u64;
         let before = self.contents.inside;
         if !self.image(path, &&bytes[..], depth)? {
@@ -736,6 +767,10 @@ impl Walk<'_, '_> {
                 }
             }
         }
+        if let Some(signature) = archive::signature(bytes, list) {
+            known.push((signature.start, signature.end));
+            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+        }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
         }
@@ -752,14 +787,32 @@ impl Walk<'_, '_> {
         depth: usize,
     ) {
         self.contents.inside += 1;
+        self.images.entry(archive, name);
         self.there(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = within(archive, name);
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
+        if image::is_blob(&path) {
+            self.images.part(&path);
+        }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
     }
+}
+
+/// What changes with the contents of a file. Unix also has the time of the last
+/// change that nobody can set back.
+fn state(file: &std::fs::File) -> io::Result<impl PartialEq> {
+    let about = file.metadata()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (about.ctime(), about.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = ();
+    Ok((about.len(), about.modified()?, changed))
 }
 
 /// All of it, without taking twice the memory for something that is very large.

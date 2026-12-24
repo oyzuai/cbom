@@ -6,7 +6,9 @@ use super::{Leaf, Thing, Tree};
 use crate::crypto::settings::{
     embedded, format,
     meaning::{is_open, low, Reader, CHOSEN, KEYED, UNKNOWN},
-    names, size, Format,
+    names,
+    powershell::schannel,
+    size, Format,
 };
 
 /// Modules that are read here, by the last part of their name.
@@ -32,11 +34,21 @@ const OWN: &[&str] = &[
     "uri",
     "x509_certificate",
     "x509_certificate_pipe",
+    "win_get_url",
+    "win_regedit",
+    "win_uri",
     "x509_crl",
 ];
 
 /// Modules that run a command.
-const COMMANDS: &[&str] = &["command", "expect", "raw", "shell"];
+const COMMANDS: &[&str] = &[
+    "command",
+    "expect",
+    "raw",
+    "shell",
+    "win_command",
+    "win_shell",
+];
 
 /// Those that put a text into a file.
 const WRITERS: &[&str] = &["blockinfile", "copy", "lineinfile", "replace"];
@@ -149,8 +161,18 @@ impl Tree {
         let (own, above) = (short(&leaf.name), short(&level.name));
         let is_command = COMMANDS.contains(&own) || own == "cmd" && COMMANDS.contains(&above);
         if is_command {
-            let shell = Some(Format::Shell);
-            embedded(reader, own, &leaf.value, leaf.line, leaf.flat, shell);
+            let module = if own == "cmd" { above } else { own };
+            let format = match module {
+                "win_shell" => Format::Powershell,
+                "win_command" => Format::Batch,
+                _ => Format::Shell,
+            };
+            embedded(reader, own, &leaf.value, leaf.line, leaf.flat, Some(format));
+            return true;
+        }
+        if above == "win_powershell" && own == "script" {
+            let format = Some(Format::Powershell);
+            embedded(reader, own, &leaf.value, leaf.line, leaf.flat, format);
             return true;
         }
         if !WRITERS.contains(&above) {
@@ -230,15 +252,25 @@ impl Module {
                     }
                 }
             }
+            "win_regedit" => {
+                let path = self.get(&["path", "key"]).unwrap_or(("", self.line)).0;
+                let (name, _) = self.get(&["name", "entry", "value"]).unwrap_or(("", 0));
+                let (value, line) = self.get(&["data"]).unwrap_or(("", self.line));
+                schannel(reader, path, name, value, line);
+            }
             "htpasswd" => self.or(reader, &["hash_scheme", "crypt_scheme"], "apr_md5_crypt"),
-            "get_url" | "uri" => {
+            "get_url" | "uri" | "win_get_url" | "win_uri" => {
                 if let Some((url, line)) = self.get(&["url"]) {
                     let begin = url.get(..8).unwrap_or_default();
                     if begin.eq_ignore_ascii_case("https://") {
                         reader.tls(&self.name, line);
                     }
                 }
-                if let Some((sum, line)) = self.get(&["checksum"]) {
+                if let Some((name, line)) = self.get(&["checksum_algorithm"]) {
+                    self.one(reader, "checksum_algorithm", name, line);
+                } else if own == "win_get_url" && self.get(&["checksum"]).is_some() {
+                    self.one(reader, "checksum", "sha1", self.line);
+                } else if let Some((sum, line)) = self.get(&["checksum"]) {
                     match sum.split_once(':') {
                         Some((name, _)) => self.one(reader, "checksum", name, line),
                         None if sum.is_empty() => {}

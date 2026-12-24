@@ -5,8 +5,8 @@
 use super::{
     cab::{self, Names},
     damaged,
-    disk::{u16_at, u32_at, Disk, Pieces, Spread},
-    ole::{Ole, Stream},
+    disk::{u16_at, u32_at, Disk, Pieces},
+    ole::{Ole, Spread, Stream},
     Out,
 };
 use std::{
@@ -19,8 +19,7 @@ const MAX_DEPTH: usize = 64;
 /// What it costs to read a row.
 const ROW: usize = 128;
 
-/// It returns where the file ends.
-pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
+pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     out.hold(disk.size() / 64)?;
     let ole = Ole::new(disk, &out.meter())?;
     let mut tables = Vec::new();
@@ -48,11 +47,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     }
     let expected = !names.is_empty();
     for (name, stream) in others {
-        // Title, author and dates of the file itself.
-        if name == "\u{5}SummaryInformation" {
-            continue;
-        }
-        let content = Spread::new(ole.disk, ole.runs(stream)?, stream.size);
+        let content = Spread::new(&ole, stream)?;
         if cab::is_cab(&content) {
             cab::read(&content, &mut names, out)?;
             continue;
@@ -69,7 +64,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             out.missed(&name, "is not in this file, but beside it or on a server");
         }
     }
-    Ok(ole.end())
+    ole.rest(out)
 }
 
 /// What the name of a table begins with once it is decoded.

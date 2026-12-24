@@ -4,7 +4,8 @@
 # images go to OUT, and the other forms to tests/images, which tests/images.rs reads.
 #
 # It needs squashfs-tools, e2fsprogs, dosfstools, mtools, genisoimage, qemu-utils,
-# ostree, flatpak, node 22 and python3.
+# ostree, flatpak, node 22 and python3, and to be root in a file system that keeps
+# extended attributes.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
@@ -104,6 +105,31 @@ ostree commit --repo="$work/repo" -b "$ref" --tree="dir=$work/app" --owner-uid=0
   --add-metadata-string=xa.metadata="$(cat "$work/app/metadata")" > /dev/null
 flatpak build-bundle "$work/repo" "$work/links.flatpak" org.example.Planted stable > /dev/null
 keep "$work/links.flatpak"
+
+# Things a file system or a disk has besides the contents of its files: extended
+# attributes, folders of a CD that are deeper than it allows, and an older state.
+mkdir -p "$work/besides/lib"
+root=$work/besides
+echo hello > "$root/lib/a.txt"
+ln -s a.txt "$root/lib/link"
+ext "$work/newer.img" ext2 128K -b 1024 -N 32
+python3 -I "$here/disk.py" attributes "$root" "$here/cert.pem"
+for size in 128 256; do
+  file=$work/attributes$size.ext4
+  ext "$file" ext4 256K -b 4096 -I $size -N 16 -O ^has_journal 2> /dev/null
+  keep "$file"
+done
+squash "$work/attributes.squashfs"; keep "$work/attributes.squashfs"
+mkdir -p "$work/deep/1/2/3/4/5/6/7/8/9/10"
+cp "$here/cert.pem" "$work/deep/1/2/3/4/5/6/7/8/9/10/"
+genisoimage -quiet -no-pad -R -input-charset utf-8 -o "$work/deep.iso" "$work/deep" 2> /dev/null
+keep "$work/deep.iso"
+root=$work/deep
+ext "$work/older.img" ext2 128K -b 1024 -N 32
+qemu-img convert -f raw "$work/older.img" -O qcow2 -o cluster_size=4k "$work/snapshot.qcow2"
+qemu-img snapshot -c before "$work/snapshot.qcow2"
+qemu-io -f qcow2 -c "write -s $work/newer.img 0 128k" "$work/snapshot.qcow2" > /dev/null
+keep "$work/snapshot.qcow2"
 
 # Made to take long, or to go round and round.
 mkdir -p "$work/large" "$work/many/a"

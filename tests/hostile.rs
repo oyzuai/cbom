@@ -2,7 +2,9 @@
 
 mod made;
 
-use made::{asks, entry, frame, gzip, line, md5, zip, Assembly, Class, END};
+use made::{
+    asks, entry, frame, gzip, leb, library, line, md5, signed, zip, Assembly, Class, Dex, END,
+};
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -68,10 +70,13 @@ impl Numbers {
 
 /// Whatever is broken, there is an answer, and soon.
 fn survives(name: &str, rounds: usize) {
-    let whole = built(name);
+    survives_in(name, &built(name), rounds);
+}
+
+fn survives_in(name: &str, whole: &[u8], rounds: usize) {
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds {
-        let mut bytes = whole.clone();
+        let mut bytes = whole.to_vec();
         if round % 4 == 0 {
             bytes.truncate(numbers.below(whole.len()));
         } else {
@@ -109,6 +114,20 @@ fn damaged_programs_that_can_be_placed_anywhere() {
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
     survives("dotnet-single-file.zst", 200);
+}
+
+#[test]
+fn damaged_programs_of_c() {
+    survives("c-linux-amd64.zst", 3000);
+    survives("c-linux-arm64.zst", 3000);
+    survives("c-darwin-arm64.zst", 3000);
+    survives("c-windows-amd64.exe.zst", 1000);
+    survives("libown.a", 2000);
+}
+
+#[test]
+fn damaged_images() {
+    survives("image-layers.tar.zst", 1000);
 }
 
 #[test]
@@ -282,6 +301,31 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "large settings, many times",
+            format!(
+                "import subprocess\ne={{{}}}\n{}",
+                each(60_000, &|n| format!("\"SSL_{n}\":\"AES256\",")),
+                "subprocess.run([\"x\"],env={**e,**e})\n".repeat(20_000)
+            ),
+        ),
+        (
+            "settings of settings",
+            format!(
+                "import subprocess,os\ne=os.environ.copy()\n{}",
+                "e.update({**e,**e})\ne=dict(e,a=\"b\")\nsubprocess.run([\"x\"],env=e)\n"
+                    .repeat(3_000)
+            ),
+        ),
+        (
+            "long addresses, many times",
+            format!(
+                "import requests\na=\"{}\"\n{}",
+                "h".repeat(3_000_000),
+                "requests.get(a)\nrequests.get(a+x)\nrequests.get(\"{}\".format(a))\n"
+                    .repeat(20_000)
+            ),
+        ),
+        (
             "every word can be many",
             format!(
                 "import subprocess\n{}{}",
@@ -364,6 +408,45 @@ fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
     survives("keys.tar.gz", 500);
+}
+
+/// The files in one of the archives, by their last names.
+fn within(name: &str, file: &str) -> Vec<u8> {
+    within_bytes(&built(name), file)
+}
+
+fn within_bytes(archive: &[u8], file: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let mut bytes = Vec::new();
+    let mut file = archive.by_name(file).unwrap();
+    file.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn damaged_android_apps() {
+    survives("android-debug.apk", 2000);
+    survives("android.aab", 2000);
+}
+
+#[test]
+fn damaged_parts_of_android_apps() {
+    for (app, file) in [
+        ("android-debug.apk", "classes.dex"),
+        ("android-release.apk", "classes.dex"),
+        ("android-debug.apk", "resources.arsc"),
+        ("android-debug.apk", "AndroidManifest.xml"),
+        ("android.aab", "base/resources.pb"),
+        ("android.aab", "base/manifest/AndroidManifest.xml"),
+        ("android-hidden.zip", "mapping.txt"),
+    ] {
+        survives_in(file, &within(app, file), 2000);
+    }
+    let apk = built("android-debug.apk");
+    let end = apk.windows(16).position(|part| part == b"APK Sig Block 42");
+    let end = end.unwrap() + 16;
+    let size = u64::from_le_bytes(apk[end - 24..end - 16].try_into().unwrap()) as usize;
+    survives_in("signature", &apk[end - size - 8..end], 2000);
 }
 
 #[test]
@@ -739,7 +822,7 @@ fn a_program_that_starts_dotnet_shows_nothing_by_itself() {
     program.extend([0; 8]);
     program.extend(made::MARK);
     program.extend(b"hostfxr_main_startupinfo\0");
-    is_reported("evil", &program, "native code");
+    is_reported("evil", &program, "code of its own");
     program.extend(b"evil.dll\0");
     is_reported("evil", &program, "not beside it");
 }
@@ -842,10 +925,10 @@ fn text_that_names_cryptography_in_any_way_says_so() {
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
-            "a.ps1",
+            "a.groovy",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
         ),
-        ("a.bat", "certutil -hashfile x\n"),
+        ("a.vbs", "certutil -hashfile x\n"),
         (
             "page.html",
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
@@ -1742,6 +1825,619 @@ fn a_digest_that_is_not_certain_is_not_given() {
 }
 
 #[test]
+fn an_android_file_that_ends_early_or_late_is_not_read() {
+    let whole = within("android-debug.apk", "classes.dex");
+    is_found("classes.dex", &whole);
+    let reason = "does not end where it says it does";
+    is_reported("classes.dex", &whole[..whole.len() - 1], reason);
+    is_reported("classes.dex", &[&whole[..], b"x"].concat(), reason);
+    // The newest form has several of them in one file.
+    let mut several = whole;
+    several[0x24] = 0x78;
+    is_reported("classes.dex", &several, "several Android files in one");
+}
+
+#[test]
+fn an_app_without_the_list_of_what_its_names_were_says_so() {
+    let answer = scan("a.apk", &built("android-release.apk"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    let named = |name| {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        dex.build()
+    };
+    let bundle = built("android.aab");
+    let answer = scan("a.aab", &bundle, Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    // This is a class that Android's own tools make.
+    let answer = scan("a.dex", &named(b"La/R;"), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan("a.dex", &named(b"La/b;"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    // One that is beside another app says nothing about this one.
+    let (dex, map) = (
+        within("android-release.apk", "classes.dex"),
+        b"ex.Planted -> a.a:\n" as &[u8],
+    );
+    let both = zip(&[
+        ("a/classes.dex", &dex),
+        ("b.zip", &zip(&[("mapping.txt", map)])),
+    ]);
+    let answer = scan("both.zip", &both, Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+}
+
+#[test]
+fn many_of_the_same_in_an_android_file_end_somewhere() {
+    let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
+    let cases = [
+        (
+            "code",
+            Dex {
+                methods: 400_000,
+                code: nothing(1_000_000),
+                ..Dex::default()
+            },
+        ),
+        (
+            "classes",
+            Dex {
+                classes: 100_000,
+                methods: 100_000,
+                ..Dex::default()
+            },
+        ),
+        (
+            "lines",
+            Dex {
+                methods: 400_000,
+                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "handlers",
+            Dex {
+                methods: 100_000,
+                code: nothing(1_000_000),
+                handled: (0..60_000).map(|at| (at, 1)).collect(),
+                handlers: [
+                    // The number of handlers, less than nothing for one more.
+                    vec![0x80, 0x80, 0x7c],
+                    vec![0; 2 * 65_536 + 1],
+                ]
+                .concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "registers",
+            Dex {
+                methods: 1_000,
+                registers: u16::MAX,
+                // Go on, or go to the next one.
+                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "jumps",
+            Dex {
+                methods: 1_000,
+                // All of them have the same places to go to.
+                code: (0..30_000_u32)
+                    .flat_map(|at| {
+                        let to = 90_002 - at * 3;
+                        [0x2b, to as u16, (to >> 16) as u16]
+                    })
+                    .chain([0x0e, 0, 0x100, 60_000, 0, 0])
+                    .chain([3, 0].repeat(60_000))
+                    .collect(),
+                ..Dex::default()
+            },
+        ),
+    ];
+    let answer = scan("a.dex", &Dex::default().build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    for (name, dex) in cases {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains("too much work"), "{name}: {said}");
+    }
+}
+
+#[test]
+fn long_names_in_an_android_file_end_somewhere() {
+    let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
+    let types = Dex {
+        texts: vec![&long],
+        kinds: vec![vec![2; 60_000]; 60_000],
+        ..Dex::default()
+    };
+    // Each instruction takes the same text.
+    let text = Dex {
+        texts: vec![&long],
+        methods: 100,
+        code: [[0x1a, 3].repeat(1_000_000), vec![0x0e]].concat(),
+        ..Dex::default()
+    };
+    // Few of these are needed, since each takes room for the long one.
+    let back = Dex {
+        texts: vec![&long],
+        kinds: vec![Vec::new(); 3300],
+        back: 2,
+        ..Dex::default()
+    };
+    for (name, dex, why) in [
+        ("types", types, "more types of methods"),
+        ("back", back, "more types of methods"),
+        ("text", text, "too much work"),
+    ] {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains(why), "{name}: {said}");
+    }
+}
+
+/// An app with a library in it whose classes have other names now.
+fn hidden(map: Option<&[u8]>) -> Vec<u8> {
+    hidden_with(map, true)
+}
+
+/// Some shrinkers don't say in the app which list of names they made.
+fn hidden_with(map: Option<&[u8]>, has_id: bool) -> Vec<u8> {
+    let app = within("android-hidden.zip", "app.apk");
+    let mut dex = within_bytes(&app, "classes.dex");
+    if !has_id {
+        let id = b"pg-map-id";
+        let at = dex.windows(id.len()).position(|part| part == id).unwrap();
+        dex[at] = b'x';
+    }
+    let mut files: Vec<(&str, &[u8])> = vec![("classes.dex", &dex)];
+    files.extend(map.map(|map| ("mapping.txt", map)));
+    zip(&files)
+}
+
+#[test]
+fn a_library_with_other_names_is_still_one() {
+    let map = within("android-hidden.zip", "mapping.txt");
+    for answer in [
+        // The list can come before the app or behind it.
+        scan("a.apk", &hidden(Some(&map)), Limits::default()),
+        scan(
+            "a.zip",
+            &zip(&[("mapping.txt", &map), ("b/a.apk", &hidden(None))]),
+            Limits::default(),
+        ),
+    ] {
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+        assert!(!said.contains("shortened names"), "{answer}");
+        for name in ["DES", "MD5"] {
+            let name = format!("\"name\":\"{name}\"");
+            assert!(answer.to_string().contains(&name), "{name}: {answer}");
+        }
+    }
+    let answer = scan("a.apk", &hidden(None), Limits::default());
+    assert!(unread(&answer).contains("no mapping file"), "{answer}");
+}
+
+#[test]
+fn a_mapping_of_something_else_is_none() {
+    let map = String::from_utf8(within("android-hidden.zip", "mapping.txt")).unwrap();
+    let id = "# pg_map_id: ";
+    // Another app, one that has classes with the same short names, and one with
+    // the same names for all but which says that it is another build.
+    let same: String = map
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let few: String = same
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .take(4)
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let other = map.replace(id, "# pg_map_id: 0000000");
+    // Every app has classes called `a` and `b`, but not with the same methods.
+    let classes = |line: &&str| !line.starts_with(' ');
+    let short: Vec<_> = same.lines().filter(classes).collect();
+    let short = short.iter().map(|line| line.split_once(" -> ").unwrap().1);
+    let mut next = short.clone().skip(1).chain(short.take(1));
+    let moved: String = same
+        .lines()
+        .map(|line| match line.split_once(" -> ") {
+            Some((name, _)) if classes(&line) => format!("{name} -> {}\n", next.next().unwrap()),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    for (map, has_id) in [
+        ("other.Thing -> a:\n", true),
+        (&few, true),
+        (&other, true),
+        // A shrinker that gives a number writes it to both.
+        (&same, true),
+        ("other.Thing -> a:\n", false),
+        (&few, false),
+        (&moved, false),
+    ] {
+        let app = hidden_with(Some(map.as_bytes()), has_id);
+        let answer = scan("a.apk", &app, Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is about something else"), "{answer}");
+        assert!(!said.contains("is a cryptography library"), "{answer}");
+    }
+    // Some give no number, and then the names and what has them have to do.
+    let app = hidden_with(Some(same.as_bytes()), false);
+    let answer = scan("a.apk", &app, Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    assert!(unread(&answer).contains("is a cryptography library"));
+    // A text can have any name.
+    for text in [
+        "algorithm: MD5\ncipher: DES-ECB\n",
+        "a.B -> a:\nalgorithm: MD5\n",
+    ] {
+        let file = zip(&[("mapping.txt", text.as_bytes())]);
+        let answer = scan("a.zip", &file, Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("text that names cryptography"), "{answer}");
+    }
+    let twice = zip(&[
+        ("mapping.txt", map.as_bytes()),
+        ("proguard.map", b"a.B -> a:\n"),
+    ]);
+    let answer = scan("a.zip", &twice, Limits::default());
+    assert!(unread(&answer).contains("is a second list"), "{answer}");
+}
+
+#[test]
+fn a_copy_of_a_library_under_another_name_is_one() {
+    for name in [
+        &b"Lex/shaded/org/bouncycastle/A;"[..],
+        b"Lcom/android/org/conscrypt/Native;",
+        b"Lcom/google/crypto/tink/Aead;",
+    ] {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        let answer = scan("a.dex", &dex.build(), Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+    }
+}
+
+#[test]
+fn an_android_file_that_is_never_loaded_is_named() {
+    let dex = Dex::default().build();
+    let app = |names: &[&str]| {
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &*dex)).collect();
+        zip(&files)
+    };
+    let whole = app(&["classes.dex", "classes2.dex", "classes3.dex"]);
+    let answer = scan("a.apk", &whole, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan(
+        "a.apk",
+        &app(&["classes.dex", "classes3.dex"]),
+        Limits::default(),
+    );
+    let said = unread(&answer);
+    assert!(said.contains("classes3.dex: is never loaded"), "{answer}");
+}
+
+#[test]
+fn names_that_are_no_proper_text_do_not_end_an_android_file() {
+    // How Android writes a letter that takes four bytes elsewhere, and a zero.
+    let dex = Dex {
+        name: b"Lex/\xed\xa0\xbd\xed\xb8\x80\xc0\x80;",
+        ..Dex::default()
+    };
+    let answer = scan("a.dex", &dex.build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let broken = Dex {
+        name: b"Lex/\xff\xe0\x80;",
+        ..Dex::default()
+    };
+    scan("a.dex", &broken.build(), Limits::default());
+    let long = [&b"L"[..], &[0xff; 60_000], b";"].concat();
+    let many = Dex {
+        texts: vec![&long; 60_000],
+        ..Dex::default()
+    };
+    // All of them are the same one there.
+    is_cheap("a.apk", &zip(&[("classes.dex", &many.build())]));
+}
+
+#[test]
+fn unknown_parts_of_a_signature_give_one_reason() {
+    let sized = |bytes: Vec<u8>| [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat();
+    let algorithms = (0x10000..0x10000 + 500_000_u32).flat_map(|id| {
+        let id = id.to_le_bytes();
+        [&[8, 0, 0, 0][..], &id, &[0; 4]].concat()
+    });
+    // No digests, certificates or attributes.
+    let signer = [sized(vec![0; 12]), sized(algorithms.collect()), vec![0; 4]].concat();
+    let signers = sized(sized(signer));
+    let dex = Dex::default().build();
+    let parts: Vec<(u32, &[u8])> = (1..500).map(|id| (id, &[][..])).collect();
+    let parts = [&[(0x7109_871a, &*signers)][..], &parts].concat();
+    let app = signed(&[("classes.dex", &dex)], &parts);
+    let said = is_cheap("a.apk", &app);
+    assert!(said.contains("0x10000, and 499999 others"), "{said}");
+    assert!(said.contains("0x1, and 498 others"), "{said}");
+    assert!(said.lines().count() < 5, "{said}");
+    // What only fills up has nothing in it.
+    for (filler, is_fine) in [(&[0; 9][..], true), (&dex, false)] {
+        let app = signed(&[("classes.dex", &dex)], &[(0x4272_6577, filler)]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn a_profile_is_one_to_its_end() {
+    let dex = Dex::default().build();
+    let profile = |data: &[u8]| {
+        let size = (data.len() as u32).to_le_bytes();
+        [b"pro\x00010\0\x01", &size[..], &size, data].concat()
+    };
+    let hides = [&b"pro\x00010\0"[..], &built("android-debug.apk")].concat();
+    for (bytes, is_fine) in [
+        (profile(b"\x78\x9c0"), true),
+        (profile(b"\x78\x9c0")[..18].to_vec(), false),
+        (profile(&dex), false),
+        (hides, false),
+    ] {
+        let app = zip(&[
+            ("classes.dex", &dex),
+            ("assets/dexopt/baseline.prof", &bytes),
+        ]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn many_names_of_a_shrinker_end_somewhere() {
+    let dex = within("android-release.apk", "classes.dex");
+    // One method that was a million, and a million lists of names.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for line in 0..1_000_000 {
+        map += &format!("    {line}:{line}:void n{line}():1:1 -> a\n");
+    }
+    is_cheap(
+        "map.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    // A library of a million classes, each with one that was put into it.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for n in 0..1_000_000 {
+        map += &format!("org.conscrypt.A{n} -> b{n}:\n    void org.conscrypt.B{n}.c() -> a\n");
+    }
+    is_cheap(
+        "library.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    let names: Vec<_> = (0..50_000).map(|n| format!("{n}/mapping.txt")).collect();
+    let map = b"ex.Planted -> a.a:\n" as &[u8];
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|name| (&**name, map)).collect();
+    files.push(("classes.dex", &dex));
+    is_cheap("maps.apk", &zip(&files));
+}
+
+#[test]
+fn one_mapping_for_many_files_is_read_once() {
+    let dex = Dex {
+        name: b"La;",
+        ..Dex::default()
+    };
+    let dex = dex.build();
+    let names: Vec<_> = (2..302).map(|n| format!("classes{n}.dex")).collect();
+    for (name, line) in [
+        ("classes", "ex.Thing -> a:\n"),
+        ("methods", "    void m() -> a\n"),
+    ] {
+        let map = format!("ex.Thing -> a:\n{}", line.repeat((60 << 20) / line.len()));
+        let mut files: Vec<(&str, &[u8])> = vec![("mapping.txt", map.as_bytes())];
+        files.push(("classes.dex", &dex));
+        files.extend(names.iter().map(|name| (&**name, &*dex)));
+        let start = Instant::now();
+        is_cheap("maps.apk", &zip(&files));
+        assert!(start.elapsed() < Duration::from_secs(15), "{name}");
+    }
+}
+
+#[test]
+fn a_method_that_is_looked_up_in_any_way_is_not_silent() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const CLASS: &str = "Ljava/lang/Class;";
+    // The class, and the name if one method is looked up.
+    let look = |class: Option<&str>, is_written: bool, name: Option<Option<&str>>| {
+        let mut made = Class::default();
+        let anything = made.call("a/B", "n", &format!("(){TEXT}"));
+        let mut code = match class {
+            Some(class) if is_written => made.load_class(class),
+            Some(class) => made.load(class),
+            None => anything.clone(),
+        };
+        if !is_written {
+            code.extend(made.call("java/lang/Class", "forName", &format!("({TEXT}){CLASS}")));
+        }
+        if let Some(name) = name {
+            code.extend(name.map_or(anything, |name| made.load(name)));
+            code.extend(made.call("a/B", "types", &format!("()[{CLASS}")));
+            let kind = format!("({CLASS}{TEXT}[{CLASS})Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getMethod", &kind));
+        } else {
+            let kind = format!("({CLASS})[Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getDeclaredMethods", &kind));
+        }
+        code.extend([0x57, 0xb1]);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        unread(&answer)
+    };
+    let (cipher, asks) = (Some("javax.crypto.Cipher"), Some("getInstance"));
+    let (chosen, looked) = ("an algorithm is chosen", "looks up a method by a name");
+    for (class, is_written, name, says) in [
+        (cipher, false, Some(None), chosen),
+        (cipher, false, None, chosen),
+        (Some("javax/crypto/Cipher"), true, Some(None), chosen),
+        (Some("javax/crypto/Cipher"), true, Some(asks), chosen),
+        (None, false, Some(asks), chosen),
+        (None, false, Some(None), looked),
+        (None, false, None, looked),
+    ] {
+        let said = look(class, is_written, name);
+        assert!(said.contains(says), "{class:?} {name:?}: {said}");
+    }
+    // These can't be one.
+    for (class, is_written, name) in [
+        (None, false, Some(Some("toString"))),
+        (Some("a.B"), false, Some(None)),
+        (Some("a/B"), true, Some(None)),
+        (Some("a/B"), true, None),
+        (cipher, false, Some(Some("doFinal"))),
+    ] {
+        let said = look(class, is_written, name);
+        assert_eq!(said, "null", "{class:?} {name:?}");
+    }
+}
+
+#[test]
+fn a_block_mode_goes_to_each_key_that_gets_it() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const SPEC: &str = "Ljava/security/spec/AlgorithmParameterSpec;";
+    let builder = "android/security/keystore/KeyGenParameterSpec$Builder";
+    let answer = |makers: &[(&str, &str, &str, &str)], signs: bool| {
+        let mut made = Class::default();
+        let (array, mode) = (made.array(), made.load("ECB"));
+        let padding = made.load("PKCS1");
+        let start = made.call("a/B", "start", &format!("()L{builder};"));
+        let kind = format!("([{TEXT})L{builder};");
+        let modes = made.call_on(builder, "setBlockModes", &kind);
+        let paddings = made.call_on(builder, "setSignaturePaddings", &kind);
+        let build = made.call_on(builder, "build", &format!("(){SPEC}"));
+        // The builder is still there for the next call on it.
+        let padded = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &padding,
+            &[0x53, 0x4d, 0x2c],
+            &paddings,
+        ]
+        .concat();
+        let mut code = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &mode,
+            &[0x53, 0x4c],
+            &start,
+            &[0x2b],
+            &modes,
+            if signs { &padded } else { &[] },
+            &build,
+            &[0x4d],
+        ]
+        .concat();
+        for (owner, name, algorithm, class) in makers {
+            code.extend(made.load(algorithm));
+            code.extend(made.call(owner, name, &format!("({TEXT})L{class};")));
+            code.push(0x2c);
+            let init = match class.ends_with("KeyGenerator") {
+                true => "init",
+                false => "initialize",
+            };
+            code.extend(made.call_on(class, init, &format!("({SPEC})V")));
+        }
+        code.push(0xb1);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        let all = answer["findings"]["cryptography"].as_array().unwrap();
+        let names = all
+            .iter()
+            .map(|one| one["name"].as_str().unwrap().to_owned());
+        (names.collect::<Vec<_>>(), unread(&answer))
+    };
+    let (one, two) = (
+        "javax/crypto/KeyGenerator",
+        "java/security/KeyPairGenerator",
+    );
+    let aes = (one, "getInstance", "AES", one);
+    let triple = (one, "getInstance", "DESede", one);
+    let pair = (two, "getInstance", "RSA", two);
+    // The name is not for the generator that this one gives.
+    let other = ("a/B", "make", "AES", one);
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB"][..], true),
+        (&[pair], &["RSA"], true),
+        (&[aes, pair], &["AES", "AES-ECB", "RSA"], true),
+        (&[pair, aes], &["AES", "AES-ECB", "RSA"], true),
+        (
+            &[aes, triple],
+            &["3DES", "3DES-ECB", "AES", "AES-ECB"],
+            true,
+        ),
+        (&[other], &[], false),
+        (&[aes, other], &["AES", "AES-ECB"], false),
+    ] {
+        let (found, said) = answer(makers, false);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
+    // Only pairs of keys sign, but it can depend on a condition that this one does.
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB", "RSASSA-PKCS1"][..], true),
+        (&[pair], &["RSA", "RSASSA-PKCS1"], true),
+        (
+            &[aes, pair],
+            &["AES", "AES-ECB", "RSA", "RSASSA-PKCS1"],
+            true,
+        ),
+        // A helper for keys of every kind.
+        (&[], &["RSASSA-PKCS1"], false),
+    ] {
+        let (found, said) = answer(makers, true);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
+}
+
+#[test]
+fn messages_in_messages_end_somewhere() {
+    let mut bytes = [8, 1].repeat(500_000);
+    for _ in 0..200 {
+        bytes = [vec![10], leb(bytes.len()), bytes].concat();
+    }
+    is_cheap("a.aab", &zip(&[("base/resources.pb", &bytes)]));
+    // Texts that name something, more than any app has.
+    let names = [b"\x0a\x03MD5" as &[u8], b"\x0a\x04DESX"].concat();
+    is_cheap(
+        "b.aab",
+        &zip(&[("base/resources.pb", &names.repeat(1_000_000))]),
+    );
+}
+
+#[test]
+fn many_texts_of_a_page_that_are_the_same_end_somewhere() {
+    let count = 4_000_000_usize;
+    let text = [&[127, 127][..], &[b'A'; 127], &[0]].concat();
+    let start = 28 + count * 4;
+    let mut chunk = [1_u16, 28].map(u16::to_le_bytes).concat();
+    let numbers = [start + text.len(), count, 0, 0x100, start, 0];
+    chunk.extend(numbers.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+    chunk.resize(start, 0);
+    chunk.extend(text);
+    let mut page = [3_u16, 8].map(u16::to_le_bytes).concat();
+    page.extend((chunk.len() as u32 + 8).to_le_bytes());
+    page.extend(chunk);
+    let said = is_cheap("a.apk", &zip(&[("res/a.xml", &page)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
 fn damaged_scripts() {
     survives("node-esbuild.mjs", 1500);
     survives("node-webpack.js", 1500);
@@ -2304,6 +3000,937 @@ fn scripts_that_ask_for_much_work_end_soon() {
     }
 }
 
+const TEXT: (u32, u64) = (1, 6);
+const DATA: (u32, u64) = (1, 2);
+
+#[test]
+fn a_small_program_cannot_ask_for_much_work() {
+    // Many functions, all with the same long name.
+    let mut names = vec![b'a'; 1 << 20];
+    (names[0], names[(1 << 20) - 1]) = (0, 0);
+    let row: Vec<u8> = [&[1, 0, 0, 0, 0x12, 0, 0, 0][..], &[0; 16]].concat();
+    let rows = row.repeat(400_000);
+    let bytes = library(62, &[(3, 0, &names, 0, 0), (11, 2, &rows, 1, 24)]);
+    let said = is_cheap("liblong.so", &bytes);
+    assert!(said.contains("too much work"), "{said}");
+
+    // The same code and the same data, over and over, on each processor.
+    let start = b"SHA256\0aes-256-gcm\0";
+    let calls = [0xe8, 0, 0, 0, 0].repeat(1 << 18);
+    let branches = [0, 0, 0, 0x94].repeat(1 << 18);
+    for (machine, code) in [(62, &calls), (183, &branches)] {
+        let data = start.repeat(1 << 16);
+        let mut parts = vec![(TEXT.0, TEXT.1, &code[..], 0, 0); 20_000];
+        parts.extend(vec![(DATA.0, DATA.1, &data[..], 0, 0); 20_000]);
+        is_cheap("libsame.so", &library(machine, &parts));
+    }
+}
+
+#[test]
+fn what_a_program_brings_itself_is_found_or_said_to_be_unknown() {
+    let nameless = "has code of its own";
+    // Nothing but code.
+    let empty = library(62, &[(TEXT.0, TEXT.1, &[0xc3; 64], 0, 0)]);
+    let answer = scan("program", &empty, Limits::default());
+    assert!(unread(&answer).contains(nameless), "{answer}");
+    // The instruction that makes keys for AES, in both of its forms.
+    for code in [
+        &[0x66, 0x0f, 0x3a, 0xdf, 0xc8, 1][..],
+        &[0xc4, 0xe3, 0x79, 0xdf, 0xc8, 1],
+    ] {
+        let code = [&[0x90; 32][..], code, &[0x90; 32]].concat();
+        let bytes = library(62, &[(TEXT.0, TEXT.1, &code, 0, 0)]);
+        let answer = scan("program", &bytes, Limits::default());
+        assert_eq!(answer["findings"]["cryptography"][0]["name"], "AES");
+        assert!(unread(&answer).contains(nameless), "{answer}");
+    }
+    // Those that encrypt also make hash tables fast.
+    let round = [0x66, 0x0f, 0x38, 0xdc, 0xc1].repeat(4);
+    let code = [&[0x90; 32][..], &round, &[0x90; 32]].concat();
+    let bytes = library(62, &[(TEXT.0, TEXT.1, &code, 0, 0)]);
+    let answer = scan("program", &bytes, Limits::default());
+    assert!(unread(&answer).contains("AES instructions"), "{answer}");
+    // A packed program is one that nothing is known of.
+    let packed = [&empty[..], b"UPX!$Info: This file is packed with UPX"].concat();
+    let answer = scan("program", &packed, Limits::default());
+    assert_eq!(state(&answer), "not-covered", "{answer}");
+    // And OpenSSL can be built in, without any of its names.
+    let version = b"\0OpenSSL 3.5.4 30 Sep 2025\0";
+    let parts = [
+        (TEXT.0, TEXT.1, &[0xc3; 64][..], 0, 0),
+        (DATA.0, DATA.1, &version[..], 0, 0),
+    ];
+    let answer = scan("program", &library(62, &parts), Limits::default());
+    assert!(
+        unread(&answer).contains("OpenSSL 3.5.4 built in"),
+        "{answer}"
+    );
+}
+
+/// An image of `docker save` with these layers.
+fn image(layers: &[(&str, &[u8])], names: &[&str]) -> Vec<u8> {
+    let manifest = json!([{"Config": "none.json", "Layers": names}]).to_string();
+    let mut entries: Vec<_> = layers
+        .iter()
+        .map(|(name, layer)| (*name, b'0', *layer))
+        .collect();
+    entries.push(("manifest.json", b'0', manifest.as_bytes()));
+    tar(&entries)
+}
+
+#[test]
+fn a_layer_that_is_not_there_is_named() {
+    let class = md5();
+    let layer = tar(&[("app/A.class", b'0', &class)]);
+    let bytes = image(&[("a/layer.tar", &layer)], &["a/layer.tar", "b/layer.tar"]);
+    is_reported(
+        "image.tar",
+        &bytes,
+        "b/layer.tar: is a layer of an image and is not in it",
+    );
+    // One that isn't an archive is not a layer that was read, either.
+    let bytes = image(
+        &[
+            ("a/layer.tar", &layer),
+            ("b/layer.tar", b"\0\x01\x02nothing"),
+        ],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    is_reported("image.tar", &bytes, "b/layer.tar");
+}
+
+#[test]
+fn an_index_that_leads_to_itself_ends_somewhere() {
+    // Each of a few documents names the next a thousand times.
+    let digest = |number: usize| format!("{number:064x}");
+    let mut files = Vec::new();
+    for number in 0..5 {
+        let next = json!({"digest": format!("sha256:{}", digest(number + 1))});
+        let text = json!({"manifests": vec![next; 1000]}).to_string();
+        files.push((format!("blobs/sha256/{}", digest(number)), text));
+    }
+    files.push(("index.json".to_owned(), files[0].1.clone()));
+    let entries = files
+        .iter()
+        .map(|(name, text)| (&**name, b'0', text.as_bytes()));
+    let said = is_cheap("image.tar", &tar(&entries.collect::<Vec<_>>()));
+    assert!(said.contains("image"), "{said}");
+}
+
+#[test]
+fn many_layers_over_many_deep_files_end_somewhere() {
+    let class = md5();
+    let deep = "a/".repeat(1900);
+    let names: Vec<_> = (0..2000)
+        .map(|file| format!("{deep}{file}.class"))
+        .collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| (&**name, b'0', &class[..]))
+        .collect();
+    let mut long = Vec::new();
+    for (name, kind, contents) in entries {
+        long.extend(entry("long", b'x', &line("path", name)));
+        long.extend(entry("short", kind, contents));
+    }
+    long.extend(END);
+    let small = tar(&[("b", b'0', b"b")]);
+    let layers: Vec<_> = (0..900).map(|layer| format!("{layer}/layer.tar")).collect();
+    let mut all = vec![(&*layers[0], &long[..])];
+    all.extend(layers[1..].iter().map(|name| (&**name, &small[..])));
+    let names: Vec<_> = layers.iter().map(|name| &**name).collect();
+    is_cheap("image.tar", &image(&all, &names));
+}
+
+/// A static library with these members. Each name is as the format has it.
+fn members(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, contents) in members {
+        let size = contents.len();
+        out.extend(format!("{name:<16}{:<32}{size:<10}`\n", "0").bytes());
+        out.extend(*contents);
+        out.resize(out.len().next_multiple_of(2), b'\n');
+    }
+    out
+}
+
+#[test]
+fn members_of_a_library_have_their_whole_names() {
+    let class = md5();
+    let gnu = members(&[("//", b"a_name_that_is_long.class/\n"), ("/0", &class)]);
+    let bsd = members(&[(
+        "#1/28",
+        &[b"a_name_that_is_long.class\0\0\0", &class[..]].concat(),
+    )]);
+    for bytes in [gnu, bsd] {
+        let answer = scan("lib.a", &bytes, Limits::default());
+        let place = "lib.a!/a_name_that_is_long.class\"";
+        assert!(answer["findings"].to_string().contains(place), "{answer}");
+    }
+    // Names that lead nowhere.
+    is_found("lib.a", &members(&[("//", b"x"), ("/99", &class)]));
+    is_reported("lib.a", &members(&[("#1/9999", &class)]), "damaged");
+}
+
+#[test]
+fn data_of_a_system_is_known_by_more_than_its_name() {
+    let terminal = [0x1a, 1, 0x30, 0, 0xff, 0, 1, 2];
+    for (path, bytes, inert) in [
+        ("zoneinfo/UTC", &b"TZif2\0\0\0"[..], true),
+        ("zoneinfo/UTC", b"\0\x01\x02\x03", false),
+        ("terminfo/x/xterm", &terminal, true),
+        ("other/x/xterm", &terminal, false),
+        (
+            "locale/C/LC_TIME",
+            b"\x17\x11\x03\x20\x01\0\0\0\x0c\0\0\0Mon\0",
+            true,
+        ),
+        (
+            "locale/C/LC_CTYPE",
+            b"\x17\x11\x03\x20\x7fELF\x02\x01\x01\0",
+            false,
+        ),
+        (
+            "lib/libc.so",
+            b"/* GNU ld script\n*/\nGROUP ( libc.so.6 )",
+            true,
+        ),
+        ("lib/libc.so", b"GROUP ( libc.so.6 )", false),
+    ] {
+        let bytes = tar(&[(&format!("usr/share/{path}"), b'0', bytes)]);
+        let answer = scan("root.tar", &bytes, Limits::default());
+        assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
+    }
+}
+
+fn finds(answer: &Value, name: &str) -> bool {
+    answer["findings"].to_string().contains(name)
+}
+
+/// A library for Linux with these texts in its data, that calls these functions
+/// and has these of its own.
+fn with_names(calls: &[&str], own: &[&str], texts: &[u8]) -> Vec<u8> {
+    let mut names = vec![0];
+    let mut rows = |all: &[&str], kind: u8, part: u8| {
+        let mut rows = vec![0; 24];
+        for name in all {
+            rows.extend((names.len() as u32).to_le_bytes());
+            rows.extend([kind, 0, part, 0]);
+            rows.extend([0; 16]);
+            names.extend(name.bytes().chain([0]));
+        }
+        rows
+    };
+    let (called, had) = (rows(calls, 0x10, 0), rows(own, 0x02, 4));
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &called, 1, 24),
+        (2, 0, &had, 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+#[test]
+fn code_of_its_own_is_never_said_to_be_read_completely() {
+    for (own, found) in [
+        ("rc4", true),
+        ("arcfour_stream", true),
+        ("crypt_buffer", false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&[], &[own], b"text\0"),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "RC4"), found, "{own}: {answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn functions_that_are_handed_an_algorithm_say_that_it_is_not_told() {
+    for name in ["BCryptCreateHash", "CRYPTO_gcm128_encrypt"] {
+        let bytes = with_names(&[name], &[], b"text\0");
+        is_reported("tool", &bytes, "chooses an algorithm when it runs");
+    }
+    is_found("tool", &with_names(&["EVP_md5"], &[], b"text\0"));
+    let bytes = with_names(&["BCryptDeriveKeyPBKDF2"], &[], b"text\0");
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "PBKDF2"), "{answer}");
+}
+
+#[test]
+fn libraries_that_a_program_loads_itself_are_named() {
+    let texts = b"/usr/lib/libcrypto.so.3\0EVP_md5\0EVP_Digest\0MD5\0";
+    let answer = scan(
+        "tool",
+        &with_names(&["dlopen", "dlsym"], &[], texts),
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert!(
+        unread(&answer).contains("can load libcrypto.so.3 when it runs"),
+        "{answer}"
+    );
+    // The same texts in one that can't load anything say nothing.
+    let answer = scan(
+        "tool",
+        &with_names(&["puts"], &[], texts),
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "MD5"), "{answer}");
+    // And one that loads something else is like any other.
+    let answer = scan(
+        "tool",
+        &with_names(&["dlopen"], &[], b"libfoo.so\0"),
+        Limits::default(),
+    );
+    assert!(!unread(&answer).contains("when it runs"), "{answer}");
+}
+
+fn word(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(*bytes[at..].first_chunk().unwrap()) as usize
+}
+
+/// Where the list of sections of a program for Windows is, and where in the file
+/// an address of it is.
+fn windows(bytes: &[u8]) -> (usize, impl Fn(usize) -> usize + use<>) {
+    let start = word(bytes, 60);
+    let short = |at: usize| word(bytes, at) & 0xffff;
+    let list = start + 24 + short(start + 20);
+    let all: Vec<_> = (0..short(start + 6))
+        .map(|index| {
+            let at = list + 40 * index;
+            (
+                word(bytes, at + 12),
+                word(bytes, at + 16),
+                word(bytes, at + 20),
+            )
+        })
+        .collect();
+    let place = move |address: usize| {
+        let part = all
+            .iter()
+            .find(|(from, size, _)| (*from..from + size).contains(&address));
+        address - part.unwrap().0 + part.unwrap().2
+    };
+    (list, place)
+}
+
+#[test]
+fn a_program_without_its_code_still_tells_what_it_calls() {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (list, _) = windows(&bytes);
+    assert!(bytes[list..].starts_with(b".text\0"));
+    bytes[list + 16..list + 20].fill(0);
+    let answer = scan("tool.exe", &bytes, Limits::default());
+    assert!(finds(&answer, "AES"), "{answer}");
+    assert!(
+        unread(&answer).contains("code that is not in the file"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn functions_called_by_their_numbers_are_reported() {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (_, place) = windows(&bytes);
+    let start = word(&bytes, 60);
+    let mut at = place(word(&bytes, start + 24 + 112 + 8));
+    while word(&bytes, at + 12) != 0 {
+        if bytes[place(word(&bytes, at + 12))..]
+            .to_ascii_lowercase()
+            .starts_with(b"bcrypt.dll")
+        {
+            for list in [at, at + 16] {
+                let mut row = place(word(&bytes, list));
+                while word(&bytes, row) != 0 {
+                    bytes[row..row + 8].copy_from_slice(&(1_u64 << 63 | 1).to_le_bytes());
+                    row += 8;
+                }
+            }
+        }
+        at += 20;
+    }
+    let answer = scan("tool.exe", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("functions of bcrypt.dll by their numbers"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_program_without_a_list_of_sections_still_tells_what_it_calls() {
+    let mut bytes = built("c-linux-amd64.zst");
+    bytes[0x28..0x30].fill(0);
+    bytes[0x3c..0x40].fill(0);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    // A damaged one says so.
+    let dynamic = (0..13)
+        .map(|index| 64 + 56 * index)
+        .find(|at| word(&bytes, *at) == 2);
+    let at = word(&bytes, dynamic.unwrap() + 8);
+    bytes[at + 8..at + 16].fill(0xff);
+    is_reported("tool", &bytes, "could not be read");
+}
+
+#[test]
+fn addresses_at_the_end_of_everything_do_not_lose_a_program() {
+    // adrp x16, the last page of all; ldr x17, [x16, as far as it goes]
+    let code: Vec<u8> = [0xf0ff_fff0_u32, 0xf97f_fe11]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let answer = scan(
+        "tool",
+        &library(183, &[(TEXT.0, TEXT.1, &code.repeat(8), 0, 0)]),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(!unread(&answer).contains("broke"), "{answer}");
+}
+
+#[test]
+fn a_program_in_the_list_of_a_library_is_read() {
+    let own = {
+        let library = built("libown.a");
+        let start = library
+            .windows(4)
+            .position(|four| four == b"\x7fELF")
+            .unwrap();
+        library[start..].to_vec()
+    };
+    for name in ["__.SYMDEF_a_mem/", "__.SYMDEF", "/SYM64/", "/", "//"] {
+        for bytes in [
+            members(&[(name, &own)]),
+            members(&[("a/", b"text"), (name, &own)]),
+            members(&[("/", &[0; 4]), (name, &own)]),
+        ] {
+            let answer = scan("lib.a", &bytes, Limits::default());
+            assert!(finds(&answer, "SHA-256"), "{name}: {answer}");
+        }
+    }
+}
+
+/// An image as OCI has it, for these processors, each with its layers. All have
+/// this history.
+fn layout(images: &[(&str, &[&[u8]])], history: &Value) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    let mut put = |bytes: Vec<u8>| {
+        let name = digest(&bytes);
+        let part = (format!("blobs/sha256/{name}"), bytes);
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+        json!({"digest": format!("sha256:{name}")})
+    };
+    let mut all = Vec::new();
+    for (processor, layers) in images {
+        let config = json!({"os": "linux", "architecture": processor, "history": history,
+            "config": {"Env": ["KEY=hunter2"], "Labels": {"key": "hunter2"}}});
+        let config = put(config.to_string().into());
+        let layers: Vec<_> = layers.iter().map(|layer| put(layer.to_vec())).collect();
+        let mut image = put(json!({"config": config, "layers": layers})
+            .to_string()
+            .into());
+        image["platform"] = json!({"os": "linux", "architecture": processor});
+        all.push(image);
+    }
+    parts.push((
+        "index.json".to_owned(),
+        json!({"manifests": all}).to_string().into(),
+    ));
+    parts
+}
+
+fn packed(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<_> = parts
+        .iter()
+        .map(|(name, bytes)| (&**name, b'0', &**bytes))
+        .collect();
+    tar(&entries)
+}
+
+/// The document that people get about this image.
+fn told(bytes: &[u8]) -> String {
+    let answer = scan("image.tar", bytes, Limits::default());
+    let artifact = Artifact {
+        name: "image.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let artifacts = [artifact];
+    format!("{}{}", cyclonedx::bill(&artifacts), sarif::log(&artifacts))
+}
+
+#[test]
+fn a_layer_is_told_as_every_image_has_it() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let other = tar(&[("etc/name", b'0', b"name")]);
+    let gone = tar(&[("app/A.class", b'0', b"")]);
+    let image = |images: &[(&str, &[&[u8]])]| told(&packed(&layout(images, &json!([]))));
+
+    // The same layer again puts back what it has.
+    let text = image(&[("amd64", &[&other, &app, &gone, &app])]);
+    assert!(text.contains("in layers 2 and 4 of 4"), "{text}");
+    assert!(!text.contains("replaced"), "{text}");
+
+    // One image replaces the file, and the other has it.
+    let hides: (&str, &[&[u8]]) = ("amd64", &[&other, &app, &gone]);
+    let shows: (&str, &[&[u8]]) = ("arm64", &[&other, &app]);
+    for images in [[hides, shows], [shows, hides]] {
+        let text = image(&images);
+        let expected =
+            "in layer 2 of 2 for linux/arm64; in layer 2 of 3, replaced in layer 3 for linux/amd64";
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+/// A link has no contents, and is there instead of what it takes the place of.
+#[test]
+fn a_link_in_a_layer_replaces_a_file_or_its_folder() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    for (name, is_replaced) in [("app/A.class", true), ("app", true), ("ap", false)] {
+        let link = tar(&[(name, b'2', b"")]);
+        let images: [(&str, &[&[u8]]); 1] = [("amd64", &[&app, &link])];
+        let text = told(&packed(&layout(&images, &json!([]))));
+        assert_eq!(text.contains("replaced in layer 2"), is_replaced, "{text}");
+    }
+}
+
+#[test]
+fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let history = json!([{"created_by": "COPY a /etc/a"}]);
+    let whole = layout(&[("amd64", &[&app])], &history);
+    let changed = "digest is not the one that the image gives";
+    let layer = format!("sha256:{}", digest(&app));
+    let answer = scan("image.tar", &packed(&whole), Limits::default());
+    assert!(!unread(&answer).contains(changed), "{answer}");
+    assert!(answer["images"].to_string().contains(&layer), "{answer}");
+    assert!(
+        answer["images"].to_string().contains("COPY (cut)"),
+        "{answer}"
+    );
+    // The settings, the layer and the list of layers, each with something more.
+    for part in 0..3 {
+        let mut parts = whole.clone();
+        let bytes = &mut parts[part].1;
+        if part == 1 {
+            *bytes = tar(&[("app/A.class", b'0', &md5()), ("b", b'0', b"b")]);
+        } else {
+            bytes.push(b' ');
+        }
+        let bytes = packed(&parts);
+        is_reported("image.tar", &bytes, changed);
+        let images = scan("image.tar", &bytes, Limits::default())["images"].to_string();
+        assert_eq!(images.contains(&layer), part != 1, "{images}");
+        assert_eq!(images.contains("COPY (cut)"), part != 0, "{images}");
+    }
+    // The same part twice, and not the same.
+    let mut parts = whole.clone();
+    parts.insert(0, (whole[1].0.clone(), b"other".to_vec()));
+    is_reported("image.tar", &packed(&parts), "digest could not be checked");
+    // `docker save` has the digests of its layers in the settings, and an image
+    // can have them in both places.
+    let named = format!("blobs/sha256/{}", digest(&app));
+    let wrong = format!("sha256:{}", "0".repeat(64));
+    for (given, path, right) in [
+        (&layer, "a/layer.tar", true),
+        (&wrong, "a/layer.tar", false),
+        (&layer, &*named, true),
+        (&wrong, &*named, false),
+    ] {
+        let config = json!({"rootfs": {"diff_ids": [given]}}).to_string();
+        let name = format!("{}.json", digest(config.as_bytes()));
+        let manifest = json!([{"Config": name, "Layers": [path]}]).to_string();
+        let bytes = tar(&[
+            (path, b'0', &app),
+            (&name, b'0', config.as_bytes()),
+            ("manifest.json", b'0', manifest.as_bytes()),
+        ]);
+        let answer = scan("image.tar", &bytes, Limits::default());
+        assert_eq!(unread(&answer).contains(changed), !right, "{answer}");
+        assert_eq!(
+            answer["images"].to_string().contains(&layer),
+            right || path == named,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn documents_of_an_image_that_say_nothing_or_other_things_are_reported() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let other = tar(&[("b", b'0', b"b")]);
+    let whole = layout(&[("amd64", &[&app, &other])], &json!([]));
+    let last = whole.len() - 1;
+    let mut parts = whole.clone();
+    parts[last].1 = b"{not json".to_vec();
+    is_reported(
+        "image.tar",
+        &packed(&parts),
+        "index.json: describes an image",
+    );
+    parts[last].1 = [&b"{"[..], &vec![b' '; 5 << 20], b"}"].concat();
+    is_reported(
+        "image.tar",
+        &packed(&parts),
+        "index.json: describes images in more",
+    );
+    // The layers the other way round.
+    let path = |layer: &[u8]| format!("blobs/sha256/{}", digest(layer));
+    for (layers, agrees) in [
+        ([path(&app), path(&other)], true),
+        ([path(&other), path(&app)], false),
+    ] {
+        let mut parts = whole.clone();
+        let manifest = json!([{"Layers": layers}]).to_string();
+        parts.push(("manifest.json".to_owned(), manifest.into()));
+        let answer = scan("image.tar", &packed(&parts), Limits::default());
+        assert_eq!(
+            unread(&answer).contains("describes other layers"),
+            !agrees,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn what_an_image_was_made_with_stays_out_of_reports() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    let history: Vec<_> = [
+        "RUN echo correcthorse | login admin",
+        "RUN login admin hunter2",
+        "COPY /tok_SECRET_IN_PATH /x",
+        "RUN |1 KEY=hunter2 /bin/sh -c make",
+        "ADD https://host/download/ghp_hunter2/file.tgz /x",
+        "COPY [x](https://evil.example/) \u{202e}{0}\u{1b}[2J /x",
+    ]
+    .map(|by| json!({"created_by": by}))
+    .into();
+    let layers: Vec<_> = (0..history.len() - 1)
+        .map(|layer| tar(&[("name", b'0', format!("{layer}").as_bytes())]))
+        .collect();
+    let mut layers: Vec<&[u8]> = layers.iter().map(|layer| &**layer).collect();
+    layers.push(&app);
+    let images = [("am\u{202e}\u{1b}[2Jd64](https://evil.example)", &layers[..])];
+    let text = told(&packed(&layout(&images, &json!(history))));
+    assert!(text.contains("RUN login (cut)"), "{text}");
+    for secret in [
+        "hunter2",
+        "tok_SECRET",
+        "correcthorse",
+        "evil.example/",
+        "](",
+        "\u{202e}",
+        "\\u001b",
+    ] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+    // What `docker save` calls a layer is text of the image, too.
+    let name = "a/1](evil.example){0}/layer.tar";
+    let text = told(&image(&[(name, &app)], &[name]));
+    let layer = text.split("oyzu-cbom:layer").nth(1).unwrap();
+    assert!(!layer[..80].contains("evil"), "{layer}");
+}
+
+#[test]
+fn many_images_with_many_layers_make_a_short_answer() {
+    let names: Vec<_> = (0..1000).map(|layer| layer.to_string()).collect();
+    let folder = "r".repeat(3_800);
+    let one = json!([{"Config": "c", "Layers": names}]).to_string();
+    let all = json!(vec![json!({"Config": "c", "Layers": names}); 256]).to_string();
+    let mut files: Vec<_> = (0..1000)
+        .map(|index| (format!("{index}{folder}"), &one))
+        .collect();
+    files.push((folder.clone(), &all));
+    let mut bytes = Vec::new();
+    for (folder, text) in &files {
+        let path = format!("{folder}/manifest.json");
+        bytes.extend(entry("long", b'x', &line("path", &path)));
+        bytes.extend(entry("short", b'0', text.as_bytes()));
+    }
+    bytes.extend(END);
+    let start = Instant::now();
+    is_cheap("image.tar.gz", &gzip(&bytes));
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// The lists of sections and of segments of a program for Linux, by where the
+/// row of each starts.
+fn linux(bytes: &[u8]) -> [Vec<usize>; 2] {
+    let short = |at: usize| word(bytes, at) & 0xffff;
+    let rows = |start: usize, size: usize, count: usize| -> Vec<usize> {
+        let start = word(bytes, start);
+        (0..short(count))
+            .map(|row| start + row * short(size))
+            .collect()
+    };
+    [rows(0x28, 0x3a, 0x3c), rows(0x20, 0x36, 0x38)]
+}
+
+/// Sections that say that there is no code, and nothing about libraries. Who starts
+/// the program doesn't look at them.
+fn without_sections(bytes: &mut [u8]) {
+    let [sections, _] = linux(bytes);
+    for row in sections {
+        let kind = match word(bytes, row + 4) {
+            1 if bytes[row + 8] & 4 != 0 => 8,
+            2 | 6 | 11 => 0,
+            kind => kind as u8,
+        };
+        bytes[row + 4] = kind;
+    }
+}
+
+#[test]
+fn libraries_are_listed_where_the_one_who_loads_them_looks() {
+    let mut bytes = built("c-linux-names.zst");
+    without_sections(&mut bytes);
+    let [_, rows] = linux(&bytes);
+    let row_of = |kind: usize| rows.iter().position(|row| word(&bytes, *row) == kind);
+    let dynamic = row_of(2).unwrap();
+    let list = word(&bytes, rows[dynamic] + 8);
+    // Another list, of which only one can count: the last. What the row says of
+    // the file never does.
+    for (row, is_found) in [(0, true), (dynamic, true), (dynamic + 1, false)] {
+        let mut bytes = bytes.clone();
+        bytes[rows[row]] = 2;
+        bytes[rows[row] + 8..][..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+        if row != dynamic {
+            bytes[rows[row] + 16..][..8].copy_from_slice(&0x2000_u64.to_le_bytes());
+        }
+        let answer = scan("tool", &bytes, Limits::default());
+        assert_eq!(finds(&answer, "MD5"), is_found, "{row}: {answer}");
+    }
+    // The name of a library that has none.
+    bytes[list + 8..list + 16].fill(0);
+    let answer = scan("tool", &bytes, Limits::default());
+    let unread = unread(&answer);
+    assert!(unread.contains("takes from libraries"), "{answer}");
+    assert!(
+        !unread.contains(": ,") && !unread.contains(": \""),
+        "{answer}"
+    );
+}
+
+/// Names that end late, or are not text, or don't end.
+#[test]
+fn many_symbols_with_one_long_name_end_somewhere() {
+    let size = 8 << 20;
+    let mut symbol = vec![1, 0, 0, 0, 0x12, 0, 0, 0];
+    symbol.extend([0; 16]);
+    let symbols = symbol.repeat(100_000);
+    for (letter, end) in [(b'a', 0), (0xff, 0), (b'a', b'a')] {
+        let mut names = vec![letter; size];
+        (names[0], names[size - 1]) = (0, end);
+        // What is wrong with it only shows at its end.
+        names[size - 2] = letter.max(b'a');
+        names[1..size - 2].fill(b'a');
+        let parts = [(3, 0, &names[..], 0, 0), (11, 2, &symbols[..], 1, 24)];
+        is_cheap("tool", &library(62, &parts));
+    }
+}
+
+/// Sixteen processors with the same bytes, which have millions of symbols.
+#[test]
+fn processors_that_share_their_bytes_end_somewhere() {
+    let count = 2_000_000_u32;
+    let names = 4096 + 16 * count;
+    let numbers = [
+        0xfeed_facf,
+        0x0100_0007,
+        3,
+        2,
+        1,
+        24,
+        0,
+        0,
+        2,
+        24,
+        4096,
+        count,
+        names,
+        1 << 20,
+    ];
+    let mut own: Vec<u8> = numbers
+        .iter()
+        .flat_map(|number: &u32| number.to_le_bytes())
+        .collect();
+    own.resize(4096, 0);
+    for is_same in [true, false] {
+        let mut own = own.clone();
+        for index in 0..count {
+            // Defined in the first part, and seen by others.
+            let name = if is_same { 1 } else { 1 + index % (1 << 20) };
+            own.extend(name.to_le_bytes());
+            own.extend([0x0f, 1, 0, 0]);
+            own.extend(u64::from(index).to_le_bytes());
+        }
+        let mut texts = b"\0".to_vec();
+        texts.extend(b"_a_name\0".iter().cycle().take((1 << 20) - 2));
+        texts.push(0);
+        own.extend(texts);
+        let mut fat = [0xcafe_babe_u32, 16].map(u32::to_be_bytes).concat();
+        for index in 0..16 {
+            let row = [0x0100_0007, 3 + index, 4096, own.len() as u32, 12];
+            fat.extend(row.map(u32::to_be_bytes).concat());
+        }
+        fat.resize(4096, 0);
+        fat.extend(&own);
+        let start = Instant::now();
+        let answer = is_cheap("tool", &fat);
+        assert!(!answer.contains("\"covered\""), "{answer:.300}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+}
+
+/// Reading its list three times would be too much.
+#[test]
+fn the_list_of_a_program_is_paid_for_once() {
+    let mut bytes = built("c-linux-amd64.zst");
+    let [_, rows] = linux(&bytes);
+    let place = 0x10_0000_u64;
+    let count = 2_000;
+    let mut list = [1_u64, 0].repeat(count);
+    list.extend([5, place + 16 * (count as u64 + 2), 0, 0]);
+    let mut more: Vec<u8> = list.iter().flat_map(|value| value.to_le_bytes()).collect();
+    more.extend([b'a'; 4_000]);
+    more.push(0);
+    for row in rows {
+        let new = match word(&bytes, row) {
+            // Notes become a part that is loaded.
+            4 => [1 | 4 << 32, bytes.len() as u64],
+            2 => [2, 0],
+            _ => continue,
+        };
+        let size = more.len() as u64;
+        let new = [new[0], new[1], place, place, size, size];
+        for (index, value) in new.iter().enumerate() {
+            bytes[row + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes.extend(more);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(unread(&answer).contains("aaaa"), "{answer}");
+    assert!(!unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
+    let whole = built("c-linux-names.zst");
+    let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
+    without_sections(&mut bytes);
+    let [_, segments] = linux(&bytes);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // It can start in a library, and have no code of its own.
+    let without = |bytes: &mut [u8], is_kind: fn(usize, u8) -> bool| {
+        for row in &segments {
+            if is_kind(word(bytes, *row), bytes[row + 4]) {
+                bytes[row + 32..row + 40].fill(0);
+            }
+        }
+    };
+    without(&mut bytes, |kind, flags| kind == 1 && flags & 1 != 0);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // The rows of what is loaded count by where they are in memory.
+    let mut other = bytes.clone();
+    without(&mut other, |kind, _| kind == 2 || kind == 3);
+    let answer = scan("tool", &other, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    // Who starts it is enough.
+    let mut other = bytes.clone();
+    without(&mut other, |kind, flags| {
+        kind == 2 || kind == 1 && flags & 2 != 0
+    });
+    let answer = scan("tool", &other, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // What a debugger gets has none of these.
+    without(&mut bytes, |kind, flags| {
+        kind == 2 || kind == 3 || kind == 1 && flags & 2 != 0
+    });
+    let answer = scan("tool.debug", &bytes, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+/// The program for Windows with this behind it, and the list of libraries that it
+/// loads late there too. `make` gets the address of that.
+fn loads_late(make: impl Fn(u32) -> Vec<u8>) -> Vec<u8> {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (list, _) = windows(&bytes);
+    let start = word(&bytes, 60);
+    let last = list + 40 * ((word(&bytes, start + 6) & 0xffff) - 1);
+    let inside = bytes.len() - word(&bytes, last + 20);
+    let address = (word(&bytes, last + 12) + inside) as u32;
+    let more = make(address);
+    let size = ((inside + more.len()) as u32).to_le_bytes();
+    bytes[last + 8..last + 12].copy_from_slice(&size);
+    bytes[last + 16..last + 20].copy_from_slice(&size);
+    let directory = start + 24 + 112 + 13 * 8;
+    bytes[directory..directory + 4].copy_from_slice(&address.to_le_bytes());
+    bytes[directory + 4..directory + 8].copy_from_slice(&64_u32.to_le_bytes());
+    bytes.extend(more);
+    bytes
+}
+
+fn late_row(name: u32, functions: u32) -> Vec<u8> {
+    let row = [1, name, 0, 0, functions, 0, 0, 0];
+    row.iter()
+        .flat_map(|value: &u32| value.to_le_bytes())
+        .collect()
+}
+
+#[test]
+fn what_a_program_for_windows_loads_late_is_read() {
+    let expected = scan(
+        "a.exe",
+        &built("c-windows-amd64.exe.zst"),
+        Limits::default(),
+    );
+    let count = |answer: &Value| answer["findings"]["cryptography"].as_array().unwrap().len();
+    let loads = |function: u64| {
+        loads_late(|at| {
+            let mut out = late_row(at + 64, at + 80);
+            out.extend([0; 32]);
+            out.extend(b"ncrypt.dll\0\0\0\0\0\0");
+            out.extend((function + u64::from(at) * u64::from(function < 1 << 63)).to_le_bytes());
+            out.extend([0; 8]);
+            out.extend(b"\0\0RSA_generate_key_ex\0");
+            out
+        })
+    };
+    let answer = scan("a.exe", &loads(96), Limits::default());
+    assert!(finds(&answer, "RSA"), "{answer}");
+    assert!(
+        !unread(&answer).contains("takes from libraries"),
+        "{answer}"
+    );
+    is_reported(
+        "a.exe",
+        &loads(1 << 63 | 5),
+        "functions of ncrypt.dll by their numbers",
+    );
+    // A damaged list takes nothing from what the other one says.
+    for damaged in [
+        loads(1 << 30),
+        loads_late(|_| late_row(u32::MAX, u32::MAX)),
+        loads_late(|_| vec![0xff; 32]),
+    ] {
+        let answer = scan("a.exe", &damaged, Limits::default());
+        assert!(unread(&answer).contains("takes from libraries"), "{answer}");
+        assert_eq!(count(&answer), count(&expected), "{answer}");
+    }
+}
+
 /// An Electron archive with this list and these files.
 fn asar(list: &str, files: &[u8]) -> Vec<u8> {
     let length = u32::try_from(list.len()).unwrap();
@@ -2423,6 +4050,28 @@ fn scripts_packed_into_a_program_are_read() {
         assert!(found.iter().any(|one| one["name"] == "MD5"), "{answer}");
         assert!(!unread(&answer).contains("taken out"), "{answer}");
     }
+}
+
+#[test]
+fn many_libraries_with_one_long_name_end_somewhere() {
+    let rows = 40_000;
+    let bytes = loads_late(|at| {
+        let mut out = late_row(at + 32 * (rows + 1), 0).repeat(rows as usize);
+        out.extend([0; 32]);
+        out.extend(vec![b'a'; 4 << 20]);
+        out.push(0);
+        out
+    });
+    let start = Instant::now();
+    is_cheap("late.exe", &bytes);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn settings_of_an_image_that_are_not_there_are_reported() {
+    let layer = tar(&[("app/A.class", b'0', &md5())]);
+    let bytes = image(&[("a/layer.tar", &layer)], &["a/layer.tar"]);
+    is_reported("image.tar", &bytes, "none.json: is named as the settings");
 }
 
 #[test]

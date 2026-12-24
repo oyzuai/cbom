@@ -86,7 +86,18 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     match on {
-        "MessageDigest" => hash(name).into_iter().collect(),
+        "BlockMode" => one(&format!("AES-{upper}")),
+        "TripleBlockMode" => cipher(&format!("DESEDE/{upper}")),
+        // Only AES has these.
+        "UntoldBlockMode" if matches!(&*upper, "GCM" | "CTR") => one(&format!("AES-{upper}")),
+        "UntoldBlockMode" => Vec::new(),
+        "EncryptionPadding" if upper.starts_with("OAEP") => one("RSAES-OAEP"),
+        "EncryptionPadding" if upper == "PKCS1PADDING" => one("RSAES-PKCS1"),
+        "SignaturePadding" if upper == "PSS" => one("RSASSA-PSS"),
+        "SignaturePadding" if upper == "PKCS1" => one("RSASSA-PKCS1"),
+        "EncryptionPadding" | "SignaturePadding" => Vec::new(),
+        "Tink" => tink_template(name).into_iter().collect(),
+        "MessageDigest" | "Digest" => hash(name).into_iter().collect(),
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
         "Signature" => signature(&upper),
         "Cipher" => cipher(&upper),
@@ -154,6 +165,63 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
             _ => Vec::new(),
         },
     }
+}
+
+/// A name that a call can be given and that asks for no algorithm.
+pub(super) fn is_nothing(on: &str, name: &str) -> bool {
+    match on {
+        "Digest" | "SignaturePadding" => name == "NONE",
+        "EncryptionPadding" => matches!(name, "NoPadding" | "PKCS7Padding"),
+        _ => false,
+    }
+}
+
+/// The keys that Tink makes, by the names it has for them: `AES256_GCM`.
+pub(super) fn tink_template(name: &str) -> Option<Algorithm> {
+    let name = name.trim_end_matches("_RAW");
+    let start = |text| name.starts_with(text);
+    let bits = if start("AES256") {
+        Some("256")
+    } else if start("AES128") {
+        Some("128")
+    } else {
+        None
+    };
+    let known = if start("AES") {
+        // The longer ones come first.
+        const MODES: &[(&str, &str)] = &[
+            ("GCM_SIV", "AES-GCM-SIV"),
+            ("GCM", "AES-GCM"),
+            ("CTR_HMAC", "AES-CTR"),
+            ("CMAC", "CMAC"),
+            ("EAX", "AES-EAX"),
+            ("SIV", "AES-SIV"),
+        ];
+        MODES.iter().find(|(mode, _)| name.contains(mode))?.1
+    } else if start("XCHACHA20_POLY1305") {
+        "XChaCha20-Poly1305"
+    } else if start("CHACHA20_POLY1305") {
+        "ChaCha20-Poly1305"
+    } else if start("HMAC_SHA256") {
+        "HMAC-SHA-256"
+    } else if start("HMAC_SHA512") {
+        "HMAC-SHA-512"
+    } else if start("HKDF_SHA256") {
+        "HKDF"
+    } else if start("ECDSA_P") {
+        "ECDSA"
+    } else if start("ED25519") {
+        "Ed25519"
+    } else if start("DHKEM_") {
+        "HPKE"
+    } else if start("RSA_SSA_PKCS1") {
+        "RSASSA-PKCS1"
+    } else if start("RSA_SSA_PSS") {
+        "RSASSA-PSS"
+    } else {
+        return None;
+    };
+    named(known).map(|algorithm| algorithm.with(bits))
 }
 
 fn password(upper: &str) -> Vec<Algorithm> {
@@ -238,7 +306,8 @@ fn signature(upper: &str) -> Vec<Algorithm> {
         return meaning("", upper);
     };
     let scheme = match rest {
-        "RSA" => "RSASSA-PKCS1",
+        // The second is Bouncy Castle's name.
+        "RSA" | "RSAENCRYPTION" => "RSASSA-PKCS1",
         "RSA/PSS" | "RSAANDMGF1" | "RSASSA-PSS" => "RSASSA-PSS",
         "DSA" | "DSAINP1363FORMAT" => "DSA",
         "ECDSA" | "ECDSAINP1363FORMAT" | "PLAIN-ECDSA" => "ECDSA",

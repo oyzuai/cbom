@@ -23,6 +23,8 @@ const PLAIN: u32 = 1 << 24;
 /// How many blocks of the lists are kept unpacked, since they are read in small steps.
 const KEPT: usize = 256;
 const ENDS: usize = 16;
+/// Of all attributes of one file.
+const MAX_ATTRIBUTES: usize = 1 << 20;
 
 pub fn is_squashfs(disk: &dyn Disk) -> bool {
     super::disk::has(disk, 0, MARK)
@@ -47,6 +49,8 @@ struct Squash<'a> {
     folders: u64,
     fragments: u64,
     fragment_count: u32,
+    /// Where the list of attributes is, if there is one.
+    attributes: u64,
     kept: HashMap<u64, (Rc<Vec<u8>>, u64)>,
     /// The ends of small files are together in a block. The last ones are kept, the
     /// newest at the end, since files don't always lie in the order of their names.
@@ -54,7 +58,13 @@ struct Squash<'a> {
 }
 
 /// What of an inode is needed, by what it is.
-enum Inode {
+struct Inode {
+    kind: Kind,
+    /// Which of the lists of attributes is its own.
+    attributes: u32,
+}
+
+enum Kind {
     Folder {
         number: u32,
         block: u32,
@@ -79,6 +89,7 @@ enum Place {
         block: u32,
         offset: u16,
         size: u32,
+        attributes: u32,
     },
     /// Where its inode is.
     File(u64),
@@ -119,11 +130,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         folders: u64_at(&head, 72),
         fragments: u64_at(&head, 80),
         fragment_count: u32_at(&head, 16),
+        attributes: u64_at(&head, 56),
         kept: HashMap::new(),
         ends: Vec::new(),
     };
-    match squash.inode(u64_at(&head, 32))? {
-        Inode::Folder {
+    let root = squash.inode(u64_at(&head, 32))?;
+    match root.kind {
+        Kind::Folder {
             number,
             block,
             offset,
@@ -133,6 +146,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 block,
                 offset,
                 size,
+                attributes: root.attributes,
             };
             tree::walk(&mut squash, number.into(), place, out)?;
         }
@@ -226,10 +240,11 @@ impl Squash<'_> {
         };
         let head = self.take(&mut cursor, 16)?;
         let number = u32_at(&head, 12);
-        Ok(match u16_at(&head, 0) {
+        let mut attributes = NONE;
+        let kind = match u16_at(&head, 0) {
             1 => {
                 let rest = self.take(&mut cursor, 16)?;
-                Inode::Folder {
+                Kind::Folder {
                     number,
                     block: u32_at(&rest, 0),
                     offset: u16_at(&rest, 10),
@@ -238,7 +253,8 @@ impl Squash<'_> {
             }
             8 => {
                 let rest = self.take(&mut cursor, 24)?;
-                Inode::Folder {
+                attributes = u32_at(&rest, 20);
+                Kind::Folder {
                     number,
                     block: u32_at(&rest, 8),
                     offset: u16_at(&rest, 18),
@@ -252,6 +268,7 @@ impl Squash<'_> {
             }
             9 => {
                 let rest = self.take(&mut cursor, 40)?;
+                attributes = u32_at(&rest, 36);
                 self.contents(
                     &mut cursor,
                     u64_at(&rest, 0),
@@ -259,7 +276,7 @@ impl Squash<'_> {
                     &rest[28..36],
                 )?
             }
-            3 | 10 => {
+            kind @ (3 | 10) => {
                 let rest = self.take(&mut cursor, 8)?;
                 // Linux takes none that is longer than this.
                 let size = u32_at(&rest, 4) as usize;
@@ -267,11 +284,98 @@ impl Squash<'_> {
                     return Err(damaged());
                 }
                 self.meter.pay(size)?;
-                Inode::Link(self.take(&mut cursor, size)?)
+                let to = self.take(&mut cursor, size)?;
+                if kind == 10 {
+                    attributes = u32_at(&self.take(&mut cursor, 4)?, 0);
+                }
+                Kind::Link(to)
             }
-            4..=7 | 11..=14 => Inode::Other,
+            4..=7 => Kind::Other,
+            // A device has a number, and the others don't.
+            kind @ 11..=14 => {
+                let skipped = if kind < 13 { 8 } else { 4 };
+                attributes = u32_at(&self.take(&mut cursor, skipped + 4)?, skipped);
+                Kind::Other
+            }
             _ => return Err(damaged()),
-        })
+        };
+        Ok(Inode { kind, attributes })
+    }
+
+    fn attributes(&mut self, index: u32) -> io::Result<Vec<(String, Vec<u8>)>> {
+        let mut all = Vec::new();
+        if index == NONE || self.attributes == u64::MAX {
+            return Ok(all);
+        }
+        let head: [u8; 16] = array(self.disk, self.attributes)?;
+        let start = u64_at(&head, 0);
+        if index >= u32_at(&head, 8) {
+            return Err(damaged());
+        }
+        let table = self.attributes.checked_add(16 + u64::from(index / 512) * 8);
+        let block = u64::from_le_bytes(array(self.disk, table.ok_or_else(damaged)?)?);
+        let mut cursor = Cursor {
+            block,
+            at: index as usize % 512 * 16,
+        };
+        let about = self.take(&mut cursor, 16)?;
+        let place = |place: u64| {
+            io::Result::Ok(Cursor {
+                block: start.checked_add(place >> 16).ok_or_else(damaged)?,
+                at: (place & 0xffff) as usize,
+            })
+        };
+        let mut cursor = place(u64_at(&about, 0))?;
+        let mut left = MAX_ATTRIBUTES;
+        for _ in 0..u32_at(&about, 8) {
+            self.meter.pay(tree::LISTED)?;
+            let head = self.take(&mut cursor, 4)?;
+            let kind = u16_at(&head, 0);
+            let name = self.take(&mut cursor, u16_at(&head, 2).into())?;
+            let space = match kind & 0xff {
+                0 => "user.",
+                1 => "trusted.",
+                2 => "security.",
+                _ => "(other).",
+            };
+            let mut size = u32_at(&self.take(&mut cursor, 4)?, 0) as usize;
+            // The same value for many files is kept in one place.
+            let mut elsewhere = None;
+            if kind & 0x100 != 0 {
+                let mut there = place(u64_at(&self.take(&mut cursor, 8)?, 0))?;
+                size = u32_at(&self.take(&mut there, 4)?, 0) as usize;
+                elsewhere = Some(there);
+            }
+            left = left.checked_sub(size + name.len()).ok_or_else(damaged)?;
+            // They are kept until the whole folder is listed.
+            self.meter.pay(16 * size)?;
+            let value = self.take(elsewhere.as_mut().unwrap_or(&mut cursor), size)?;
+            let name = format!("{space}{}", String::from_utf8_lossy(&name));
+            all.push((name, value));
+        }
+        Ok(all)
+    }
+
+    /// What a file or folder has that isn't its contents.
+    fn besides(
+        &mut self,
+        name: &str,
+        index: u32,
+        entries: &mut Vec<(String, Node<Place>)>,
+    ) -> io::Result<()> {
+        match self.attributes(index) {
+            Ok(all) => {
+                for (space, value) in all {
+                    let name = super::attribute_name(name, &space);
+                    tree::add(entries, name, super::attribute(&space, value))?;
+                }
+                Ok(())
+            }
+            Err(_) => {
+                let name = super::attribute_name(name, "");
+                tree::add(entries, name, Node::Unread(tree::BROKEN))
+            }
+        }
     }
 
     fn contents(
@@ -280,7 +384,7 @@ impl Squash<'_> {
         start: u64,
         size: u64,
         end: &[u8],
-    ) -> io::Result<Inode> {
+    ) -> io::Result<Kind> {
         let fragment = u32_at(end, 0);
         let block = self.block as u64;
         let count = match fragment {
@@ -293,7 +397,7 @@ impl Squash<'_> {
         let length = length.filter(|length| *length <= 64 << 20);
         let list = self.take(cursor, length.ok_or_else(damaged)?)?;
         let blocks = list.as_chunks().0.iter().map(|b| u32::from_le_bytes(*b));
-        Ok(Inode::File(Contents {
+        Ok(Kind::File(Contents {
             start,
             size,
             fragment,
@@ -349,6 +453,7 @@ impl Tree for Squash<'_> {
             block,
             offset,
             size,
+            attributes,
         } = folder
         else {
             return Err(damaged());
@@ -363,6 +468,7 @@ impl Tree for Squash<'_> {
         // The size counts three bytes that aren't there.
         let mut left = i64::from(*size) - 3;
         let mut entries = Vec::new();
+        self.besides("", *attributes, &mut entries)?;
         while left > 0 {
             let head = self.take(&mut cursor, 12)?;
             left -= 12;
@@ -380,8 +486,15 @@ impl Tree for Squash<'_> {
                 let name = self.take(&mut cursor, length)?;
                 left -= 8 + length as i64;
                 let place = u64::from(start) << 16 | u64::from(u16_at(&entry, 0));
-                let node = match self.inode(place) {
-                    Ok(Inode::Folder {
+                let name = String::from_utf8_lossy(&name).into_owned();
+                let inode = self.inode(place);
+                let attributes = inode.as_ref().map_or(NONE, |inode| inode.attributes);
+                // A folder says itself what it has.
+                if !matches!(&inode, Ok(inode) if matches!(inode.kind, Kind::Folder { .. })) {
+                    self.besides(&name, attributes, &mut entries)?;
+                }
+                let node = match inode.map(|inode| inode.kind) {
+                    Ok(Kind::Folder {
                         number,
                         block,
                         offset,
@@ -391,15 +504,16 @@ impl Tree for Squash<'_> {
                             block,
                             offset,
                             size,
+                            attributes,
                         };
                         Node::Folder(number.into(), place)
                     }
-                    Ok(Inode::File(_)) => Node::File(Place::File(place)),
-                    Ok(Inode::Link(to)) => Node::Link(to),
-                    Ok(Inode::Other) => Node::Nothing,
+                    Ok(Kind::File(_)) => Node::File(Place::File(place)),
+                    Ok(Kind::Link(to)) => Node::Link(to),
+                    Ok(Kind::Other) => Node::Nothing,
                     Err(_) => Node::Unread(tree::BROKEN),
                 };
-                entries.push((String::from_utf8_lossy(&name).into_owned(), node));
+                tree::add(&mut entries, name, node)?;
             }
         }
         Ok(entries)
@@ -409,7 +523,7 @@ impl Tree for Squash<'_> {
         let Place::File(place) = file else {
             return Err(damaged());
         };
-        let Inode::File(file) = self.inode(*place)? else {
+        let Kind::File(file) = self.inode(*place)?.kind else {
             return Err(damaged());
         };
         Ok(Box::new(Content {

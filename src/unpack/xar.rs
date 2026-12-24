@@ -2,16 +2,20 @@
 //! files, each compressed for itself.
 
 use super::{
+    attribute_name,
     cab::Exactly,
     compress::{self, TOO_MUCH},
     damaged,
-    disk::{array, bytes, has, Disk, Pieces},
+    disk::{array, bytes, has, Disk, Pieces, Runs},
     link,
+    tree::BROKEN,
+    used::outside,
     xml::{value, Part, Xml},
-    Out,
+    zlib, Out, BEHIND,
 };
 use crate::{crypto::base64, shortened};
-use std::io::{self, Read};
+use flate2::bufread::ZlibDecoder;
+use std::io::{self, BufRead, Read};
 
 /// Of the list, once it is unpacked.
 const MAX_LIST: u64 = 64 << 20;
@@ -38,8 +42,13 @@ struct File {
     to: String,
 }
 
-/// It returns where the last file ends.
-pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
+/// Nothing that the list says of a file is longer, but for the tags that are `LONG`.
+const MAX_WORD: usize = 128;
+const LONG: [&str; 4] = ["name", "link", "X509Certificate", "SignatureValue"];
+/// The digest of the list is no longer than this.
+const MAX_DIGEST: u64 = 64;
+
+pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let head: [u8; 28] = array(disk, 0)?;
     let start = u64::from(u16::from_be_bytes([head[4], head[5]]));
     let number = |at: usize| u64::from_be_bytes(std::array::from_fn(|index| head[at + index]));
@@ -51,16 +60,15 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     let meter = out.meter();
     meter.pay(size as usize)?;
     let list = bytes(disk, start, packed, &meter)?;
-    let mut text = Vec::new();
-    Exactly(flate2::read::ZlibDecoder::new(&list[..]), size).read_to_end(&mut text)?;
+    let text = zlib(&list, size)?;
     let text = String::from_utf8_lossy(&text);
+    let mut used = vec![(0, 28), (start, start + packed)];
     let start = start + packed;
-    let mut end = start;
 
     let mut files: Vec<File> = Vec::new();
     // What the tags are in that are open now.
     let mut open: Vec<&str> = Vec::new();
-    let mut signatures = 0;
+    let (mut signatures, mut others) = (0, 0);
     let mut words = String::new();
     let mut encoded = false;
     for part in Xml::new(&text) {
@@ -73,7 +81,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                 open.push(name);
                 words.clear();
                 match name {
-                    "file" => files.push(File::default()),
+                    // The second is an extended attribute of the file that it is in.
+                    "file" | "ea" => files.push(File::default()),
                     "checksum" | "signature" | "x-signature" if open.len() == 3 => {
                         files.push(File {
                             name: match name {
@@ -102,6 +111,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                 }
                 let above = open.last().copied().unwrap_or_default();
                 let word = std::mem::take(&mut words);
+                if word.len() > MAX_WORD && !LONG.contains(&name) {
+                    others += 1;
+                    out.file(&format!("(list)/{others}"), &mut word.as_bytes());
+                }
                 if name == "X509Certificate" {
                     signatures += 1;
                     let der = base64(word.as_bytes()).ok_or_else(damaged)?;
@@ -111,16 +124,24 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                     );
                     continue;
                 }
-                if matches!(name, "file" | "checksum" | "signature" | "x-signature")
-                    && (name == "file" || open.len() == 2)
+                if matches!(name, "file" | "ea")
+                    || matches!(name, "checksum" | "signature" | "x-signature") && open.len() == 2
                 {
                     let file = files.pop().ok_or_else(damaged)?;
                     if let Some(at) = file.at {
                         let at = start.checked_add(at).ok_or_else(damaged)?;
-                        end = end.max(at.saturating_add(file.packed));
-                        // The digest of the list, which is no file.
-                        if name != "checksum" {
-                            let path = path(&files, &file, out)?;
+                        out.hold(32)?;
+                        used.push((at, at.saturating_add(file.packed)));
+                        // The digest of the list is no file.
+                        if name != "checksum" || file.packed > MAX_DIGEST {
+                            let path = match name {
+                                "ea" => {
+                                    let (of, above) = files.split_last().ok_or_else(damaged)?;
+                                    attribute_name(&path(above, of, out)?, &file.name)
+                                }
+                                "checksum" => "(checksum)".to_owned(),
+                                _ => path(&files, &file, out)?,
+                            };
                             content(disk, (at, file.packed), &file, &path, out);
                         }
                     } else if name == "file" {
@@ -142,7 +163,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                 };
                 let number = || word.trim().parse::<u64>().map_err(|_| damaged());
                 match (above, name) {
-                    ("file", "name") => {
+                    ("file" | "ea", "name") => {
                         file.name = match encoded {
                             true => {
                                 let name = base64(word.as_bytes()).ok_or_else(damaged)?;
@@ -151,13 +172,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                             false => word,
                         };
                     }
-                    ("data" | "checksum" | "signature" | "x-signature", "offset") => {
+                    ("data" | "ea" | "checksum" | "signature" | "x-signature", "offset") => {
                         file.at = Some(number()?);
                     }
-                    ("data", "length") | ("checksum" | "signature" | "x-signature", "size") => {
+                    ("data" | "ea", "length")
+                    | ("checksum" | "signature" | "x-signature", "size") => {
                         file.packed = number()?;
                     }
-                    ("data", "size") => file.size = Some(number()?),
+                    ("data" | "ea", "size") => file.size = Some(number()?),
                     ("file", "type") => file.kind = word,
                     ("file", "link") => file.to = word,
                     _ => {}
@@ -168,7 +190,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     if !open.is_empty() {
         return Err(damaged());
     }
-    Ok(end)
+    outside(disk, used, "unused", out)
 }
 
 fn path(above: &[File], file: &File, out: &mut dyn Out) -> io::Result<String> {
@@ -181,35 +203,68 @@ fn path(above: &[File], file: &File, out: &mut dyn Out) -> io::Result<String> {
     Ok(shortened(&names.join("/"), MAX_PATH).into_owned())
 }
 
+/// One file, and what stands behind the end of its packed bytes.
 fn content(disk: &dyn Disk, (at, size): (u64, u64), file: &File, path: &str, out: &mut dyn Out) {
-    let packed = Pieces::new(disk, vec![(Some(at), size)], size);
+    let packed = Pieces::new(disk, Runs::one(at, size), size);
     let mut head = vec![0; size.min(512) as usize];
     if disk.read_at(at, &mut head).is_err() {
         return out.missed(path, "is not all there");
     }
     // What it says is only believed for what has no mark.
-    let mut content: Box<dyn Read> = match &file.how[..] {
-        "application/x-gzip" => Box::new(flate2::read::ZlibDecoder::new(packed)),
-        "application/x-bzip2" | "application/x-lzma" | "application/x-xz" => {
-            let Some(kind) = compress::kind(&head) else {
-                return out.missed(path, "is damaged, so it could not be read");
-            };
-            match compress::open(kind, &head, packed, out.memory(), &out.meter()) {
-                Some(content) => Box::new(content),
-                None => return out.missed(path, TOO_MUCH),
+    match &file.how[..] {
+        "application/x-gzip" => {
+            let mut content = ZlibDecoder::new(io::BufReader::new(packed));
+            if give(&mut content, file.size, path, out) {
+                behind(content.into_inner(), path, out);
             }
         }
-        "" | "application/octet-stream" => Box::new(packed),
-        _ => return out.missed(path, "is compressed in a way that is not read yet"),
+        "application/x-bzip2" | "application/x-lzma" | "application/x-xz" => {
+            let Some(kind) = compress::kind(&head) else {
+                return out.missed(path, BROKEN);
+            };
+            let opened = compress::open(kind, &head, packed, out.memory(), &out.meter());
+            let Some(mut content) = opened else {
+                return out.missed(path, TOO_MUCH);
+            };
+            if give(&mut content, file.size, path, out) {
+                match content.rest() {
+                    Ok(Some(rest)) => behind(rest, path, out),
+                    Ok(None) => {}
+                    Err(_) => out.missed(path, BROKEN),
+                }
+            }
+        }
+        "" | "application/octet-stream" => {
+            let mut content = packed;
+            give(&mut content, file.size, path, out);
+        }
+        _ => out.missed(path, "is compressed in a way that is not read yet"),
+    }
+}
+
+/// Whether it was read up to its end.
+fn give(content: &mut dyn Read, size: Option<u64>, path: &str, out: &mut dyn Out) -> bool {
+    let is_whole = match size {
+        Some(size) => {
+            let mut content = Exactly(&mut *content, size);
+            out.file(path, &mut content);
+            content.1 == 0
+        }
+        None => {
+            out.file(path, content);
+            true
+        }
     };
-    let Some(size) = file.size else {
-        return out.file(path, &mut content);
-    };
-    let mut content = Exactly(content, size);
-    out.file(path, &mut content);
     // Whoever got it may have had enough of it.
-    let is_whole = content.1 == 0 && content.0.read(&mut [0]).is_ok_and(|more| more == 0);
-    if !is_whole {
+    let ends = is_whole && content.read(&mut [0]).is_ok_and(|more| more == 0);
+    if !ends && size.is_some() {
         out.missed(path, "is longer than its archive says");
+    }
+    ends
+}
+
+fn behind(mut rest: impl BufRead, path: &str, out: &mut dyn Out) {
+    if rest.fill_buf().is_ok_and(|rest| !rest.is_empty()) {
+        out.file(&format!("{path} {BEHIND}"), &mut rest);
     }
 }

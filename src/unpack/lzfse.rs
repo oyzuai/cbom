@@ -13,8 +13,12 @@ pub fn lzfse(mut packed: &[u8], most: usize, meter: &Meter) -> io::Result<Vec<u8
     let mut out = Vec::new();
     loop {
         let size = u32_at(packed, 4) as usize;
-        if packed.starts_with(b"bvx$") {
-            return Ok(out);
+        if let Some(rest) = packed.strip_prefix(b"bvx$") {
+            // Whatever else is there would be seen by nobody.
+            return match super::is_empty(rest) {
+                true => Ok(out),
+                false => Err(damaged()),
+            };
         }
         // Its tables, however little they are for.
         meter.pay(16 << 10)?;
@@ -76,7 +80,8 @@ fn lzvn_to(mut packed: &[u8], out: &mut Vec<u8>, end: usize) -> io::Result<()> {
         // How long the code is, how many bytes come after it as they are, and how
         // many are repeated.
         let (length, plain, count) = match code {
-            0x06 => return Ok(()),
+            0x06 if super::is_empty(&packed[1..]) => return Ok(()),
+            0x06 => return Err(damaged()),
             0x0e | 0x16 => (1, 0, 0),
             0x1e | 0x26 | 0x2e | 0x36 | 0x3e | 0x70..=0x7f | 0xd0..=0xdf => return Err(damaged()),
             0xa0..=0xbf => {

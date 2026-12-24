@@ -18,6 +18,7 @@ mod bundle;
 mod contents;
 pub mod crypto;
 pub mod cyclonedx;
+mod image;
 pub mod join;
 mod links;
 mod packed;
@@ -31,9 +32,10 @@ use std::{borrow::Cow, cell::Cell};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
-/// Changes when the walk reaches more files. Together with each detector's
-/// version and context it decides whether an earlier answer still holds.
-pub const WALKER: &str = "11";
+/// Changes with every line of this library, because `build.rs` makes it of them.
+/// Together with each detector's version and context it decides whether an
+/// earlier answer still holds.
+pub const WALKER: &str = env!("READER");
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
@@ -85,6 +87,11 @@ impl Budget {
     /// More of the artifact was opened.
     fn allow(&self, work: u64) {
         self.scan.set(self.scan.get().saturating_add(work));
+    }
+
+    /// What the whole artifact may still ask for.
+    fn left(&self) -> u64 {
+        self.scan.get()
     }
 
     /// `None` once there is nothing left, and from then on.

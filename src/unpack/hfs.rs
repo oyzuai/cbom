@@ -3,8 +3,10 @@
 
 use super::{
     apple, damaged,
-    disk::{array, bytes, has, Disk, Part, Pieces, Spread},
-    link, Meter, Out,
+    disk::{array, bytes, has, Disk, Part, Pieces, Runs, Spread},
+    link, show_attribute,
+    tree::BROKEN,
+    Meter, Out,
 };
 use crate::shortened;
 use std::{
@@ -22,6 +24,7 @@ const ROOT: u32 = 2;
 /// The numbers of the files that the system has for itself.
 const EXTENTS: u32 = 3;
 const CATALOG: u32 = 4;
+const STARTUP: u32 = 7;
 const ATTRIBUTES: u32 = 8;
 /// Where files are that have more than one name.
 const LINKED: &str = "HFS+ Private Data";
@@ -104,21 +107,25 @@ struct File {
     second: Fork,
 }
 
-enum Packed {
+/// The value of an extended attribute.
+enum Value {
     Here(Vec<u8>),
     There(Fork),
 }
 
+/// By the number of whose they are, in the order of their names.
+type Attributes = HashMap<u32, Vec<(String, Value)>>;
+
 impl<'a> Volume<'a> {
     /// Where the pieces of a fork are, and those that the head has no room for.
-    fn places(&self, number: u32, kind: u8, fork: &Fork) -> io::Result<Vec<(u64, u64)>> {
-        let mut all = Vec::new();
+    fn places(&self, number: u32, kind: u8, fork: &Fork) -> io::Result<Runs> {
+        let mut all = Runs::default();
         let mut count = 0_u32;
         let mut add = |pieces: &[(u32, u32)]| -> io::Result<u32> {
             for (start, blocks) in pieces {
                 count = count.checked_add(*blocks).ok_or_else(damaged)?;
                 let place = |blocks: u32| u64::from(blocks) * self.block;
-                all.push((place(*start), place(*blocks)));
+                all.add(Some(place(*start)), place(*blocks))?;
             }
             Ok(count)
         };
@@ -234,7 +241,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         Ok(())
     })?;
     volume.more = more;
-    let packed = packed(&volume, &Fork::new(&head[352..]), out)?;
+    // For the one that is read, and the second fork of it.
+    out.hold(3 * Runs::MEMORY)?;
+    let mut attributes = attributes(&volume, &Fork::new(&head[352..]), out)?;
+    // For computers that know nothing else of this.
+    let startup = Fork::new(&head[432..]);
+    if startup.size > 0 {
+        give(&volume, STARTUP, 0, &startup, "(startup)", out);
+    }
 
     let mut folders: HashMap<u32, (u32, String)> = HashMap::new();
     let mut files = Vec::new();
@@ -284,15 +298,20 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let named = files.iter().filter_map(|file| linked.get(&file.linked?));
     let named: HashSet<usize> = named.copied().collect();
-    for (above, name) in folders
-        .iter()
-        .filter(|(number, _)| **number != ROOT)
-        .map(|(_, f)| f)
-    {
+    for (number, (above, name)) in &folders {
         out.pay(ENTRY)?;
-        let path = path(&folders, *above, name, out)?;
-        out.empty(&path);
+        let path = match *number {
+            ROOT => String::new(),
+            _ => path(&folders, *above, name, out)?,
+        };
+        if !path.is_empty() {
+            out.empty(&path);
+        }
+        for (name, value) in attributes.remove(number).unwrap_or_default() {
+            show_value(&volume, &path, &name, &value, out)?;
+        }
     }
+    let mut shown = HashSet::new();
     for (index, file) in files.iter().enumerate() {
         out.pay(ENTRY)?;
         // It is shown under each of its names.
@@ -302,7 +321,16 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         let path = path(&folders, file.folder, &file.name, out)?;
         let content = file.linked.and_then(|number| linked.get(&number));
         let content = content.map_or(file, |index| &files[*index]);
-        show(&volume, content, packed.get(&content.number), &path, out)?;
+        out.hold(32)?;
+        shown.insert(content.number);
+        let known = attributes.get(&content.number).map_or(&[][..], |a| a);
+        show(&volume, content, known, &path, out)?;
+    }
+    attributes.retain(|number, _| !shown.contains(number));
+    for (number, known) in attributes {
+        for (name, value) in known {
+            show_value(&volume, &format!("(lost)/{number}"), &name, &value, out)?;
+        }
     }
     super::behind(disk, end, out)
 }
@@ -329,83 +357,124 @@ fn path(
     Ok(shortened(&names.join("/"), MAX_PATH).into_owned())
 }
 
-/// What is said of each file that is compressed.
-fn packed(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<HashMap<u32, Packed>> {
-    let mut all = HashMap::new();
+fn attributes(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<Attributes> {
+    let mut all = Attributes::new();
     volume.tree(ATTRIBUTES, fork, &mut |entry| {
         let length = usize::from(big16(entry, 0)) + 2;
         let known = entry.get(12..length).and_then(name).ok_or_else(damaged)?;
-        if known != apple::PACKED {
-            return Ok(());
-        }
         let about = entry
             .get(length.next_multiple_of(2)..)
             .ok_or_else(damaged)?;
-        let content = match big32(about, 0) {
+        let value = match big32(about, 0) {
             0x10 => {
                 let size = big32(about, 12) as usize;
                 let bytes = about.get(16..).and_then(|bytes| bytes.get(..size));
-                Packed::Here(bytes.ok_or_else(damaged)?.to_vec())
+                Value::Here(bytes.ok_or_else(damaged)?.to_vec())
             }
-            0x20 => Packed::There(Fork::new(about.get(8..88).ok_or_else(damaged)?)),
-            _ => return Ok(()),
+            0x20 => Value::There(Fork::new(about.get(8..88).ok_or_else(damaged)?)),
+            // More pieces of one that came before, which is damaged without them.
+            0x30 => return Ok(()),
+            _ => return Err(damaged()),
         };
         out.hold((ENTRY + entry.len()) as u64)?;
-        all.insert(big32(entry, 4), content);
+        let list = all.entry(big32(entry, 4)).or_default();
+        list.push((known, value));
         Ok(())
     })?;
     Ok(all)
 }
 
-fn show(
+fn show_value(
+    volume: &Volume,
+    path: &str,
+    name: &str,
+    value: &Value,
+    out: &mut dyn Out,
+) -> io::Result<()> {
+    out.pay(ENTRY)?;
+    match value {
+        Value::Here(bytes) => {
+            out.pay(bytes.len())?;
+            show_attribute(path, name, bytes.clone(), out);
+        }
+        Value::There(fork) => {
+            let path = super::attribute_name(path, name);
+            give(volume, ATTRIBUTES, 0, fork, &path, out);
+        }
+    }
+    Ok(())
+}
+
+fn give(volume: &Volume, number: u32, kind: u8, fork: &Fork, path: &str, out: &mut dyn Out) {
+    match volume.places(number, kind, fork) {
+        Ok(places) => out.file(path, &mut Pieces::new(volume.disk, places, fork.size)),
+        Err(_) => out.missed(path, BROKEN),
+    }
+}
+
+/// The contents of a file that is compressed, and what its second fork has besides.
+fn unpacked(
     volume: &Volume,
     file: &File,
-    packed: Option<&Packed>,
+    value: &Value,
     path: &str,
     out: &mut dyn Out,
 ) -> io::Result<()> {
-    const BROKEN: &str = super::tree::BROKEN;
-    let mut done = false;
-    if let Some(packed) = packed.filter(|_| file.is_packed) {
-        done = true;
-        let opened = (|| {
-            let about = match packed {
-                Packed::Here(bytes) => bytes.clone(),
-                Packed::There(fork) => {
-                    let about = volume.fork(ATTRIBUTES, 0, fork)?;
-                    bytes(&about, 0, about.size().min(1 << 20), &volume.meter)?
-                }
-            };
-            let second = volume.fork(file.number, 0xff, &file.second)?;
-            apple::open(&about, second, &volume.meter)
-        })();
-        match opened {
-            Ok(Ok(mut content)) => out.file(path, &mut content),
-            Ok(Err(reason)) => out.missed(path, reason),
-            Err(_) => out.missed(path, BROKEN),
+    let about = match value {
+        Value::Here(bytes) => bytes.clone(),
+        Value::There(fork) => {
+            let about = volume.fork(ATTRIBUTES, 0, fork)?;
+            bytes(&about, 0, about.size().min(1 << 20), &volume.meter)?
         }
-    }
-    let forks = [
-        (&file.data, 0, !done, String::new()),
-        // Most of the time what it packs is all that is in this.
-        (&file.second, 0xff, false, format!("/{}", apple::FORK)),
-    ];
-    for (fork, kind, is_file, more) in forks {
-        if fork.size == 0 && !is_file || kind == 0xff && done {
+    };
+    let second = volume.fork(file.number, 0xff, &file.second)?;
+    let used = match apple::open(&about, second.clone(), &volume.meter)? {
+        Ok(mut opened) => {
+            out.file(path, &mut opened.content);
+            opened.used
+        }
+        Err(reason) => {
+            out.missed(path, reason);
+            Vec::new()
+        }
+    };
+    apple::rest(&second, used, path, out)
+}
+
+fn show(
+    volume: &Volume,
+    file: &File,
+    attributes: &[(String, Value)],
+    path: &str,
+    out: &mut dyn Out,
+) -> io::Result<()> {
+    let mut is_done = false;
+    for (name, value) in attributes {
+        if name != apple::PACKED || !file.is_packed || is_done {
+            show_value(volume, path, name, value, out)?;
             continue;
         }
-        let path = format!("{path}{more}");
-        match volume.places(file.number, kind, fork) {
-            Ok(places) => {
-                let places = places.into_iter().map(|(at, size)| (Some(at), size));
-                let mut content = Pieces::new(volume.disk, places.collect(), fork.size);
-                match file.mode & 0o170_000 {
-                    0o120_000 if kind == 0 => link(&path, &mut content, out)?,
-                    _ => out.file(&path, &mut content),
-                }
-            }
-            Err(_) => out.missed(&path, BROKEN),
+        is_done = true;
+        if unpacked(volume, file, value, path, out).is_err() {
+            out.missed(path, BROKEN);
         }
+    }
+    if file.data.size > 0 || !is_done {
+        match file.mode & 0o170_000 {
+            0o120_000 => match volume.places(file.number, 0, &file.data) {
+                Ok(places) => {
+                    let mut content = Pieces::new(volume.disk, places, file.data.size);
+                    link(path, &mut content, out)?;
+                }
+                Err(_) => out.missed(path, BROKEN),
+            },
+            _ => give(volume, file.number, 0, &file.data, path, out),
+        }
+    }
+    // Of one that is compressed it was looked at above.
+    if file.second.size > 0 && !is_done {
+        let path = format!("{path}/{}", apple::FORK);
+        give(volume, file.number, 0xff, &file.second, &path, out);
     }
     Ok(())
 }

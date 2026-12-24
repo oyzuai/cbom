@@ -2,11 +2,14 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, u16_at, u32_at, Disk, Pieces},
+    disk::{array, bytes, u16_at, u32_at, Disk, Pieces, Runs},
     tree::{self, Node, Tree},
     Meter, Out,
 };
 use std::io::{self, Read};
+
+/// A folder has no size, and Windows allows 2 MiB.
+const MAX_FOLDER: u64 = 64 << 20;
 
 struct Fat<'a> {
     disk: &'a dyn Disk,
@@ -88,8 +91,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let meter = out.meter();
     let size = (u64::from(clusters) + 2) * u64::from(bits);
     let size = size.div_ceil(8).min(shape.table * shape.sector);
-    out.hold(size)?;
+    out.hold(size + Runs::MEMORY + MAX_FOLDER)?;
     let table = bytes(disk, shape.reserved * shape.sector, size, &meter)?;
+    // It can say that it is larger than the disk it is on.
+    let there = disk.size().saturating_sub(data).div_ceil(cluster);
+    let clusters = u32::try_from(there).map_or(clusters, |there| there.min(clusters));
     let first = match bits {
         32 => u32_at(&array::<512>(disk, 0)?, 44),
         _ => 0,
@@ -126,8 +132,8 @@ impl Fat<'_> {
     }
 
     /// Everything from this cluster on, or as much as is needed.
-    fn pieces(&self, first: u32, size: Option<u64>) -> io::Result<Vec<(Option<u64>, u64)>> {
-        let mut pieces: Vec<(Option<u64>, u64)> = Vec::new();
+    fn pieces(&self, first: u32, size: Option<u64>) -> io::Result<Runs> {
+        let mut pieces = Runs::default();
         let (mut cluster, mut count) = (first, 0_u32);
         while size.is_none_or(|size| u64::from(count) * self.cluster < size) {
             // One that ends too early, or that leads back into itself.
@@ -137,10 +143,7 @@ impl Fat<'_> {
             self.meter.pay(16)?;
             count += 1;
             let at = self.data + u64::from(cluster - 2) * self.cluster;
-            match pieces.last_mut() {
-                Some((Some(from), size)) if *from + *size == at => *size += self.cluster,
-                _ => pieces.push((Some(at), self.cluster)),
-            }
+            pieces.add(Some(at), self.cluster)?;
             cluster = self.next(cluster);
             let last = match self.bits {
                 12 => 0xff8,
@@ -185,9 +188,8 @@ impl Tree for Fat<'_> {
             0 => bytes(self.disk, self.root.0, self.root.1, &self.meter)?,
             first => {
                 let pieces = self.pieces(first, None)?;
-                let size = pieces.iter().map(|(_, size)| size).sum();
-                // A folder has no size, and Windows allows 2 MiB.
-                if size > 64 << 20 {
+                let size = pieces.size();
+                if size > MAX_FOLDER {
                     return Err(damaged());
                 }
                 self.meter.pay(size as usize)?;
@@ -233,14 +235,12 @@ impl Tree for Fat<'_> {
                 continue;
             }
             let place = Place { first, size };
-            entries.push((
-                name,
-                match entry[11] & 0x10 {
-                    0 => Node::File(place),
-                    _ if first == 0 => Node::Unread(tree::BROKEN),
-                    _ => Node::Folder(first.into(), place),
-                },
-            ));
+            let node = match entry[11] & 0x10 {
+                0 => Node::File(place),
+                _ if first == 0 => Node::Unread(tree::BROKEN),
+                _ => Node::Folder(first.into(), place),
+            };
+            tree::add(&mut entries, name, node)?;
         }
         Ok(entries)
     }

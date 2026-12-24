@@ -45,7 +45,9 @@ fn every_form_of_an_installer_is_read() {
         for file in ["app.jar", "Planted.dll", "cert.pem"] {
             assert!(text.contains(file), "{name} {file}");
         }
-        assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
+        for wrong in ["damaged", "(unused", "(behind", "without a name"] {
+            assert!(!unread(&answer).contains(wrong), "{name}: {answer}");
+        }
         packs::knows_what_is_inside(&answer);
     }
 }
@@ -374,4 +376,44 @@ fn small_compound_files_cannot_ask_for_much() {
     let names: Vec<String> = (0..50_000).map(|number| number.to_string()).collect();
     let streams: Vec<_> = names.iter().map(|name| (&name[..], &b"abc"[..])).collect();
     is_cheap("streams.doc", &ole(&streams[..10_000]));
+}
+
+/// What no list in it names is shown all the same.
+#[test]
+fn an_installer_cannot_hide_a_file() {
+    let certificate = include_bytes!("corpus/cert.pem");
+    let is_shown = |name: &str, bytes: &[u8], place: &str| {
+        let answer = scan(name, bytes);
+        let found = answer["findings"].to_string();
+        assert!(found.contains("rsa.example"), "{name}: {answer}");
+        assert!(found.contains(place), "{name}: {answer}");
+    };
+    is_shown("a.7z", &seven(certificate, &[1, 0]), "!/(unused 1)");
+
+    // The first stream doesn't lead to the second one any more.
+    let mut lost = ole(&[("one", b"hello"), ("two", certificate)]);
+    is_shown("a.msi", &lost, "a.msi!/two");
+    let entry = |bytes: &[u8], name: &str| {
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.windows(name.len()).position(|w| w == name).unwrap()
+    };
+    let one = entry(&lost, "one");
+    lost[one + 72..one + 76].fill(0xff);
+    is_shown("a.msi", &lost, "a.msi!/(unused)");
+    // One that is together with others, and says that it is empty.
+    let mut small = built("planted.msi");
+    let about = entry(&small, "\u{5}SummaryInformation");
+    small[about + 120..about + 124].fill(0);
+    is_reported("a.msi", &small, "a.msi!/(unused)");
+
+    // A file that says it has no contents. They are still in the folder.
+    let mut cab = image("zip.cab");
+    let name = cab.windows(8).position(|w| w == b"cert.pem").unwrap();
+    let start = cab[..name].iter().rposition(|byte| *byte == 0x20).unwrap();
+    let start = (start.saturating_sub(16)..name).find(|at| {
+        let size = &cab[*at..*at + 4];
+        size == (certificate.len() as u32).to_le_bytes()
+    });
+    cab[start.unwrap()..][..4].fill(0);
+    is_shown("a.cab", &cab, "a.cab!/(unused at ");
 }

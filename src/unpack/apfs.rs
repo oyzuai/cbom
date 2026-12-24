@@ -3,12 +3,14 @@
 
 use super::{
     apple, damaged,
-    disk::{bytes, has, u16_at, u32_at, u64_at, Disk, Pieces, Spread},
-    link, Meter, Out,
+    disk::{bytes, has, u16_at, u32_at, u64_at, Disk, Pieces, Runs, Spread},
+    link, show_attribute,
+    tree::BROKEN,
+    Meter, Out,
 };
 use crate::shortened;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
 };
 
@@ -19,6 +21,9 @@ const MAX_PATH: usize = 4 << 10;
 const ENTRY: usize = 256;
 /// The folder on top of all.
 const ROOT: u64 = 2;
+/// Two attributes that are something else.
+const RESOURCES: &str = "com.apple.ResourceFork";
+const LINK: &str = "com.apple.fs.symlink";
 
 pub fn is_apfs(disk: &dyn Disk) -> bool {
     has(disk, 32, b"NXSB")
@@ -157,6 +162,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Err(damaged());
     }
     let newest = u64_at(&head, 16);
+    // For the one that is read, and the second fork of it.
+    out.hold(3 * Runs::MEMORY)?;
+    starter(&container, u64_at(&head, 1272), out)?;
     let map = container.map(u64_at(&head, 160), newest, out)?;
     let volumes = head[184..184 + 800].as_chunks::<8>().0;
     let volumes = volumes.iter().map(|number| u64::from_le_bytes(*number));
@@ -197,6 +205,26 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     super::behind(disk, end, out)
 }
 
+/// The program with which a computer that doesn't know this file system starts from it.
+fn starter(container: &Container, at: u64, out: &mut dyn Out) -> io::Result<()> {
+    if at == 0 {
+        return Ok(());
+    }
+    let about = container.block(at)?;
+    let rows = about[176..].as_chunks::<16>().0;
+    let rows = rows.get(..u32_at(&about, 44) as usize);
+    let rows = rows.filter(|_| about[32..].starts_with(b"JSDR"));
+    let mut places = Runs::default();
+    for row in rows.ok_or_else(damaged)? {
+        let place = |at| u64_at(row, at).checked_mul(container.block);
+        let (at, size) = place(0).zip(place(8)).ok_or_else(damaged)?;
+        places.add(Some(at), size)?;
+    }
+    let size = u32_at(&about, 40).into();
+    out.file("(start)", &mut Pieces::new(container.disk, places, size));
+    Ok(())
+}
+
 #[derive(Default)]
 struct File {
     /// The number that its contents have.
@@ -206,8 +234,8 @@ struct File {
     size: u64,
 }
 
-/// What a file has besides its contents.
-enum More {
+/// The value of an extended attribute.
+enum Value {
     Here(Vec<u8>),
     There(u64, u64),
 }
@@ -219,9 +247,8 @@ struct Volume<'a, 'b> {
     container: &'b Container<'a>,
     extents: Extents,
     files: HashMap<u64, File>,
-    packed: HashMap<u64, More>,
-    forks: HashMap<u64, More>,
-    links: HashMap<u64, More>,
+    /// By the number of whose they are.
+    attributes: HashMap<u64, Vec<(String, Value)>>,
 }
 
 fn volume(
@@ -238,9 +265,7 @@ fn volume(
         container,
         extents: HashMap::new(),
         files: HashMap::new(),
-        packed: HashMap::new(),
-        forks: HashMap::new(),
-        links: HashMap::new(),
+        attributes: HashMap::new(),
     };
     let mut folders: HashMap<u64, (u64, String)> = HashMap::new();
     let mut names = Vec::new();
@@ -265,22 +290,18 @@ fn volume(
                 volume.files.insert(number, file);
             }
             4 => {
-                let to = match name(10, u16_at(key, 8).into())?.as_str() {
-                    apple::PACKED => &mut volume.packed,
-                    "com.apple.ResourceFork" => &mut volume.forks,
-                    "com.apple.fs.symlink" => &mut volume.links,
-                    _ => return Ok(()),
-                };
+                let name = name(10, u16_at(key, 8).into())?;
                 let content = match u16_at(value, 0) & 1 {
                     0 => {
                         let content = value.get(4..).unwrap_or_default();
                         let content = content.get(..u16_at(value, 2).into());
                         out.hold(value.len() as u64)?;
-                        More::Here(content.ok_or_else(damaged)?.to_vec())
+                        Value::Here(content.ok_or_else(damaged)?.to_vec())
                     }
-                    _ => More::There(u64_at(value, 4), u64_at(value, 12)),
+                    _ => Value::There(u64_at(value, 4), u64_at(value, 12)),
                 };
-                to.insert(number, content);
+                let list = volume.attributes.entry(number).or_default();
+                list.push((name, content));
             }
             8 => {
                 let size = u64_at(value, 0) & ((1 << 56) - 1);
@@ -301,12 +322,15 @@ fn volume(
         }
         Ok(())
     })?;
-    for (above, name) in folders.values() {
+    let mut shown = HashSet::from([ROOT]);
+    volume.show_attributes(ROOT, top.trim_end_matches('/'), out)?;
+    for (number, (above, name)) in &folders {
         out.pay(ENTRY)?;
-        let path = path(&folders, *above, name, out)?;
-        out.empty(&format!("{top}{path}"));
+        shown.insert(*number);
+        let path = format!("{top}{}", path(&folders, *above, name, out)?);
+        out.empty(&path);
+        volume.show_attributes(*number, &path, out)?;
     }
-    let mut shown = std::collections::HashSet::new();
     for (folder, name, number) in names {
         out.pay(ENTRY)?;
         shown.insert(number);
@@ -324,7 +348,13 @@ fn volume(
         .collect();
     lost.sort_unstable();
     for number in lost {
+        shown.insert(number);
         volume.show(number, &format!("{top}(lost)/{number}"), out)?;
+    }
+    for number in volume.attributes.keys() {
+        if !shown.contains(number) {
+            volume.show_attributes(*number, &format!("{top}(lost)/{number}"), out)?;
+        }
     }
     Ok(())
 }
@@ -367,114 +397,150 @@ fn path(
 
 impl<'a> Volume<'a, '_> {
     /// Where the contents with this number are. What is in no piece reads as zeros.
-    fn places(&self, number: u64, size: u64) -> io::Result<Vec<(Option<u64>, u64)>> {
-        let mut places = Vec::new();
+    fn places(&self, number: u64, size: u64) -> io::Result<Runs> {
+        let mut places = Runs::default();
         let mut done = 0;
         for (start, (block, length)) in self.extents.get(&number).into_iter().flatten() {
             self.container.meter.pay(64)?;
-            if *start < done {
-                return Err(damaged());
-            }
-            if *start > done {
-                places.push((None, start - done));
-            }
+            places.add(None, start.checked_sub(done).ok_or_else(damaged)?)?;
             let at = block.checked_mul(self.container.block);
-            places.push(match block {
-                0 => (None, *length),
-                _ => (Some(at.ok_or_else(damaged)?), *length),
-            });
+            let at = match block {
+                0 => None,
+                _ => Some(at.ok_or_else(damaged)?),
+            };
+            places.add(at, *length)?;
             done = start.checked_add(*length).ok_or_else(damaged)?;
         }
-        if done < size {
-            places.push((None, size - done));
-        }
+        places.add(None, size.saturating_sub(done))?;
         Ok(places)
     }
 
-    fn pieces(&self, number: u64, size: u64) -> io::Result<Pieces<'a>> {
-        Ok(Pieces::new(
-            self.container.disk,
-            self.places(number, size)?,
-            size,
-        ))
+    fn give(&self, number: u64, size: u64, path: &str, out: &mut dyn Out) {
+        match self.places(number, size) {
+            Ok(places) => out.file(path, &mut Pieces::new(self.container.disk, places, size)),
+            Err(_) => out.missed(path, BROKEN),
+        }
     }
 
-    fn show(&self, number: u64, path: &str, out: &mut dyn Out) -> io::Result<()> {
-        const BROKEN: &str = super::tree::BROKEN;
-        let Some(file) = self.files.get(&number) else {
-            out.missed(path, BROKEN);
-            return Ok(());
-        };
-        let mut done = false;
-        let packed = self.packed.get(&number).filter(|_| file.is_packed);
-        if let Some(packed) = packed {
-            done = true;
-            match self.unpacked(number, packed) {
-                Ok(Ok(mut content)) => out.file(path, &mut content),
-                Ok(Err(reason)) => out.missed(path, reason),
-                Err(_) => out.missed(path, BROKEN),
-            }
+    fn show_attributes(&self, number: u64, path: &str, out: &mut dyn Out) -> io::Result<()> {
+        for (name, value) in self.attributes.get(&number).into_iter().flatten() {
+            self.show_value(path, name, value, out)?;
         }
-        if file.mode == 0o120_000 {
-            done = true;
-            match self.links.get(&number) {
-                Some(More::Here(to)) => {
-                    link(path, &mut to.strip_suffix(b"\0").unwrap_or(to), out)?;
-                }
-                Some(More::There(number, size)) => match self.pieces(*number, *size) {
-                    Ok(mut to) => link(path, &mut to, out)?,
-                    Err(_) => out.missed(path, BROKEN),
-                },
-                None => out.missed(path, BROKEN),
+        Ok(())
+    }
+
+    fn show_value(
+        &self,
+        path: &str,
+        name: &str,
+        value: &Value,
+        out: &mut dyn Out,
+    ) -> io::Result<()> {
+        out.pay(ENTRY)?;
+        match value {
+            Value::Here(bytes) => {
+                out.pay(bytes.len())?;
+                show_attribute(path, name, bytes.clone(), out);
             }
-        }
-        if !done || file.size > 0 {
-            match (self.pieces(file.contents, file.size), file.mode) {
-                (Ok(mut content), 0o100_000) => out.file(path, &mut content),
-                (Ok(mut content), _) if file.size > 0 => out.file(path, &mut content),
-                (Ok(_), _) => out.empty(path),
-                (Err(_), _) => out.missed(path, BROKEN),
-            }
-        }
-        // Most of the time what it packs is all that is in this.
-        if let Some(fork) = self.forks.get(&number).filter(|_| !done) {
-            let path = format!("{path}/{}", apple::FORK);
-            match fork {
-                More::Here(bytes) => out.file(&path, &mut &bytes[..]),
-                More::There(number, size) => match self.pieces(*number, *size) {
-                    Ok(mut content) => out.file(&path, &mut content),
-                    Err(_) => out.missed(&path, BROKEN),
-                },
+            Value::There(number, size) => {
+                self.give(*number, *size, &super::attribute_name(path, name), out);
             }
         }
         Ok(())
     }
 
+    fn show(&self, number: u64, path: &str, out: &mut dyn Out) -> io::Result<()> {
+        let Some(file) = self.files.get(&number) else {
+            out.missed(path, BROKEN);
+            return Ok(());
+        };
+        let attributes = self.attributes.get(&number).map_or(&[][..], |a| a);
+        let fork = attributes.iter().find(|(name, _)| name == RESOURCES);
+        let fork = fork.map(|(_, fork)| fork);
+        let is_link = file.mode == 0o120_000;
+        let (mut is_packed, mut is_done) = (false, false);
+        for (name, value) in attributes {
+            match &name[..] {
+                apple::PACKED if file.is_packed && !is_packed => {
+                    is_packed = true;
+                    if self.unpacked(value, fork, path, out).is_err() {
+                        out.missed(path, BROKEN);
+                    }
+                }
+                LINK if is_link && !is_done => {
+                    is_done = true;
+                    match value {
+                        Value::Here(to) => link(path, &mut &to[..], out)?,
+                        Value::There(number, size) => match self.places(*number, *size) {
+                            Ok(places) => {
+                                let disk = self.container.disk;
+                                link(path, &mut Pieces::new(disk, places, *size), out)?;
+                            }
+                            Err(_) => out.missed(path, BROKEN),
+                        },
+                    }
+                }
+                // Below, or above if it is what the file is packed in.
+                RESOURCES => {}
+                _ => self.show_value(path, name, value, out)?,
+            }
+        }
+        if is_link && !is_done {
+            out.missed(path, BROKEN);
+        }
+        if file.size > 0 || file.mode == 0o100_000 && !is_packed {
+            self.give(file.contents, file.size, path, out);
+        } else if !is_link && !is_packed {
+            out.empty(path);
+        }
+        if let Some(fork) = fork.filter(|_| !is_packed) {
+            let path = format!("{path}/{}", apple::FORK);
+            match fork {
+                Value::Here(bytes) => out.file(&path, &mut &bytes[..]),
+                Value::There(number, size) => self.give(*number, *size, &path, out),
+            }
+        }
+        Ok(())
+    }
+
+    /// The contents of a file that is compressed, and what its second fork has besides.
     fn unpacked(
         &self,
-        number: u64,
-        about: &More,
-    ) -> io::Result<Result<Box<dyn io::Read + 'a>, &'static str>> {
-        let spread = |number: u64, size: u64| -> io::Result<Spread<'a>> {
-            let places = self.places(number, size)?.into_iter();
-            // There are no holes in what is packed.
-            let places = places.map(|(at, size)| Some((at?, size)));
-            let places: Option<Vec<_>> = places.collect();
-            let disk = self.container.disk;
-            Ok(Spread::new(disk, places.ok_or_else(damaged)?, size))
+        about: &Value,
+        fork: Option<&Value>,
+        path: &str,
+        out: &mut dyn Out,
+    ) -> io::Result<()> {
+        let disk = self.container.disk;
+        let spread = |number: u64, size: u64| -> io::Result<Spread> {
+            Ok(Spread::new(disk, self.places(number, size)?, size))
         };
         let meter = &self.container.meter;
         let about = match about {
-            More::Here(bytes) => bytes.clone(),
-            More::There(number, size) => {
+            Value::Here(bytes) => bytes.clone(),
+            Value::There(number, size) => {
                 bytes(&spread(*number, *size)?, 0, (*size).min(1 << 20), meter)?
             }
         };
-        let fork = match self.forks.get(&number) {
-            Some(More::There(number, size)) => spread(*number, *size)?,
-            Some(More::Here(_)) => return Err(damaged()),
-            None => Spread::new(self.container.disk, Vec::new(), 0),
+        let fork = match fork {
+            Some(Value::There(number, size)) => spread(*number, *size)?,
+            // One that is this small has nothing of the file.
+            Some(Value::Here(bytes)) => {
+                out.file(&format!("{path}/{}", apple::FORK), &mut &bytes[..]);
+                Spread::new(disk, Runs::default(), 0)
+            }
+            None => Spread::new(disk, Runs::default(), 0),
         };
-        apple::open(&about, fork, meter)
+        let used = match apple::open(&about, fork.clone(), meter)? {
+            Ok(mut opened) => {
+                out.file(path, &mut opened.content);
+                opened.used
+            }
+            Err(reason) => {
+                out.missed(path, reason);
+                Vec::new()
+            }
+        };
+        apple::rest(&fork, used, path, out)
     }
 }

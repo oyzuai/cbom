@@ -9,10 +9,11 @@ mod packs;
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
+    Detector, File, Look, Outcome, State,
 };
 use packs::{built, image, is_cheap, is_reported, scan, survives, unread};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 /// Each has the same three files on every one of its parts.
 const FORMS: [(&str, usize); 23] = [
@@ -104,6 +105,10 @@ fn every_form_of_an_image_is_read() {
             }
         }
         assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
+        // Everything in it has a name of its own.
+        for left in ["(unused)", "(outside", "(behind"] {
+            assert!(!unread(&answer).contains(left), "{name}: {answer}");
+        }
         packs::knows_what_is_inside(&answer);
     }
 }
@@ -288,7 +293,7 @@ fn small_disks_cannot_ask_for_much() {
         same[entry + 32..entry + 40].copy_from_slice(&0_u64.to_le_bytes());
         same[entry + 40..entry + 48].copy_from_slice(&last.to_le_bytes());
     }
-    assert!(is_cheap("same.img", &same).contains("past the limit"));
+    assert!(is_cheap("same.img", &same).contains("where the whole disk does"));
 
     // Files with far more in them than the image has, all of it zeros.
     for name in ["hole.squashfs", "hole.img"] {
@@ -319,4 +324,360 @@ fn small_machines_cannot_ask_for_much() {
     disk[36..40].copy_from_slice(&(1_u32 << 16).to_be_bytes());
     disk[40..48].copy_from_slice(&(start as u64).to_be_bytes());
     is_cheap("same.qcow2", &disk);
+}
+
+const CERTIFICATE: &[u8] = include_bytes!("corpus/cert.pem");
+
+/// The certificate is found, and at this place.
+fn has_certificate(name: &str, bytes: &[u8], place: &str) {
+    let answer = scan(name, bytes);
+    let found = answer["findings"].to_string();
+    assert!(found.contains("rsa.example"), "{name}: {answer}");
+    assert!(found.contains(place), "{name}: {answer}");
+}
+
+fn position(bytes: &[u8], wanted: &[u8]) -> usize {
+    let mut all = bytes.windows(wanted.len());
+    all.position(|window| window == wanted).unwrap()
+}
+
+/// Writes to an image as soon as the first file in it is read.
+struct Meddler<'a>(&'a Path, usize);
+
+impl Detector for Meddler<'_> {
+    fn name(&self) -> &'static str {
+        "meddler"
+    }
+    fn version(&self) -> &'static str {
+        "1"
+    }
+    fn covers(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn begin(&mut self) {}
+    fn file(&mut self, _: &File) -> Look {
+        self.1 += 1;
+        if self.1 == 1 {
+            let mut bytes = fs::read(self.0).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(self.0, bytes).unwrap();
+        }
+        Ok(())
+    }
+    fn unread(&mut self, _: &str, _: &str) {}
+    fn finish(&mut self) -> Outcome {
+        Outcome {
+            state: State::Covered,
+            reason: None,
+            parts: Vec::new(),
+            findings: Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn an_image_that_changes_has_no_digest() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("image-that-changes");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("a.iso");
+    let bytes = built("planted.iso");
+    fs::write(&path, &bytes).unwrap();
+    let mut detector = Cryptography::new([]);
+    let mut meddler = Meddler(&path, 0);
+    let mut both: [&mut dyn Detector; 2] = [&mut meddler, &mut detector];
+    let answer = walk::artifact(&folder, "a", &mut both, Limits::default());
+    assert_ne!(fs::read(&path).unwrap(), bytes);
+    let mut said = answer["detectors"].as_array().unwrap().iter();
+    let reason = "a/a.iso: changed while it was read";
+    assert!(
+        said.any(|one| one["parts"].to_string().contains(reason)),
+        "{answer}"
+    );
+    let mut all = answer["containers"].as_array().unwrap().iter();
+    assert!(!all.any(|one| one["path"] == "a/a.iso"), "{answer}");
+}
+
+/// A CD keeps folders that are too deep elsewhere, and marks both places. The marks
+/// can also stand where they mean nothing.
+#[test]
+fn a_cd_cannot_hide_a_file() {
+    let deep = image("deep.iso");
+    let place = "a.iso!/1/2/3/4/5/6/7/8/9/10/cert.pem";
+    has_certificate("a.iso", &deep, place);
+    let mut lost = deep.clone();
+    let at = position(&lost, b"CL\x0c\x01");
+    lost[at] = b'X';
+    has_certificate("a.iso", &lost, "cert.pem");
+    let field = position(&deep, b"cert.pem");
+    let field = field + position(&deep[field..], b"TF");
+    for mark in [b"RE", b"CL"] {
+        let mut marked = deep.clone();
+        marked[field..field + 2].copy_from_slice(mark);
+        // To the first folder, which is one.
+        marked[field + 4..field + 8].copy_from_slice(&deep[16 * 2048 + 158..][..4]);
+        has_certificate("a.iso", &marked, place);
+    }
+    let mut more = deep;
+    more[field..field + 2].copy_from_slice(b"AL");
+    is_reported(
+        "a.iso",
+        &more,
+        "cert.pem (attributes): are extended attributes",
+    );
+}
+
+/// The text in it about the disk, in other words.
+fn told(text: &str, sectors: usize) -> Vec<u8> {
+    let mut disk = image("sparse.vmdk");
+    disk.resize(disk.len().next_multiple_of(512), 0);
+    let start = disk.len();
+    disk[28..36].copy_from_slice(&(start as u64 / 512).to_le_bytes());
+    disk[36..44].copy_from_slice(&(sectors as u64).to_le_bytes());
+    disk.extend(text.as_bytes());
+    disk.resize(start + 512 * sectors, 0);
+    disk
+}
+
+#[test]
+fn a_disk_that_needs_another_file_says_so() {
+    let based = "is only what changed since another image";
+    let whole = "parentCID=ffffffff\nRW 100 SPARSE \"a.vmdk\"\n";
+    let answer = scan("a.vmdk", &told(whole, 1));
+    assert!(!unread(&answer).contains("(disk)"), "{answer}");
+    for (text, sectors, reason) in [
+        ("parentCID=abcdef01\n", 1, based),
+        ("parentCID=abcdef01\n", 257, based),
+        ("# parentCID=ffffffff\nparentCID=abcdef01\n", 1, based),
+        ("parentCID = abcdef01\r\n", 1, based),
+        ("parentCID=ffffffff\nparentFileNameHint=\"/a\"\n", 1, based),
+        ("#parentFileNameHint=\"/a\"\n", 1, based),
+        (whole, 2049, "described at such length"),
+    ] {
+        is_reported("a.vmdk", &told(text, sectors), reason);
+    }
+    for more in ["RW 9 FLAT \"/etc/a\" 0\n", "RW 1 SPARSE \"b\"\n"] {
+        let text = [whole, more].concat();
+        is_reported("a.vmdk", &told(&text, 1), "only in part in this file");
+    }
+    let large = whole.replace("100", "10000000");
+    is_reported("a.vmdk", &told(&large, 1), "only in part in this file");
+}
+
+/// What a disk was before, and what its tables don't lead to.
+#[test]
+fn a_disk_cannot_hide_a_file() {
+    has_certificate("a.qcow2", &image("snapshot.qcow2"), "(snapshot 1)!/1/2/3");
+    let mut stopped = image("snapshot.qcow2");
+    let at = u64::from_be_bytes(stopped[64..72].try_into().unwrap()) as usize;
+    stopped[at + 35] = 1;
+    is_reported("a.qcow2", &stopped, "(snapshot 1): has the memory");
+    for name in [
+        "plain.qcow2",
+        "zstd.qcow2",
+        "sparse.vmdk",
+        "footer.vmdk",
+        "dynamic.vhd",
+        "dynamic.vhdx",
+        "dynamic.vdi",
+    ] {
+        let mut disk = form(name);
+        disk.resize(disk.len().next_multiple_of(1 << 16), 0);
+        let behind = [&disk[..], CERTIFICATE].concat();
+        if name != "footer.vmdk" {
+            has_certificate(name, &behind, "!/(behind the end)");
+        }
+    }
+    // A piece that nothing leads to any more, with others behind it.
+    let mut lost = image("zstd.qcow2");
+    let end = lost.len().next_multiple_of(1 << 16);
+    lost.resize(end, 0);
+    let table = u64::from_be_bytes(lost[40..48].try_into().unwrap()) as usize;
+    let copy = lost[table..table + 8].to_vec();
+    lost.extend(CERTIFICATE);
+    lost.resize(end + (1 << 16), 0);
+    lost.extend(copy);
+    lost.resize(end + (2 << 16), 0);
+    lost[40..48].copy_from_slice(&(end as u64 + (1 << 16)).to_be_bytes());
+    has_certificate("a.qcow2", &lost, "!/(unused)");
+}
+
+#[test]
+fn what_stands_between_partitions_is_read() {
+    let place = "!/(outside the partitions ";
+    let mut old = image("mbr.img");
+    let mut chained = old.clone();
+    old[5120..5120 + CERTIFICATE.len()].copy_from_slice(CERTIFICATE);
+    has_certificate("a.img", &old, place);
+    // The second part begins a chain, and its table is all that belongs there.
+    let begin = u32::from_le_bytes(chained[470..474].try_into().unwrap()) as usize * 512;
+    chained[begin..begin + 11].copy_from_slice(b"hello there");
+    is_reported("a.img", &chained, place);
+    let mut new = large_sectors();
+    new[28672..28672 + CERTIFICATE.len()].copy_from_slice(CERTIFICATE);
+    has_certificate("a.img", &new, place);
+}
+
+#[test]
+fn extended_attributes_are_read() {
+    for name in [
+        "attributes128.ext4",
+        "attributes256.ext4",
+        "attributes.squashfs",
+    ] {
+        let bytes = image(name);
+        for place in [
+            "lib/(attribute user.cert)",
+            "lib/a.txt (attribute trusted.cert)",
+            "lib/link (attribute trusted.cert)",
+        ] {
+            has_certificate(name, &bytes, place);
+        }
+        let reason = "lib/a.txt (attribute security.ima): is a signature";
+        is_reported(name, &bytes, reason);
+        // A sum of a file, and what it may do, are no news.
+        let answer = scan(name, &bytes);
+        assert_eq!(unread(&answer).matches("(attribute").count(), 1, "{answer}");
+        survives(name, &bytes, 300);
+    }
+    let mut sealed = image("attributes256.ext4");
+    let inode = inode(&sealed, b"a.txt");
+    sealed[inode + 34] |= 0x10;
+    is_reported("a.img", &sealed, "a.txt (attribute fs-verity)");
+}
+
+fn little(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// Where the inode is that this name has, in a file system with one group.
+fn inode(disk: &[u8], name: &[u8]) -> usize {
+    let block = 1024 << little(disk, 1024 + 24);
+    let table = little(disk, block.max(2048) + 8) * block;
+    let size = little(disk, 1024 + 88) & 0xffff;
+    // Its number stands before it, and the sizes of both.
+    let number = little(disk, position(disk, name) - 8);
+    table + (number - 1) * size
+}
+
+/// Lists that name the same blocks again and again.
+#[test]
+fn small_file_systems_cannot_ask_for_much_memory() {
+    // The first cluster comes after itself, on a disk that says it is very large.
+    let mut fat = vec![0; 44 * 512];
+    fat[..3].copy_from_slice(b"\xeb\x58\x90");
+    for (at, value) in [
+        (11, &[0, 2, 1, 32, 0, 1][..]),
+        (21, &[0xf8]),
+        (32, &[0xff; 4]),
+        (36, &[8]),
+        (44, &[2]),
+        (510, &[0x55, 0xaa]),
+        (32 * 512, b"\xf8\xff\xff\x0f\xff\xff\xff\x0f\x02"),
+    ] {
+        fat[at..at + value.len()].copy_from_slice(value);
+    }
+    let padded = |disk: &[u8]| {
+        let mut disk = disk.to_vec();
+        disk.resize(disk.len() + (50 << 20), 0);
+        made::zip(&[("a.img", &disk)])
+    };
+    for bytes in [fat.clone(), padded(&fat)] {
+        assert!(is_cheap("fat.img", &bytes).contains("damaged"));
+    }
+
+    // A list of blocks in which every entry is the list.
+    let mut lists = image("attributes128.ext4");
+    let file = inode(&lists, b"a.txt");
+    let block = lists.len() - 2 * 4096;
+    lists[block..block + 4096].copy_from_slice(&((block / 4096) as u32).to_le_bytes().repeat(1024));
+    lists[file + 32..file + 36].fill(0);
+    lists[file + 40..file + 96].fill(0);
+    lists[file + 96..file + 100].copy_from_slice(&((block / 4096) as u32).to_le_bytes());
+    lists[file + 108..file + 112].copy_from_slice(&1024_u32.to_le_bytes());
+    for bytes in [lists.clone(), padded(&lists)] {
+        assert!(is_cheap("lists.img", &bytes).contains("a.txt: is damaged"));
+    }
+
+    // Extents of no length, in a tree whose branches are all the same one.
+    let mut tree = image("attributes128.ext4");
+    let node = |depth: u16, count: u16, below: usize| {
+        let mut node = [0xf30a, count, 340, depth, 0, 0]
+            .map(u16::to_le_bytes)
+            .concat();
+        for _ in 0..count {
+            let place = (below as u32).to_le_bytes();
+            match depth {
+                0 => node.extend([[0; 4], [0; 4], [100, 0, 0, 0]].concat()),
+                _ => node.extend([[0; 4], place, [0; 4]].concat()),
+            }
+        }
+        node
+    };
+    let last = tree.len() / 4096 - 1;
+    for depth in 0..5 {
+        let at = (last - depth) * 4096;
+        let node = node(depth as u16, 340, last - depth + 1);
+        tree[at..at + node.len()].copy_from_slice(&node);
+    }
+    let node = node(5, 4, last - 4);
+    tree[file + 40..file + 40 + node.len()].copy_from_slice(&node);
+    for bytes in [tree.clone(), padded(&tree)] {
+        assert!(is_cheap("tree.img", &bytes).contains("not read"));
+    }
+
+    // A folder of some gigabytes, almost all of it holes.
+    let mut folder = image("attributes128.ext4");
+    let root = little(&folder, 4096 + 8) * 4096 + 128;
+    folder[root + 4..root + 8].copy_from_slice(&(3_u32 << 30).to_le_bytes());
+    for bytes in [folder.clone(), padded(&folder)] {
+        assert!(is_cheap("folder.img", &bytes).contains("damaged"));
+    }
+}
+
+/// Almost all of a large disk was never written, and that takes no time to see.
+#[test]
+fn a_large_disk_that_is_empty_is_read() {
+    let mut disk = image("zstd.qcow2");
+    let table = u64::from_be_bytes(disk[40..48].try_into().unwrap()) as usize;
+    let first = disk[table..table + 8].to_vec();
+    let start = disk.len().next_multiple_of(1 << 16);
+    disk.resize(start, 0);
+    disk.extend(first);
+    disk.resize(start + (1 << 20), 0);
+    disk[24..32].copy_from_slice(&(1_u64 << 46).to_be_bytes());
+    disk[36..40].copy_from_slice(&(1_u32 << 17).to_be_bytes());
+    disk[40..48].copy_from_slice(&(start as u64).to_be_bytes());
+    let said = is_cheap("large.qcow2", &disk);
+    assert!(!said.contains("too much work"), "{said}");
+}
+
+/// The first file of a zip can hold what looks like a table of partitions.
+#[test]
+fn a_zip_is_not_a_disk() {
+    let mut first = vec![0; 600];
+    let table = 446 - 30 - "a.bin".len();
+    first[table..table + 16].copy_from_slice(&part(0x83, 2, 1));
+    first[table + 64..table + 66].copy_from_slice(&[0x55, 0xaa]);
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let plain = zip::write::SimpleFileOptions::default();
+    let plain = plain.compression_method(zip::CompressionMethod::Stored);
+    for (name, content) in [("a.bin", &first[..]), ("cert.pem", CERTIFICATE)] {
+        zip.start_file(name, plain).unwrap();
+        zip.write_all(content).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    assert_eq!(zip[510..512], [0x55, 0xaa]);
+    has_certificate("a.zip", &zip, "a.zip!/cert.pem");
+}
+
+/// The program in it looks for its files behind the last section, whatever another
+/// one says.
+#[test]
+fn an_app_cannot_hide_its_files() {
+    let mut app = built("planted.AppImage");
+    let sections = u64::from_le_bytes(app[40..48].try_into().unwrap()) as usize;
+    let end = app.len() as u64 - 8;
+    app[sections + 24..sections + 32].copy_from_slice(&end.to_le_bytes());
+    packs::knows_what_is_inside(&scan("a.AppImage", &app));
 }

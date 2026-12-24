@@ -128,7 +128,17 @@ def tree_of(files: dict[str, bytes]) -> list[tuple[int, int, str, bytes | None]]
 # HFS+.
 
 
-def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool = False, leads: bytes = b"etc/ssl") -> bytes:
+def hfs(
+    files: dict[str, bytes],
+    how: str = "",
+    block: int = 4096,
+    scatter: bool = False,
+    leads: bytes = b"etc/ssl",
+    attached: dict[str, dict[str, bytes]] = {},
+    behind: bytes = b"",
+) -> bytes:
+    """`attached` are the extended attributes by the names of the files, and `behind` is
+    put behind what is in the second fork of each compressed file."""
     node = 4096
     blocks = [bytes(block)] * (4096 // block)
     longer: list[bytes] = []
@@ -191,9 +201,11 @@ def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool
         text = name.encode("utf-16-be")
         return struct.pack(">HIH", 6 + len(text), folder, len(text) // 2) + text
 
-    def attribute(number: int, data: bytes) -> bytes:
-        text = "com.apple.decmpfs".encode("utf-16-be")
+    def attribute(number: int, data: bytes, name: str = "com.apple.decmpfs") -> bytes:
+        text = name.encode("utf-16-be")
         head = struct.pack(">HHIIH", 12 + len(text), 0, number, 0, len(text) // 2) + text
+        if len(data) > 1500:
+            return head + struct.pack(">II", 0x20, 0) + store(data)
         return head + struct.pack(">IQI", 0x10, 0, len(data)) + data
 
     def entry(number, mode, flags=0, special=0, kind=b"", data=b"", fork=b""):
@@ -204,12 +216,17 @@ def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool
     rows = [((1, "Planted"), struct.pack(">HHII", 1, 0, 0, 2).ljust(88, b"\0"))]
     attributes = []
     linked = 0
+    for name, value in attached.get("", {}).items():
+        attributes.append(attribute(2, value, name))
     for folder, number, name, content in tree_of(files):
+        for key_, value in attached.get(name, {}).items():
+            attributes.append(attribute(number, value, key_))
         if content is None:
             rows.append(((folder, name), struct.pack(">HHII", 1, 0, 0, number).ljust(88, b"\0")))
             continue
         if how:
             about, fork = packed(content, how)
+            fork += behind if fork else b""
             attributes.append(attribute(number, about))
             made = entry(number, 0o100644, 0x20, fork=store(fork, number, 0xFF))
         else:
@@ -252,7 +269,14 @@ def wrapped(volume: bytes) -> bytes:
 # APFS.
 
 
-def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True, leads: bytes = b"etc/ssl") -> bytes:
+def apfs(
+    files: dict[str, bytes],
+    how: str = "",
+    has_sums: bool = True,
+    leads: bytes = b"etc/ssl",
+    attached: dict[str, dict[str, bytes]] = {},
+    behind: bytes = b"",
+) -> bytes:
     block = 4096
     blocks: list[bytes] = [b""] * 8
 
@@ -331,8 +355,18 @@ def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True, leads: b
         name = name.encode() + b"\0"
         record(number, 4, struct.pack("<H", len(name)) + name, struct.pack("<HH", flags, len(value)) + value)
 
+    def attach(number, path) -> None:
+        for at, (name, value) in enumerate(attached.get(path, {}).items()):
+            if len(value) > 1500:
+                stream = contents(number + 700 + at, value)
+                attribute(number, name, struct.pack("<Q", number + 700 + at) + stream, 1)
+            else:
+                attribute(number, name, value)
+
     inode(1, 2, 0o040755)
+    attach(2, "")
     for folder, number, name, content in tree_of(files):
+        attach(number, name)
         named(folder, name, number, 4 if content is None else 8)
         if content is None:
             inode(folder, number, 0o040755)
@@ -341,7 +375,7 @@ def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True, leads: b
             inode(folder, number, 0o100644, flags=0x20)
             attribute(number, "com.apple.decmpfs", about)
             if fork:
-                stream = contents(number + 500, fork)
+                stream = contents(number + 500, fork + behind)
                 attribute(number, "com.apple.ResourceFork", struct.pack("<Q", number + 500) + stream, 1)
         else:
             inode(folder, number, 0o100644, contents(number, content))
@@ -406,16 +440,21 @@ def new_disk(volume: bytes) -> list[tuple[str, int, bytes]]:
     last = 40 + len(volume) // SECTOR - 1
     entry = b"\xef\x57\x34\x7c\0\0\xaa\x11\xaa\x11\0\x30\x65\x43\xec\xac" + b"\x07" * 16
     entry += struct.pack("<QQQ", 40, last, 0)
-    head = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 1 << 16, 92, 0, 0, 1, last + 34, 34, last, b"\x05" * 16, 2, 128, 128, 0)
-    old = bytes(446) + struct.pack("<B3xB3xII", 0, 0xEE, 1, last + 34) + bytes(48) + b"\x55\xaa"
+
+    def head(here: int, copy: int, table: int) -> bytes:
+        places = struct.pack("<QQQQ16sQ", here, copy, 34, last, b"\x05" * 16, table)
+        head = struct.pack("<8sIIII", b"EFI PART", 1 << 16, 92, 0, 0) + places + struct.pack("<III", 128, 128, 0)
+        return head.ljust(SECTOR, b"\0")
+
+    old = bytes(446) + struct.pack("<B3xB3xII", 0, 0xEE, 1, last + 33) + bytes(48) + b"\x55\xaa"
     table = entry.ljust(32 * SECTOR, b"\0")
     return [
         ("Protective Master Boot Record", 0, old),
-        ("GPT Header", 1, head.ljust(SECTOR, b"\0")),
+        ("GPT Header", 1, head(1, last + 33, 2)),
         ("GPT Partition Data", 2, table),
         ("Apple_APFS", 40, volume),
         ("Backup GPT Table", last + 1, table),
-        ("Backup GPT Header", last + 33, head.ljust(SECTOR, b"\0")),
+        ("Backup GPT Header", last + 33, head(last + 33, 1, last + 1)),
     ]
 
 
@@ -479,6 +518,24 @@ def pbzx(data: bytes) -> bytes:
     return out
 
 
+def hidden(certificate: bytes) -> bytes:
+    """A certificate at each place of an installer that is no file."""
+    text = zlib.compress(b"Text.")
+    size = len(certificate)
+    # Behind the packed bytes of the file, as its attribute, and in between.
+    heap = bytes(20) + text + certificate + certificate + certificate
+    at = 20 + len(text) + size
+    listed = f"""<?xml version="1.0" encoding="UTF-8"?>
+<xar><toc><checksum style="sha1"><offset>0</offset><size>20</size></checksum>
+<file id="1"><name>a.txt</name><type>file</type><data><length>{at - 20}</length><offset>20</offset>
+<size>5</size><encoding style="application/x-gzip"/></data>
+<ea id="0"><name>user.cert</name><length>{size}</length><offset>{at}</offset><size>{size}</size>
+<encoding style="application/octet-stream"/></ea></file>
+<note>{certificate.decode()}</note></toc></xar>"""
+    small = zlib.compress(listed.encode())
+    return struct.pack(">4sHHQQI", b"xar!", 28, 1, len(small), len(listed), 1) + small + heap
+
+
 def pkg(files: dict[str, bytes], payload, certificate: bytes, leads: str = "../planted.pkg") -> bytes:
     script = b"#!/bin/sh\nopenssl genrsa -out /etc/planted.key 2048\n"
     inside = {
@@ -510,6 +567,18 @@ def main(root: Path, out: Path, images: Path) -> None:
     files = {path.relative_to(root).as_posix(): path.read_bytes() for path in files}
     lines = files["etc/ssl/cert.pem"].decode().split("-----")[2]
     certificate = base64.b64decode(lines)
+    text = files["etc/ssl/cert.pem"]
+    few = {"lib/a.txt": b"Text.", "lib/long.txt": b"Some text.\n" * 20000}
+    attached = {
+        "": {"user.cert": text},
+        "lib": {"user.cert": text},
+        "a.txt": {
+            "com.apple.FinderInfo": bytes(32),
+            "com.apple.cs.CodeSignature": b"\xfa\xde\x0b\x01",
+            "user.cert": text,
+            "user.long": b"Text.\n" * 500 + text,
+        },
+    }
     (out / "planted.pkg").write_bytes(pkg(files, lambda data: gzip.compress(data, mtime=0), certificate))
     (out / "planted.dmg").write_bytes(dmg(apple_disk(hfs(files), "Apple_HFS"), "zlib"))
     (out / "planted-apfs.dmg").write_bytes(dmg(new_disk(apfs(files)), "lzfse"))
@@ -525,6 +594,9 @@ def main(root: Path, out: Path, images: Path) -> None:
         "links.hfs": hfs({}, leads=b"etc/away"),
         "apps.hfs": hfs({}, leads=b"/Applications"),
         "links.apfs": apfs({}, leads=b"etc/away"),
+        "hidden.hfs": hfs(few, "zlib", attached=attached, behind=text),
+        "hidden.apfs": apfs(few, "lzfse", attached=attached, behind=text),
+        "hidden.pkg": hidden(text),
     }.items():
         (images / name).write_bytes(image)
 

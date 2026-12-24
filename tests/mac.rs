@@ -94,6 +94,70 @@ fn bzip2(bytes: &[u8]) -> Vec<u8> {
     packed
 }
 
+fn has_certificate(name: &str, bytes: &[u8], place: &str) {
+    let answer = scan(name, bytes);
+    let mut found = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter();
+    let is_there = |one: &serde_json::Value| {
+        let text = one.to_string();
+        text.contains("rsa.example") && text.contains(place)
+    };
+    assert!(found.any(is_there), "{name} {place}: {answer}");
+}
+
+#[test]
+fn an_image_cannot_hide_a_file() {
+    for name in ["hidden.hfs", "hidden.apfs"] {
+        let bytes = image(name);
+        for place in [
+            "!/(attribute user.cert)",
+            "!/lib (attribute user.cert)",
+            "!/lib/a.txt (attribute user.cert)",
+            "!/lib/a.txt (attribute user.long)",
+            "!/lib/long.txt/..namedfork/rsrc (unused 1)",
+        ] {
+            has_certificate(name, &bytes, place);
+        }
+        let reason = "(attribute com.apple.cs.CodeSignature): is a signature";
+        is_reported(name, &bytes, reason);
+        survives(name, &bytes, 150);
+    }
+    for place in [
+        "!/a.txt (behind the end)",
+        "!/a.txt (attribute user.cert)",
+        "!/(list)/1",
+        "!/(behind the end)",
+    ] {
+        has_certificate("hidden.pkg", &image("hidden.pkg"), place);
+    }
+
+    let certificate = include_bytes!("corpus/cert.pem");
+    let size = certificate.len() as u64;
+    let row = |how: u32, first: u64, at: u64, packed: u64| {
+        let mut row = [how.to_be_bytes(), [0; 4]].concat();
+        for value in [first, 1, at, packed] {
+            row.extend(value.to_be_bytes());
+        }
+        row
+    };
+    // What no chunk leads to, and what is behind a chunk that is stored.
+    let content = [&certificate[..], &[7; 512], certificate].concat();
+    let image = dmg(&content, &row(1, 0, size, 512 + size));
+    has_certificate("a.dmg", &image, "!/(unused 1)");
+    has_certificate("a.dmg", &image, "!/(unused 2)");
+    // Two that are for the same place, of which each program takes the one it likes.
+    let both = [row(1, 0, 0, 512), row(1, 0, 512, 512)].concat();
+    is_reported("a.dmg", &dmg(&[7; 1024], &both), "damaged");
+    // Something behind the end of what is compressed in a chunk.
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&[7; 512]).unwrap();
+    let packed = [&encoder.finish().unwrap()[..], certificate].concat();
+    let image = dmg(&packed, &row(0x8000_0005, 0, 0, packed.len() as u64));
+    is_reported("a.dmg", &image, "could not be read");
+}
+
 /// Java opens a jar from its end, whatever is in front of it.
 #[test]
 fn a_jar_behind_an_image_is_read() {

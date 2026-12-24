@@ -5,6 +5,7 @@ use super::{
     compress, damaged,
     disk::{array, bytes, has, Disk, Part},
     exactly, lzfse,
+    used::outside,
     xml::{self, Xml},
     Meter, Out,
 };
@@ -69,20 +70,22 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Ok(());
     }
     out.hold(2 * list.1)?;
+    let mut used = vec![
+        (disk.size() - FOOT, disk.size()),
+        (list.0, list.0.saturating_add(list.1)),
+    ];
     let list = bytes(disk, list.0, list.1, &out.meter())?;
+    out.file("(list)", &mut &list[..]);
     let mut chunks = Vec::new();
     resources(
         &String::from_utf8_lossy(&list),
         out,
-        &mut |kind, name, data, out| {
-            match kind {
-                "blkx" => part(&data, start, &mut chunks, out),
-                // Sums and settings of the image itself.
-                "cSum" | "nsiz" | "plst" | "size" | "uuid" => Ok(()),
-                _ => {
-                    out.file(&format!("(resources)/{kind}/{name}"), &mut &data[..]);
-                    Ok(())
-                }
+        &mut |kind, name, data, out| match kind {
+            "blkx" => part(&data, start, &mut chunks, out),
+            "cSum" | "plst" | "size" | "uuid" if is_setting(&data) => Ok(()),
+            _ => {
+                out.file(&format!("(resources)/{kind}/{name}"), &mut &data[..]);
+                Ok(())
             }
         },
     )?;
@@ -91,7 +94,21 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         let signature = Part::new(disk, signature.0, signature.1);
         out.file("(signature)/code", &mut super::Pieces::whole(&signature));
     }
+    used.push((signature.0, signature.0.saturating_add(signature.1)));
     chunks.sort_by_key(|chunk| chunk.start);
+    // Of two for the same place, only one would be seen.
+    let is_twice = |pair: &[Chunk]| pair[0].start + pair[0].size > pair[1].start;
+    if chunks.windows(2).any(is_twice) {
+        return Err(damaged());
+    }
+    used.extend(chunks.iter().map(|chunk| {
+        let size = match chunk.how {
+            How::Zeros => 0,
+            How::Plain => chunk.packed.min(chunk.size),
+            _ => chunk.packed,
+        };
+        (chunk.at, chunk.at.saturating_add(size))
+    }));
     let end = chunks.iter().map(|chunk| chunk.start + chunk.size).max();
     let size = end
         .unwrap_or(0)
@@ -110,7 +127,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         kept: RefCell::default(),
     };
     out.disk("", &chunks);
-    Ok(())
+    outside(disk, used, "unused", out)
+}
+
+/// Sums and settings of the image itself are a few numbers between many zeros.
+fn is_setting(data: &[u8]) -> bool {
+    data.iter().filter(|byte| **byte != 0).count() <= 32
 }
 
 /// Takes a value of the list: the key it is in, its own key, and itself.
@@ -193,7 +215,7 @@ fn part(list: &[u8], from: u64, all: &mut Vec<Chunk>, out: &mut dyn Out) -> io::
     if count > rows.len() {
         return Err(damaged());
     }
-    out.hold(64 * count as u64)?;
+    out.hold(96 * count as u64)?;
     for row in &rows[..count] {
         let how = match big32(row, 0) {
             0 | 2 => How::Zeros,
@@ -293,7 +315,7 @@ impl Chunks<'_> {
             }
         };
         let bytes = match chunk.how {
-            How::Deflate => exactly(&mut flate2::read::ZlibDecoder::new(packed), chunk.size)?,
+            How::Deflate => super::zlib(packed, chunk.size)?,
             How::Bzip2 => library(compress::Kind::Bzip2)?,
             How::Xz => library(compress::Kind::Xz)?,
             How::Lzfse => lzfse::lzfse(packed, chunk.size as usize, &self.meter)?,
@@ -388,5 +410,8 @@ fn adc(mut packed: &[u8], size: usize) -> io::Result<Vec<u8>> {
         }
         packed = &rest[used..];
     }
-    Ok(out)
+    match super::is_empty(packed) {
+        true => Ok(out),
+        false => Err(damaged()),
+    }
 }

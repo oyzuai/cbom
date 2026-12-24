@@ -5,7 +5,7 @@ use super::{
     cab::Exactly,
     compress::TOO_MUCH,
     damaged,
-    disk::{array, bytes, has, u16_at, u32_at, Disk, Pieces},
+    disk::{array, bytes, has, u16_at, u32_at, Disk, Pieces, Runs},
     Out, Room,
 };
 use crate::shortened;
@@ -60,7 +60,7 @@ fn opened<'a>(
     out: &mut dyn Out,
 ) -> io::Result<Content<'a>> {
     out.pay(LISTED)?;
-    let mut input = Pieces::new(disk, vec![(Some(at), size)], size);
+    let mut input = Pieces::new(disk, Runs::one(at, size), size);
     Ok(match how {
         How::Plain => Box::new(input),
         How::Deflate => Box::new(flate2::read::DeflateDecoder::new(input)),

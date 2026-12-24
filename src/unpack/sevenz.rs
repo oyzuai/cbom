@@ -5,7 +5,8 @@ use super::{
     cab::Exactly,
     compress::{self, TOO_MUCH},
     damaged,
-    disk::{bytes, has, u32_at, u64_at, Disk, Pieces},
+    disk::{bytes, has, u32_at, u64_at, Disk, Pieces, Runs},
+    used::outside,
     Meter, Out, Room,
 };
 use lzma_rust2::filter::{bcj::BcjReader, bcj2::Bcj2Reader, delta::DeltaReader};
@@ -55,6 +56,13 @@ struct Streams {
     folders: Vec<Folder>,
     /// The sizes of the files in each folder.
     files: Vec<Vec<u64>>,
+}
+
+impl Streams {
+    fn mark(&self, used: &mut Vec<(u64, u64)>) {
+        let packed = self.packed.iter();
+        used.extend(packed.map(|(at, size)| (*at, at.saturating_add(*size))));
+    }
 }
 
 struct List<'a> {
@@ -338,11 +346,12 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
+pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let meter = out.meter();
-    let end = end(disk).ok_or_else(damaged)?;
+    end(disk).ok_or_else(damaged)?;
     let head = bytes(disk, 0, START, &meter)?;
     let (at, size) = (START + u64_at(&head, 12), u64_at(&head, 20));
+    let mut used = vec![(0, START), (at, at + size)];
     let mut room = Room::default();
     if size > MAX_LIST {
         return Err(damaged());
@@ -359,6 +368,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             meter: meter.clone(),
         }
         .streams()?;
+        streams.mark(&mut used);
         let [folder] = &streams.folders[..] else {
             return Err(damaged());
         };
@@ -371,7 +381,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             Ok(content) => content,
             Err(reason) => {
                 out.missed("(files)", reason);
-                return Ok(end);
+                return Ok(());
             }
         };
         let mut unpacked = Vec::new();
@@ -379,7 +389,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         list = unpacked;
     }
     if list.is_empty() {
-        return Ok(end);
+        return outside(disk, used, "unused", out);
     }
     let mut list = List {
         rest: &list,
@@ -398,6 +408,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             _ => return Err(damaged()),
         }
     }
+    streams.mark(&mut used);
     let size: usize = names.iter().map(|entry| entry.name.len() + 64).sum();
     out.hold(size as u64)?;
     for entry in names.iter().filter(|entry| !entry.has_content) {
@@ -410,6 +421,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         let folder = streams.folders.get(index).ok_or_else(damaged)?;
         let mut content = opened(disk, &streams, index, first, &mut room, out)?;
         first += folder.packed.len();
+        if files.is_empty() {
+            match &mut content {
+                Ok(content) => out.file("(file without a name)", content),
+                Err(reason) => out.missed("(file without a name)", reason),
+            }
+        }
         for size in files {
             let (name, is_link) = names.next().map_or_else(
                 || ("(file without a name)".into(), false),
@@ -432,7 +449,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     for entry in names {
         out.missed(&entry.name, "is not in the archive that lists it");
     }
-    Ok(end)
+    outside(disk, used, "unused", out)
 }
 
 impl Folder {
@@ -503,7 +520,7 @@ impl<'a> Make<'a, '_> {
         }
         let packed = self.folder.packed.iter().position(|input| *input == number);
         let (at, size) = self.inputs[packed.ok_or_else(damaged)?];
-        let input = Pieces::new(self.disk, vec![(Some(at), size)], size);
+        let input = Pieces::new(self.disk, Runs::one(at, size), size);
         Ok(Ok(Box::new(io::BufReader::new(input))))
     }
 
