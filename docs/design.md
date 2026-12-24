@@ -134,6 +134,12 @@ and the source map leads back.
 
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
 
+A connection is TLS if its address says so (`crypto/address.rs`): `fetch("https://…")`,
+`LWP::UserAgent`, `requests.get("https://…")`. The readers of Python, JavaScript and
+scripts have a `connections.rs` each, with the libraries they know and where these take
+the address. An address that isn't known, and one with `https:` that goes to something
+unknown, are reported as not read.
+
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
 and functions, `scripts/program.rs` follows what a name stands for, and
