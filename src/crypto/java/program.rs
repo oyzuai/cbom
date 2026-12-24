@@ -80,7 +80,7 @@ const MAX_KEPT: usize = 512 << 20;
 /// How much is done to put it all together.
 const MAX_WORK: usize = 200_000_000;
 /// The longest text that is put together. Names of algorithms are shorter.
-const MAX_LENGTH: usize = 128;
+pub(super) const MAX_LENGTH: usize = 128;
 /// Real programs put a few hundred together.
 const MAX_MADE: usize = 100_000;
 /// How often texts are put together out of others that were.
