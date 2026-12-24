@@ -1,0 +1,82 @@
+# Made for the tests of oyzu-cbom.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Signs with MD5, says this text
+Parameters:
+  Policy:
+    Type: String
+    Default: ELBSecurityPolicy-2016-08
+Mappings:
+  Sizes:
+    planted:
+      KeySpec: RSA_4096
+Resources:
+  DataKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: The default kind
+  SigningKey:
+    Type: AWS::KMS::Key
+    Properties:
+      KeySpec: ECC_NIST_P384
+      KeyUsage: SIGN_VERIFY
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: planted.example
+      KeyAlgorithm: EC_prime256v1
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: !Ref Policy
+      Certificates:
+        - CertificateArn: !Ref Certificate
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "200"
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Subnets: [subnet-1, subnet-2]
+  Volume:
+    Type: AWS::EC2::Volume
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Size: 10
+      Encrypted: true
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DataKey.Arn
+  Server:
+    Type: AWS::EC2::Instance
+    Metadata:
+      AWS::CloudFormation::Init:
+        config:
+          files:
+            /etc/nginx/conf.d/planted.conf:
+              content: !Sub |
+                server {
+                  server_name ${AWS::StackName}.example;
+                  listen 443 ssl;
+                  ssl_protocols TLSv1.3;
+                }
+    Properties:
+      ImageId: ami-1
+      InstanceType: t3.micro
+      UserData:
+        Fn::Base64:
+          Fn::Join:
+            - ""
+            - - "#!/bin/bash\n"
+              - "openssl req -x509 -newkey rsa:3072 -subj /CN="
+              - !Ref AWS::StackName
+              - " -keyout /etc/k.pem -out /etc/c.pem\n"
+              - "sha512sum /etc/c.pem\n"

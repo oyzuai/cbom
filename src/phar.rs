@@ -8,9 +8,6 @@ use std::sync::LazyLock;
 
 /// PHP takes what is behind this for the list of files.
 const END: &[u8] = b"__HALT_COMPILER();";
-/// Made once, since that takes longer than most files.
-static SEARCH: LazyLock<AhoCorasick> =
-    LazyLock::new(|| AhoCorasick::new([END]).expect("one fixed word"));
 /// The program that runs PHP can be put before it, with these words in it too.
 const MAX_ENDS: usize = 64;
 /// What a file takes in the list, at least.
@@ -33,6 +30,9 @@ pub fn program(bytes: &[u8]) -> &[u8] {
 }
 
 fn parts(bytes: &[u8]) -> (&[u8], Vec<Packed<'_>>, Option<&'static str>) {
+    // Made once, since an artifact can have a million files in it.
+    static SEARCH: LazyLock<AhoCorasick> =
+        LazyLock::new(|| AhoCorasick::new([END]).expect("one fixed word"));
     let mut wrong = None;
     for found in SEARCH.find_iter(bytes).take(MAX_ENDS) {
         let behind = &bytes[found.end()..];
