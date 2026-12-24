@@ -2046,6 +2046,53 @@
         "evidence": "config"
       }
     ],
+    "windows": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "own-call"
+      },
+      {
+        "name": "AES-XTS-256",
+        "kind": "cipher",
+        "evidence": "own-call"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
     "android": [
       {
         "name": "AES-CCM-256",
@@ -2421,22 +2468,6 @@
       "shape": "Jar without cryptography",
       "planted": [],
       "coverage": "covered"
-    },
-    {
-      "artifact": "lookup.jar",
-      "stack": "Java",
-      "shape": "Jar that asks by reflection",
-      "planted": [
-        "looked-up"
-      ],
-      "coverage": "partial",
-      "unread": [
-        "an algorithm is chosen when it runs",
-        "looks up a method by a name that is chosen when it runs"
-      ],
-      "misses": {
-        "RC2-ECB": "The call is looked up by its name, which is reported"
-      }
     },
     {
       "artifact": "Planted.dll",
@@ -3368,6 +3399,34 @@
       "shape": "Rock without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "windows.tar.gz",
+      "stack": "Windows scripts",
+      "shape": "PowerShell, batch file and registry",
+      "planted": [
+        "windows"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
+      "artifact": "lookup.jar",
+      "stack": "Java",
+      "shape": "Jar that asks by reflection",
+      "planted": [
+        "looked-up"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
+      ],
+      "misses": {
+        "RC2-ECB": "The call is looked up by its name, which is reported"
+      }
     },
     {
       "artifact": "android-debug.apk",

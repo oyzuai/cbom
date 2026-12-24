@@ -26,7 +26,6 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -95,6 +94,8 @@ the lists under the table say what is known to go wrong.
 | Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
@@ -103,8 +104,6 @@ the lists under the table say what is known to go wrong.
 
 ## Not found
 
-- RC2-ECB. The call is looked up by its name, which is reported.
-  In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
@@ -115,6 +114,8 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on x86-64).
 - MD5. Native code is not read yet.
   In: C and C++ (Program for Linux that uses OpenSSL).
+- RC2-ECB. The call is looked up by its name, which is reported.
+  In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 
 ## Found in part
 
@@ -170,7 +171,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
-| PowerShell, batch files | – | – | Not yet |
+| PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
 
 ### Packages and apps
