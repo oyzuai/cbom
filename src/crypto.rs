@@ -601,9 +601,10 @@ impl Detector for Cryptography {
                 "go.sum" => return Ok(()),
                 name if [".csproj", ".props", ".targets"]
                     .iter()
-                    .any(|end| name.ends_with(end)) =>
+                    .any(|end| name.ends_with(end))
+                    && dotnet::project(self, file) =>
                 {
-                    dotnet::project(self, file);
+                    return Ok(());
                 }
                 _ => {}
             }

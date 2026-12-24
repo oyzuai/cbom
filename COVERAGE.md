@@ -334,6 +334,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - C# source that uses a library for cryptography, such as `BCrypt.Net`, is
   reported as not read, by a list of libraries. One that isn't in it, and
   commands that C# source runs, are not looked for yet, and nothing is said.
+- .NET's `HttpClient` with an `https` address is not listed as using TLS.
 - C# source is read as a current .NET builds it, with every other choice of an
   `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app

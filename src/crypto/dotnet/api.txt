@@ -893,15 +893,25 @@ System.Security.Authentication.SslProtocols
  .ctor()
  Create()~Aes
  Create(string)~Aes
+ DecryptKeyWrap(?)byte[]*
+ DecryptKeyWrap(?,?)int*
+ DecryptKeyWrap(byte[])byte[]
+ DecryptKeyWrapCore(?,?)int*
  DecryptKeyWrapPadded(?)byte[]*
  DecryptKeyWrapPadded(?,?)int*
  DecryptKeyWrapPadded(byte[])byte[]
  DecryptKeyWrapPaddedCore(?,?)int*
+ EncryptKeyWrap(?)byte[]*
+ EncryptKeyWrap(?,?)*
+ EncryptKeyWrap(byte[])byte[]
+ EncryptKeyWrapCore(?,?)*
  EncryptKeyWrapPadded(?)byte[]*
  EncryptKeyWrapPadded(?,?)*
  EncryptKeyWrapPadded(byte[])byte[]
  EncryptKeyWrapPaddedCore(?,?)*
+ GetKeyWrapLength(int)int
  GetKeyWrapPaddedLength(int)int
+ TryDecryptKeyWrap(?,?,?)bool*
  TryDecryptKeyWrapPadded(?,?,?)bool*
 ~AesCcm
  .ctor(?)*
@@ -912,6 +922,7 @@ System.Security.Authentication.SslProtocols
  Encrypt(?,?,?,?,?)*
  Encrypt(byte[],byte[],byte[],byte[],byte[])
  get_IsSupported()bool
+ get_KeySizeInBytes()int
  get_NonceByteSizes()~KeySizes
  get_TagByteSizes()~KeySizes
 ~AesCng ~Aes
@@ -933,6 +944,7 @@ System.Security.Authentication.SslProtocols
  Encrypt(?,?,?,?,?)*
  Encrypt(byte[],byte[],byte[],byte[],byte[])
  get_IsSupported()bool
+ get_KeySizeInBytes()int
  get_NonceByteSizes()~KeySizes
  get_TagByteSizes()~KeySizes
  get_TagSizeInBytes()?*
@@ -1049,6 +1061,8 @@ System.Security.Authentication.SslProtocols
  GetHashCode()int
  ToString()string
  get_Algorithm()string
+ get_CompositeMLDsa()~CngAlgorithm
+ get_CompositeMLKem()~CngAlgorithm
  get_ECDiffieHellman()~CngAlgorithm
  get_ECDiffieHellmanP256()~CngAlgorithm
  get_ECDiffieHellmanP384()~CngAlgorithm
@@ -1075,6 +1089,8 @@ System.Security.Authentication.SslProtocols
  GetHashCode()int
  ToString()string
  get_AlgorithmGroup()string
+ get_CompositeMLDsa()~CngAlgorithmGroup
+ get_CompositeMLKem()~CngAlgorithmGroup
  get_DiffieHellman()~CngAlgorithmGroup
  get_Dsa()~CngAlgorithmGroup
  get_ECDiffieHellman()~CngAlgorithmGroup
@@ -1185,6 +1201,7 @@ System.Security.Authentication.SslProtocols
  None=0
  Signing=2
 ~CngProperty
+ .ctor(string,?,~CngPropertyOptions)*
  .ctor(string,byte[],~CngPropertyOptions)*
  Equals(?)bool
  Equals(~CngProperty)bool*
@@ -1307,6 +1324,80 @@ System.Security.Authentication.SslProtocols
 ~CompositeMLDsaCng ~CompositeMLDsa
  .ctor(~CngKey)
  GetKey()~CngKey
+~CompositeMLKem
+ .ctor(~CompositeMLKemAlgorithm)
+ Decapsulate(?,?)*
+ Decapsulate(byte[])byte[]
+ DecapsulateCore(?,?)*
+ Dispose()
+ Dispose(bool)
+ Encapsulate(?,?)
+ Encapsulate(?,?)*
+ EncapsulateCore(?,?)*
+ ExportDecapsulationKey()byte[]
+ ExportDecapsulationKey(?)int*
+ ExportDecapsulationKeyCore(?)int*
+ ExportEncapsulationKey()byte[]
+ ExportEncapsulationKey(?)int*
+ ExportEncapsulationKeyCore(?)int*
+ ExportEncryptedPkcs8PrivateKey(?,~PbeParameters)byte[]*
+ ExportEncryptedPkcs8PrivateKey(string,~PbeParameters)byte[]
+ ExportEncryptedPkcs8PrivateKeyPem(?,~PbeParameters)string*
+ ExportEncryptedPkcs8PrivateKeyPem(string,~PbeParameters)string
+ ExportPkcs8PrivateKey()byte[]
+ ExportPkcs8PrivateKeyPem()string
+ ExportSubjectPublicKeyInfo()byte[]
+ ExportSubjectPublicKeyInfoPem()string
+ GenerateKey(~CompositeMLKemAlgorithm)~CompositeMLKem
+ ImportDecapsulationKey(~CompositeMLKemAlgorithm,?)~CompositeMLKem*
+ ImportDecapsulationKey(~CompositeMLKemAlgorithm,byte[])~CompositeMLKem
+ ImportEncapsulationKey(~CompositeMLKemAlgorithm,?)~CompositeMLKem*
+ ImportEncapsulationKey(~CompositeMLKemAlgorithm,byte[])~CompositeMLKem
+ ImportEncryptedPkcs8PrivateKey(?,?)~CompositeMLKem*
+ ImportEncryptedPkcs8PrivateKey(string,byte[])~CompositeMLKem
+ ImportFromEncryptedPem(?,?)~CompositeMLKem*
+ ImportFromEncryptedPem(string,byte[])~CompositeMLKem
+ ImportFromEncryptedPem(string,string)~CompositeMLKem
+ ImportFromPem(?)~CompositeMLKem*
+ ImportFromPem(string)~CompositeMLKem
+ ImportPkcs8PrivateKey(?)~CompositeMLKem*
+ ImportPkcs8PrivateKey(byte[])~CompositeMLKem
+ ImportSubjectPublicKeyInfo(?)~CompositeMLKem*
+ ImportSubjectPublicKeyInfo(byte[])~CompositeMLKem
+ IsAlgorithmSupported(~CompositeMLKemAlgorithm)bool
+ TryExportDecapsulationKey(?,?)bool*
+ TryExportEncapsulationKey(?,?)bool*
+ TryExportEncryptedPkcs8PrivateKey(?,~PbeParameters,?,?)bool*
+ TryExportEncryptedPkcs8PrivateKey(string,~PbeParameters,?,?)bool*
+ TryExportPkcs8PrivateKey(?,?)bool*
+ TryExportPkcs8PrivateKeyCore(?,?)bool*
+ TryExportSubjectPublicKeyInfo(?,?)bool*
+ get_Algorithm()~CompositeMLKemAlgorithm
+~CompositeMLKemAlgorithm
+ Equals(?)bool
+ Equals(~CompositeMLKemAlgorithm)bool
+ GetHashCode()int
+ ToString()string
+ get_CiphertextSizeInBytes()int
+ get_MLKem1024WithECDiffieHellmanBrainpoolP384r1()~CompositeMLKemAlgorithm
+ get_MLKem1024WithECDiffieHellmanP384()~CompositeMLKemAlgorithm
+ get_MLKem1024WithECDiffieHellmanP521()~CompositeMLKemAlgorithm
+ get_MLKem1024WithRsaOaep3072()~CompositeMLKemAlgorithm
+ get_MLKem1024WithX448()~CompositeMLKemAlgorithm
+ get_MLKem768WithECDiffieHellmanBrainpoolP256r1()~CompositeMLKemAlgorithm
+ get_MLKem768WithECDiffieHellmanP256()~CompositeMLKemAlgorithm
+ get_MLKem768WithECDiffieHellmanP384()~CompositeMLKemAlgorithm
+ get_MLKem768WithRsaOaep2048()~CompositeMLKemAlgorithm
+ get_MLKem768WithRsaOaep3072()~CompositeMLKemAlgorithm
+ get_MLKem768WithRsaOaep4096()~CompositeMLKemAlgorithm
+ get_MLKem768WithX25519()~CompositeMLKemAlgorithm
+ get_Name()string
+ get_SharedSecretSizeInBytes()int
+ op_Equality(~CompositeMLKemAlgorithm,~CompositeMLKemAlgorithm)bool
+ op_Inequality(~CompositeMLKemAlgorithm,~CompositeMLKemAlgorithm)bool
+~CompositeMLKemCng ~CompositeMLKem
+ .ctor(~CngKey)
+ GetKey()~CngKey
 ~CryptoAPITransform
  Clear()
  Dispose()
@@ -1408,6 +1499,11 @@ System.Security.Authentication.SslProtocols
  HmacDataAsync(~HashAlgorithmName,byte[],?,?)?*
  TryHashData(~HashAlgorithmName,?,?,?)bool*
  TryHmacData(~HashAlgorithmName,?,?,?,?)bool*
+ VerifyHmac(~HashAlgorithmName,?,?,?)bool*
+ VerifyHmac(~HashAlgorithmName,byte[],?,byte[])bool*
+ VerifyHmac(~HashAlgorithmName,byte[],byte[],byte[])bool*
+ VerifyHmacAsync(~HashAlgorithmName,?,?,?,?)?*
+ VerifyHmacAsync(~HashAlgorithmName,byte[],?,byte[],?)?*
  ZeroMemory(?)*
 ~CryptographicUnexpectedOperationException ~CryptographicException
  .ctor()
@@ -1810,6 +1906,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=128
  HashSizeInBytes=16
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
 ~HMACRIPEMD160 ~HMAC
  .ctor()
  .ctor(byte[])
@@ -1827,6 +1928,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=160
  HashSizeInBytes=20
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
 ~HMACSHA256 ~HMAC
  .ctor()
  .ctor(byte[])
@@ -1840,6 +1946,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=256
  HashSizeInBytes=32
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
 ~HMACSHA384 ~HMAC
  .ctor()
  .ctor(byte[])
@@ -1853,6 +1964,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=384
  HashSizeInBytes=48
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
  get_ProduceLegacyHmacValues()bool
  set_ProduceLegacyHmacValues(bool)
 ~HMACSHA3_256 ~HMAC
@@ -1868,6 +1984,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=256
  HashSizeInBytes=32
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
  get_IsSupported()bool
 ~HMACSHA3_384 ~HMAC
  .ctor()
@@ -1882,6 +2003,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=384
  HashSizeInBytes=48
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
  get_IsSupported()bool
 ~HMACSHA3_512 ~HMAC
  .ctor()
@@ -1896,6 +2022,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=512
  HashSizeInBytes=64
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
  get_IsSupported()bool
 ~HMACSHA512 ~HMAC
  .ctor()
@@ -1910,6 +2041,11 @@ System.Security.Authentication.SslProtocols
  HashSizeInBits=512
  HashSizeInBytes=64
  TryHashData(?,?,?,?)bool*
+ Verify(?,?,?)bool*
+ Verify(byte[],?,byte[])bool
+ Verify(byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],?)?*
  get_ProduceLegacyHmacValues()bool
  set_ProduceLegacyHmacValues(bool)
 ~HashAlgorithm
@@ -1956,6 +2092,106 @@ System.Security.Authentication.SslProtocols
  get_SHA512()~HashAlgorithmName*
  op_Equality(~HashAlgorithmName,~HashAlgorithmName)bool*
  op_Inequality(~HashAlgorithmName,~HashAlgorithmName)bool*
+~Hpke
+ .ctor(~HpkeSuite)
+ CreatePskRecipient(?,?,?,?)~HpkeRecipient*
+ CreatePskRecipient(byte[],byte[],byte[],byte[])~HpkeRecipient
+ CreatePskRecipientCore(?,?,?,?)~HpkeRecipient*
+ CreatePskSender(?,?,?,?)~HpkeSender*
+ CreatePskSender(byte[],byte[],?,byte[])~HpkeSender
+ CreatePskSenderCore(?,?,?,?)~HpkeSender*
+ CreateRecipient(?,?)~HpkeRecipient*
+ CreateRecipient(byte[],byte[])~HpkeRecipient
+ CreateRecipientCore(?,?)~HpkeRecipient*
+ CreateSender(?,?)~HpkeSender*
+ CreateSenderCore(?,?)~HpkeSender*
+ DeriveKey(~HpkeSuite,?)~Hpke*
+ DeriveKey(~HpkeSuite,byte[])~Hpke
+ Dispose()
+ Dispose(bool)
+ ExportDecapsulationKey()byte[]
+ ExportDecapsulationKey(?)*
+ ExportDecapsulationKeyCore(?)*
+ ExportEncapsulationKey()byte[]
+ ExportEncapsulationKey(?)*
+ ExportEncapsulationKeyCore(?)*
+ GenerateKey(~HpkeSuite)~Hpke
+ ImportDecapsulationKey(~HpkeSuite,?)~Hpke*
+ ImportDecapsulationKey(~HpkeSuite,byte[])~Hpke
+ ImportEncapsulationKey(~HpkeSuite,?)~Hpke*
+ ImportEncapsulationKey(~HpkeSuite,byte[])~Hpke
+ IsSupported(~HpkeSuite)bool
+ Open(?,?,?,?)byte[]*
+ Open(?,?,?,?,?)*
+ Open(byte[],byte[],byte[],byte[])byte[]
+ OpenCore(?,?,?,?,?)*
+ Seal(?,?,?,?,?)*
+ Seal(byte[],?,?,byte[],byte[])
+ SealCore(?,?,?,?,?)*
+ get_Suite()~HpkeSuite
+~HpkeAead
+ AES_128_GCM=1
+ AES_256_GCM=2
+ ChaCha20Poly1305=3
+~HpkeKdf
+ HKDF_SHA256=1
+ HKDF_SHA384=2
+ HKDF_SHA512=3
+ SHAKE128=16
+ SHAKE256=17
+~HpkeKem
+ DHKEM_P256_HKDF_SHA256=16
+ DHKEM_P384_HKDF_SHA384=17
+ DHKEM_P521_HKDF_SHA512=18
+ DHKEM_X25519_HKDF_SHA256=32
+ MLKEM1024_P384=81
+ MLKEM768_P256=80
+ MLKEM_1024=66
+ MLKEM_512=64
+ MLKEM_768=65
+~HpkeRecipient
+ .ctor(~HpkeSuite)
+ Dispose()
+ Dispose(bool)
+ Export(?,?)*
+ Export(?,int)byte[]*
+ Export(byte[],int)byte[]
+ ExportCore(?,?)*
+ Open(?,?)byte[]*
+ Open(?,?,?)*
+ Open(byte[],byte[])byte[]
+ OpenCore(?,?,?)*
+ get_Suite()~HpkeSuite
+~HpkeSender
+ .ctor(~HpkeSuite)
+ Dispose()
+ Dispose(bool)
+ Export(?,?)*
+ Export(?,int)byte[]*
+ Export(byte[],int)byte[]
+ ExportCore(?,?)*
+ Seal(?,?)byte[]*
+ Seal(?,?,?)*
+ Seal(byte[],byte[])byte[]
+ SealCore(?,?,?)*
+ get_Suite()~HpkeSuite
+~HpkeSuite
+ .ctor(~HpkeKem,~HpkeKdf,~HpkeAead)*
+ Equals(?)bool
+ Equals(~HpkeSuite)bool
+ GetCiphertextLength(int)int
+ GetHashCode()int
+ ToString()string
+ get_AeadAlgorithm()~HpkeAead*
+ get_AeadTagSizeInBytes()int
+ get_DecapsulationKeySizeInBytes()int
+ get_EncapsulatedSecretSizeInBytes()int
+ get_EncapsulationKeySizeInBytes()int
+ get_KdfAlgorithm()~HpkeKdf*
+ get_KemAlgorithm()~HpkeKem*
+ get_Name()string
+ op_Equality(~HpkeSuite,~HpkeSuite)bool
+ op_Inequality(~HpkeSuite,~HpkeSuite)bool
 ~ICryptoTransform
  TransformBlock(byte[],int,int,byte[],int)int
  TransformFinalBlock(byte[],int,int)byte[]
@@ -1982,6 +2218,10 @@ System.Security.Authentication.SslProtocols
  GetHashAndReset(?)int*
  TryGetCurrentHash(?,?)bool*
  TryGetHashAndReset(?,?)bool*
+ VerifyCurrentHash(?)bool*
+ VerifyCurrentHash(byte[])bool
+ VerifyHashAndReset(?)bool*
+ VerifyHashAndReset(byte[])bool
  get_AlgorithmName()~HashAlgorithmName*
  get_HashLengthInBytes()int
 ~KeyNumber
@@ -2016,6 +2256,15 @@ System.Security.Authentication.SslProtocols
  HashDataAsync(?,?,?,?,?)?*
  HashDataAsync(?,?,int,?,?)?*
  HashDataAsync(byte[],?,int,byte[],?)?*
+ Verify(?,?,?,?)bool*
+ Verify(byte[],?,byte[],byte[])bool
+ Verify(byte[],byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],byte[],?)?*
+ VerifyCurrentHash(?)bool*
+ VerifyCurrentHash(byte[])bool
+ VerifyHashAndReset(?)bool*
+ VerifyHashAndReset(byte[])bool
  get_IsSupported()bool
 ~Kmac256
  .ctor(?,?)*
@@ -2035,6 +2284,15 @@ System.Security.Authentication.SslProtocols
  HashDataAsync(?,?,?,?,?)?*
  HashDataAsync(?,?,int,?,?)?*
  HashDataAsync(byte[],?,int,byte[],?)?*
+ Verify(?,?,?,?)bool*
+ Verify(byte[],?,byte[],byte[])bool
+ Verify(byte[],byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],byte[],?)?*
+ VerifyCurrentHash(?)bool*
+ VerifyCurrentHash(byte[])bool
+ VerifyHashAndReset(?)bool*
+ VerifyHashAndReset(byte[])bool
  get_IsSupported()bool
 ~KmacXof128
  .ctor(?,?)*
@@ -2054,6 +2312,15 @@ System.Security.Authentication.SslProtocols
  HashDataAsync(?,?,?,?,?)?*
  HashDataAsync(?,?,int,?,?)?*
  HashDataAsync(byte[],?,int,byte[],?)?*
+ Verify(?,?,?,?)bool*
+ Verify(byte[],?,byte[],byte[])bool
+ Verify(byte[],byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],byte[],?)?*
+ VerifyCurrentHash(?)bool*
+ VerifyCurrentHash(byte[])bool
+ VerifyHashAndReset(?)bool*
+ VerifyHashAndReset(byte[])bool
  get_IsSupported()bool
 ~KmacXof256
  .ctor(?,?)*
@@ -2073,6 +2340,15 @@ System.Security.Authentication.SslProtocols
  HashDataAsync(?,?,?,?,?)?*
  HashDataAsync(?,?,int,?,?)?*
  HashDataAsync(byte[],?,int,byte[],?)?*
+ Verify(?,?,?,?)bool*
+ Verify(byte[],?,byte[],byte[])bool
+ Verify(byte[],byte[],byte[],byte[])bool
+ VerifyAsync(?,?,?,?,?)?*
+ VerifyAsync(byte[],?,byte[],byte[],?)?*
+ VerifyCurrentHash(?)bool*
+ VerifyCurrentHash(byte[])bool
+ VerifyHashAndReset(?)bool*
+ VerifyHashAndReset(byte[])bool
  get_IsSupported()bool
 ~MACTripleDES ~KeyedHashAlgorithm
  .ctor()
@@ -2375,6 +2651,8 @@ System.Security.Authentication.SslProtocols
  Decrypt(?)
  Decrypt(?,?)
  Decrypt(?,~AsymmetricAlgorithm)
+ Decrypt(?,~CompositeMLKem)
+ Decrypt(?,~MLKem)
  Encode()byte[]
  Encrypt()
  Encrypt(?)
@@ -2771,6 +3049,7 @@ System.Security.Authentication.SslProtocols
  .ctor()
  .ctor(?,bool)
  DuplicateHandle()~SafeEvpPKeyHandle
+ OpenKeyFromProvider(?,string,string)~SafeEvpPKeyHandle
  OpenKeyFromProvider(string,string)~SafeEvpPKeyHandle
  OpenPrivateKeyFromEngine(string,string)~SafeEvpPKeyHandle
  OpenPublicKeyFromEngine(string,string)~SafeEvpPKeyHandle
@@ -3045,6 +3324,61 @@ System.Security.Authentication.SslProtocols
  .ctor(string,~CngProvider,~CngKeyOpenOptions)*
 ~TripleDESCryptoServiceProvider ~TripleDES
  .ctor()
+~X25519DiffieHellman
+ .ctor()
+ DeriveRawSecretAgreement(?,?)*
+ DeriveRawSecretAgreement(~X25519DiffieHellman)byte[]
+ DeriveRawSecretAgreement(~X25519DiffieHellman,?)*
+ DeriveRawSecretAgreement(byte[])byte[]
+ DeriveRawSecretAgreementCore(?,?)*
+ DeriveRawSecretAgreementCore(~X25519DiffieHellman,?)*
+ Dispose()
+ Dispose(bool)
+ ExportEncryptedPkcs8PrivateKey(?,~PbeParameters)byte[]*
+ ExportEncryptedPkcs8PrivateKey(string,~PbeParameters)byte[]
+ ExportEncryptedPkcs8PrivateKeyPem(?,~PbeParameters)string*
+ ExportEncryptedPkcs8PrivateKeyPem(string,~PbeParameters)string
+ ExportPkcs8PrivateKey()byte[]
+ ExportPkcs8PrivateKeyPem()string
+ ExportPrivateKey()byte[]
+ ExportPrivateKey(?)*
+ ExportPrivateKeyCore(?)*
+ ExportPublicKey()byte[]
+ ExportPublicKey(?)*
+ ExportPublicKeyCore(?)*
+ ExportSubjectPublicKeyInfo()byte[]
+ ExportSubjectPublicKeyInfoPem()string
+ GenerateKey()~X25519DiffieHellman
+ ImportEncryptedPkcs8PrivateKey(?,?)~X25519DiffieHellman*
+ ImportEncryptedPkcs8PrivateKey(string,byte[])~X25519DiffieHellman
+ ImportFromEncryptedPem(?,?)~X25519DiffieHellman*
+ ImportFromEncryptedPem(string,byte[])~X25519DiffieHellman
+ ImportFromEncryptedPem(string,string)~X25519DiffieHellman
+ ImportFromPem(?)~X25519DiffieHellman*
+ ImportFromPem(string)~X25519DiffieHellman
+ ImportPkcs8PrivateKey(?)~X25519DiffieHellman*
+ ImportPkcs8PrivateKey(byte[])~X25519DiffieHellman
+ ImportPrivateKey(?)~X25519DiffieHellman*
+ ImportPrivateKey(byte[])~X25519DiffieHellman
+ ImportPublicKey(?)~X25519DiffieHellman*
+ ImportPublicKey(byte[])~X25519DiffieHellman
+ ImportSubjectPublicKeyInfo(?)~X25519DiffieHellman*
+ ImportSubjectPublicKeyInfo(byte[])~X25519DiffieHellman
+ PrivateKeySizeInBytes=32
+ PublicKeySizeInBytes=32
+ SecretAgreementSizeInBytes=32
+ TryExportEncryptedPkcs8PrivateKey(?,~PbeParameters,?,?)bool*
+ TryExportEncryptedPkcs8PrivateKey(string,~PbeParameters,?,?)bool*
+ TryExportPkcs8PrivateKey(?,?)bool*
+ TryExportPkcs8PrivateKeyCore(?,?)bool*
+ TryExportSubjectPublicKeyInfo(?,?)bool*
+ get_IsSupported()bool
+~X25519DiffieHellmanCng ~X25519DiffieHellman
+ .ctor(~CngKey)
+ GetKey()~CngKey
+~X25519DiffieHellmanOpenSsl ~X25519DiffieHellman
+ .ctor(~SafeEvpPKeyHandle)
+ DuplicateKeyHandle()~SafeEvpPKeyHandle
 ~X509Certificates.DSACertificateExtensions
  CopyWithPrivateKey(this ~X509Certificates.X509Certificate2,~DSA)~X509Certificates.X509Certificate2
  GetDSAPrivateKey(this ~X509Certificates.X509Certificate2)~DSA
@@ -3157,6 +3491,7 @@ System.Security.Authentication.SslProtocols
  .ctor(string,string)
  .ctor(string,string,?)*
  CopyWithPrivateKey(~CompositeMLDsa)~X509Certificates.X509Certificate2
+ CopyWithPrivateKey(~CompositeMLKem)~X509Certificates.X509Certificate2
  CopyWithPrivateKey(~ECDiffieHellman)~X509Certificates.X509Certificate2
  CopyWithPrivateKey(~MLDsa)~X509Certificates.X509Certificate2
  CopyWithPrivateKey(~MLKem)~X509Certificates.X509Certificate2
@@ -3172,6 +3507,8 @@ System.Security.Authentication.SslProtocols
  GetCertContentType(string)?*
  GetCompositeMLDsaPrivateKey()~CompositeMLDsa
  GetCompositeMLDsaPublicKey()~CompositeMLDsa
+ GetCompositeMLKemPrivateKey()~CompositeMLKem
+ GetCompositeMLKemPublicKey()~CompositeMLKem
  GetECDiffieHellmanPrivateKey()~ECDiffieHellman
  GetECDiffieHellmanPublicKey()~ECDiffieHellman
  GetMLDsaPrivateKey()~MLDsa
