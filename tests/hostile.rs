@@ -1065,6 +1065,48 @@ fn long_names_in_many_files_cannot_fill_memory() {
 }
 
 #[test]
+fn long_texts_that_a_program_uses_everywhere_end_somewhere() {
+    let long = "x".repeat(4 << 20);
+    let calls = made::CREATE[..5].repeat(200_000);
+    let kind = format!("Sha256`{long}");
+    let caller = Assembly {
+        method: &long,
+        code: &calls,
+        ..Assembly::default()
+    };
+    let member = Assembly {
+        member: &long,
+        code: &calls,
+        uses: ("System.Security.Cryptography", "Aes"),
+        ..Assembly::default()
+    };
+    // `new` of its own type.
+    let makes = [0x73, 1, 0, 0, 0x06].repeat(200_000);
+    let kind = Assembly {
+        kind: &kind,
+        method: ".ctor",
+        code: &makes,
+        ..Assembly::default()
+    };
+    let signature = Assembly {
+        uses: ("System.Security.Cryptography", "Rfc2898DeriveBytes"),
+        member: ".ctor",
+        signature: &[&[0x20, 2, 1][..], &vec![0x0e; 16 << 20]].concat(),
+        code: &calls,
+        ..Assembly::default()
+    };
+    for (name, assembly) in [
+        ("caller", caller),
+        ("member", member),
+        ("kind", kind),
+        ("signature", signature),
+    ] {
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        assert!(said.contains(" 1 findings"), "{name}: {said}");
+    }
+}
+
+#[test]
 fn many_methods_with_the_same_code_end_somewhere() {
     let shared = Assembly {
         methods: 400_000,
