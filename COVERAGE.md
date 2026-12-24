@@ -114,6 +114,7 @@ the lists under the table say what is known to go wrong.
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
 | Azure templates | Bicep and JSON | In part, and it says so | 2 of 2 | 1 of 1 | 2 of 2 | 2 of 2 | – | 1 of 1 | – | – |
 | Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Puppet and Chef | Manifests, recipes, attributes | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 5 of 5 | – | 2 of 2 | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | Android | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
@@ -286,7 +287,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Bicep, Azure Resource Manager | Templates and their parameters | **Started** | **Started** |
 | Pulumi | Programs in YAML, settings of stacks | **Started** | **Started** |
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
-| Chef, Puppet | – | – | Not yet |
+| Chef, Puppet | Manifests, recipes, attributes, templates | **Started** | **Started** |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
