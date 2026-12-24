@@ -2,7 +2,7 @@
 //! themselves, and only `https://…` says that they do.
 
 /// Reasons for what isn't read, the same in all languages.
-pub(super) const ADDRESS: &str =
+pub(crate) const ADDRESS: &str =
     "connects to an address that is only known when it runs, maybe with TLS";
 pub(super) const HANDED: &str =
     "gives an https address to something that isn't known, maybe to use TLS";

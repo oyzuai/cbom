@@ -107,6 +107,22 @@ const FILES: &[(&str, &str)] = &[
         include_str!("corpus/src/settings/windows/schannel.reg"),
     ),
     (
+        "main.bicep",
+        include_str!("corpus/src/settings/azure/main.bicep"),
+    ),
+    (
+        "site.json",
+        include_str!("corpus/src/settings/azure/site.json"),
+    ),
+    (
+        "Pulumi.yaml",
+        include_str!("corpus/src/settings/pulumi/Pulumi.yaml"),
+    ),
+    (
+        "Pulumi.prod.yaml",
+        include_str!("corpus/src/settings/pulumi/Pulumi.prod.yaml"),
+    ),
+    (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
     ),
@@ -196,6 +212,14 @@ fn a_secret_is_never_repeated() {
         ("a.cmd", "echo SECRET > tls.conf\nfor %%a in (SECRET) do tool --tls-password SECRET SECRET\n\"a SECRET\\tool.exe\" SECRET\n"),
         ("a.cmd", "reg add HKLM\\SCHANNEL\\SECRET /v Enabled /d SECRET\nreg add HKLM\\a /v TlsKey /d SECRET\nfor /f %%a in ('SECRET\n"),
         ("a.reg", "[HKLM\\SCHANNEL\\Ciphers\\SECRET]\n\"Enabled\"=dword:00000001\n[HKLM\\a]\n\"TlsKey\"=\"SECRET\"\n\"Cipher\"=\"SECRET\"\n"),
+        ("a.bicep", "param tls string = 'SECRET'\nvar cipher = 'SECRET'\nresource a 'SECRET' = {\n tlsPassword: 'SECRET'\n algorithm: 'SECRET'\n SECRET: 1\n}\n"),
+        ("a.bicep", "resource a 'A/b@1' = {\n ipsecEncryption: 'SECRET'\n dhGroup: 'SECRET'\n kty: 'SECRET'\n keys: ['SECRET', 'encrypt']\n commandToExecute: 'SECRET md5 SECRET'\n}\n"),
+        ("a.bicep", "module a 'br:SECRET' = {}\nmodule b 'ts/SECRET' = {}\nvar x = '''\nssl_password SECRET;\n'''\nvar y = base64('SECRET', md5('SECRET'))\n"),
+        ("a.bicep", "var tls = '${SECRET}SECRET"),
+        ("a.json", "{\"$schema\": \"https://a/deploymentTemplate.json#\", \"resources\": [{\"type\": \"A/b\", \"apiVersion\": \"1\", \"properties\": {\"tlsKey\": \"[concat('SECRET', SECRET('SECRET'))]\", \"cipher\": \"[SECRET\"}}]}"),
+        ("a.json", "{\"$schema\": \"https://a/deploymentParameters.json#\", \"parameters\": {\"tlsPassword\": {\"value\": \"SECRET\"}, \"algorithm\": {\"value\": [\"SECRET\"]}}}"),
+        ("Pulumi.yaml", "runtime: yaml\nresources:\n  a:\n    type: tls:SECRET\n    properties:\n      tls: {fn::secret: SECRET}\n      cipher: ${SECRET}SECRET\n      algorithm: SECRET\n"),
+        ("Pulumi.a.yaml", "encryptionsalt: v1:SECRET\nsecretsprovider: awskms://SECRET\nencryptedkey: SECRET\nconfig:\n  a:tls: {secure: SECRET}\n  a:cipher: SECRET\n"),
         ("a.sql", "CREATE USER a IDENTIFIED WITH SECRET BY 'SECRET';\nCREATE USER b PASSWORD 'SECRET';\n"),
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
@@ -649,6 +673,84 @@ fn a_text_cannot_take_long() {
     let far = "a\\".repeat(1 << 19);
     let values = many("\"Enabled\"=dword:1\n");
     texts.push(("a.reg", format!("[{far}SCHANNEL\\Ciphers\\RC4]\n{values}")));
+    // Bicep, and the templates of Azure and Pulumi.
+    for part in [
+        "(",
+        "[",
+        "{a: ",
+        "'",
+        "'''",
+        "'${",
+        "'${a}",
+        "'$",
+        "a?b:",
+        "a::b",
+        "a.b",
+        "a(",
+        "param a string\n",
+        "@a()\n",
+        "@allowed(['md5'])\n",
+        "var a = md5\n",
+        "/*",
+        "//\n",
+        "module a './b' = {}\n",
+        "for a in b: ",
+        "if (a) ",
+        "resource a 'b/c@1' = {\n",
+        "resource a 'b/c@1' existing = {\n}\n",
+        "a: 'TLS1_2'\n",
+        "base64(",
+        "base64('md5')\n",
+    ] {
+        texts.push(("a.bicep", many(part)));
+        texts.push(("a.bicep", format!("var tls = {}", many(part))));
+        texts.push((
+            "a.bicep",
+            format!("resource a 'b/c@1' = {{\n{}", many(part)),
+        ));
+    }
+    let schema = "{\"$schema\": \"https://a/deploymentTemplate.json#\", \"resources\": [";
+    for part in [
+        "{\"type\": \"a/b\", \"apiVersion\": \"1\", \"tls\": true},",
+        "{\"resources\": [",
+        "{\"template\": {\"parameters\": ",
+        "{\"tls\": \"[concat('a', 'b')]\"},",
+        "\"[md5]\",",
+    ] {
+        texts.push(("a.json", format!("{schema}{}", many(part))));
+    }
+    for part in [
+        "concat(",
+        "'",
+        "''",
+        "a.",
+        "a[",
+        "concat('a'),",
+        "format('{0}',",
+        "(",
+        "{0}",
+    ] {
+        let text = many(part);
+        texts.push(("a.json", format!("{schema}{{\"tls\": \"[{text}]\"}}]}}")));
+        let text = format!("{schema}{{\"tls\": \"[format('{text}', 'a')]\"}}]}}");
+        texts.push(("a.json", text));
+        let text = "[format('".to_owned() + &long("{0}") + "', '" + &long("tls ") + "')]";
+        let text = format!("{schema}{{\"tls\": \"{text}\"}}]}}");
+        texts.push(("a.json", text));
+    }
+    for part in [
+        " a:\n  type: tls:PrivateKey\n",
+        " - ${tls}\n",
+        " - ${\n",
+        " - $${\n",
+        " - fn::secret: tls\n",
+        " - {fn::toJSON: ",
+        " tls: ${",
+        "${a}",
+    ] {
+        let text = format!("runtime: yaml\nresources:\n{}", many(part));
+        texts.push(("Pulumi.yaml", text));
+    }
     // Tasks of Ansible, and what is filled in.
     let task = "- hosts: a\n  tasks:\n";
     for part in [
@@ -1579,5 +1681,68 @@ fn scripts_in_utf_16_are_read() {
             let answer = walk::bytes(&bytes, "a.ps1", &mut [&mut detector], Limits::default());
             assert_eq!(names(&answer), ["SHA-1"], "{answer}");
         }
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn what_templates_of_azure_and_pulumi_have_is_read() {
+    let azure = |inner: &str| format!("resource a 'Microsoft.A/b@2024-01-01' = {{\n{inner}\n}}\n");
+    let json = |inner: &str| {
+        format!("{{\"$schema\": \"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#\", \"parameters\": {{\"tlsVersion\": {{\"type\": \"string\", \"defaultValue\": \"1.2\"}}}}, \"resources\": [{{\"type\": \"Microsoft.A/b\", \"apiVersion\": \"2024-01-01\", \"properties\": {{{inner}}}}}]}}")
+    };
+    let pulumi = |inner: &str| format!("name: a\nruntime: yaml\nconfig:\n  tls: {{type: string, default: '1.2'}}\nresources:\n  a:\n{inner}outputs:\n  tls: ${{a.tls}}\n");
+    let whole = "\n    properties:\n      ";
+    for (name, text, expected, reason) in [
+        ("a.bicep", azure("minimumTlsVersion: 'TLS1_2'"), vec!["TLS"], ""),
+        ("a.bicep", azure("minimumTlsVersion: oldest"), vec![], "a variable or template"),
+        ("a.bicep", azure("minimumTlsVersion: 'TLS${oldest}'"), vec![], "a variable or template"),
+        ("a.bicep", azure("terminateTLS: false"), vec![], ""),
+        ("a.bicep", azure("terminateTLS: true"), vec!["TLS"], ""),
+        ("a.bicep", azure("enableNonSslPort: true"), vec![], ""),
+        ("a.bicep", azure("sslState: 'SniEnabled'"), vec!["TLS"], ""),
+        ("a.bicep", azure("keyVersion: { keyType: 'Account' }"), vec![], ""),
+        ("a.bicep", azure("kty: 'RSA-HSM'\n keySize: 4096"), vec!["RSA-4096"], ""),
+        ("a.bicep", azure("kty: 'EC', crv: 'P-256', keyOps: ['sign', 'verify']"), vec!["EC-P-256"], ""),
+        ("a.bicep", azure("dhGroup: 'ECP384'\n pfsGroup: 'None'"), vec!["ECDH-P-384"], ""),
+        ("a.bicep", azure("dhGroup: 'Other'"), vec![], "names cryptography"),
+        ("a.bicep", azure("kerberosTicketEncryption: 'RC4-HMAC;AES-256'"), vec!["AES-256", "HMAC-MD5", "RC4"], ""),
+        ("a.bicep", azure("encryptionOperation: 'EnableEncryption'"), vec![], "turns on encryption"),
+        ("a.bicep", azure("encryptionOperation: 'DisableEncryption'"), vec![], ""),
+        ("a.bicep", azure("commandToExecute: 'openssl dgst -sha1 a'"), vec!["SHA-1"], ""),
+        ("a.bicep", azure("commandToExecute: 'powershell -Command Get-FileHash a'"), vec!["SHA-256"], ""),
+        ("a.bicep", azure("scriptContent: '''\nGet-FileHash a -Algorithm MD5\n'''"), vec!["MD5"], ""),
+        ("a.bicep", azure("customData: base64('#!/bin/sh\\nopenssl dgst -sha1 a')"), vec!["SHA-1"], ""),
+        ("a.bicep", "@allowed(['TLS1_2'])\nparam tlsVersion string = 'TLS1_2'\n// tls: true\n/* tls: true */\n".into(), vec![], ""),
+        ("a.bicepparam", "using './a.bicep'\nparam tlsVersion = 'TLS1_2'\n".into(), vec!["TLS"], ""),
+        ("a.bicep", "resource a 'A/b@1' existing = {\n  name: 'tls'\n}\n".into(), vec![], ""),
+        ("a.bicep", "module a './b.bicep' = {}\n".into(), vec![], "that are not there"),
+        ("a.bicep", "module a 'br/public:avm/a:1.0' = {}\n".into(), vec![], "from another place"),
+        ("a.bicep", "resource a 'A/b@1' = [for x in y: if (x.z) {\n  httpsOnly: true\n}]\n".into(), vec!["TLS"], ""),
+        ("a.bicep", "var a = {\n  algorithm: 'SHA256'\n".into(), vec![], "could not be read to its end"),
+        ("a.json", json("\"minimumTlsVersion\": \"[concat('TLS', '1_2')]\""), vec!["TLS"], ""),
+        ("a.json", json("\"minimumTlsVersion\": \"[parameters('tlsVersion')]\""), vec![], "a variable or template"),
+        ("a.json", json("\"minimumTlsVersion\": \"[format('TLS{0}', '1_2')]\""), vec!["TLS"], ""),
+        ("a.json", json("\"commandToExecute\": \"[concat('openssl dgst -md5 ', parameters('a'))]\""), vec!["MD5"], ""),
+        ("a.json", "{\"$schema\": \"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#\", \"parameters\": {\"minimumTlsVersion\": {\"value\": \"1.2\"}, \"keyOps\": {\"value\": [\"encrypt\"]}}}".into(), vec!["TLS"], ""),
+        ("Pulumi.yaml", pulumi("    type: aws:kms:Key\n"), vec!["AES-GCM-256"], ""),
+        ("Pulumi.yaml", pulumi(&format!("    type: aws:ebs/volume:Volume{whole}encrypted: true\n")), vec!["AES-256"], ""),
+        ("Pulumi.yaml", pulumi(&format!("    type: aws:ebs:Volume{whole}encrypted: false\n")), vec![], ""),
+        ("Pulumi.yaml", pulumi(&format!("    type: tls:PrivateKey{whole}algorithm: RSA\n      rsaBits: 3072\n")), vec!["RSA-3072"], ""),
+        ("Pulumi.yaml", pulumi(&format!("    type: tls:PrivateKey{whole}algorithm: ${{tls}}\n")), vec![], "a variable or template"),
+        ("Pulumi.yaml", pulumi(&format!("    type: aws:ec2:Instance{whole}userData:\n        fn::toBase64: |\n          #!/bin/sh\n          openssl dgst -sha1 ${{a}}\n")), vec!["SHA-1"], ""),
+        ("Pulumi.yaml", "name: a\nruntime: nodejs\nconfig:\n  tls: {default: true}\n".into(), vec![], ""),
+        ("Pulumi.a.yaml", "encryptionsalt: v1:a\n".into(), vec!["AES-GCM-256", "HMAC-SHA-256", "PBKDF2"], ""),
+        ("Pulumi.a.yaml", "secretsprovider: awskms://alias/a\nencryptedkey: AAAA\n".into(), vec![], "secretsprovider"),
+        ("a.ps1", "a -b `\"c 7`\"; Get-FileHash a\n".into(), vec!["SHA-256"], ""),
+        ("a.yaml", "#cloud-config\nruncmd:\n- openssl dgst -md5 a\n- [openssl, dgst, -sha1, a]\n".into(), vec!["MD5", "SHA-1"], ""),
+    ] {
+        let answer = scan(name, &text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        let said = unread(&answer);
+        assert_eq!(named, expected, "{text}: {said}");
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
 }

@@ -576,6 +576,14 @@ pub(super) fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
                 out.push(0);
                 continue;
             }
+            b'b' | b'f' | b'v' => {
+                out.push(match escape {
+                    b'b' => 0x08,
+                    b'f' => 0x0c,
+                    _ => 0x0b,
+                });
+                continue;
+            }
             b'x' => raw.get(at..at + 2)?,
             b'u' if raw.get(at) == Some(&b'{') => {
                 let length = raw[at..].iter().take(10).position(|byte| *byte == b'}')?;

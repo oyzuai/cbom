@@ -1,0 +1,1175 @@
+//! What a C# file declares: its types, what they have in them, and where the
+//! code of each method is. The code itself is read once all files are known.
+//!
+//! Nothing here fails on what it doesn't know. The language grows every year,
+//! and only what is told apart from everything around it is taken from a file.
+
+use super::tokens::{self, *};
+use crate::{Budget, SPENT};
+
+/// How deep the types in others may go, as in `List<List<string>>`.
+const MAX_TYPES: usize = 32;
+/// The same for one type inside of another.
+const MAX_OUTER: usize = 64;
+/// More parameters are not looked at.
+const MAX_PARAMETERS: usize = 255;
+
+/// A type as it was written.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(super) struct Written {
+    /// Nothing for a type that is of no interest.
+    pub path: Vec<Word>,
+    pub arguments: Vec<Written>,
+    pub arrays: u8,
+}
+
+/// `using System.Security.Cryptography;` and its kind.
+#[derive(Clone, Debug)]
+pub(super) enum Using {
+    Space(Vec<Word>),
+    /// The members of a type can be named without it.
+    Static(Written),
+    Alias(Word, Written),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Form {
+    Class,
+    /// It can't be made.
+    Static,
+    Struct,
+    Interface,
+    Enum,
+    /// With the type of what it gives back as its only method.
+    Delegate,
+}
+
+pub(super) struct Kind {
+    /// With the namespace, and the types around it. One that takes types has
+    /// how many in its name, like in an assembly.
+    pub path: Vec<Word>,
+    /// How many of these are the namespace.
+    pub space: usize,
+    pub form: Form,
+    pub bases: Vec<Written>,
+    /// It says itself how it is made.
+    pub has_constructor: bool,
+}
+
+pub(super) struct Field {
+    pub kind: u32,
+    pub name: Word,
+    pub of: Written,
+    /// The tokens of what it always is.
+    pub constant: Option<Span>,
+}
+
+pub(super) struct Method {
+    pub kind: u32,
+    pub name: Word,
+    pub takes: Vec<Written>,
+    /// How many of these have to be given, and whether there can be more.
+    pub least: usize,
+    pub is_open: bool,
+    pub gives: Written,
+    /// It can be called on what it takes first.
+    pub extends: bool,
+}
+
+/// From one token up to another.
+pub(super) type Span = (u32, u32);
+
+/// Some code.
+pub(super) struct Body {
+    pub kind: u32,
+    pub name: Word,
+    pub takes: Vec<(Word, Written)>,
+    pub gives: Written,
+    pub code: Span,
+    /// It is the value of a field, and not statements.
+    pub is_value: bool,
+    /// It makes an object, with what the type above is given for that if it
+    /// says so.
+    pub makes: Option<Made>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Made {
+    /// `: base(…)`
+    Base(Span),
+    /// `: this(…)`
+    This,
+    Plain,
+}
+
+#[derive(Default)]
+pub(super) struct Unit {
+    pub usings: Vec<Using>,
+    /// Those that hold for the whole project.
+    pub globals: Vec<Using>,
+    pub kinds: Vec<Kind>,
+    pub fields: Vec<Field>,
+    pub methods: Vec<Method>,
+    pub bodies: Vec<Body>,
+    pub code: Code,
+    /// Libraries of other languages that it calls.
+    pub native: Vec<Word>,
+    pub left_out: Option<&'static str>,
+}
+
+/// Tokens, and where each bracket ends.
+#[derive(Default)]
+pub(super) struct Code {
+    pub tokens: Vec<Token>,
+    closes: Vec<u32>,
+}
+
+impl Code {
+    fn new(tokens: Vec<Token>) -> std::result::Result<Self, &'static str> {
+        let mut closes = vec![0; tokens.len()];
+        let mut open: Vec<(usize, u8)> = Vec::new();
+        for (at, token) in tokens.iter().enumerate() {
+            match token.what {
+                What::Sign(sign @ (b'(' | b'[' | b'{')) => open.push((at, sign)),
+                What::Sign(sign @ (b')' | b']' | b'}')) => {
+                    let (from, with) = open.pop().ok_or(NOT_WHOLE)?;
+                    if !matches!((with, sign), (b'(', b')') | (b'[', b']') | (b'{', b'}')) {
+                        return Err(NOT_WHOLE);
+                    }
+                    closes[from] = at as u32;
+                }
+                _ => {}
+            }
+        }
+        match open.is_empty() {
+            true => Ok(Self { tokens, closes }),
+            false => Err(NOT_WHOLE),
+        }
+    }
+
+    pub fn what(&self, at: usize) -> What {
+        self.tokens.get(at).map_or(What::End, |token| token.what)
+    }
+
+    pub fn is(&self, at: usize, sign: u8) -> bool {
+        self.what(at) == What::Sign(sign)
+    }
+
+    pub fn is_word(&self, at: usize, word: Word) -> bool {
+        self.what(at) == What::Name(word)
+    }
+
+    pub fn line(&self, at: usize) -> u32 {
+        self.tokens.get(at).map_or(0, |token| token.line)
+    }
+
+    /// Where the bracket that is here ends.
+    pub fn close(&self, at: usize) -> usize {
+        self.closes
+            .get(at)
+            .map_or(at, |close| *close as usize)
+            .max(at)
+    }
+
+    /// A name that isn't a word of the language.
+    pub fn name(&self, at: usize) -> Option<Word> {
+        match self.what(at) {
+            What::Name(word) if is_free(word) => Some(word),
+            _ => None,
+        }
+    }
+
+    /// The type that is written here, and what comes behind it. `is_whole` says
+    /// that a `?` is a part of it, and can't start a choice.
+    pub fn written(&self, at: usize, is_whole: bool, budget: &Budget) -> Option<(Written, usize)> {
+        self.written_in(at, is_whole, budget, 0)
+    }
+
+    fn written_in(
+        &self,
+        mut at: usize,
+        is_whole: bool,
+        budget: &Budget,
+        depth: usize,
+    ) -> Option<(Written, usize)> {
+        if depth > MAX_TYPES {
+            return None;
+        }
+        let mut written = Written::default();
+        let mut is_built_in = false;
+        if self.is(at, b'(') && is_whole {
+            at = self.close(at) + 1;
+        } else {
+            if self.is_word(at, GLOBAL) && self.is(at + 1, SCOPE) {
+                at += 2;
+            }
+            loop {
+                budget.spend(4)?;
+                let What::Name(word) = self.what(at) else {
+                    return None;
+                };
+                is_built_in = tokens::is_built_in(word);
+                if !is_free(word) && !is_built_in {
+                    return None;
+                }
+                written.path.push(word);
+                at += 1;
+                if self.is(at, b'<') {
+                    match self.arguments(at, budget, depth) {
+                        Some((arguments, end)) => (written.arguments, at) = (arguments, end),
+                        None => return Some((written, at)),
+                    }
+                }
+                if !(self.is(at, b'.') || self.is(at, SCOPE)) {
+                    break;
+                }
+                at += 1;
+            }
+        }
+        loop {
+            match self.what(at) {
+                What::Sign(b'?') if is_whole => at += 1,
+                What::Sign(b'*') if is_built_in => at += 1,
+                What::Sign(b'[') => {
+                    let close = self.close(at);
+                    if !(at + 1..close).all(|at| self.is(at, b',')) {
+                        break;
+                    }
+                    budget.spend(close - at)?;
+                    written.arrays = written.arrays.saturating_add(1);
+                    at = close + 1;
+                }
+                _ => break,
+            }
+        }
+        Some((written, at))
+    }
+
+    /// `<string, int>`, or `<,>` for types that aren't said.
+    pub fn arguments(
+        &self,
+        mut at: usize,
+        budget: &Budget,
+        depth: usize,
+    ) -> Option<(Vec<Written>, usize)> {
+        let mut out = Vec::new();
+        loop {
+            // Behind the bracket or a comma.
+            at += 1;
+            budget.spend(1)?;
+            // `in T`, `out T`, and attributes.
+            while self.is(at, b'[') {
+                at = self.close(at) + 1;
+            }
+            if self.is_word(at, IN) || self.is_word(at, OUT) {
+                at += 1;
+            }
+            if self.is(at, b',') || self.is(at, b'>') {
+                out.push(Written::default());
+            } else {
+                let (written, end) = self.written_in(at, true, budget, depth + 1)?;
+                // `(int a, int b)` has been jumped over.
+                out.push(written);
+                at = end;
+            }
+            match self.what(at) {
+                What::Sign(b',') => {}
+                What::Sign(b'>') => return Some((out, at + 1)),
+                _ => return None,
+            }
+        }
+    }
+}
+
+struct Parser<'a> {
+    code: Code,
+    at: usize,
+    unit: Unit,
+    words: &'a mut Words,
+    budget: &'a Budget,
+    space: Vec<Word>,
+}
+
+#[derive(Default)]
+struct Modifiers {
+    is_static: bool,
+    is_constant: bool,
+    is_partial: bool,
+}
+
+pub(super) fn declared(
+    text: &str,
+    words: &mut Words,
+    budget: &Budget,
+) -> std::result::Result<Unit, &'static str> {
+    let (tokens, left_out) = tokens::tokens(text, words, budget)?;
+    let is_telling = tokens.iter().any(|token| match token.what {
+        What::Name(word) => words.is_telling(word),
+        What::Text(word) => words.text(word).starts_with("http://www.w3.org/"),
+        _ => false,
+    });
+    let code = Code::new(tokens)?;
+    let mut parser = Parser {
+        code,
+        at: 0,
+        unit: Unit {
+            left_out,
+            ..Unit::default()
+        },
+        words,
+        budget,
+        space: Vec::new(),
+    };
+    parser.spaces(0)?;
+    if parser.at < parser.code.tokens.len() {
+        return Err(NOT_WHOLE);
+    }
+    let Parser { code, mut unit, .. } = parser;
+    unit.code = code;
+    if !is_telling {
+        unit.shorten()?;
+    }
+    Ok(unit)
+}
+
+impl Unit {
+    /// What it takes in memory.
+    pub fn size(&self) -> usize {
+        self.code.tokens.len() * (size_of::<Token>() + 4)
+            + self.kinds.len() * 160
+            + self.fields.len() * (size_of::<Field>() + 32)
+            + self.methods.len() * (size_of::<Method>() + 128)
+            + self.bodies.len() * (size_of::<Body>() + 64)
+    }
+
+    /// Only keeps what other files can ask for. It has no code of interest.
+    fn shorten(&mut self) -> std::result::Result<(), &'static str> {
+        self.bodies.clear();
+        let mut kept = Vec::new();
+        for field in &mut self.fields {
+            if let Some((from, to)) = &mut field.constant {
+                let start = kept.len() as u32;
+                kept.extend(&self.code.tokens[*from as usize..*to as usize]);
+                (*from, *to) = (start, kept.len() as u32);
+            }
+        }
+        self.code = Code::new(kept)?;
+        Ok(())
+    }
+}
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+impl Parser<'_> {
+    fn is(&self, sign: u8) -> bool {
+        self.code.is(self.at, sign)
+    }
+
+    fn is_word(&self, word: Word) -> bool {
+        self.code.is_word(self.at, word)
+    }
+
+    fn end(&self) -> usize {
+        self.code.tokens.len()
+    }
+
+    /// Past the bracket that is here, with all that is in it.
+    fn skip(&mut self) -> Span {
+        let close = self.code.close(self.at);
+        let inside = (self.at as u32 + 1, close as u32);
+        self.at = close + 1;
+        inside
+    }
+
+    fn written(&mut self) -> Option<Written> {
+        let (written, end) = self.code.written(self.at, true, self.budget)?;
+        self.at = end;
+        Some(written)
+    }
+
+    /// Past the next `;`, or to the end of what is around.
+    fn finish(&mut self) -> usize {
+        while self.at < self.end() {
+            match self.code.what(self.at) {
+                What::Sign(b'(' | b'[' | b'{') => {
+                    self.skip();
+                }
+                What::Sign(b';') => {
+                    self.at += 1;
+                    return self.at - 1;
+                }
+                What::Sign(b')' | b']' | b'}') => return self.at,
+                _ => self.at += 1,
+            }
+        }
+        self.at
+    }
+
+    /// `[DllImport("bcrypt.dll")]`
+    fn attributes(&mut self) {
+        while self.is(b'[') {
+            let (from, to) = self.skip();
+            let (from, to) = (from as usize, to as usize);
+            for at in from..to.min(from + 64) {
+                let What::Name(word) = self.code.what(at) else {
+                    continue;
+                };
+                let calls = self.words.text(word).trim_end_matches("Attribute");
+                if !matches!(calls, "DllImport" | "LibraryImport") {
+                    continue;
+                }
+                match self.code.what(at + 2) {
+                    What::Text(name) | What::Name(name) if self.unit.native.len() < 1 << 10 => {
+                        self.unit.native.push(name);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn modifiers(&mut self) -> Modifiers {
+        let mut out = Modifiers::default();
+        loop {
+            let What::Name(word) = self.code.what(self.at) else {
+                return out;
+            };
+            match word {
+                PUBLIC | PRIVATE | PROTECTED | INTERNAL | ABSTRACT | SEALED | VIRTUAL
+                | OVERRIDE | EXTERN | UNSAFE | VOLATILE | READONLY | NEW | FIXED | REF => {}
+                STATIC => out.is_static = true,
+                CONST => (out.is_static, out.is_constant) = (true, true),
+                // Names too, unless more follows.
+                PARTIAL | ASYNC | FILE | REQUIRED | SCOPED
+                    if matches!(self.code.what(self.at + 1), What::Name(_)) =>
+                {
+                    out.is_partial |= word == PARTIAL;
+                }
+                _ => return out,
+            }
+            self.at += 1;
+        }
+    }
+
+    /// Namespaces, and what is in them.
+    fn spaces(&mut self, depth: usize) -> Result<()> {
+        if depth > MAX_OUTER {
+            return Err(NOT_WHOLE);
+        }
+        while self.at < self.end() && !self.is(b'}') {
+            self.budget.spend(1).ok_or(SPENT)?;
+            let start = self.at;
+            self.attributes();
+            if self.is(b';') {
+                self.at += 1;
+                continue;
+            }
+            if self.is_word(EXTERN) && self.code.is_word(self.at + 1, ALIAS) {
+                self.finish();
+                continue;
+            }
+            if self.using() {
+                continue;
+            }
+            if self.is_word(NAMESPACE) {
+                self.at += 1;
+                let written = self.written().ok_or(NOT_WHOLE)?;
+                let before = self.space.len();
+                self.space.extend(written.path);
+                if self.is(b'{') {
+                    self.at += 1;
+                    self.spaces(depth + 1)?;
+                    self.at += 1;
+                    self.space.truncate(before);
+                }
+                continue;
+            }
+            self.modifiers();
+            if self.kind(None, depth)? {
+                continue;
+            }
+            self.at = start;
+            self.statements();
+            if self.at == start {
+                self.at += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Code in no type, which is all of `Main`.
+    fn statements(&mut self) {
+        let start = self.at;
+        while self.at < self.end() && !self.is(b'}') {
+            let before = self.at;
+            while self.is(b'[') {
+                self.skip();
+            }
+            self.modifiers();
+            let is_kind = self.starts_kind() || self.is_word(NAMESPACE);
+            self.at = before;
+            if is_kind {
+                break;
+            }
+            // Up to the end of a statement or a block.
+            loop {
+                match self.code.what(self.at) {
+                    What::Sign(b'{') => {
+                        self.skip();
+                        break;
+                    }
+                    What::Sign(b'(' | b'[') => {
+                        self.skip();
+                    }
+                    What::Sign(b';') => {
+                        self.at += 1;
+                        break;
+                    }
+                    What::Sign(b'}') | What::End => break,
+                    _ => self.at += 1,
+                }
+            }
+        }
+        if self.at == start {
+            return;
+        }
+        let program = self.words.number("Program");
+        let main = self.words.number("<Main>$");
+        let kind = self.push_kind(None, program, Form::Class, Vec::new());
+        self.unit.kinds[kind as usize].path = vec![program];
+        self.unit.kinds[kind as usize].space = 0;
+        self.unit.bodies.push(Body {
+            kind,
+            name: main,
+            takes: Vec::new(),
+            gives: Written::default(),
+            code: (start as u32, self.at as u32),
+            is_value: false,
+            makes: None,
+        });
+    }
+
+    fn using(&mut self) -> bool {
+        let start = self.at;
+        let is_global = self.is_word(GLOBAL) && self.code.is_word(self.at + 1, USING);
+        self.at += usize::from(is_global);
+        if !self.is_word(USING) {
+            self.at = start;
+            return false;
+        }
+        self.at += 1;
+        let is_static = self.is_word(STATIC);
+        self.at += usize::from(is_static);
+        self.at += usize::from(self.is_word(UNSAFE));
+        let alias = self.code.name(self.at);
+        let alias = alias.filter(|_| self.code.is(self.at + 1, b'='));
+        if alias.is_some() {
+            self.at += 2;
+        }
+        let written = self.written();
+        let (Some(written), true) = (written, self.is(b';')) else {
+            // `using var a = …;` is code.
+            self.at = start;
+            return false;
+        };
+        self.at += 1;
+        let using = match alias {
+            Some(alias) => Using::Alias(alias, written),
+            None if is_static => Using::Static(written),
+            None => Using::Space(written.path),
+        };
+        match is_global {
+            true => self.unit.globals.push(using),
+            false => self.unit.usings.push(using),
+        }
+        true
+    }
+
+    fn starts_kind(&self) -> bool {
+        match self.code.what(self.at) {
+            What::Name(CLASS | STRUCT | INTERFACE | ENUM) => true,
+            What::Name(DELEGATE) => !self.code.is(self.at + 1, b'*'),
+            What::Name(RECORD) => {
+                matches!(self.code.what(self.at + 1), What::Name(STRUCT | CLASS))
+                    || self.code.name(self.at + 1).is_some()
+                        && matches!(
+                            self.code.what(self.at + 2),
+                            What::Sign(b'(' | b'{' | b';' | b':' | b'<')
+                        )
+                        // `record Load() {…}` would be a method.
+                        && !self.is_method_of_record()
+            }
+            _ => false,
+        }
+    }
+
+    /// In old code `record` can be the type of what a method gives back. A
+    /// record's header ends with `;`, `{` or `:`, like that of a method, so only
+    /// where it is in small letters it is one.
+    fn is_method_of_record(&self) -> bool {
+        self.code.is(self.at + 2, b'(') && self.code.is(self.code.close(self.at + 2) + 1, ARROW)
+    }
+
+    fn push_kind(
+        &mut self,
+        outer: Option<u32>,
+        name: Word,
+        form: Form,
+        bases: Vec<Written>,
+    ) -> u32 {
+        let (mut path, space) = match outer {
+            Some(outer) => {
+                let outer = &self.unit.kinds[outer as usize];
+                (outer.path.clone(), outer.space)
+            }
+            None => (self.space.clone(), self.space.len()),
+        };
+        path.push(name);
+        self.unit.kinds.push(Kind {
+            path,
+            space,
+            form,
+            bases,
+            has_constructor: false,
+        });
+        self.unit.kinds.len() as u32 - 1
+    }
+
+    /// `false` when what is here declares no type.
+    fn kind(&mut self, outer: Option<u32>, depth: usize) -> Result<bool> {
+        if !self.starts_kind() {
+            return Ok(false);
+        }
+        if depth > MAX_OUTER {
+            return Err(NOT_WHOLE);
+        }
+        let is_static = (self.at.saturating_sub(8)..self.at)
+            .rev()
+            .take_while(|at| matches!(self.code.what(*at), What::Name(_)))
+            .any(|at| self.code.is_word(at, STATIC));
+        let What::Name(word) = self.code.what(self.at) else {
+            return Ok(false);
+        };
+        self.at += 1;
+        let mut form = match word {
+            STRUCT => Form::Struct,
+            INTERFACE => Form::Interface,
+            ENUM => Form::Enum,
+            DELEGATE => Form::Delegate,
+            _ if is_static => Form::Static,
+            _ => Form::Class,
+        };
+        if word == RECORD {
+            if self.is_word(STRUCT) {
+                form = Form::Struct;
+            }
+            self.at += usize::from(self.is_word(STRUCT) || self.is_word(CLASS));
+        }
+        let gives = match form {
+            Form::Delegate => {
+                self.modifiers();
+                self.written().ok_or(NOT_WHOLE)?
+            }
+            _ => Written::default(),
+        };
+        let own = self.code.name(self.at).ok_or(NOT_WHOLE)?;
+        self.at += 1;
+        let name = self.parameters_of_type(own)?;
+        let kind = self.push_kind(outer, name, form, Vec::new());
+        let mut takes = Vec::new();
+        if self.is(b'(') {
+            let (parameters, least, is_open, _) = self.parameters();
+            if form == Form::Delegate {
+                self.unit.methods.push(Method {
+                    kind,
+                    name: INVOKE,
+                    takes: parameters.into_iter().map(|(_, kind)| kind).collect(),
+                    least,
+                    is_open,
+                    gives,
+                    extends: false,
+                });
+                self.finish();
+                return Ok(true);
+            }
+            // They can be used everywhere in it.
+            for (name, of) in &parameters {
+                self.unit.fields.push(Field {
+                    kind,
+                    name: *name,
+                    of: of.clone(),
+                    constant: None,
+                });
+            }
+            self.unit.kinds[kind as usize].has_constructor = true;
+            takes = parameters;
+        }
+        let mut made = Made::Plain;
+        let start = self.at;
+        if self.is(b':') {
+            loop {
+                self.at += 1;
+                let Some(base) = self.written() else { break };
+                self.unit.kinds[kind as usize].bases.push(base);
+                if self.is(b'(') {
+                    let open = self.at as u32;
+                    self.skip();
+                    made = Made::Base((open, self.at as u32));
+                }
+                if !self.is(b',') {
+                    break;
+                }
+            }
+        }
+        if !takes.is_empty() || made != Made::Plain {
+            self.unit.kinds[kind as usize].has_constructor = true;
+            self.unit.bodies.push(Body {
+                kind,
+                name: CTOR,
+                takes,
+                gives: Written::default(),
+                code: (start as u32, start as u32),
+                is_value: false,
+                makes: Some(made),
+            });
+        }
+        // `where T : class`
+        while !matches!(
+            self.code.what(self.at),
+            What::Sign(b'{' | b';' | b'}') | What::End
+        ) {
+            match self.is(b'(') || self.is(b'[') {
+                true => {
+                    self.skip();
+                }
+                false => self.at += 1,
+            }
+        }
+        if !self.is(b'{') {
+            self.at += usize::from(self.is(b';'));
+            return Ok(true);
+        }
+        let close = self.code.close(self.at);
+        self.at += 1;
+        if form != Form::Enum {
+            while self.at < close {
+                self.budget.spend(2).ok_or(SPENT)?;
+                let before = self.at;
+                self.member(kind, own, depth)?;
+                if self.at == before {
+                    self.at += 1;
+                }
+            }
+        }
+        self.at = close + 1;
+        Ok(true)
+    }
+
+    /// The name of a type or method that takes types as an assembly has it:
+    /// ``Box`1``.
+    fn parameters_of_type(&mut self, name: Word) -> Result<Word> {
+        if !self.is(b'<') {
+            return Ok(name);
+        }
+        let arguments = self.code.arguments(self.at, self.budget, 0);
+        let (arguments, end) = arguments.ok_or(NOT_WHOLE)?;
+        self.at = end;
+        let name = format!("{}`{}", self.words.text(name), arguments.len());
+        Ok(self.words.number(&name))
+    }
+
+    /// The names and types in `(this RSA key, int size = 2048)`, how many have to
+    /// be given, whether more can be, and whether it is called on the first.
+    #[allow(clippy::type_complexity)]
+    fn parameters(&mut self) -> (Vec<(Word, Written)>, usize, bool, bool) {
+        let close = self.code.close(self.at);
+        self.at += 1;
+        let (mut out, mut least) = (Vec::new(), 0);
+        let (mut is_open, mut extends) = (false, false);
+        while self.at < close {
+            while self.is(b'[') {
+                self.skip();
+            }
+            while let What::Name(word @ (THIS | REF | OUT | IN | PARAMS | SCOPED | READONLY)) =
+                self.code.what(self.at)
+            {
+                is_open |= word == PARAMS;
+                extends |= word == THIS;
+                self.at += 1;
+            }
+            let written = self.written().unwrap_or_default();
+            let name = self.code.name(self.at).unwrap_or(EMPTY);
+            let mut has_default = false;
+            while self.at < close && !self.is(b',') {
+                has_default |= self.is(b'=');
+                match matches!(self.code.what(self.at), What::Sign(b'(' | b'[' | b'{')) {
+                    true => {
+                        self.skip();
+                    }
+                    false => self.at += 1,
+                }
+            }
+            self.at += 1;
+            if out.len() < MAX_PARAMETERS {
+                least += usize::from(!has_default && !is_open);
+                out.push((name, written));
+            }
+        }
+        self.at = close + 1;
+        (out, least, is_open, extends)
+    }
+
+    fn member(&mut self, kind: u32, own: Word, depth: usize) -> Result<()> {
+        self.attributes();
+        let modifiers = self.modifiers();
+        if self.kind(Some(kind), depth + 1)? {
+            return Ok(());
+        }
+        let made = if modifiers.is_static {
+            self.words.number(".cctor")
+        } else {
+            CTOR
+        };
+        // `extension(RSA key) {…}`
+        if self.is_word(EXTENSION) && self.code.is(self.at + 1, b'(') {
+            self.at += 1;
+            let (parameters, ..) = self.parameters();
+            if self.is(b'{') {
+                let close = self.code.close(self.at);
+                let (fields, methods) = (self.unit.fields.len(), self.unit.methods.len());
+                self.at += 1;
+                while self.at < close {
+                    let before = self.at;
+                    self.budget.spend(2).ok_or(SPENT)?;
+                    if depth >= MAX_OUTER {
+                        return Err(NOT_WHOLE);
+                    }
+                    self.member(kind, own, depth + 1)?;
+                    if self.at == before {
+                        self.at += 1;
+                    }
+                }
+                self.at = close + 1;
+                let _ = fields;
+                for method in &mut self.unit.methods[methods..] {
+                    if let Some((_, on)) = parameters.first() {
+                        method.takes.insert(0, on.clone());
+                        method.least += 1;
+                        method.extends = true;
+                    }
+                }
+                for (name, of) in parameters {
+                    self.unit.fields.push(Field {
+                        kind,
+                        name,
+                        of,
+                        constant: None,
+                    });
+                }
+            }
+            return Ok(());
+        }
+        if self.is(b'~') {
+            self.at += 2;
+            if self.is(b'(') {
+                self.skip();
+            }
+            let name = self.words.number("Finalize");
+            self.code_of(kind, name, Vec::new(), Written::default(), None);
+            return Ok(());
+        }
+        if self.is_word(own) && self.code.is(self.at + 1, b'(') {
+            self.at += 1;
+            let (takes, least, is_open, _) = self.parameters();
+            self.unit.methods.push(Method {
+                kind,
+                name: made,
+                takes: takes.iter().map(|(_, kind)| kind.clone()).collect(),
+                least,
+                is_open,
+                gives: Written::default(),
+                extends: false,
+            });
+            let mut makes = Made::Plain;
+            if self.is(b':') {
+                let is_base = self.code.is_word(self.at + 1, BASE);
+                self.at += 2;
+                let open = self.at as u32;
+                if self.is(b'(') {
+                    self.skip();
+                }
+                makes = match is_base {
+                    true => Made::Base((open, self.at as u32)),
+                    false => Made::This,
+                };
+            }
+            if !modifiers.is_static {
+                self.unit.kinds[kind as usize].has_constructor = true;
+            }
+            let makes = (!modifiers.is_static).then_some(makes);
+            self.code_of(kind, made, takes, Written::default(), makes);
+            return Ok(());
+        }
+        if self.is_word(EVENT) {
+            self.at += 1;
+        }
+        // `public static implicit operator Key(string text)`
+        let mut converts = None;
+        if self.is_word(IMPLICIT) || self.is_word(EXPLICIT) {
+            converts = Some(match self.is_word(IMPLICIT) {
+                true => "op_Implicit",
+                false => "op_Explicit",
+            });
+            self.at += 1;
+            if self.is_word(OPERATOR) {
+                self.at += 1;
+            }
+            self.at += usize::from(self.is_word(CHECKED));
+        }
+        if self.is_word(DELEGATE) {
+            // `delegate*<int, void> call;`
+            self.finish();
+            return Ok(());
+        }
+        let Some(of) = self.written() else {
+            return Ok(());
+        };
+        // The interface that a member is for.
+        let mut from = None;
+        let name = if let Some(name) = converts {
+            self.words.number(name)
+        } else if self.is_word(OPERATOR) {
+            while self.at < self.end() && !self.is(b'(') {
+                self.at += 1;
+            }
+            self.words.number("op_Other")
+        } else if self.is_word(THIS) {
+            // `this[int index]`
+            self.at += 1;
+            let mut takes = Vec::new();
+            if self.is(b'[') {
+                (takes, ..) = self.parameters();
+            }
+            self.property(kind, "Item", None, of, takes);
+            return Ok(());
+        } else {
+            // `IFactory.Create`, and `Create<T>`.
+            let start = self.at;
+            let Some(written) = self.written() else {
+                self.at = start;
+                return Ok(());
+            };
+            let last = written.path.last().copied().unwrap_or(EMPTY);
+            from = written.path.iter().rev().nth(1).copied();
+            if written.path.len() > 1 {
+                let path = written.path.iter().map(|word| self.words.text(*word));
+                let whole = path.collect::<Vec<_>>().join(".");
+                let whole = self.words.number(&super::short(&whole));
+                if self.is(b'(') {
+                    // Only who has the interface can call it.
+                    let (takes, ..) = self.parameters();
+                    self.code_of(kind, whole, takes, of, None);
+                    return Ok(());
+                }
+            }
+            last
+        };
+        if self.is(b'(') {
+            let (takes, least, is_open, extends) = self.parameters();
+            self.unit.methods.push(Method {
+                kind,
+                name,
+                takes: takes.iter().map(|(_, kind)| kind.clone()).collect(),
+                least,
+                is_open,
+                gives: of.clone(),
+                extends,
+            });
+            self.code_of(kind, name, takes, of, None);
+            return Ok(());
+        }
+        if self.is(b'{') || self.is(ARROW) {
+            let text = self.words.text(name).to_owned();
+            self.unit.fields.push(Field {
+                kind,
+                name,
+                of: of.clone(),
+                constant: None,
+            });
+            self.property(kind, &text, from, of, Vec::new());
+            if self.is(b'=') {
+                self.value(kind, made, Written::default());
+                self.finish();
+            }
+            return Ok(());
+        }
+        // `RSA one = …, two;`
+        let mut name = name;
+        loop {
+            // `fixed byte data[16]`
+            if self.is(b'[') {
+                self.skip();
+            }
+            let mut constant = None;
+            if self.is(b'=') {
+                let code = self.value(kind, made, of.clone());
+                constant = modifiers.is_constant.then_some(code);
+            }
+            self.unit.fields.push(Field {
+                kind,
+                name,
+                of: of.clone(),
+                constant,
+            });
+            if !self.is(b',') {
+                break;
+            }
+            self.at += 1;
+            let Some(next) = self.code.name(self.at) else {
+                break;
+            };
+            name = next;
+            self.at += 1;
+        }
+        if !self.is(b'}') {
+            self.finish();
+        }
+        Ok(())
+    }
+
+    /// `= RSA.Create()`, up to the comma or the end of the declaration.
+    fn value(&mut self, kind: u32, name: Word, of: Written) -> Span {
+        self.at += 1;
+        let start = self.at;
+        while self.at < self.end() {
+            match self.code.what(self.at) {
+                What::Sign(b'(' | b'[' | b'{') => {
+                    self.skip();
+                }
+                What::Sign(b';' | b'}' | b')' | b']') => break,
+                // In `f<a, b>()` it is no end, so what follows has to be a name
+                // that gets a value, or ends it.
+                What::Sign(b',')
+                    if self.code.name(self.at + 1).is_some()
+                        && matches!(
+                            self.code.what(self.at + 2),
+                            What::Sign(b'=' | b',' | b';')
+                        ) =>
+                {
+                    break;
+                }
+                _ => self.at += 1,
+            }
+        }
+        let code = (start as u32, self.at as u32);
+        self.unit.bodies.push(Body {
+            kind,
+            name,
+            takes: Vec::new(),
+            gives: of,
+            code,
+            is_value: true,
+            makes: None,
+        });
+        code
+    }
+
+    /// `{ get => …; set {…} }`, or `=> …;`.
+    /// It can be `from` an interface.
+    fn property(
+        &mut self,
+        kind: u32,
+        name: &str,
+        from: Option<Word>,
+        of: Written,
+        takes: Vec<(Word, Written)>,
+    ) {
+        let from = match from {
+            Some(from) => format!("{}.", self.words.text(from)),
+            None => String::new(),
+        };
+        if self.is(ARROW) {
+            let name = self.words.number(&format!("{from}get_{name}"));
+            self.code_of(kind, name, takes, of, None);
+            return;
+        }
+        if !self.is(b'{') {
+            return;
+        }
+        let close = self.code.close(self.at);
+        self.at += 1;
+        while self.at < close {
+            self.attributes();
+            self.modifiers();
+            let start = match self.code.what(self.at) {
+                What::Name(GET) => "get",
+                What::Name(SET | INIT) => "set",
+                What::Name(ADD) => "add",
+                What::Name(REMOVE) => "remove",
+                _ => {
+                    self.at += 1;
+                    continue;
+                }
+            };
+            self.at += 1;
+            let mut takes = takes.clone();
+            if start != "get" {
+                takes.push((self.words.number("value"), of.clone()));
+            }
+            let gives = match start {
+                "get" => of.clone(),
+                _ => Written::default(),
+            };
+            let name = self.words.number(&format!("{from}{start}_{name}"));
+            self.code_of(kind, name, takes, gives, None);
+        }
+        self.at = close + 1;
+    }
+
+    /// The code of a method, if it has some.
+    fn code_of(
+        &mut self,
+        kind: u32,
+        name: Word,
+        takes: Vec<(Word, Written)>,
+        gives: Written,
+        makes: Option<Made>,
+    ) {
+        // `where T : new()`
+        while !matches!(
+            self.code.what(self.at),
+            What::Sign(b'{' | b';' | b'}' | ARROW) | What::End
+        ) {
+            match self.is(b'(') || self.is(b'[') {
+                true => {
+                    self.skip();
+                }
+                false => self.at += 1,
+            }
+        }
+        let mut is_value = false;
+        let code = if self.is(b'{') {
+            self.skip()
+        } else if self.is(ARROW) {
+            is_value = true;
+            let start = self.at as u32 + 1;
+            self.at += 1;
+            (start, self.finish() as u32)
+        } else {
+            self.at += usize::from(self.is(b';'));
+            if makes.is_none() {
+                return;
+            }
+            (self.at as u32, self.at as u32)
+        };
+        self.unit.bodies.push(Body {
+            kind,
+            name,
+            takes,
+            gives,
+            code,
+            is_value,
+            makes,
+        });
+    }
+}
