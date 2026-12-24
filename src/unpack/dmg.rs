@@ -33,6 +33,20 @@ pub fn is_dmg(disk: &dyn Disk) -> bool {
     foot.is_some_and(|at| has(disk, at, b"koly\0\0\0\x04"))
 }
 
+/// Its first chunk is one sector, and small enough for the next to begin here too.
+/// Otherwise it looks like any other compressed file.
+pub fn may_begin(head: &[u8]) -> bool {
+    let marks: [(&[u8], &[u8]); 3] = [
+        (b"\xfd7zXZ\0", b"\xfd7zXZ\0"),
+        (b"BZh", b"BZh"),
+        (b"bvx", b"bvx$"),
+    ];
+    marks.iter().any(|(first, next)| {
+        let mut rest = head.windows(next.len()).skip(1);
+        head.starts_with(first) && rest.any(|window| window == *next)
+    })
+}
+
 fn big32(bytes: &[u8], at: usize) -> u32 {
     let field = bytes.get(at..at + 4).and_then(|field| field.first_chunk());
     field.map_or(0, |field| u32::from_be_bytes(*field))

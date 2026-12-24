@@ -10,7 +10,7 @@ use crate::{
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
-        program, rpm, Meter,
+        dmg, program, rpm, Meter,
     },
     Budget, Detector, File, State, SPENT,
 };
@@ -339,7 +339,9 @@ impl Walk<'_, '_> {
                 let mut head = Vec::new();
                 (&mut file).take(HEAD).read_to_end(&mut head)?;
                 // The image of a disk can be larger than memory.
-                if !is_stream(&head) && walk.image(name, &OnDisk::new(file.try_clone()?)?, 0)? {
+                let disk = OnDisk::new(file.try_clone()?)?;
+                let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
+                if is_image && walk.image(name, &disk, 0)? {
                     return Ok(());
                 }
                 file.seek(io::SeekFrom::Start(0))?;
@@ -385,32 +387,63 @@ impl Walk<'_, '_> {
             .take(archive::BLOCK as u64)
             .read_to_end(&mut head)?;
         let mut whole = Cursor::new(head.clone()).chain(input);
-        if let Some(kind) = compress::kind(&head) {
+        if dmg::may_begin(&head) {
+            let mut bytes = Vec::new();
+            let most = self.room();
+            (&mut whole).take(most).read_to_end(&mut bytes)?;
+            self.held += bytes.len() as u64;
+            let read = if dmg::is_dmg(&&bytes[..]) {
+                self.files += 1;
+                self.image(path, &&bytes[..], depth).map(|_| ())
+            } else {
+                self.sequence(path, &head, Cursor::new(&bytes).chain(whole), depth)
+            };
+            self.held -= bytes.len() as u64;
+            return read;
+        }
+        self.sequence(path, &head, whole, depth)
+    }
+
+    /// How much more can be read at once.
+    fn room(&self) -> u64 {
+        let held = self.limits.held.saturating_sub(self.held);
+        self.limits.file.min(held)
+    }
+
+    /// What begins like this, from one end to the other if it can be.
+    fn sequence(
+        &mut self,
+        path: &str,
+        head: &[u8],
+        mut whole: impl Read,
+        depth: usize,
+    ) -> io::Result<()> {
+        if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held);
-            let Some(mut inner) = compress::open(kind, &head, whole, memory)? else {
+            let Some(mut inner) = compress::open(kind, head, whole, memory)? else {
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
-            let needs = compress::needs(kind, &head);
+            let needs = compress::needs(kind, head);
             self.held += needs;
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
             let read = self.stream(path, &mut inner, depth + 1);
             self.held -= needs;
             return read;
         }
-        if let Some(reason) = unpack::unknown(&head) {
+        if let Some(reason) = unpack::unknown(head) {
             self.unread(path, reason);
             return Ok(());
         }
         let reads = [
-            (rpm::is_rpm(&head), rpm::read as Unpack),
-            (cpio::is_cpio(&head), cpio::read),
+            (rpm::is_rpm(head), rpm::read as Unpack),
+            (cpio::is_cpio(head), cpio::read),
         ];
         if let Some((_, read)) = reads.iter().find(|(is, _)| *is) {
             self.files += 1;
             return read(&mut whole, &mut Files::new(self, path, depth));
         }
-        if archive::is_tar(&head) {
+        if archive::is_tar(head) {
             self.files += 1;
             return archive::tar(&mut whole, &mut |name, skipped, entry| {
                 self.inner(path, name, skipped, entry, depth);
@@ -422,10 +455,7 @@ impl Walk<'_, '_> {
                 self.inner(path, name, None, entry, depth);
             });
         }
-        let most = self
-            .limits
-            .file
-            .min(self.limits.held.saturating_sub(self.held));
+        let most = self.room();
         let mut bytes = Vec::new();
         (&mut whole).take(most + 1).read_to_end(&mut bytes)?;
         self.files += 1;

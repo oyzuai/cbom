@@ -6,12 +6,13 @@
 //! Nothing that can't be read is passed over. Links, folders and devices have
 //! nothing to read, and are the only entries that are left out.
 
+mod apfs;
 mod apple;
 mod cab;
 pub mod compress;
 pub mod cpio;
 pub mod disk;
-mod dmg;
+pub mod dmg;
 mod ext;
 mod fat;
 mod flatpak;
@@ -144,7 +145,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             behind(disk, end, out)
         }));
     }
-    let kinds: [Kind; 11] = [
+    let kinds: [Kind; 12] = [
         (xar::is_xar, |disk, out| {
             let end = xar::read(disk, out)?;
             behind(disk, end, out)
@@ -170,6 +171,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
         (fat::is_fat, fat::read),
         (ext::is_ext, ext::read),
         (hfs::is_hfs, hfs::read),
+        (apfs::is_apfs, apfs::read),
         (parts::is_divided, |disk, out| {
             let end = parts::read(disk, out)?;
             behind(disk, end, out)
@@ -191,7 +193,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 14] = [
+const UNREAD: [(u64, &[u8], &str); 13] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -229,7 +231,6 @@ const UNREAD: [(u64, &[u8], &str); 14] = [
         "is an exFAT file system, which is not read yet",
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
-    (32, b"NXSB", "is an APFS file system, which is not read yet"),
     (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,
