@@ -184,13 +184,18 @@ fn text(value: &Value) -> &str {
 }
 
 /// The names of what is said to be in use, each with how and where.
-fn used(answer: &Value) -> BTreeMap<&str, BTreeSet<(&str, &str)>> {
+/// What is only there counts where just that was planted.
+fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
     let mut used: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for finding in findings(answer) {
         for place in finding["occurrences"].as_array().unwrap() {
             let evidence = text(&place["evidence"]);
             // These two say themselves that nothing shows a use.
-            if !matches!(evidence, "library-name" | "linked") {
+            let is_planted = || {
+                let mut all = all.iter().filter(|one| one.evidence() == evidence);
+                all.any(|one| one.name == text(&finding["name"]))
+            };
+            if !matches!(evidence, "library-name" | "linked") || is_planted() {
                 let places = used.entry(text(&finding["name"])).or_default();
                 places.insert((evidence, text(&place["location"])));
             }
@@ -221,7 +226,8 @@ fn planted(case: &Case) -> Vec<Planted> {
 /// Everything about a case that isn't as it says.
 fn differences(case: &Case, answer: &Value) -> Vec<String> {
     let mut wrong = Vec::new();
-    let used = used(answer);
+    let all = planted(case);
+    let used = used(answer, &all);
     let mut expected: BTreeSet<&str> = BTreeSet::new();
     let mut known: BTreeSet<String> = BTreeSet::new();
     let is_found = |name: &str, planted: &Planted, evidence: Option<&str>| {
@@ -233,7 +239,6 @@ fn differences(case: &Case, answer: &Value) -> Vec<String> {
                     .is_none_or(|file| at.split('/').any(|part| part.trim_end_matches('!') == file))
         })
     };
-    let all = planted(case);
     for planted in &all {
         let title = planted.title();
         let found = is_found(&planted.name, planted, Some(planted.evidence()));
@@ -431,6 +436,35 @@ fn a_part_of_a_protocol_says_so() {
     assert_eq!(part_of("go-tls.zst", "RC4"), json!(["TLS"]));
     assert_eq!(part_of("go-tls.zst", "X25519"), json!(["HPKE", "TLS"]));
     assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
+}
+
+#[test]
+fn a_find_in_an_image_names_its_layer() {
+    let artifact = "image-layers.tar.zst";
+    let answer = scan(artifact, false);
+    let bill = cyclonedx::bill(&[Artifact {
+        name: artifact,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let components = bill["components"].as_array().unwrap();
+    for (name, expected) in [
+        ("MD5", "in layer 1 of 3 (base image), deleted in layer 3"),
+        ("SHA-512", "in layer 2 of 3"),
+    ] {
+        let found = components.iter().find(|part| part["name"] == name).unwrap();
+        let place = &found["evidence"]["occurrences"][0]["additionalContext"];
+        assert!(text(place).ends_with(expected), "{name}: {place}");
+    }
+    let properties = components[0]["properties"].as_array().unwrap().iter();
+    let layers: Vec<_> = properties
+        .filter(|property| property["name"] == "oyzu-cbom:layer")
+        .map(|property| text(&property["value"]))
+        .collect();
+    assert_eq!(layers.len(), 3, "{layers:?}");
+    assert!(layers[0].ends_with(", base image, ADD (cut)"), "{layers:?}");
+    assert!(layers[1].ends_with(", COPY (cut)"), "{layers:?}");
 }
 
 #[test]
@@ -724,7 +758,10 @@ the lists under the table say what is known to go wrong.
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
          \x20 not read.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
-         \x20 library for it, is not recognised.\n\
+         \x20 library for it, is recognised only in native code, by the names of its\n\
+         \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
+         - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
+         \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
          - A name that others give to a public method of a Java or Python library is not\n\

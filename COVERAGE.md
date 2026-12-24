@@ -35,6 +35,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | Linux packages | deb | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | rpm | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux packages | rpm compressed with bzip2 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
@@ -62,8 +63,15 @@ the lists under the table say what is known to go wrong.
 | Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Rust | Program for Linux on x86-64 | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -104,10 +112,8 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - MD5. Compiled Python is not read without its source.
   In: Python (Wheel with only compiled files).
-- SHA-256. Native code is not read yet.
+- SHA-256. Only that it is there is told, and not who uses it.
   In: Rust (Program for Linux on x86-64).
-- MD5. Native code is not read yet.
-  In: C and C++ (Program for Linux that uses OpenSSL).
 
 ## Found in part
 
@@ -119,6 +125,10 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
+- HMAC-SHA-256 is reported as HMAC. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
+- PBKDF2-SHA-256 is reported as PBKDF2. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
 - SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
   In: Node.js (Bundle made by esbuild, minified); Node.js (Bundle made by webpack, minified).
 
@@ -147,8 +157,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
-| Rust | Programs, libraries, crates | Not yet | Not yet |
-| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| Rust | Programs, libraries, crates | **Started** | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -215,7 +225,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
   not read.
 - An algorithm that a program has its own code for, instead of asking a known
-  library for it, is not recognised.
+  library for it, is recognised only in native code, by the names of its
+  functions or by its fixed tables. RC4 and X25519 have none.
+- The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
+  only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
 - A name that others give to a public method of a Java or Python library is not

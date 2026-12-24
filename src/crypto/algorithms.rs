@@ -102,6 +102,8 @@ const ALGORITHMS: &[Row] = &[
     ("AES-XTS", "block-cipher", Some("AES"), None),
     ("ARIA", "block-cipher", Some("ARIA"), None),
     ("Argon2", "kdf", Some("Argon2"), None),
+    // Which of them can't always be told.
+    ("BLAKE2", "hash", Some("BLAKE2"), None),
     ("BLAKE2b", "hash", Some("BLAKE2"), None),
     ("BLAKE2s", "hash", Some("BLAKE2"), None),
     ("BLAKE3", "hash", Some("BLAKE3"), None),
@@ -109,6 +111,8 @@ const ALGORITHMS: &[Row] = &[
     ("CAST5", "block-cipher", Some("CAST5"), None),
     ("CMAC", "mac", Some("CMAC"), None),
     ("Camellia", "block-cipher", Some("CAMELLIA"), None),
+    // With any number of rounds: random numbers are often made with fewer.
+    ("ChaCha", "stream-cipher", Some("ChaCha"), None),
     ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     ("DES", "block-cipher", Some("DES"), None),
@@ -177,6 +181,8 @@ const ALGORITHMS: &[Row] = &[
     ("SHA-512", "hash", Some("SHA-2"), Some("512")),
     ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
     ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    // Which of them can't always be told.
+    ("SHA-3", "hash", Some("SHA-3"), None),
     ("SHA3-224", "hash", Some("SHA-3"), Some("224")),
     ("SHA3-256", "hash", Some("SHA-3"), Some("256")),
     ("SHA3-384", "hash", Some("SHA-3"), Some("384")),
