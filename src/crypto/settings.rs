@@ -227,6 +227,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
                     line: None,
                     symbol: comment.clone(),
                     caller: None,
+                    source: None,
                 },
             );
             material::key(into, file, &algorithm.full_name(), "public-key", false);

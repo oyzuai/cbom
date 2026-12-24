@@ -280,6 +280,19 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    let source = include_str!("corpus/src/go/planted/main.go");
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("hmac.New(sha256.New"))
+        .unwrap();
+    for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
+        let answer = scan(program);
+        let at = format!("main.go:{line}\"");
+        let found = findings(&answer).iter().any(|finding| {
+            text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
+        });
+        assert!(found, "{program}, {at}: {answer}");
+    }
 }
 
 #[test]

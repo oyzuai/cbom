@@ -11,11 +11,11 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS | Certificates | Private keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Go | Program for Linux on x86-64 | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for Linux on ARM | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for macOS on ARM | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for Windows on x86-64 | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
@@ -28,7 +28,7 @@ the lists under the table say what is known to go wrong.
 | .NET | Single-file program | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
-| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 11 of 12, 1 in part | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
@@ -51,16 +51,12 @@ the lists under the table say what is known to go wrong.
 
 ## Found in part
 
-- HMAC-SHA-256 is reported as HMAC. Which digest is used with it is not told.
-  In: Go (Program for Linux on x86-64); Go (Program for Linux on ARM); Go (Program that loads at any address (PIE)); Go (Program for macOS on ARM); Go (Program for Windows on x86-64).
 - ML-DSA-65 is reported as ML-DSA. The size is not told.
   In: Go (Program for Linux on x86-64); Go (Program for Linux on ARM); Go (Program that loads at any address (PIE)); Go (Program for macOS on ARM); Go (Program for Windows on x86-64).
 - SHA-384 is reported as SHA-384. A library's call is taken for the program's own.
   In: Java (Jar with its libraries merged in (shaded)).
 - RSA-3072 private key in locked.key is reported as Encrypted private key. What is behind a password can't be told.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- HMAC-SHA-256 in server is reported as HMAC. Which digest is used with it is not told.
-  In: Container image (Go program, jar and certificate in gzip and zstd layers).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
 

@@ -5,7 +5,7 @@
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
 //! family, parameter, mode, paddings, functions, groups, groups_from, versions,
 //! seen,
-//! occurrences: [{evidence, location, line, symbol, caller}]}`. A `certificate` has
+//! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
@@ -78,6 +78,8 @@ struct Occurrence {
     symbol: String,
     /// The code that asks for it, where that can be told.
     caller: Option<String>,
+    /// The file and line of the source, where the location is a whole program.
+    source: Option<String>,
 }
 
 #[derive(Default, Debug)]
@@ -90,7 +92,11 @@ impl Places {
         place.caller = place
             .caller
             .map(|caller| shortened(&caller, MAX_NAME).into_owned());
-        let texts = place.symbol.len() + place.caller.as_ref().map_or(0, String::len);
+        place.source = place
+            .source
+            .map(|source| shortened(&source, MAX_NAME).into_owned());
+        let more = [&place.caller, &place.source].into_iter().flatten();
+        let texts = place.symbol.len() + more.map(String::len).sum::<usize>();
         let size = size_of::<Occurrence>() + place.location.len() + texts;
         // The first few are what a reader needs most.
         let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
@@ -113,6 +119,9 @@ impl Places {
             }
             if let Some(caller) = &place.caller {
                 out["caller"] = json!(caller);
+            }
+            if let Some(source) = &place.source {
+                out["source"] = json!(source);
             }
             out
         });
@@ -272,7 +281,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "4"
+        "5"
     }
 
     fn covers(&self) -> &'static [&'static str] {

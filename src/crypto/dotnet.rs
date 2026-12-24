@@ -425,6 +425,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 line: None,
                 symbol: String::new(),
                 caller: Some(caller),
+                source: None,
             },
             curve: None,
             cipher: None,

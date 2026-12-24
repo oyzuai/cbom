@@ -6,7 +6,7 @@ mod program;
 mod table;
 
 use super::{
-    algorithms::{curve, named, size, ssh, tls, Algorithm},
+    algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
@@ -261,7 +261,8 @@ impl<'b> Seen<'_, 'b> {
                 Whose::Dependency => Evidence::DependencyCall,
                 Whose::Standard => continue,
             };
-            let place = self.place(evidence, symbol, Some(used.caller.to_owned()));
+            let mut place = self.place(evidence, symbol, Some(used.caller.to_owned()));
+            place.source = used.source.map(|(file, line)| format!("{file}:{line}"));
             out.push((place, Some(used)));
         }
         if out.is_empty() {
@@ -287,6 +288,7 @@ impl<'b> Seen<'_, 'b> {
             line: None,
             symbol: symbol.to_owned(),
             caller,
+            source: None,
         }
     }
 
@@ -312,6 +314,26 @@ impl<'b> Seen<'_, 'b> {
         before.map(|(_, name)| *name)
     }
 
+    /// The digest that is handed over in the line of a call, as in
+    /// `hmac.New(sha256.New, key)`.
+    fn digest(&self, to: &Use) -> Option<&'static str> {
+        let source = to.source?;
+        let mut all = FUNCTIONS
+            .iter()
+            .enumerate()
+            .filter(|(index, (_, name, _))| {
+                hash(name).is_some()
+                    && self
+                        .callers
+                        .get(index)
+                        .into_iter()
+                        .flatten()
+                        .any(|used| used.caller == to.caller && used.source == Some(source))
+            });
+        let (_, (_, name, _)) = all.next()?;
+        all.all(|(_, (_, other, _))| other == name).then_some(*name)
+    }
+
     fn functions(&self, into: &mut Cryptography) {
         for (index, (symbol, name, function)) in FUNCTIONS.iter().enumerate() {
             if !self.present[index] {
@@ -329,9 +351,12 @@ impl<'b> Seen<'_, 'b> {
                         size(bits.1).filter(|_| bits.1 >= 512)
                     }
                     "crypto/ecdsa.GenerateKey" => self.belonging(used, CURVES),
+                    _ if matches!(*name, "HMAC" | "HKDF" | "PBKDF2") => self.digest(used),
                     _ => None,
                 });
-                into.found(algorithm.with(parameter), *function, place);
+                let own = parameter.filter(|_| *name == "HMAC").and_then(hmac);
+                let algorithm = own.unwrap_or_else(|| algorithm.with(parameter));
+                into.found(algorithm, *function, place);
             }
         }
         // A curve by itself is a key exchange when it comes from crypto/ecdh.
@@ -513,6 +538,7 @@ fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Bui
             line: None,
             symbol: package.to_owned(),
             caller: None,
+            source: None,
         };
         into.found(
             named(name).expect("the table names known algorithms"),

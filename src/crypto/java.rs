@@ -317,6 +317,7 @@ impl<'a> Reading<'a, '_> {
             line,
             symbol: symbol.to_owned(),
             caller: Some(caller),
+            source: None,
         }
     }
 

@@ -70,11 +70,11 @@
         "kind": "key exchange"
       },
       {
-        "name": "PBKDF2",
+        "name": "PBKDF2-SHA-256",
         "kind": "password"
       },
       {
-        "name": "HKDF",
+        "name": "HKDF-SHA-256",
         "kind": "password"
       },
       {
@@ -354,10 +354,6 @@
       ],
       "coverage": "covered",
       "partly": {
-        "HMAC-SHA-256": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65": [
           "ML-DSA",
           "The size is not told"
@@ -368,7 +364,8 @@
         "3DES": "Part of 3DES-CBC",
         "ECDH": "The call beside the choice of X25519",
         "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
@@ -380,10 +377,6 @@
       ],
       "coverage": "covered",
       "partly": {
-        "HMAC-SHA-256": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65": [
           "ML-DSA",
           "The size is not told"
@@ -394,7 +387,8 @@
         "3DES": "Part of 3DES-CBC",
         "ECDH": "The call beside the choice of X25519",
         "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
@@ -406,10 +400,6 @@
       ],
       "coverage": "covered",
       "partly": {
-        "HMAC-SHA-256": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65": [
           "ML-DSA",
           "The size is not told"
@@ -420,7 +410,8 @@
         "3DES": "Part of 3DES-CBC",
         "ECDH": "The call beside the choice of X25519",
         "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
@@ -432,10 +423,6 @@
       ],
       "coverage": "covered",
       "partly": {
-        "HMAC-SHA-256": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65": [
           "ML-DSA",
           "The size is not told"
@@ -446,7 +433,8 @@
         "3DES": "Part of 3DES-CBC",
         "ECDH": "The call beside the choice of X25519",
         "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
@@ -458,10 +446,6 @@
       ],
       "coverage": "covered",
       "partly": {
-        "HMAC-SHA-256": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65": [
           "ML-DSA",
           "The size is not told"
@@ -472,7 +456,8 @@
         "3DES": "Part of 3DES-CBC",
         "ECDH": "The call beside the choice of X25519",
         "ECDSA": "The call that signs, without its curve",
-        "BLAKE2b": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
@@ -661,10 +646,6 @@
         "native code is not read yet"
       ],
       "partly": {
-        "HMAC-SHA-256 in server": [
-          "HMAC",
-          "Which digest is used with it is not told"
-        ],
         "ML-DSA-65 in server": [
           "ML-DSA",
           "The size is not told"
@@ -678,7 +659,8 @@
         "BLAKE2b": "Argon2 uses it",
         "RSASSA-PKCS1": "It signs the certificate",
         "RSA-3072": "The key of the certificate",
-        "HMAC-SHA-256": "PBKDF2 uses it in the jar"
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "PBKDF2": "scrypt uses it"
       }
     },
     {
