@@ -358,6 +358,7 @@ fn code(
         line: line(token),
         symbol,
         caller: program.caller(token),
+        source: None,
     };
     if found.len() >= MAX_FOUND {
         into.missed(file.path, MORE_PLACES);
@@ -456,6 +457,13 @@ struct Asked<'u> {
     is_open: bool,
 }
 
+impl Asked<'_> {
+    /// Where an argument is written.
+    fn place(&self, index: usize) -> Option<(u32, u32)> {
+        self.arguments?.get(index).copied()
+    }
+}
+
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
@@ -470,6 +478,7 @@ impl Reader<'_> {
                     for found in &uses {
                         self.used(found);
                     }
+                    self.code(index);
                     self.key(index);
                 }
                 Some(Kind::Text) => {
@@ -705,7 +714,7 @@ impl Reader<'_> {
                     match value {
                         Value::Text(text) => all.push(text.clone()),
                         Value::Array(open) => {
-                            all.extend(texts(&program.listed(*open)).map(str::to_owned));
+                            all.extend(texts(&program.listed(*open)).map(Into::into));
                         }
                         _ => {}
                     }
@@ -735,10 +744,8 @@ impl Reader<'_> {
         };
         let is_free = token == last && callee.open && callee.known.is_empty();
         if let Some(arguments) = arguments.filter(|_| is_free) {
-            match name {
-                b"eval" => return self.runs(arguments, token),
-                b"Function" => return self.runs(arguments, token),
-                _ => {}
+            if name == b"Function" {
+                return self.runs(arguments.last(), token);
             }
         }
         for (module, path) in callee.modules() {
@@ -758,20 +765,61 @@ impl Reader<'_> {
         }
     }
 
-    /// `eval("code")` and `new Function("a", "code")`
-    fn runs(&mut self, arguments: &[(u32, u32)], token: u32) {
-        let Some((start, end)) = arguments.last() else {
+    /// `eval("code")`, `window.eval("code")`, `setTimeout("code")` and those of the
+    /// module `vm`.
+    fn code(&mut self, index: u32) {
+        let program = &self.program;
+        let Some(arguments) = program.called_with(index) else {
             return;
         };
-        let text = (self.program.kind(*start) == Some(Kind::Text) && end - start == 1)
-            .then(|| tokens::unescaped(self.program.quoted(*start)))
-            .flatten();
-        match text {
-            Some(text) => self.nested.push((token, text)),
-            None => {
-                self.missed.insert(MADE.to_owned());
+        let of = match program.is_member(index) {
+            true => program.text(index.saturating_sub(2)),
+            false => b"",
+        };
+        let is_global = matches!(
+            of,
+            b"" | b"window" | b"self" | b"globalThis" | b"global" | b"top" | b"parent"
+        );
+        let Some(first) = arguments.first().copied() else {
+            return;
+        };
+        match program.text(index) {
+            b"eval" | b"execScript" if is_global => {}
+            b"runInThisContext" | b"runInNewContext" | b"runInContext" | b"compileFunction" => {}
+            // Mostly these are given a function.
+            b"setTimeout" | b"setInterval" | b"setImmediate" if is_global => {
+                let is_text = program.kind(first.0) == Some(Kind::Text)
+                    || texts(&program.value_of(first.0, first.1)).next().is_some();
+                if !is_text {
+                    return;
+                }
+            }
+            b"Script" if of == b"vm" || program.kind(first.0) == Some(Kind::Text) => {}
+            _ => return,
+        }
+        self.runs(Some(&first), index);
+    }
+
+    /// Code in a text, as in `new Function("a", "code")`.
+    fn runs(&mut self, code: Option<&(u32, u32)>, token: u32) {
+        let Some((start, end)) = code else {
+            return;
+        };
+        let program = &self.program;
+        if program.kind(*start) == Some(Kind::Text) && end - start == 1 {
+            if let Some(text) = tokens::unescaped(program.quoted(*start)) {
+                return self.nested.push((token, text));
             }
         }
+        let values = program.value_of(*start, *end);
+        let all: Vec<_> = texts(&values).filter(|text| !text.contains(HOLE)).collect();
+        if values.open || all.is_empty() || all.len() < values.known.len() {
+            self.missed.insert(MADE.to_owned());
+        }
+        let all = all
+            .into_iter()
+            .map(|text| (token, text.as_bytes().to_vec()));
+        self.nested.extend(all);
     }
 
     /// Something of a module that may be one for cryptography.
@@ -1078,12 +1126,14 @@ impl Reader<'_> {
     }
 
     /// The property of an object that an argument is.
-    fn option(&self, values: &Values, name: &str) -> Option<Values> {
+    fn option(&self, values: &Values, name: &str, here: Option<(u32, u32)>) -> Option<Values> {
         let mut all: Option<Values> = None;
         for value in &values.known {
             let Value::Object(open) = value else { continue };
-            if let (Some((start, end)), _) = self.program.property(*open, name.as_bytes()) {
-                let found = self.program.value_of(start, end);
+            let found = self
+                .program
+                .option(*open, name.as_bytes(), here, Program::DEPTH);
+            if let Some(found) = found {
                 let all = all.get_or_insert_with(Values::default);
                 all.known.extend(found.known);
                 all.open |= found.open;
@@ -1094,11 +1144,12 @@ impl Reader<'_> {
 
     fn key_of(&mut self, index: usize, asked: &Asked) {
         let options = self.argument(asked, index + 1).unwrap_or_default();
+        let here = asked.place(index + 1);
         let bits = ["modulusLength", "length"].iter().find_map(|name| {
-            let given = self.option(&options, name)?;
+            let given = self.option(&options, name, here)?;
             number(&given).and_then(size)
         });
-        let on = self.option(&options, "namedCurve");
+        let on = self.option(&options, "namedCurve", here);
         let on = on.as_ref().and_then(|on| texts(on).find_map(curve));
         for algorithm in self.names(asked, index, key_kind) {
             let detail = match algorithm.name {
@@ -1117,9 +1168,11 @@ impl Reader<'_> {
         let mut is_told = false;
         for value in &key.known {
             let Value::Object(open) = value else { continue };
-            let (padding, others) = self.program.property(*open, b"padding");
+            let (padding, mut others) = self.program.property(*open, b"padding");
+            others |= self.program.is_changed(*open, b"padding", asked.place(0));
             let name = match padding.map(|(_, end)| self.program.text(end - 1)) {
                 None if !others => "RSAES-OAEP",
+                _ if others => continue,
                 Some(b"RSA_PKCS1_OAEP_PADDING") => "RSAES-OAEP",
                 Some(b"RSA_PKCS1_PADDING") => "RSAES-PKCS1",
                 _ => continue,
@@ -1151,7 +1204,24 @@ impl Reader<'_> {
         });
         let named_there = options
             .as_ref()
-            .and_then(|options| self.option(options, name));
+            .and_then(|options| self.option(options, name, asked.place(index)));
+        // Those that are set later, `options.algorithm = "HS256"`, are no part of it.
+        let is_changed = options
+            .iter()
+            .flat_map(|options| &options.known)
+            .any(|value| {
+                let Value::Object(open) = value else {
+                    return false;
+                };
+                self.program
+                    .is_changed(*open, name.as_bytes(), asked.place(index))
+            });
+        if let Some(given) = named_there.as_ref().filter(|_| is_changed) {
+            let all: Vec<_> = texts(given).flat_map(token).collect();
+            for algorithm in all {
+                self.hit(algorithm, asked);
+            }
+        }
         match named_there {
             // The property is read by itself.
             Some(given) if !given.open => {}
@@ -1173,7 +1243,7 @@ impl Reader<'_> {
         let options = self.argument(asked, 2);
         let mode = options
             .as_ref()
-            .and_then(|options| self.option(options, "mode"));
+            .and_then(|options| self.option(options, "mode", asked.place(2)));
         let mode = match (&mode, &options) {
             (Some(mode), _) => mode.modules().find_map(|(_, path)| path.last().cloned()),
             (None, Some(options)) if options.open => None,
@@ -1222,6 +1292,7 @@ impl Reader<'_> {
         let Some(values) = self.argument(asked, index) else {
             return;
         };
+        let here = asked.place(index);
         let mut is_open = values.open;
         for value in &values.known {
             let whole = Values {
@@ -1230,25 +1301,25 @@ impl Reader<'_> {
             };
             let name = match value {
                 Value::Text(_) => Some(whole.clone()),
-                _ => self.option(&whole, "name"),
+                _ => self.option(&whole, "name", here),
             };
             let Some(name) = name else {
                 is_open = true;
                 continue;
             };
             is_open |= name.open;
-            let hashes = self.option(&whole, "hash").unwrap_or_default();
+            let hashes = self.option(&whole, "hash", here).unwrap_or_default();
             let mut digests: Vec<String> = texts(&hashes).map(str::to_owned).collect();
-            if let Some(inner) = self.option(&hashes, "name") {
+            if let Some(inner) = self.option(&hashes, "name", here) {
                 digests.extend(texts(&inner).map(str::to_owned));
                 is_open |= inner.open;
             }
             is_open |= hashes.open;
             let bits = ["modulusLength", "length"].iter().find_map(|name| {
-                let given = self.option(&whole, name)?;
+                let given = self.option(&whole, name, here)?;
                 number(&given).and_then(size)
             });
-            let on = self.option(&whole, "namedCurve").unwrap_or_default();
+            let on = self.option(&whole, "namedCurve", here).unwrap_or_default();
             is_open |= on.open;
             let on = texts(&on).find_map(curve);
             for name in texts(&name) {

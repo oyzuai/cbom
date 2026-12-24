@@ -93,6 +93,25 @@ struct Case {
     wrong: BTreeMap<String, String>,
 }
 
+/// Something that is meant to be read one day.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Planned {
+    name: String,
+    /// What it is shipped as, or `-` when it is only ever source.
+    forms: String,
+    /// The stack of the cases above that show that the artifact is read.
+    artifact: Option<String>,
+    /// Whether it has source that is worth reading.
+    source: bool,
+}
+
+/// By group.
+static PLANNED: LazyLock<BTreeMap<String, Vec<Planned>>> = LazyLock::new(|| {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/planned.json");
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+});
+
 impl Planted {
     fn title(&self) -> String {
         match &self.r#in {
@@ -280,6 +299,19 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    let source = include_str!("corpus/src/go/planted/main.go");
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("hmac.New(sha256.New"))
+        .unwrap();
+    for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
+        let answer = scan(program);
+        let at = format!("main.go:{line}\"");
+        let found = findings(&answer).iter().any(|finding| {
+            text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
+        });
+        assert!(found, "{program}, {at}: {answer}");
+    }
 }
 
 #[test]
@@ -358,6 +390,58 @@ fn cell(case: &Case, kind: Kind) -> String {
     match partly {
         0 => format!("{whole} of {}", of.len()),
         _ => format!("{whole} of {}, {partly} in part", of.len()),
+    }
+}
+
+/// Everything that is meant to be read, and how far that is. What the cases
+/// don't show isn't claimed.
+fn planned(out: &mut String) {
+    out.push_str(
+        "\n## What is still to come\n\n\
+         Everything that this tool is meant to read. *Started* means that a row in the\n\
+         table at the top shows some of it. What isn't there yet is reported as not\n\
+         read. How source is joined to what ships is in [docs/source.md](docs/source.md).\n",
+    );
+    let mut started = BTreeSet::new();
+    for (group, all) in &*PLANNED {
+        writeln!(
+            out,
+            "\n### {group}\n\n| What | Shipped as | Artifact | Source |"
+        )
+        .unwrap();
+        out.push_str("| --- | --- | --- | --- |\n");
+        for planned in all {
+            let mut cases = CORPUS.cases.iter();
+            let of = planned.artifact.as_deref();
+            let is_read = cases.any(|case| {
+                Some(&*case.stack) == of
+                    && case.coverage != "not-covered"
+                    && !case.planted.is_empty()
+            });
+            started.extend(of);
+            let artifact = match (is_read, &*planned.forms) {
+                (_, "-") => "–",
+                (true, _) => "**Started**",
+                (false, _) => "Not yet",
+            };
+            let source = if planned.source { "Not yet" } else { "–" };
+            let (name, forms) = (
+                &planned.name,
+                if planned.forms == "-" {
+                    "–"
+                } else {
+                    &planned.forms
+                },
+            );
+            writeln!(out, "| {name} | {forms} | {artifact} | {source} |").unwrap();
+        }
+    }
+    for case in &CORPUS.cases {
+        assert!(
+            started.contains(&*case.stack),
+            "{} is not planned",
+            case.stack
+        );
     }
 }
 
@@ -444,6 +528,7 @@ the lists under the table say what is known to go wrong.
          Go's TLS brings with it, are marked as `linked` or `library-name`, and they are\n\
          not counted as used.",
     );
+    planned(&mut out);
     out.push_str(
         "\n## Known limits\n\n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
@@ -456,6 +541,10 @@ the lists under the table say what is known to go wrong.
          - JavaScript is followed inside each file. A name that one file hands to\n\
          \x20 another is reported as chosen when the program runs, and an address that\n\
          \x20 begins with `https:` is not reported as a use of TLS.\n\
+         - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
+         \x20 not read.\n\
+         - An algorithm that a program has its own code for, instead of asking a known\n\
+         \x20 library for it, is not recognised.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

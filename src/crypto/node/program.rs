@@ -14,7 +14,7 @@ use std::{
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Value {
     /// With [`HOLE`] for each part that isn't known.
-    Text(String),
+    Text(Rc<str>),
     Number(i64),
     Null,
     /// Something of a module: its name, and the names that lead to the thing.
@@ -75,6 +75,7 @@ const MAX_NAMES: usize = 1_000_000;
 /// The longest text that could be the name of anything.
 const MAX_TEXT: u32 = 300;
 const NONE: u32 = u32::MAX;
+const OUTSIDE: u32 = u32::MAX - 1;
 /// The longest value, in tokens, that only gives a module another name.
 const MAX_ALIAS: u32 = 40;
 
@@ -130,6 +131,20 @@ struct Source<'a> {
     default: Option<(u32, u32)>,
 }
 
+const OPEN: Source = Source {
+    base: Base::Open,
+    path: Vec::new(),
+    default: None,
+};
+
+/// How `a.b[c]` ends: with a name, with `[c]`, or it is only `a`.
+#[derive(Clone, Copy)]
+enum Last {
+    Itself,
+    Name(u32),
+    Computed,
+}
+
 /// One call, or one thing that is named without calling it.
 pub(super) struct Use<'a> {
     pub callee: Values,
@@ -156,8 +171,23 @@ pub(super) struct Program<'a> {
     /// Where names are declared, and not used.
     declared: HashSet<u32>,
     names: Vec<Vec<Source<'a>>>,
-    /// By the scope too, which is [`NONE`] for `x` in `this.x = value`.
-    by_name: HashMap<(u32, &'a [u8]), u32>,
+    /// By the scope and the word. The scope is [`NONE`] for `x` in `a.x = value`, and
+    /// [`OUTSIDE`] too where `a` isn't `this`.
+    by_name: HashMap<(u32, u32), u32>,
+    /// A number for each word, and that of each token that is a name.
+    words: HashMap<&'a [u8], u32>,
+    word_of: Vec<u32>,
+    /// Names that get a value, looked up when all declarations are known.
+    later: Vec<(u32, Source<'a>)>,
+    /// Where `this` is written.
+    this: Vec<u32>,
+    /// Lists and objects that are changed in ways that aren't followed, in order,
+    /// each with the furthest end so far.
+    loose: Vec<(u32, u32)>,
+    /// The same for the object that the code belongs to.
+    is_own_loose: bool,
+    /// `arguments[0] = a` is somewhere, which changes a parameter.
+    changes_arguments: bool,
     /// The parts of a bundle that only stand for a module.
     modules: HashMap<Vec<u8>, Rc<str>>,
     /// Where each name of the file is used.
@@ -198,6 +228,13 @@ impl<'a> Program<'a> {
             declared: HashSet::new(),
             names: Vec::new(),
             by_name: HashMap::new(),
+            words: HashMap::new(),
+            word_of: Vec::new(),
+            later: Vec::new(),
+            this: Vec::new(),
+            loose: Vec::new(),
+            is_own_loose: false,
+            changes_arguments: false,
             modules: HashMap::new(),
             uses: HashMap::new(),
             reference_at: HashMap::new(),
@@ -207,6 +244,7 @@ impl<'a> Program<'a> {
             hot: HashSet::new(),
             helper: None,
         };
+        program.find_words()?;
         program.find_scopes()?;
         program.find_names()?;
         program.find_modules();
@@ -218,6 +256,7 @@ impl<'a> Program<'a> {
                 }
             }
         }
+        program.find_loose()?;
         program.helper = program.find_helper();
         program.find_hot();
         (!budget.is_spent()).then_some(program)
@@ -501,7 +540,27 @@ impl<'a> Program<'a> {
         Some(scope)
     }
 
-    fn declare(&mut self, scope: u32, name: &'a [u8], source: Option<Source<'a>>) -> Option<()> {
+    /// Looking up a long text again and again takes long, and a number doesn't.
+    fn find_words(&mut self) -> Option<()> {
+        self.word_of = vec![NONE; self.tokens.len()];
+        for index in 0..self.count() {
+            let name = match self.kind(index) {
+                Some(Kind::Name) => self.text(index),
+                // `a["name"]`
+                Some(Kind::Text) if self.before(index) == b"[" => self.quoted(index),
+                _ => continue,
+            };
+            if name == b"this" {
+                self.this.push(index);
+            }
+            let next = self.words.len() as u32;
+            self.word_of[index as usize] = *self.words.entry(name).or_insert(next);
+        }
+        Some(())
+    }
+
+    fn declare(&mut self, scope: u32, name: u32, source: Option<Source<'a>>) -> Option<()> {
+        let name = self.word_of[name as usize];
         let next = self.names.len() as u32;
         let index = *self.by_name.entry((scope, name)).or_insert(next);
         if index == next {
@@ -514,13 +573,19 @@ impl<'a> Program<'a> {
         Some(())
     }
 
-    fn field(&mut self, name: u32, (start, end): (u32, u32)) -> Option<()> {
+    /// A property gets a value. Whose it is isn't told, so everything with one of
+    /// that name can have it. What only `this` gets is kept apart, since that is
+    /// seldom an object that is written out.
+    fn field(&mut self, name: u32, base: Base, is_own: bool) -> Option<()> {
         let source = Source {
-            base: Base::Value(start, end),
+            base,
             path: Vec::new(),
             default: None,
         };
-        self.declare(NONE, self.text(name), Some(source))
+        if !is_own {
+            self.declare(OUTSIDE, name, Some(source.clone()))?;
+        }
+        self.declare(NONE, name, Some(source))
     }
 
     /// The parts of what is between two tokens, at each comma that isn't in
@@ -575,7 +640,7 @@ impl<'a> Program<'a> {
         }
         if self.kind(start) == Some(Kind::Name) {
             self.declared.insert(start);
-            return self.declare(scope, self.text(start), Some(source));
+            return self.declare(scope, start, Some(source));
         }
         let rest = Source {
             base: Base::Open,
@@ -635,17 +700,17 @@ impl<'a> Program<'a> {
             if let Some(function) = self.function_at.get(&index).copied() {
                 self.parameters(index, function)?;
             }
+            if self.kind(index) == Some(Kind::Open) {
+                self.changed(index)?;
+            }
             if self.kind(index) != Some(Kind::Name) {
                 continue;
             }
             if self.is_member(index) {
-                let is_own = index >= 2 && {
-                    let of = self.text(index - 2);
-                    matches!(of, b"this" | b"_this" | b"self" | b"that" | b"exports")
-                };
-                if is_own && self.text(index + 1) == b"=" {
-                    let value = (index + 2, self.value_end(index + 2));
-                    self.field(index, value)?;
+                let is_own =
+                    index >= 2 && matches!(self.text(index - 2), b"this" | b"_this" | b"exports");
+                if let Some(base) = self.given_by(index + 1) {
+                    self.field(index, base, is_own)?;
                 }
                 continue;
             }
@@ -665,13 +730,311 @@ impl<'a> Program<'a> {
                         path: Vec::new(),
                         default: None,
                     };
-                    self.declare(scope, self.text(index + 1), Some(source))?;
+                    self.declare(scope, index + 1, Some(source))?;
                 }
                 b"import" => self.imports(index, scope)?,
                 _ => self.assignment(index, scope)?,
             }
         }
+        // They can come before the line that declares the name.
+        for (index, source) in std::mem::take(&mut self.later) {
+            if let Some(name) = self.resolve(index) {
+                self.names[name as usize].push(source);
+            }
+        }
         Some(())
+    }
+
+    /// What `= value` gives, or another sign that changes what is before it.
+    fn given_by(&self, sign: u32) -> Option<Base> {
+        match self.text(sign) {
+            b"=" => Some(Base::Value(sign + 1, self.value_end(sign + 1))),
+            b"+=" | b"||=" | b"??=" | b"&&=" => Some(Base::Open),
+            // `for (a.b of c)`
+            b"of" if self.kind(sign + 1) != Some(Kind::Sign) => Some(Base::Open),
+            _ => None,
+        }
+    }
+
+    /// `["a"] = b` behind something, and `[a, b.c] = d` or `{a: b} = c` by itself.
+    fn changed(&mut self, open: u32) -> Option<()> {
+        let end = self.pair(open);
+        let is_index = open > 0 && self.ends_value(open - 1);
+        if is_index {
+            let is_name = self.is_open(open, b"[")
+                && end == open + 2
+                && self.kind(open + 1) == Some(Kind::Text);
+            if let Some(base) = self.given_by(end + 1).filter(|_| is_name) {
+                let is_own = matches!(self.before(open), b"this" | b"_this" | b"exports");
+                self.field(open + 1, base, is_own)?;
+            }
+            self.changes_arguments |=
+                self.before(open) == b"arguments" && self.given_by(end + 1).is_some();
+            return Some(());
+        }
+        let is_pattern =
+            !self.is_open(open, b"(") && matches!(self.text(end + 1), b"=" | b"of" | b"in");
+        if !is_pattern {
+            return Some(());
+        }
+        self.budget.spend((end - open) as usize)?;
+        for at in open + 1..end {
+            if self.kind(at) != Some(Kind::Name) || self.text(at + 1) == b":" {
+                continue;
+            }
+            if self.is_member(at) {
+                if matches!(self.text(at + 1), b"," | b"]" | b"}" | b"=") {
+                    self.field(at, Base::Open, false)?;
+                }
+            } else if self.before(at) != b"=" && !self.declared.contains(&at) {
+                self.later.push((at, OPEN));
+            }
+        }
+        Some(())
+    }
+
+    /// Which lists and objects can be other than they are written: a list that
+    /// something is put into, and what is handed to code that isn't in the file.
+    fn find_loose(&mut self) -> Option<()> {
+        // The function that each name stands for, if it is always the same.
+        let mut function_of = HashMap::new();
+        for (number, function) in (0..).zip(&self.functions) {
+            let name = self.name_of(function).and_then(|name| self.resolve(name));
+            if let Some(name) = name.filter(|name| self.names[*name as usize].len() == 1) {
+                function_of.insert(name, number);
+            }
+        }
+        let mut loose = Vec::new();
+        // A name that is loose makes these loose too.
+        let mut with: HashMap<u32, Vec<u32>> = HashMap::new();
+        // The brackets around a token, and how many commas were in each.
+        let mut inside: Vec<(u32, usize)> = Vec::new();
+        for index in 0..self.count() {
+            self.budget.spend(1)?;
+            match self.kind(index) {
+                Some(Kind::Open) => inside.push((index, 0)),
+                Some(Kind::Close) => {
+                    inside.pop();
+                }
+                Some(Kind::Sign) if self.text(index) == b"," => {
+                    if let Some(last) = inside.last_mut() {
+                        last.1 += 1;
+                    }
+                }
+                _ => {}
+            }
+            let is_own = self.text(index) == b"this" && !self.is_member(index);
+            let name = self.reference_at.get(&index).copied();
+            if name.is_none() && !is_own {
+                continue;
+            }
+            let (end, last) = self.members(index)?;
+            let is_changed = match last {
+                Last::Computed => self.given_by(end).is_some(),
+                Last::Name(name) => {
+                    self.is_open(end, b"(")
+                        && matches!(
+                            self.text(name),
+                            b"push"
+                                | b"unshift"
+                                | b"splice"
+                                | b"fill"
+                                | b"reverse"
+                                | b"sort"
+                                | b"pop"
+                                | b"shift"
+                                | b"copyWithin"
+                        )
+                }
+                Last::Itself => false,
+            };
+            if is_changed {
+                loose.extend(name);
+                continue;
+            }
+            // `b` in `a(b)` and `a(c, b.d)`
+            let is_whole =
+                matches!(self.before(index), b"(" | b",") && matches!(self.text(end), b"," | b")");
+            let Some((open, number)) = inside.last().copied().filter(|_| is_whole) else {
+                continue;
+            };
+            let Some(callee) = open.checked_sub(1).filter(|callee| {
+                self.is_open(open, b"(")
+                    && self.ends_value(*callee)
+                    && !is_control(self.text(*callee))
+            }) else {
+                continue;
+            };
+            if is_assigning(self.text(callee)) {
+                if number == 0 && !self.assigns(open)? {
+                    loose.extend(name);
+                    self.is_own_loose |= is_own;
+                }
+                continue;
+            }
+            let Some(name) = name else { continue };
+            let function = self.reference_at.get(&callee);
+            if let Some(function) = function.and_then(|name| function_of.get(name)) {
+                let (from, to) = self.functions[*function as usize].parameters;
+                let given = self.parts(from, to).get(number).copied();
+                let given = given.filter(|(from, _)| self.kind(*from) == Some(Kind::Name));
+                if let Some(given) = given.and_then(|(from, _)| self.resolve(from)) {
+                    with.entry(given).or_default().push(name);
+                }
+            } else if !self.leaves_alone(callee) {
+                loose.push(name);
+            }
+        }
+        for (name, sources) in (0..).zip(&self.names) {
+            for source in sources {
+                let Base::Value(start, end) = source.base else {
+                    continue;
+                };
+                if let Some(of) = self.reference_at.get(&start) {
+                    if self.members(start)?.0 == end {
+                        with.entry(name).or_default().push(*of);
+                    }
+                }
+            }
+        }
+        let mut all = HashSet::new();
+        while let Some(name) = loose.pop() {
+            if !all.insert(name) {
+                continue;
+            }
+            loose.extend(with.get(&name).into_iter().flatten());
+            for source in &self.names[name as usize] {
+                if let Base::Value(start, end) = source.base {
+                    let is_literal = self.is_open(start, b"{") || self.is_open(start, b"[");
+                    if is_literal || end - start <= MAX_ALIAS {
+                        self.loose.push((start, end));
+                    }
+                }
+            }
+        }
+        self.loose.sort_unstable();
+        let mut furthest = 0;
+        for (_, end) in &mut self.loose {
+            furthest = furthest.max(*end);
+            *end = furthest;
+        }
+        Some(())
+    }
+
+    /// Whether something else than what is written can be in it.
+    fn is_loose(&self, open: u32) -> bool {
+        let behind = self.loose.partition_point(|(start, _)| *start <= open);
+        behind > 0 && open < self.loose[behind - 1].1
+    }
+
+    /// Where `a.b["c"][d]` ends, and what the last part of it is.
+    fn members(&self, start: u32) -> Option<(u32, Last)> {
+        let (mut at, mut last) = (start + 1, Last::Itself);
+        loop {
+            self.budget.spend(1)?;
+            if matches!(self.text(at), b"." | b"?.") && self.kind(at + 1) == Some(Kind::Name) {
+                last = Last::Name(at + 1);
+                at += 2;
+            } else if self.is_open(at, b"[") {
+                let is_text = self.kind(at + 1) == Some(Kind::Text) && self.pair(at) == at + 2;
+                last = match is_text {
+                    true => Last::Name(at + 1),
+                    false => Last::Computed,
+                };
+                at = self.next(at);
+            } else {
+                return Some((at, last));
+            }
+        }
+    }
+
+    /// `Object.assign(a, {b: c})` gives `b` to `a`. Whether that is all it does.
+    fn assigns(&mut self, open: u32) -> Option<bool> {
+        let mut is_all = true;
+        for (start, end) in self.parts(open + 1, self.pair(open)).into_iter().skip(1) {
+            if !self.is_open(start, b"{") || self.next(start) != end {
+                is_all = false;
+                continue;
+            }
+            for (start, end) in self.parts(start + 1, end - 1) {
+                let base = match self.text(start + 1) {
+                    b":" => Base::Value(start + 2, end),
+                    _ if end - start == 1 => Base::Value(start, end),
+                    _ => {
+                        is_all = false;
+                        continue;
+                    }
+                };
+                match self.word_of[start as usize] {
+                    NONE => is_all = false,
+                    _ => self.field(start, base, false)?,
+                }
+            }
+        }
+        Some(is_all)
+    }
+
+    /// Functions that change nothing of what they are given.
+    fn leaves_alone(&self, callee: u32) -> bool {
+        let name = self.text(callee);
+        if (self.marks.is_member)(name) || is_asking(name) {
+            return true;
+        }
+        let of = match self.is_member(callee) && callee >= 2 {
+            true => self.text(callee - 2),
+            false => b"",
+        };
+        match of {
+            b"console" | b"JSON" | b"Math" | b"Buffer" | b"Number" | b"String" => true,
+            b"Object" => !name.starts_with(b"define") && name != b"setPrototypeOf",
+            b"Array" => true,
+            b"" => matches!(
+                name,
+                b"String"
+                    | b"Number"
+                    | b"Boolean"
+                    | b"Symbol"
+                    | b"BigInt"
+                    | b"parseInt"
+                    | b"parseFloat"
+                    | b"isNaN"
+                    | b"Set"
+                    | b"Map"
+                    | b"Error"
+                    | b"TypeError"
+                    | b"RangeError"
+                    | b"structuredClone"
+                    | b"Uint8Array"
+                    | b"Array"
+            ),
+            // Cryptography only reads what it is told, and others compare or look
+            // something up.
+            _ => matches!(
+                name,
+                b"importKey"
+                    | b"exportKey"
+                    | b"generateKey"
+                    | b"deriveKey"
+                    | b"deriveBits"
+                    | b"wrapKey"
+                    | b"unwrapKey"
+                    | b"encrypt"
+                    | b"decrypt"
+                    | b"sign"
+                    | b"verify"
+                    | b"digest"
+                    | b"includes"
+                    | b"indexOf"
+                    | b"test"
+                    | b"has"
+                    | b"get"
+                    | b"concat"
+                    | b"join"
+                    | b"startsWith"
+                    | b"endsWith"
+                    | b"equals"
+            ),
+        }
     }
 
     fn parameters(&mut self, start: u32, number: u32) -> Option<()> {
@@ -708,7 +1071,7 @@ impl<'a> Program<'a> {
                 default: None,
             };
             self.declared.insert(name);
-            self.declare(scope, self.text(name), Some(source))?;
+            self.declare(scope, name, Some(source))?;
         }
         Some(())
     }
@@ -762,7 +1125,7 @@ impl<'a> Program<'a> {
             };
             if base.is_none() && self.kind(pattern.0) == Some(Kind::Name) {
                 self.declared.insert(pattern.0);
-                self.declare(scope, self.text(pattern.0), None)?;
+                self.declare(scope, pattern.0, None)?;
             } else {
                 self.pattern(pattern, scope, &source, 16)?;
             }
@@ -809,7 +1172,7 @@ impl<'a> Program<'a> {
                 default: None,
             };
             self.declared.extend(at..=name);
-            self.declare(scope, self.text(name), Some(source))?;
+            self.declare(scope, name, Some(source))?;
             at = name + 1;
         }
         Some(())
@@ -835,8 +1198,8 @@ impl<'a> Program<'a> {
                 at = self.next(at);
             }
             if starts && self.text(at) == b"=" {
-                let value = (at + 1, self.value_end(at + 1));
-                self.field(index, value)?;
+                let value = Base::Value(at + 1, self.value_end(at + 1));
+                self.field(index, value, true)?;
             }
             return Some(());
         }
@@ -844,20 +1207,13 @@ impl<'a> Program<'a> {
         if self.declared.contains(&index) {
             return Some(());
         }
-        let base = match sign {
-            b"=" => Base::Value(index + 2, self.value_end(index + 2)),
-            b"+=" | b"||=" | b"??=" | b"&&=" => Base::Open,
-            _ => return Some(()),
+        let is_each = matches!(sign, b"of" | b"in") && self.before(index) == b"(";
+        let base = match self.given_by(index + 1) {
+            None if is_each => Base::Open,
+            Some(base) => base,
+            None => return Some(()),
         };
-        // Names can be used before the line that declares them, but whoever does
-        // that gives them no value there.
-        if let Some(name) = self.resolve(index) {
-            self.names[name as usize].push(Source {
-                base,
-                path: Vec::new(),
-                default: None,
-            });
-        }
+        self.later.push((index, Source { base, ..OPEN }));
         Some(())
     }
 
@@ -1035,11 +1391,11 @@ impl<'a> Program<'a> {
 
     /// The name a token stands for, if the file declares it.
     fn resolve(&self, index: u32) -> Option<u32> {
-        let text = self.text(index);
+        let word = self.word_of[index as usize];
         let mut scope = self.scope_of[index as usize];
         while scope != NONE {
             self.budget.spend(1)?;
-            if let Some(name) = self.by_name.get(&(scope, text)) {
+            if let Some(name) = self.by_name.get(&(scope, word)) {
                 return Some(*name);
             }
             scope = self.scopes[scope as usize].parent;
@@ -1174,24 +1530,24 @@ impl<'a> Program<'a> {
         values
     }
 
+    /// The name a function is declared with, or that it is assigned to.
+    fn name_of(&self, function: &Function) -> Option<u32> {
+        let start = function.parameters.0;
+        let name = function.name.or_else(|| {
+            let mut begins = start.saturating_sub(u32::from(self.before(start) == b"("));
+            while matches!(self.before(begins), b"async" | b"function" | b"*") {
+                begins -= 1;
+            }
+            let before = begins.saturating_sub(1);
+            (before > 0 && self.text(before) == b"=" && !self.is_member(before - 1))
+                .then(|| before - 1)
+        });
+        name.filter(|name| self.kind(*name) == Some(Kind::Name))
+    }
+
     /// What a function is given for a parameter, where the file has all calls.
     fn given(&self, function: u32, index: u32, depth: usize) -> Values {
-        let of = &self.functions[function as usize];
-        // It belongs to the name it is declared with, or that it is assigned to.
-        let start = of.parameters.0;
-        let name = match of.name {
-            Some(name) => Some(name),
-            None => {
-                let mut begins = start.saturating_sub(u32::from(self.before(start) == b"("));
-                while matches!(self.before(begins), b"async" | b"function" | b"*") {
-                    begins -= 1;
-                }
-                let before = begins.saturating_sub(1);
-                (before > 0 && self.text(before) == b"=" && !self.is_member(before - 1))
-                    .then(|| before - 1)
-            }
-        };
-        let Some(name) = name.filter(|name| self.kind(*name) == Some(Kind::Name)) else {
+        let Some(name) = self.name_of(&self.functions[function as usize]) else {
             return Values::open();
         };
         let Some(binding) = self.resolve(name) else {
@@ -1211,7 +1567,10 @@ impl<'a> Program<'a> {
         if self.names[binding as usize].len() != 1 {
             return Values::open();
         }
-        let mut values = Values::default();
+        let mut values = Values {
+            open: self.changes_arguments,
+            ..Values::default()
+        };
         for used in self.uses.get(&binding).into_iter().flatten() {
             if *used == name {
                 continue;
@@ -1317,13 +1676,15 @@ impl<'a> Program<'a> {
             return Values::open();
         }
         if !plus.is_empty() {
-            let mut parts = Vec::new();
+            let mut text = Joined::new(self.budget);
             let mut from = start;
             for sign in plus.into_iter().chain([end]) {
-                parts.push(self.value(from, sign, depth));
+                if text.add(self.value(from, sign, depth)).is_none() {
+                    break;
+                }
                 from = sign + 1;
             }
-            return joined(parts);
+            return text.values();
         }
         if self.text(start) == b"-" {
             return match self.number(start + 1) {
@@ -1376,7 +1737,7 @@ impl<'a> Program<'a> {
         let text = self.text(start);
         let mut values = match self.kind(start) {
             Some(Kind::Text) => match self.decoded(self.quoted(start)) {
-                Some(text) => Values::one(Value::Text(text)),
+                Some(text) => Values::one(Value::Text(text.into())),
                 None => Values::open(),
             },
             Some(Kind::Number) => match self.number(start) {
@@ -1516,22 +1877,22 @@ impl<'a> Program<'a> {
 
     fn template(&self, start: u32, depth: usize) -> Values {
         let end = self.pair(start);
-        let mut parts = Vec::new();
+        let mut whole = Joined::new(self.budget);
         let mut at = start + 1;
         while at < end {
-            parts.push(match self.kind(at) {
+            let part = match self.kind(at) {
                 Some(Kind::Chunk) => match self.decoded(self.text(at)) {
-                    Some(text) => Values::one(Value::Text(text)),
+                    Some(text) => Values::one(Value::Text(text.into())),
                     None => Values::open(),
                 },
                 _ => self.value(at + 1, self.pair(at), depth),
-            });
+            };
+            if whole.add(part).is_none() {
+                break;
+            }
             at = self.next(at);
         }
-        if parts.is_empty() {
-            return Values::one(Value::Text(String::new()));
-        }
-        joined(parts)
+        whole.values()
     }
 
     /// What a call gives back.
@@ -1646,6 +2007,10 @@ impl<'a> Program<'a> {
     /// `values.name`
     fn member(&self, values: &Values, name: &[u8], depth: usize) -> Values {
         let mut out = Values::default();
+        // Each of them is copied.
+        if self.budget.spend(8 * values.known.len()).is_none() {
+            return Values::open();
+        }
         if values.open {
             out.add(self.guess(name));
         }
@@ -1670,18 +2035,18 @@ impl<'a> Program<'a> {
                         Values::one(Value::Module(module.clone(), path))
                     }
                 }
-                Value::Object(open) => match self.property(*open, name) {
-                    (Some((start, end)), others) => {
-                        let mut found = self.value(start, end, depth);
-                        found.open |= others;
-                        found
-                    }
-                    (None, _) => self.guess(name),
-                },
-                Value::Own => match self.by_name.get(&(NONE, name)) {
-                    Some(name) => self.name(*name, depth),
+                Value::Object(open) => match self.option(*open, name, None, depth) {
+                    Some(found) => found,
                     None => self.guess(name),
                 },
+                Value::Own => {
+                    let mut found = match self.set(NONE, name) {
+                        Some(name) => self.name(name, depth),
+                        None => self.guess(name),
+                    };
+                    found.open |= self.is_own_loose;
+                    found
+                }
                 // It is given back as it is by the calls that change nothing.
                 Value::Text(_) => Values::one(value.clone()),
                 _ => Values::open(),
@@ -1699,10 +2064,12 @@ impl<'a> Program<'a> {
             out.add(match value {
                 Value::Array(open) => {
                     let parts = self.parts(open + 1, self.pair(*open));
-                    match parts.get(index) {
+                    let mut found = match parts.get(index) {
                         Some((start, end)) => self.value(*start, *end, depth),
                         None => Values::open(),
-                    }
+                    };
+                    found.open |= self.is_loose(*open);
+                    found
                 }
                 _ => Values::open(),
             });
@@ -1744,6 +2111,8 @@ impl<'a> Program<'a> {
         let (Value::Array(open) | Value::Object(open)) = value else {
             return Values::open();
         };
+        // Any of its properties can have been given another value.
+        out.open = self.is_loose(*open) || matches!(value, Value::Object(_));
         for (start, end) in self.parts(open + 1, self.pair(*open)) {
             let start = match value {
                 Value::Object(_) => match self.find_sign(start, end, b":") {
@@ -1787,6 +2156,65 @@ impl<'a> Program<'a> {
         self.all(&Value::Array(open), MAX_DEPTH)
     }
 
+    /// What a property of an object can be, if it has one. An object that is
+    /// written where it is used, between the tokens `here`, can't have been changed.
+    pub fn option(
+        &self,
+        open: u32,
+        name: &[u8],
+        here: Option<(u32, u32)>,
+        depth: usize,
+    ) -> Option<Values> {
+        let is_here = here.is_some_and(|(start, end)| (start..end).contains(&open));
+        let (place, others) = self.property(open, name);
+        let mut found = place.map(|(start, end)| self.value(start, end, depth));
+        if let Some(found) = &mut found {
+            found.open |= others;
+        }
+        if is_here {
+            return found;
+        }
+        let end = self.pair(open);
+        let this = self.this.partition_point(|this| *this < open);
+        let is_own = self.this.get(this).is_some_and(|this| *this < end);
+        let outside = self.set(OUTSIDE, name);
+        let given = outside.or_else(|| self.set(NONE, name).filter(|_| is_own));
+        if let Some(given) = given {
+            let given = self.name(given, depth);
+            found.get_or_insert_with(Values::default).add(given);
+        }
+        if self.is_loose(open) {
+            found.get_or_insert_with(Values::default).open = true;
+        }
+        found
+    }
+
+    /// Whether an object can have another value for this than it is written with.
+    pub fn is_changed(&self, open: u32, name: &[u8], here: Option<(u32, u32)>) -> bool {
+        let is_here = here.is_some_and(|(start, end)| (start..end).contains(&open));
+        !is_here && (self.is_loose(open) || self.set(OUTSIDE, name).is_some())
+    }
+
+    /// What a name is called with, if it is: `a(b)`, `c.a(b)` and `(0, a)(b)`.
+    pub fn called_with(&self, name: u32) -> Option<Vec<(u32, u32)>> {
+        let mut open = name + 1;
+        if self.text(open) == b")" && self.before(name) == b"," {
+            open += 1;
+        }
+        open += u32::from(self.text(open) == b"?.");
+        let is_called = self.is_open(open, b"(") && !self.function_at.contains_key(&name);
+        is_called.then(|| self.parts(open + 1, self.pair(open)))
+    }
+
+    pub const DEPTH: usize = MAX_DEPTH;
+
+    /// The values that a property gets somewhere.
+    fn set(&self, scope: u32, name: &[u8]) -> Option<u32> {
+        self.budget.spend(name.len() / 8)?;
+        let word = self.words.get(name)?;
+        self.by_name.get(&(scope, *word)).copied()
+    }
+
     /// Where the value of a property is, and whether something else that isn't
     /// known can take its place.
     pub fn property(&self, open: u32, name: &[u8]) -> (Option<(u32, u32)>, bool) {
@@ -1808,36 +2236,62 @@ impl<'a> Program<'a> {
 }
 
 /// Texts one after another, in each way they can be.
-fn joined(parts: Vec<Values>) -> Values {
-    let mut all = vec![String::new()];
-    let mut open = false;
-    for part in parts {
-        let mut ends: Vec<String> = Vec::new();
+struct Joined<'a> {
+    budget: &'a Budget,
+    all: Vec<String>,
+    open: bool,
+}
+
+impl<'a> Joined<'a> {
+    fn new(budget: &'a Budget) -> Self {
+        Self {
+            budget,
+            all: vec![String::new()],
+            open: false,
+        }
+    }
+
+    /// `None` once nothing that comes behind makes a difference.
+    fn add(&mut self, part: Values) -> Option<()> {
+        let mut ends: Vec<Rc<str>> = Vec::new();
         for value in part.known {
             ends.push(match value {
                 Value::Text(text) => text,
-                Value::Number(number) => number.to_string(),
-                _ => HOLE.to_string(),
+                Value::Number(number) => number.to_string().into(),
+                _ => HOLE.to_string().into(),
             });
         }
         if part.open {
-            ends.push(HOLE.to_string());
+            ends.push(HOLE.to_string().into());
         }
-        let starts = all.iter();
-        let next: Vec<_> = starts
-            .flat_map(|start| ends.iter().map(move |end| format!("{start}{end}")))
-            .filter(|text| text.len() <= MAX_TEXT as usize)
-            .take(MAX_VALUES + 1)
-            .collect();
-        if next.len() > MAX_VALUES || next.is_empty() {
-            open = true;
+        let mut next = Vec::new();
+        for start in std::mem::take(&mut self.all) {
+            for end in &ends {
+                let length = start.len() + end.len();
+                if self.budget.spend(1 + length / 8).is_none() || next.len() >= MAX_VALUES {
+                    self.open = true;
+                    break;
+                }
+                if length <= MAX_TEXT as usize {
+                    next.push(format!("{start}{end}"));
+                } else {
+                    self.open = true;
+                }
+            }
         }
-        all = next;
-        all.truncate(MAX_VALUES);
+        self.all = next;
+        (!self.all.is_empty()).then_some(())
     }
-    Values {
-        open: open || all.is_empty(),
-        known: all.into_iter().map(Value::Text).collect(),
+
+    fn values(self) -> Values {
+        Values {
+            open: self.open || self.all.is_empty(),
+            known: self
+                .all
+                .into_iter()
+                .map(|text| Value::Text(text.into()))
+                .collect(),
+        }
     }
 }
 
@@ -1862,6 +2316,14 @@ pub(super) fn is_asking(name: &[u8]) -> bool {
     matches!(
         name,
         b"require" | b"__require" | b"import" | b"__webpack_require__"
+    )
+}
+
+/// Those that put what they are given into the first of it.
+fn is_assigning(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"assign" | b"__assign" | b"_extends" | b"extend" | b"merge" | b"defaults"
     )
 }
 

@@ -435,6 +435,7 @@ fn place(file: &File, symbol: &str) -> Occurrence {
         line: None,
         symbol: symbol.to_owned(),
         caller: None,
+        source: None,
     }
 }
 

@@ -27,12 +27,16 @@ it is, and has a reader for each:
 
 - *Go* (`crypto/go.rs`): every Go program has the names of its functions for stack
   traces, also when it was stripped. Its tables say which function each piece of
-  code came from, also after inlining, so calls are followed back to who makes them.
+  code came from, also after inlining, so calls are followed back to who makes them,
+  with the file and line. HMAC, HKDF and PBKDF2 are given the digest that is named on
+  the same line.
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
-  instructions of each method say which it uses, in which order.
+  instructions of each method say which it uses, in which order. So a mode, a curve
+  or a digest goes with the call it is for, also when another method of the program
+  made the cipher.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
@@ -51,6 +55,9 @@ arrives. A name that reaches a call is used there. What can't be told is open, a
 is all that it reaches: the names that are known are still listed, and the class is
 reported as one where an algorithm is chosen when it runs. A call on an object can
 mean the method of any class below it, so more names can be listed than one run uses.
+A helper that asks any of Java's classes for the name it is given would mix them up,
+so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
+`Mac`, not of `Cipher`.
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.

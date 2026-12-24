@@ -162,6 +162,21 @@ pub(crate) fn shortened(text: &str, most: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{}(cut){}", &text[..start], &text[end..]))
 }
 
+/// The text that begins here and ends with a zero, no longer than `most`. Many
+/// places of a file can lead to the same text, so each look at it is paid for.
+pub(crate) fn text_at<'a>(
+    table: &'a [u8],
+    at: usize,
+    most: usize,
+    budget: &Budget,
+) -> Option<&'a str> {
+    let rest = table.get(at..)?;
+    let rest = &rest[..rest.len().min(most)];
+    let end = rest.iter().position(|byte| *byte == 0);
+    budget.spend(1 + end.unwrap_or(rest.len()))?;
+    std::str::from_utf8(&rest[..end?]).ok()
+}
+
 /// A text of the artifact for a terminal, which would act on some characters or
 /// show the text in another order.
 pub fn printable(text: &str) -> String {

@@ -5,7 +5,7 @@
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
 //! family, parameter, mode, paddings, functions, groups, groups_from, versions,
 //! seen,
-//! occurrences: [{evidence, location, line, symbol, caller}]}`. A `certificate` has
+//! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
@@ -37,6 +37,12 @@ const MAX_KEPT: usize = 256 << 20;
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
+/// The name of a function, class or file, to be kept with a place. Shortened
+/// before it is copied, since a program can use one long name everywhere.
+fn name(text: &str) -> String {
+    shortened(text, MAX_NAME).into_owned()
+}
+
 /// How sure a finding is that the program uses the algorithm.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Evidence {
@@ -44,6 +50,8 @@ enum Evidence {
     OwnCall,
     /// Code of a dependency inside the artifact asks for it.
     DependencyCall,
+    /// The source has it, whether or not it is in what ships.
+    Source,
     /// The linker kept it, which it does only for code that can be reached.
     Linked,
     /// A certificate or key uses it.
@@ -57,6 +65,7 @@ impl Evidence {
         match self {
             Self::OwnCall => "own-call",
             Self::DependencyCall => "dependency-call",
+            Self::Source => "source",
             Self::Linked => "linked",
             Self::Certificate => "certificate",
             Self::LibraryName => "library-name",
@@ -75,6 +84,8 @@ struct Occurrence {
     symbol: String,
     /// The code that asks for it, where that can be told.
     caller: Option<String>,
+    /// The file and line of the source, where the location is a whole program.
+    source: Option<String>,
 }
 
 #[derive(Default, Debug)]
@@ -87,7 +98,11 @@ impl Places {
         place.caller = place
             .caller
             .map(|caller| shortened(&caller, MAX_NAME).into_owned());
-        let texts = place.symbol.len() + place.caller.as_ref().map_or(0, String::len);
+        place.source = place
+            .source
+            .map(|source| shortened(&source, MAX_NAME).into_owned());
+        let more = [&place.caller, &place.source].into_iter().flatten();
+        let texts = place.symbol.len() + more.map(String::len).sum::<usize>();
         let size = size_of::<Occurrence>() + place.location.len() + texts;
         // The first few are what a reader needs most.
         let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
@@ -110,6 +125,9 @@ impl Places {
             }
             if let Some(caller) = &place.caller {
                 out["caller"] = json!(caller);
+            }
+            if let Some(source) = &place.source {
+                out["source"] = json!(source);
             }
             out
         });
@@ -184,6 +202,8 @@ pub struct Cryptography {
     launchers: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
+    /// A checkout is read, and not something that was built.
+    is_source: bool,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -227,12 +247,24 @@ impl Cryptography {
         }
     }
 
+    /// The same for a checkout. Some of what it has never ships, so its own
+    /// calls are only said to be in the source.
+    pub fn of_source(packages: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            is_source: true,
+            ..Self::new(packages)
+        }
+    }
+
     fn found(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
-        place: Occurrence,
+        mut place: Occurrence,
     ) -> &mut Finding {
+        if self.is_source && place.evidence == Evidence::OwnCall {
+            place.evidence = Evidence::Source;
+        }
         let finding = self.findings.entry(algorithm).or_default();
         finding
             .functions
@@ -277,7 +309,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "5"
+        "6"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -285,13 +317,18 @@ impl Detector for Cryptography {
     }
 
     fn context(&self) -> Value {
-        json!(self.packages)
+        // Answers are kept by this too, and those of a checkout are others.
+        match self.is_source {
+            true => json!({"packages": self.packages, "source": true}),
+            false => json!(self.packages),
+        }
     }
 
     fn begin(&mut self) {
         let packages = std::mem::take(&mut self.packages);
         *self = Self {
             packages,
+            is_source: self.is_source,
             ..Self::default()
         };
     }

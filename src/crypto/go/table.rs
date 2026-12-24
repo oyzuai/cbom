@@ -169,7 +169,7 @@ pub(super) const FUNCTIONS: &[(&str, &str, Option<&str>)] = &[
         Some("decrypt"),
     ),
     ("golang.org/x/crypto/sha3.New256", "SHA3-256", None),
-    ("crypto/sha3.New224", "SHA3-224", None),
+    ("golang.org/x/crypto/sha3.New224", "SHA3-224", None),
     ("golang.org/x/crypto/sha3.New384", "SHA3-384", None),
     ("golang.org/x/crypto/sha3.New512", "SHA3-512", None),
     (

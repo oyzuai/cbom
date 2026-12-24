@@ -9,15 +9,18 @@ mod names;
 mod program;
 
 use super::{
-    algorithms::{bouncy_castle, curve, named, size, Algorithm},
-    archives, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    algorithms::{bouncy_castle, curve, named, size, tink, Algorithm},
+    archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::SPENT;
 use class::{Class, Code, Constant, Member};
 use flow::{follow, types, Call, Flow, Source, Value};
-use names::{choice, meaning, padding};
-use program::{Name, Part, Place, Program};
-use std::collections::{BTreeMap, BTreeSet};
+use names::{asked_of, choice, meaning, padding, says_enough};
+use program::{Name, Part, Place, Program, Written};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// These contain every algorithm they offer, which says nothing about use.
 const LIBRARIES: &[&str] = &[
@@ -84,6 +87,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         class: &class,
         evidence,
         method: "",
+        recipes: OnceCell::new(),
     };
     reader.declare(&mut into.java.program);
     for method in &class.methods {
@@ -303,6 +307,8 @@ struct Reading<'a, 'b> {
     evidence: Evidence,
     /// The method that is being read.
     method: &'a str,
+    /// The parts of the class's texts that have marks for others in them.
+    recipes: OnceCell<Vec<&'a str>>,
 }
 
 /// Where the texts of a value come from.
@@ -329,10 +335,10 @@ struct Followed<'a, 'b> {
 
 impl<'a> Reading<'a, '_> {
     fn seen(&self, symbol: &str, line: Option<u32>) -> Occurrence {
-        let class = self.class.name.replace('/', ".");
+        let class = name(self.class.name).replace('/', ".");
         let caller = match self.method {
             "" => class,
-            method => format!("{class}.{method}"),
+            method => format!("{class}.{}", name(method)),
         };
         Occurrence {
             evidence: self.evidence,
@@ -340,6 +346,7 @@ impl<'a> Reading<'a, '_> {
             line,
             symbol: symbol.to_owned(),
             caller: Some(caller),
+            source: None,
         }
     }
 
@@ -372,7 +379,9 @@ impl<'a> Reading<'a, '_> {
         let above = above.collect();
         program.class(class, above);
         for member in self.class.fields.iter().chain(&self.class.methods) {
-            let about_texts = member.kind.contains(TEXT);
+            let about_texts = ["String;", "CharSequence;", "Object;"]
+                .iter()
+                .any(|end| member.kind.contains(end));
             if about_texts && !program.is_full() {
                 let (name, kind) = (program.number(member.name), program.number(member.kind));
                 let is_field = !member.kind.starts_with('(');
@@ -457,11 +466,19 @@ impl<'a> Reading<'a, '_> {
                         waiting.extend(items.sources());
                         budget.spend(waiting.len() - before)?;
                     }
-                    let call = method.flow.calls.get(&at);
-                    let Some(call) = call.filter(|call| !call.owner.is_empty()) else {
+                    let Some(call) = method.flow.calls.get(&at) else {
                         from.open |= items.is_none();
                         continue;
                     };
+                    if let Some(known) = self.put_together(method.flow, call) {
+                        from.open = true;
+                        from.texts.extend(known);
+                        continue;
+                    }
+                    if call.owner.is_empty() {
+                        from.open = true;
+                        continue;
+                    }
                     if let Some((index, open)) = passes(call) {
                         from.open |= open;
                         let before = waiting.len();
@@ -474,6 +491,69 @@ impl<'a> Reading<'a, '_> {
             }
         }
         Some(())
+    }
+
+    /// The parts of a text that is put together when it runs which say by
+    /// themselves what it names. `None` if it is another call.
+    fn put_together(&self, flow: &Flow<'a>, call: &Call<'a>) -> Option<Vec<&'a str>> {
+        if call.owner.is_empty() {
+            // The text has a mark for each part that comes later. Which text is
+            // meant is left out here, since few classes have more than one.
+            return (call.name == "makeConcatWithConstants").then(|| {
+                let recipes = self.recipes.get_or_init(|| self.recipes());
+                // Whoever has nothing left to spend says so by itself.
+                let is_paid = self.file.budget.spend(recipes.len()).is_some();
+                recipes.iter().copied().filter(|_| is_paid).collect()
+            });
+        }
+        let is_builder = |call: &Call| {
+            matches!(
+                call.owner,
+                "java/lang/StringBuilder" | "java/lang/StringBuffer"
+            )
+        };
+        if !is_builder(call) || call.name != "toString" {
+            return None;
+        }
+        // From the last part back to the first.
+        let (mut call, mut parts) = (call, Vec::new());
+        for _ in 0..100 {
+            if let Some(part) = call.arguments.get(1).filter(|_| call.name == "append") {
+                // They are looked at twice, one by one.
+                if self.file.budget.spend(part.sources().count() * 4).is_none() {
+                    break;
+                }
+                parts.extend(part.sources().filter_map(|source| match source {
+                    Source::Text(text) if says_enough(text) => Some(text),
+                    _ => None,
+                }));
+            }
+            let before = call.arguments.first().and_then(|on| on.sources().next());
+            let Some(Source::Made(at)) = before else {
+                break;
+            };
+            match flow.calls.get(&at).filter(|earlier| is_builder(earlier)) {
+                Some(earlier) => call = earlier,
+                None => break,
+            }
+        }
+        Some(parts)
+    }
+
+    fn recipes(&self) -> Vec<&'a str> {
+        let constants = &self.class.constants;
+        if self.file.budget.spend(constants.len()).is_none() {
+            return Vec::new();
+        }
+        let texts = constants.iter().filter_map(|constant| match constant {
+            Constant::String(text) => self.class.text(*text),
+            _ => None,
+        });
+        let parts = texts.filter(|text| text.len() < 200 && text.contains('\u{1}'));
+        parts
+            .flat_map(|text| text.split('\u{1}'))
+            .filter(|part| says_enough(part))
+            .collect()
     }
 
     /// The place of a parameter or a field, and whether it is an array.
@@ -826,7 +906,7 @@ impl<'a> Reading<'a, '_> {
         }
     }
 
-    /// Bouncy Castle's own classes are algorithms by themselves.
+    /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
         for constant in &self.class.constants {
             let Constant::Class(name) = constant else {
@@ -838,6 +918,8 @@ impl<'a> Reading<'a, '_> {
             let last = name.rsplit('/').next().unwrap_or(name);
             let known = if name.starts_with("org/bouncycastle/") {
                 bouncy_castle(last)
+            } else if name.starts_with("com/google/crypto/tink/") {
+                tink(last)
             } else if name.ends_with("/BCryptPasswordEncoder")
                 || name == "org/mindrot/jbcrypt/BCrypt"
             {
@@ -853,7 +935,10 @@ impl<'a> Reading<'a, '_> {
 }
 
 fn is_text(kind: &str) -> bool {
-    matches!(kind, TEXT | TEXTS)
+    matches!(
+        kind,
+        TEXT | TEXTS | "Ljava/lang/CharSequence;" | "Ljava/lang/Object;"
+    )
 }
 
 /// The parameters that are texts, by their place among all.
@@ -938,13 +1023,30 @@ pub(super) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.java);
     let mut followed = later.program.follow();
     let mut open = later.open;
+    // Some libraries send every name through one method that can call any of
+    // Java's classes. Which of them gets it can't be told there.
+    let mut asked: BTreeMap<Written, BTreeSet<&str>> = BTreeMap::new();
+    for ask in &later.asks {
+        for place in &ask.from {
+            let written = followed.texts(*place).written;
+            // What is too much here is too much below as well, and is open there.
+            if followed.spend(written.len()).is_none() {
+                break;
+            }
+            for written in written {
+                asked.entry(written).or_default().insert(ask.on);
+            }
+        }
+    }
+    asked.retain(|_, classes| classes.len() > 2);
     for ask in &later.asks {
         let file = &later.files[ask.file];
-        let mut is_open = false;
+        let (mut is_open, mut is_unclear) = (false, false);
         for place in &ask.from {
             let texts = followed.texts(*place);
             is_open |= texts.open;
-            for (text, origin) in texts.written {
+            for written in texts.written {
+                let (text, origin) = written;
                 // Each is written down with its whole path.
                 let origin = &later.origins[origin as usize];
                 if followed.spend(64 + origin.location.len()).is_none() {
@@ -955,11 +1057,35 @@ pub(super) fn finish(into: &mut Cryptography) {
                     symbol: ask.symbol.to_owned(),
                     ..origin.clone()
                 };
-                uses(into, ask.on, later.program.name(text), &ask.parameters, &at);
+                let name = later.program.name(text);
+                match asked.get(&written) {
+                    None => uses(into, ask.on, name, &ask.parameters, &at),
+                    Some(classes) => {
+                        let likely = asked_of(name).unwrap_or(ask.on);
+                        if likely == ask.on || !classes.contains(likely) {
+                            uses(into, likely, name, &BTreeSet::new(), &at);
+                        }
+                        // It means something else to this class: `RSA` is a key
+                        // to most, and an encryption to `Cipher`.
+                        if meaning(ask.on, name)
+                            .iter()
+                            .any(|other| !meaning(likely, name).contains(other))
+                        {
+                            let at = Occurrence {
+                                evidence: Evidence::LibraryName,
+                                ..at
+                            };
+                            uses(into, ask.on, name, &BTreeSet::new(), &at);
+                            is_unclear = true;
+                        }
+                    }
+                }
             }
         }
-        if is_open {
+        if is_open || is_unclear {
             into.missed(file, CHOSEN);
+        }
+        if is_open {
             open.insert(archive(file).to_owned());
         }
     }

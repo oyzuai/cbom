@@ -11,25 +11,25 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS | Certificates | Private keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Go | Program for Linux on x86-64 | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for Linux on ARM | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for macOS on ARM | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | Program for Windows on x86-64 | Yes | 5 of 5 | 4 of 5, 1 in part | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
+| Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Java | Jar | In part, and it says so | 5 of 5 | 7 of 7 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | Jar with its libraries merged in (shaded) | In part, and it says so | 5 of 5 | 7 of 8, 1 in part | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | Jar with jars inside (Spring Boot) | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Java | War | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar with its libraries merged in (shaded) | In part, and it says so | 6 of 6 | 7 of 8, 1 in part | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | War | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
-| .NET | Assembly | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
-| .NET | NuGet package | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
-| .NET | Single-file program | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
+| .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
+| .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
+| .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
-| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 10 of 10 | 11 of 12, 1 in part | 10 of 11, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
@@ -57,16 +57,12 @@ the lists under the table say what is known to go wrong.
 
 ## Found in part
 
-- HMAC-SHA-256 is reported as HMAC. Which digest is used with it is not told.
-  In: Go (Program for Linux on x86-64); Go (Program for Linux on ARM); Go (Program that loads at any address (PIE)); Go (Program for macOS on ARM); Go (Program for Windows on x86-64).
 - ML-DSA-65 is reported as ML-DSA. The size is not told.
   In: Go (Program for Linux on x86-64); Go (Program for Linux on ARM); Go (Program that loads at any address (PIE)); Go (Program for macOS on ARM); Go (Program for Windows on x86-64).
 - SHA-384 is reported as SHA-384. A library's call is taken for the program's own.
   In: Java (Jar with its libraries merged in (shaded)).
 - RSA-3072 private key in locked.key is reported as Encrypted private key. What is behind a password can't be told.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- HMAC-SHA-256 in server is reported as HMAC. Which digest is used with it is not told.
-  In: Container image (Go program, jar and certificate in gzip and zstd layers).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
 - SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
@@ -77,6 +73,66 @@ the lists under the table say what is known to go wrong.
 None in these artifacts. Algorithms that are only present, such as those that
 Go's TLS brings with it, are marked as `linked` or `library-name`, and they are
 not counted as used.
+
+## What is still to come
+
+Everything that this tool is meant to read. *Started* means that a row in the
+table at the top shows some of it. What isn't there yet is reported as not
+read. How source is joined to what ships is in [docs/source.md](docs/source.md).
+
+### Languages
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Go | Programs | **Started** | Not yet |
+| Java | Classes, jar, war, ear | **Started** | Not yet |
+| Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
+| C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| Rust | Programs, libraries, crates | Not yet | Not yet |
+| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
+| Zig | Programs, libraries | Not yet | Not yet |
+| PHP | Composer packages, phar | Not yet | Not yet |
+| Ruby | Gems | Not yet | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
+| Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
+| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
+| WebAssembly | Modules and components | Not yet | – |
+| Solidity | Contracts | Not yet | Not yet |
+| COBOL | Programs | Not yet | Not yet |
+| Shell, PowerShell | – | – | Not yet |
+| SQL | – | – | Not yet |
+
+### Packages and apps
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Container images | Docker and OCI archives | **Started** | – |
+| Linux packages | deb, rpm, apk, Arch | Not yet | – |
+| Linux apps | AppImage, Snap, Flatpak | Not yet | – |
+| Windows apps | exe installers, msi, msix, drivers | Not yet | – |
+| Mac apps | app, dmg, pkg | Not yet | – |
+| Android apps | apk, aab, aar | Not yet | – |
+| iOS apps | ipa, xcframework | Not yet | – |
+| Browser and editor extensions | crx, xpi, vsix | Not yet | – |
+| Serverless functions | zip, layers | Not yet | – |
+| Disk images and firmware | iso, squashfs, qcow2, UEFI | Not yet | – |
+| Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
+
+### Settings and keys
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
+| Helm charts, Kubernetes | Charts, manifests | Not yet | Not yet |
+| Terraform, OpenTofu, Pulumi, CloudFormation, Bicep | Plans, modules | Not yet | Not yet |
+| Ansible, Chef, Puppet | – | – | Not yet |
+| Dockerfiles, build and CI files | – | – | Not yet |
+| Server settings | nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java | Not yet | Not yet |
 
 ## Known limits
 
@@ -91,6 +147,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - JavaScript is followed inside each file. A name that one file hands to
   another is reported as chosen when the program runs, and an address that
   begins with `https:` is not reported as a use of TLS.
+- JavaScript that a page or program puts into a `Blob` to run it as a worker is
+  not read.
+- An algorithm that a program has its own code for, instead of asking a known
+  library for it, is not recognised.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.
