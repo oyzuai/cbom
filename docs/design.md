@@ -91,6 +91,11 @@ so new syntax seldom gets in the way. A library bundled into an app loses its na
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 
+A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
+the file, line and function it was written in, and tells the program's own calls from
+those of a library in the bundle. Only the places of finds are looked up. A map is
+taken at its word, so it changes what is said about a find and never removes one.
+
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 
 Python is read the other way around. Each file is parsed once (`lexer.rs`,
