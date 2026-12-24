@@ -2,7 +2,7 @@
 //! outside of a class, and lists and dictionaries that get something later on.
 
 use super::{
-    commands,
+    commands::{self, is_environment},
     flow::{Program, Term, Terms, MAX_TERMS},
     libraries,
     module::{Asks, At, Node},
@@ -102,6 +102,7 @@ impl Program<'_> {
     pub(super) fn changes(&mut self) {
         let modules = self.modules;
         let mut more: HashMap<_, Vec<_>> = HashMap::new();
+        let mut added: HashMap<_, Vec<_>> = HashMap::new();
         let mut unnamed: HashMap<_, Vec<_>> = HashMap::new();
         let mut changed = Vec::new();
         for (number, module) in modules.iter().enumerate() {
@@ -128,6 +129,12 @@ impl Program<'_> {
                             ) =>
                         {
                             self.made.insert((number, put.line));
+                            continue;
+                        }
+                        Term::Library { path, from } if is_environment(self.names.text(*path)) => {
+                            let all = added.entry((*path, *from)).or_default();
+                            all.push((number, put.more));
+                            self.held += 16;
                             continue;
                         }
                         _ => continue,
@@ -174,6 +181,7 @@ impl Program<'_> {
             }
         }
         (self.more, self.unnamed, self.changed) = (more, unnamed, all);
+        self.added = added;
     }
 
     fn lists(&mut self, module: u32, at: At) -> Vec<(u32, At)> {
