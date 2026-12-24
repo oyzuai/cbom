@@ -16,7 +16,8 @@ pub fn lzfse(mut packed: &[u8], most: usize, meter: &Meter) -> io::Result<Vec<u8
         if packed.starts_with(b"bvx$") {
             return Ok(out);
         }
-        meter.pay(1024)?;
+        // Its tables, however little they are for.
+        meter.pay(16 << 10)?;
         meter.pay(size)?;
         let end = out.len().checked_add(size).filter(|end| *end <= most);
         let end = end.ok_or_else(damaged)?;
@@ -144,6 +145,10 @@ struct State {
     symbol: u8,
     bits: u32,
     delta: i32,
+    /// Symbols of numbers stand for a range of them: where it starts, and how many
+    /// bits say which it is.
+    start: u32,
+    extra: u32,
 }
 
 struct Machine {
@@ -152,10 +157,12 @@ struct Machine {
 }
 
 impl Machine {
-    fn new(counts: &[u16], size: usize, now: usize) -> io::Result<Self> {
+    fn new(counts: &[u16], extras: &[u8], size: usize, now: usize) -> io::Result<Self> {
         let mut states = Vec::with_capacity(size);
         for (symbol, count) in counts.iter().enumerate().filter(|(_, count)| **count > 0) {
             let count = usize::from(*count);
+            let extra = extras.get(symbol).copied().unwrap_or(0).into();
+            let start = extras.iter().take(symbol).map(|bits| 1 << bits).sum();
             if states.len() + count > size {
                 return Err(damaged());
             }
@@ -170,6 +177,8 @@ impl Machine {
                     symbol: symbol as u8,
                     bits,
                     delta,
+                    start,
+                    extra,
                 });
             }
         }
@@ -182,15 +191,11 @@ impl Machine {
         Ok(state.symbol.into())
     }
 
-    /// Symbols that stand for a range of numbers, with bits that say which.
-    fn number(&mut self, bits: &mut Bits, more: &[u8]) -> io::Result<usize> {
+    fn number(&mut self, bits: &mut Bits) -> io::Result<usize> {
         let state = *self.states.get(self.now).ok_or_else(damaged)?;
-        let symbol = usize::from(state.symbol);
-        let extra = more[symbol];
-        let all = bits.take(state.bits + u32::from(extra))?;
-        self.now = (state.delta + (all >> extra) as i32) as usize;
-        let start: usize = more[..symbol].iter().map(|bits| 1 << bits).sum();
-        Ok(start + (all & ((1 << extra) - 1)))
+        let all = bits.take(state.bits + state.extra)?;
+        self.now = (state.delta + (all >> state.extra) as i32) as usize;
+        Ok(state.start as usize + (all & ((1 << state.extra) - 1)))
     }
 }
 
@@ -246,7 +251,7 @@ fn block(packed: &[u8], out: &mut Vec<u8>, end: usize) -> io::Result<usize> {
     let mut bits = Bits::new(packed.get(head..middle).ok_or_else(damaged)?, unused(0)?)?;
     let mut machines = Vec::new();
     for at in [0, 10, 20, 30] {
-        machines.push(Machine::new(&counts[104..], 1024, field(1, at, 10))?);
+        machines.push(Machine::new(&counts[104..], &[], 1024, field(1, at, 10))?);
     }
     if plain % 4 != 0 {
         return Err(damaged());
@@ -258,16 +263,16 @@ fn block(packed: &[u8], out: &mut Vec<u8>, end: usize) -> io::Result<usize> {
         }
     }
     let mut bits = Bits::new(packed.get(middle..last).ok_or_else(damaged)?, unused(1)?)?;
-    let mut lengths = Machine::new(&counts[..20], 64, field(2, 32, 10))?;
-    let mut repeats = Machine::new(&counts[20..40], 64, field(2, 42, 10))?;
-    let mut distances = Machine::new(&counts[40..104], 256, field(2, 52, 10))?;
     let far: [u8; 64] = std::array::from_fn(|index| index as u8 / 4);
+    let mut lengths = Machine::new(&counts[..20], &LENGTHS, 64, field(2, 32, 10))?;
+    let mut repeats = Machine::new(&counts[20..40], &COUNTS, 64, field(2, 42, 10))?;
+    let mut distances = Machine::new(&counts[40..104], &far, 256, field(2, 52, 10))?;
     let (mut bytes, mut distance) = (&bytes[..], 0);
     for _ in 0..matches {
-        let length = lengths.number(&mut bits, &LENGTHS)?;
-        let count = repeats.number(&mut bits, &COUNTS)?;
+        let length = lengths.number(&mut bits)?;
+        let count = repeats.number(&mut bits)?;
         // Zero is the same distance as before.
-        distance = match distances.number(&mut bits, &far)? {
+        distance = match distances.number(&mut bits)? {
             0 => distance,
             new => new,
         };

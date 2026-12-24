@@ -1,0 +1,275 @@
+//! Installers and disk images of macOS: each in all of its forms, and ones that are
+//! broken or made to fool or exhaust what reads them.
+
+#[allow(dead_code)]
+mod made;
+#[allow(dead_code)]
+mod packs;
+
+use packs::{built, image, is_cheap, is_found, is_reported, scan, survives, unread};
+use std::io::{Read, Write};
+
+/// Each has the same three files.
+const FORMS: [&str; 10] = [
+    "planted.pkg",
+    "planted.dmg",
+    "planted-apfs.dmg",
+    "pbzx.pkg",
+    "bzip2.dmg",
+    "xz.dmg",
+    "adc.dmg",
+    "plain.dmg",
+    "apfs.img",
+    "scattered.img",
+];
+
+fn form(name: &str) -> Vec<u8> {
+    match name.starts_with("planted") {
+        true => built(name),
+        false => image(name),
+    }
+}
+
+#[test]
+fn every_form_of_an_image_is_read() {
+    let findings =
+        |answer: &serde_json::Value| answer["findings"]["cryptography"].as_array().unwrap().len();
+    let expected = findings(&scan("a", &built("planted.snap")));
+    assert!(expected > 30);
+    for name in FORMS {
+        let answer = scan(name, &form(name));
+        assert_eq!(findings(&answer), expected, "{name}: {answer}");
+        let text = answer["findings"].to_string();
+        for file in ["app.jar", "Planted.dll", "cert.pem"] {
+            assert!(text.contains(file), "{name} {file}");
+        }
+        assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
+        if name.ends_with(".pkg") {
+            assert!(text.contains("(signature)/certificate 1.cer"), "{name}");
+            assert!(unread(&answer).contains("postinstall"), "{name}: {answer}");
+        }
+    }
+    // The other name of a file, which is kept once.
+    let answer = scan("a", &image("bzip2.dmg")).to_string();
+    assert!(answer.contains("(partition 1)!/again"), "{answer}");
+}
+
+/// In an archive, an image can't be told by its end before all of it is there.
+#[test]
+fn an_image_in_an_archive_is_read() {
+    for name in FORMS {
+        let jar = made::zip(&[("inner", &form(name)[..])]);
+        let answer = scan("a.zip", &jar)["findings"].to_string();
+        assert!(answer.contains("Planted.dll"), "{name}: {answer}");
+    }
+    // Two files that are compressed in a row begin like an image, and are none.
+    let packed: Vec<u8> = [&made::md5()[..10], &made::md5()[10..]]
+        .iter()
+        .flat_map(|part| bzip2(part))
+        .collect();
+    is_found("a.bz2", &packed);
+}
+
+fn bzip2(bytes: &[u8]) -> Vec<u8> {
+    let mut packed = Vec::new();
+    let level = bzip2::Compression::best();
+    let mut encoder = bzip2::read::BzEncoder::new(bytes, level);
+    encoder.read_to_end(&mut packed).unwrap();
+    packed
+}
+
+/// Java opens a jar from its end, whatever is in front of it.
+#[test]
+fn a_jar_behind_an_image_is_read() {
+    let jar = made::zip(&[("A.class", &made::md5())]);
+    let count = |bytes: &[u8]| {
+        let answer = scan("a", bytes)["findings"].to_string();
+        answer.matches("A.class").count()
+    };
+    for name in FORMS {
+        let bytes = [form(name), jar.clone()].concat();
+        assert!(count(&form(name)) == 0 && count(&bytes) > 0, "{name}");
+    }
+}
+
+#[test]
+fn damaged_images() {
+    for name in ["planted.dmg", "planted-apfs.dmg", "xz.dmg", "adc.dmg"] {
+        survives(name, &form(name), 150);
+    }
+}
+
+#[test]
+fn damaged_file_systems() {
+    for name in ["planted.pkg", "pbzx.pkg", "apfs.img", "scattered.img"] {
+        survives(name, &form(name), 150);
+    }
+}
+
+fn changed(mut bytes: Vec<u8>, at: usize, to: &[u8]) -> Vec<u8> {
+    bytes[at..at + to.len()].copy_from_slice(to);
+    bytes
+}
+
+#[test]
+fn what_cannot_be_read_is_named() {
+    let dmg = built("planted.dmg");
+    let foot = dmg.len() - 512;
+    // One of several files, and one that lists its chunks in the oldest way.
+    is_reported(
+        "a.dmg",
+        &changed(dmg.clone(), foot + 60, &[0, 0, 0, 2]),
+        "another file",
+    );
+    is_reported(
+        "a.dmg",
+        &changed(dmg, foot + 224, &[0; 8]),
+        "form of disk image",
+    );
+    for (mark, reason) in [
+        (&b"bvx2"[..], "compressed"),
+        (b"pbze", "compressed"),
+        (b"AA01", "Apple"),
+    ] {
+        is_reported("a", &[mark, &[7; 99]].concat(), reason);
+    }
+    // A disk that was pulled out while something was written.
+    let mut hfs = image("scattered.img");
+    hfs[1024 + 6] = 0x20;
+    is_reported("a.img", &hfs[..], "(journal)");
+}
+
+/// The volume says of itself what can't be read of it.
+#[test]
+fn volumes_that_cannot_be_read_say_so() {
+    let whole = image("apfs.img");
+    let at = whole.windows(4).position(|w| w == b"APSB").unwrap() - 32;
+    is_reported("a.img", &changed(whole.clone(), at + 264, &[0]), "password");
+    is_reported("a.img", &changed(whole.clone(), at + 56, &[0x29]), "sealed");
+    is_reported("a.img", &changed(whole, at + 216, &[1]), "(snapshots)");
+}
+
+fn xz(bytes: &[u8], dictionary: u32) -> Vec<u8> {
+    let mut options = lzma_rust2::XzOptions::with_preset(0);
+    options.lzma_options.dict_size = dictionary;
+    let mut writer = lzma_rust2::XzWriter::new(Vec::new(), options).unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.finish().unwrap()
+}
+
+#[test]
+fn small_chunks_cannot_ask_for_much() {
+    // Each chunk of a few bytes asks for a dictionary of 32 MiB.
+    let chunk = xz(&[0; 512], 32 << 20);
+    let head = |size: u64| [size.to_be_bytes(), (chunk.len() as u64).to_be_bytes()].concat();
+    let one = [head(512), chunk.clone()].concat();
+    let start = [&b"pbzx"[..], &(1_u64 << 24).to_be_bytes()].concat();
+    is_cheap("chunks", &[start, one.repeat(100_000)].concat());
+    is_cheap("streams.xz", &chunk.repeat(100_000));
+    is_cheap("streams.bz2", &bzip2(&[0; 512]).repeat(100_000));
+
+    for (name, how, packed) in [
+        ("xz.dmg", 0x8000_0008_u32, chunk),
+        ("bzip2.dmg", 0x8000_0006, bzip2(&[0; 512])),
+    ] {
+        let rows = (0..200_000_u64).flat_map(|sector| {
+            let mut row = [how.to_be_bytes(), [0; 4]].concat();
+            for value in [sector, 1, 0, packed.len() as u64] {
+                row.extend(value.to_be_bytes());
+            }
+            row
+        });
+        is_cheap(name, &dmg(&packed, &rows.collect::<Vec<_>>()));
+    }
+}
+
+/// An image with these bytes, and the rows of its only list.
+fn dmg(content: &[u8], rows: &[u8]) -> Vec<u8> {
+    let count = rows.len() as u32 / 40;
+    let mut list = [
+        &b"mish\0\0\0\x01"[..],
+        &[0; 192],
+        &count.to_be_bytes(),
+        rows,
+    ]
+    .concat();
+    // Nothing needs to be filled up in the text of this.
+    list.resize(list.len().next_multiple_of(3), 0);
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let text = list.chunks(3).flat_map(|three| {
+        let all = u32::from_be_bytes([0, three[0], three[1], three[2]]);
+        [18, 12, 6, 0].map(|shift| LETTERS[(all >> shift & 63) as usize])
+    });
+    let text = String::from_utf8(text.collect()).unwrap();
+    let list = format!(
+        "<plist><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>\
+         <key>Data</key><data>{text}</data></dict></array></dict></dict></plist>"
+    );
+    let mut foot = b"koly\0\0\0\x04".to_vec();
+    foot.resize(216, 0);
+    foot.extend((content.len() as u64).to_be_bytes());
+    foot.extend((list.len() as u64).to_be_bytes());
+    foot.resize(512, 0);
+    [content, list.as_bytes(), &foot].concat()
+}
+
+#[test]
+fn small_lists_cannot_ask_for_much() {
+    // Folders in folders, each with a long name.
+    let name = "n".repeat(100_000);
+    let open = format!("<file><name>{name}</name><type>directory</type>").repeat(100);
+    let file = "<file><name>a</name><data><offset>0</offset><length>1</length></data></file>";
+    let list = format!(
+        "<xar><toc>{open}{}{}</toc></xar>",
+        file.repeat(200_000),
+        "</file>".repeat(100)
+    );
+    is_cheap("deep.pkg", &xar(&list));
+    let certificate = "<X509Certificate>AAAA</X509Certificate>".repeat(500_000);
+    is_cheap(
+        "certificates.pkg",
+        &xar(&format!("<xar><toc>{certificate}</toc></xar>")),
+    );
+    is_reported("open.pkg", &xar("<xar><toc>"), "damaged");
+}
+
+fn xar(list: &str) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(list.as_bytes()).unwrap();
+    let packed = encoder.finish().unwrap();
+    let mut all = b"xar!\0\x1c\0\x01".to_vec();
+    all.extend((packed.len() as u64).to_be_bytes());
+    all.extend((list.len() as u64).to_be_bytes());
+    all.extend([0; 4]);
+    all.extend(packed);
+    all.extend(b"content");
+    all
+}
+
+/// Folders that are inside themselves, and blocks that lead back to where they were.
+#[test]
+fn what_goes_round_has_an_end() {
+    let mut hfs = image("scattered.img");
+    // The leaves of the catalog, each of which now follows itself.
+    let nodes = (0..hfs.len() / 512).map(|sector| 512 * sector);
+    let leaves =
+        nodes.filter(|at| hfs[at + 8..at + 10] == [0xff, 1] && hfs[at + 4..at + 8] == [0; 4]);
+    let leaves: Vec<usize> = leaves.collect();
+    assert!(!leaves.is_empty());
+    for at in leaves {
+        hfs[at..at + 4].copy_from_slice(&[0, 0, 0, 1]);
+    }
+    is_reported("ring.img", &hfs, "damaged");
+
+    let mut apfs = image("apfs.img");
+    // The first tree of the volume, all of whose children are now itself.
+    let root = apfs.windows(8).position(|w| w == 1099_u64.to_le_bytes());
+    let root = root.unwrap() - 8;
+    let end = root + 4096 - 40;
+    for at in (root + 200..end).step_by(1) {
+        if apfs[at..at + 2] == 1100_u16.to_le_bytes() {
+            apfs[at..at + 2].copy_from_slice(&1099_u16.to_le_bytes());
+        }
+    }
+    is_cheap("ring.img", &apfs);
+}

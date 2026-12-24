@@ -395,6 +395,13 @@ impl Walk<'_, '_> {
             let read = if dmg::is_dmg(&&bytes[..]) {
                 self.files += 1;
                 self.image(path, &&bytes[..], depth).map(|_| ())
+            } else if archive::ends(&bytes)
+                .last()
+                .is_some_and(|end| archive::is_last(&bytes, *end))
+            {
+                self.files += 1;
+                self.whole(path, &bytes, depth);
+                Ok(())
             } else {
                 self.sequence(path, &head, Cursor::new(&bytes).chain(whole), depth)
             };

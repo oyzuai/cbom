@@ -23,6 +23,7 @@ const MAX_LIST: u64 = 64 << 20;
 const MAX_CHUNK: u64 = 64 << 20;
 /// Of unpacked chunks that are kept.
 const KEPT: u64 = 64 << 20;
+const MAX_KEPT: usize = 64;
 const MAX_SIZE: u64 = 1 << 46;
 const TAG: usize = 64;
 /// For the decoder of a chunk.
@@ -264,7 +265,7 @@ impl Chunks<'_> {
             return Err(damaged());
         }
         let mut held: u64 = kept.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-        while held + chunk.size > KEPT {
+        while held + chunk.size > KEPT || kept.len() >= MAX_KEPT {
             let Some((_, bytes)) = kept.pop_back() else {
                 break;
             };
@@ -280,6 +281,9 @@ impl Chunks<'_> {
 
     fn unpack(&self, chunk: &Chunk, packed: &[u8]) -> io::Result<Vec<u8>> {
         let library = |kind| -> io::Result<Vec<u8>> {
+            // What it makes before it starts.
+            self.meter
+                .pay(compress::needs(kind, packed).min(DECODER) as usize / 16)?;
             let opened = compress::open(kind, packed, packed, DECODER)?;
             let mut opened: Box<dyn Read> = opened.ok_or_else(damaged)?;
             exactly(&mut opened, chunk.size)
