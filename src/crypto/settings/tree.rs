@@ -2,6 +2,7 @@
 //! come down to. Each reader fills one of these, and what the settings mean is
 //! told in one place.
 
+mod ansible;
 mod cloudformation;
 
 pub(super) use cloudformation::function;
@@ -48,6 +49,8 @@ struct Level {
     is_label: bool,
     /// What belongs together: a resource, or a document.
     thing: usize,
+    /// It is in a list of tasks, as Ansible has them.
+    is_task: bool,
     /// How many settings were before it.
     start: usize,
 }
@@ -77,6 +80,7 @@ pub(super) struct Tree {
     levels: Vec<Level>,
     leaves: Vec<Leaf>,
     things: Vec<Thing>,
+    modules: Vec<ansible::Module>,
 }
 
 impl Tree {
@@ -90,10 +94,12 @@ impl Tree {
                 named: false,
                 is_label: false,
                 thing: 0,
+                is_task: false,
                 start: 0,
             }],
             leaves: Vec::new(),
             things: vec![Thing::default()],
+            modules: Vec::new(),
         }
     }
 
@@ -118,6 +124,7 @@ impl Tree {
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
+            is_task: false,
             start: self.leaves.len(),
         });
         Some(self.levels.len() - 1)
@@ -304,7 +311,10 @@ impl Tree {
             }
             let before = reader.said;
             reader.caller = thing.caller().or_else(|| outer.clone());
-            if matches!(&*leaf.name, "command" | "args" | "entrypoint") {
+            let is_words = list.len() > 1 || !level.is_task;
+            if &*leaf.name == "argv" && level.is_task
+                || matches!(&*leaf.name, "command" | "args" | "entrypoint") && is_words
+            {
                 let words = list.iter().map(|leaf| leaf.value.clone()).collect();
                 super::shell::command(reader, words, leaf.line);
             } else if thing.kind == "Secret" && matches!(&*level.name, "data" | "stringData") {
@@ -318,6 +328,10 @@ impl Tree {
                         let find = |name: &&str| beside.get(&(leaf.level, (*name).to_owned()));
                         names.iter().find_map(find).map(|value| &**value)
                     };
+                    let own = |names: &[&str]| find(names).map(str::to_owned);
+                    if self.task(reader, leaf, &own) {
+                        continue;
+                    }
                     // `- name: TLS_MIN_VERSION` with its `value` beside it.
                     let pair = (&*leaf.name == "value")
                         .then(|| find(&["name", "key"]))
@@ -349,6 +363,9 @@ impl Tree {
             }
         }
         reader.caller = outer;
+        for module in &self.modules {
+            module.tell(reader);
+        }
     }
 
     fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf) {
@@ -358,6 +375,9 @@ impl Tree {
         // What encrypts the things that Kubernetes keeps is known by its name.
         if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
             return;
+        }
+        if value.starts_with("$ANSIBLE_VAULT;") {
+            return super::vault(reader, value, line);
         }
         let low = low(name);
         let level = &self.levels[leaf.level];
@@ -385,7 +405,7 @@ impl Tree {
             _ => {}
         }
         // The name of the file that it goes into says more.
-        let file = (setting.beside)(FILES).unwrap_or(&level.name);
+        let file = (setting.beside)(&FILES[..4]).unwrap_or(&level.name);
         let is_file = low == "content" && file.contains(['.', '/']);
         let name = if is_file { file } else { name };
         let is_script = matches!(&*low, "run" | "script" | "beforescript" | "afterscript");
@@ -431,7 +451,7 @@ impl Tree {
 
 const REMOTE: &str = "takes settings from another program when it runs";
 /// Where the content beside one of these goes.
-const FILES: &[&str] = &["path", "dest", "filename"];
+const FILES: &[&str] = &["path", "dest", "destfile", "filename", "state"];
 
 fn is_flag(name: &str) -> bool {
     let rest = name.strip_prefix("--").unwrap_or_default();
@@ -469,17 +489,19 @@ impl Thing {
         let line = self.line;
         match &*self.kind {
             // What Amazon makes when nothing else is said, by its documentation.
-            "aws_kms_key" | "aws_kms_external_key" | "aws_kms_replica_key" => {
+            "aws_kms_key"
+            | "aws_kms_external_key"
+            | "aws_kms_replica_key"
+            | "AWS::KMS::Key"
+            | "AWS::KMS::ReplicaKey" => {
                 let algorithms = names::algorithms("SYMMETRIC_DEFAULT").unwrap_or_default();
                 reader.set(&algorithms, &self.kind, line);
             }
             // The issuer makes a key, and its default says of which kind.
-            "AWS::KMS::Key" | "AWS::KMS::ReplicaKey" => {
-                let algorithms = names::algorithms("SYMMETRIC_DEFAULT").unwrap_or_default();
-                reader.set(&algorithms, &self.kind, line);
-            }
-            "AWS::CertificateManager::Certificate" => reader.missed(&self.kind, line, KEYED),
-            "Certificate" | "aws_acm_certificate" | "google_kms_crypto_key" => {
+            "AWS::CertificateManager::Certificate"
+            | "Certificate"
+            | "aws_acm_certificate"
+            | "google_kms_crypto_key" => {
                 reader.missed(&self.kind, line, KEYED);
             }
             // They take what the key beside them has.

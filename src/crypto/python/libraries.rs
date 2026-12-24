@@ -664,6 +664,26 @@ pub(super) fn is_known(path: &str) -> bool {
     ROOTS.binary_search(&root).is_ok()
 }
 
+/// Whether this belongs to a part of Python that is known by what it does, also
+/// where Python itself is in the artifact.
+pub(super) fn is_basic(path: &str) -> bool {
+    let root = path.split(['.', '(']).next().unwrap_or(path);
+    matches!(
+        root,
+        "asyncio"
+            | "builtins"
+            | "functools"
+            | "importlib"
+            | "nt"
+            | "os"
+            | "posix"
+            | "pty"
+            | "shlex"
+            | "subprocess"
+            | "sys"
+    )
+}
+
 /// Whether the library is known to have it, and not just to exist.
 pub(super) fn is_listed(path: &str) -> bool {
     look_up(path).is_some_and(|(means, _)| !matches!(means, Quiet)) && path.contains('.')

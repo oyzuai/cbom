@@ -50,10 +50,9 @@ it is, and has a reader for each:
   the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
-- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
+- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL
-  and the classic .NET Framework
-  each have a reader, and one table says what a setting means.
+  and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
 
@@ -130,6 +129,17 @@ the file, line and function it was written in, and tells the program's own calls
 those of a library in the bundle. Only the places of finds are looked up. A map is
 taken at its word, so it changes what is said about a find and never removes one.
 
+![Electron keeps sizes, a list and the files. Bun keeps the files, a list and a mark at the end. Deno keeps two marks with everything in between. Node keeps a start, the script and other files](packed.svg)
+
+An app in one file (`src/packed.rs`) is opened by the walk, so that every reader gets
+what is in it: the archive of an Electron app, and programs that Bun, Deno and Node
+make from scripts. Each has a list of its files and keeps them as they are. The files
+are handed on while the list is read, so that a long list needs no memory. These
+layouts change between versions, so a list that stops making sense is reported as
+scripts that could not be taken out, whatever came before that. Where there is both
+the source and the script made from it, the script is read, because it is what runs,
+and the source map leads back.
+
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
@@ -175,6 +185,9 @@ at nothing in the artifact is open, as in Java.
 - A name is compared as Python does it, in its plain letters. A module or function
   that is asked for by a text (`globals()["name"]`, `sys.modules["name"]`) is
   followed, and one asked for by anything else is reported.
+- A program that Python starts (`subprocess`, `os.system`) is put together word by
+  word (`commands.rs`), with a mark for what can't be told, and read by the reader
+  for shell scripts.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
 - A checkout and a wheel give the same finds: callers are spelled by the name a

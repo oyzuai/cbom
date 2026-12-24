@@ -9,7 +9,7 @@ and the folder beside it.
 
 | Language | Files |
 | --- | --- |
-| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, any other |
+| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, CloudFormation, Envoy, Ansible, any other |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
@@ -17,6 +17,7 @@ and the folder beside it.
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
+| Templates | `nginx.conf.j2`, `sshd_config.erb` and `my.cnf.template` are read as what their name says before the end |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
 | XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
 
@@ -106,6 +107,25 @@ same, so both become the second before anything is asked.
   in GCM, as Amazon documents. A certificate without a `KeyAlgorithm` is left to the
   service.
 - Nested stacks are reported when their template isn't there.
+
+## Ansible
+
+A list of tasks is told by its form: everything in the file is a list. The name of a
+setting is then the module that does the work.
+
+- Modules that make keys, certificates and disks are read as their documentation has
+  them, also for what they take when nothing is said: `openssl_privatekey` makes RSA with
+  4096 bits, and `openssl_csr` signs with SHA-256. Where that is left to another program,
+  as for `luks_device`, it is reported.
+- `shell` and `command` go to the reader for shell. What `copy`, `lineinfile` and
+  `blockinfile` write is read as the file that it goes into. `state: absent` takes
+  something away, so nothing in it is used.
+- Filters such as `password_hash('sha512')` and `hash('sha1')` do cryptography themselves.
+- A vault is AES-256 in CTR with HMAC-SHA-256, and its key comes from PBKDF2. What is in
+  it can't be read, and that is reported.
+
+A template of Puppet or Chef (`.erb`, `.epp`) is read as the settings around what Ruby
+puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an `if` are read, as in Helm.
 
 ## Envoy
 
