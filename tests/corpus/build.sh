@@ -78,6 +78,9 @@ cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
+cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
+(cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
+cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
 
 bash "$here/android.sh"
 

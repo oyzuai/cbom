@@ -9,6 +9,7 @@
 use crate::cyclonedx::record;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
@@ -35,6 +36,8 @@ struct Place {
     file: Rc<str>,
     line: Option<u64>,
     caller: Option<Rc<str>>,
+    /// It is a type that is an algorithm itself, with its name as `caller`.
+    is_type: bool,
     /// A Go program has `crypto.SHA1` as a bare number, which no reader sees.
     is_number: bool,
 }
@@ -142,7 +145,9 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
         // the source is about.
         let open = built.iter().zip(&explained).filter(|(place, found)| {
             let calls = matches!(place.evidence, Evidence::OwnCall | Evidence::DependencyCall);
-            found.is_none() && !is_foreign(place) && (place.caller.is_none() || calls)
+            found.is_none()
+                && !is_foreign(place)
+                && (place.caller.is_none() || place.is_type || calls)
         });
         let open: BTreeSet<usize> = open.map(|(place, _)| place.finding).collect();
         for finding in open {
@@ -292,6 +297,16 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
         let all = about["occurrences"].as_array().into_iter().flatten();
         for (index, place) in all.enumerate() {
             let (path, line) = position(place, is_source);
+            // `Shop.Keys.Blowfish`, which a .NET program has by the same name.
+            let location = place["location"].as_str().unwrap_or_default();
+            let is_net = [".cs", ".dll", ".exe"]
+                .iter()
+                .any(|end| location.ends_with(end));
+            let is_type = is_net && place["evidence"] == "library-name";
+            let caller = match is_type {
+                true => place["symbol"].as_str().map(|name| format!("{name}.")),
+                false => place["caller"].as_str().map(plain),
+            };
             out.push(Place {
                 finding,
                 index,
@@ -303,9 +318,8 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                 },
                 file: texts.one(&stem(path)),
                 line,
-                caller: place["caller"]
-                    .as_str()
-                    .map(|caller| texts.one(&plain(caller))),
+                caller: caller.map(|caller| texts.one(&caller)),
+                is_type,
                 is_number: place["symbol"]
                     .as_str()
                     .is_some_and(|symbol| symbol.starts_with("crypto.") && path.ends_with(".go")),
@@ -413,7 +427,67 @@ fn plain(caller: &str) -> String {
             out = format!("{class}.{method}");
         }
     }
+    if let Some((class, method)) = around(&out) {
+        out = format!("{class}.{}", within(method));
+    }
     out
+}
+
+/// A method of .NET that a type has for an interface has the interface's whole
+/// name in an assembly, `Shop.Keys.IBox<System.String>.Open`, and what was
+/// written in the source: `IBox<string>.Open`. The end of it is the same.
+pub(crate) fn within(method: &str) -> Cow<'_, str> {
+    if method.starts_with(['<', '.']) || !method.contains('.') {
+        return method.into();
+    }
+    let mut depth = 0_usize;
+    let mut out = String::new();
+    for c in method.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let start = out.rmatch_indices('.').nth(1).map_or(0, |(at, _)| at + 1);
+    out.split_off(start).into()
+}
+
+/// The type and method that a .NET compiler took code out of:
+/// `Shop.Login+<Check>d__3.MoveNext`, `Shop.Login+<>c.<Check>b__0_0`,
+/// `Shop.Login.<Check>g__Sign|0_0`.
+fn around(caller: &str) -> Option<(&str, &str)> {
+    if caller.contains("::") {
+        return None;
+    }
+    let next = |rest: &str| {
+        let at = [rest.find("+<"), rest.find(".<")];
+        at.into_iter().flatten().min()
+    };
+    let at = next(caller)?;
+    let mut rest = &caller[at + 1..];
+    let mut found = None;
+    while rest.starts_with('<') {
+        let mut depth = 0_usize;
+        let close = rest.find(|c| {
+            depth += usize::from(c == '<');
+            depth -= usize::from(c == '>');
+            depth == 0
+        })?;
+        let (inner, behind) = (&rest[1..close], &rest[close + 1..]);
+        if inner.is_empty() {
+            // It holds what the code in it shares.
+            rest = &behind[next(behind)? + 1..];
+        } else if behind.starts_with(['b', 'd', 'g']) {
+            found = Some(inner);
+            rest = inner;
+        } else {
+            // `<Main>$`
+            break;
+        }
+    }
+    Some((&caller[..at], found?))
 }
 
 /// `example.com/shop/auth` of `example.com/shop/auth.(*Box).Seal`, and
@@ -520,6 +594,7 @@ impl Matching<'_> {
                     "caller" => place.caller.as_deref().and_then(|key| callers.get(key)),
                     "file" if own => place.name().and_then(|key| files.get(key)),
                     // Code of a small function ends up in the one that calls it.
+                    "package" if place.is_type => None,
                     "package" if own && place.file.is_empty() => {
                         place.package().and_then(|key| packages.get(key))
                     }
@@ -680,6 +755,25 @@ mod tests {
             ("main.run-fm", "main.run"),
             ("a.b/c.Map[go.shape.int].func3", "a.b/c.Map"),
             ("a.b/c.(*List[...]).Get", "a.b/c.(*List).Get"),
+            ("Shop.Login+<Check>d__3.MoveNext", "Shop.Login.Check"),
+            ("Shop.Login+<>c.<Check>b__0_0", "Shop.Login.Check"),
+            ("Shop.Login+<>c.<.ctor>b__0_0", "Shop.Login..ctor"),
+            (
+                "Shop.Login+<>c__DisplayClass1_0+<<Check>b__0>d.MoveNext",
+                "Shop.Login.Check",
+            ),
+            (
+                "Shop.Login+Box`1.<Open>g__Read|0_0",
+                "Shop.Login+Box`1.Open",
+            ),
+            (
+                "Shop.Login+<Shop.IBox<System.String>.Open>d__0.MoveNext",
+                "Shop.Login.IBox.Open",
+            ),
+            ("Program.<Main>$", "Program.<Main>$"),
+            ("Program+<<Main>$>d__0.MoveNext", "Program.<Main>$"),
+            ("Program.<<Main>$>g__Read|0_0", "Program.<Main>$"),
+            ("com.example.Login.<init>", "com.example.Login.<init>"),
             (
                 "com.example.Login.lambda$check$0",
                 "com.example.Login.check",

@@ -3212,6 +3212,11 @@
       "source": "java",
       "artifact": "joined.jar"
     },
+    {
+      "stack": "C#",
+      "source": "csharp",
+      "artifact": "joined.dll"
+    },
     {"stack": "Node.js", "source": "node", "artifact": "node-shipped.tar.gz"},
     {"stack": "PHP", "source": "php", "artifact": "php-joined.zip"},
     {"stack": "Ruby", "source": "ruby", "artifact": "ruby-joined.gem"}

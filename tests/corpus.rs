@@ -608,13 +608,18 @@ fn planned(out: &mut String) {
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let mut joined = CORPUS.joined.iter();
+            let is_joined = |of: Option<&str>| {
+                CORPUS
+                    .joined
+                    .iter()
+                    .any(|joined| Some(&*joined.stack) == of)
+            };
             let source = match &planned.source {
                 Source::Read(of) => {
                     started.insert(of);
-                    is_read(of)
+                    is_read(of) || is_joined(Some(of))
                 }
-                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+                Source::Meant(_) => is_joined(of),
             };
             let source = match (source, &planned.source) {
                 (true, _) => "**Started**",
@@ -749,6 +754,11 @@ the lists under the table say what is known to go wrong.
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
          \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
          \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
+         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         - C# source is read as a current .NET builds it, with every other choice of an\n\
+         \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\
          \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
          \x20 that moved a library below a name of its own, can hide the library.\n\
