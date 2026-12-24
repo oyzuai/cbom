@@ -24,6 +24,10 @@ const MAX_DEPTH: usize = 4;
 /// Each is remembered by a digest. All files of an artifact are fewer.
 const MAX_PATHS: usize = 2_000_000;
 
+/// How often it is looked up whether a layer hides a file. A real image needs a
+/// few thousand.
+const MAX_LOOKUPS: usize = 20_000_000;
+
 const TOO_LARGE: &str = "describes images in more than is read, so not every layer is told";
 const TOO_MANY: &str =
     "has so many files in its layers that what later ones hide of the others isn't told";
@@ -37,7 +41,11 @@ const DELETES_ALL: &str = ".wh..wh..opq";
 type Path = u128;
 
 fn hashed(path: &str) -> Path {
-    let digest = Sha256::digest(path.as_bytes());
+    half(Sha256::new_with_prefix(path))
+}
+
+fn half(hash: Sha256) -> Path {
+    let digest = hash.finalize();
     u128::from_le_bytes(*digest.first_chunk().expect("it has 32 bytes"))
 }
 
@@ -52,16 +60,40 @@ struct Layer {
 
 impl Layer {
     /// What this one does to a file of a layer below it.
-    fn hides(&self, path: &str) -> Option<&'static str> {
-        let folders = || path.match_indices('/').map(|(at, _)| hashed(&path[..at]));
-        let deletes = |path: &Path| self.deletes.contains(path);
-        if self.has.contains(&hashed(path)) {
+    fn hides(&self, file: &Place) -> Option<&'static str> {
+        if self.has.contains(&file.path) {
             return Some("replaced");
         }
-        let gone = self.deletes.contains(&hashed(path))
-            || self.empties.contains(&hashed(""))
-            || folders().any(|folder| deletes(&folder) || self.empties.contains(&folder));
+        let deletes = |path: &Path| self.deletes.contains(path);
+        let empties = |path: &Path| self.empties.contains(path);
+        let gone = deletes(&file.path)
+            || file.folders.iter().any(empties)
+            || file.folders[1..].iter().any(deletes);
         gone.then_some("deleted")
+    }
+}
+
+/// A file, and the folders it is in, from the outermost.
+struct Place {
+    path: Path,
+    folders: Vec<Path>,
+}
+
+impl Place {
+    fn of(path: &str) -> Self {
+        let mut so_far = Sha256::new();
+        let mut folders = vec![hashed("")];
+        for (index, part) in path.split('/').enumerate() {
+            if index > 0 {
+                folders.push(half(so_far.clone()));
+                so_far.update("/");
+            }
+            so_far.update(part);
+        }
+        Self {
+            path: half(so_far),
+            folders,
+        }
     }
 }
 
@@ -226,8 +258,12 @@ impl Images {
     pub(crate) fn answer(mut self, findings: &Value) -> Vec<Value> {
         let locations = locations(findings);
         let mut images = std::mem::take(&mut self.images);
+        let mut lookups = 0;
         for image in &mut images {
-            let hidden = self.hidden(image, &locations);
+            let hidden = self.hidden(image, &locations, &mut lookups);
+            if lookups > MAX_LOOKUPS {
+                image["hidden_in_part"] = json!(true);
+            }
             if !hidden.is_empty() {
                 image["hidden"] = hidden.into();
             }
@@ -334,7 +370,12 @@ impl Images {
     }
 
     /// What later layers do to the files at these places.
-    fn hidden(&self, image: &Value, locations: &BTreeSet<&str>) -> Map<String, Value> {
+    fn hidden(
+        &self,
+        image: &Value,
+        locations: &BTreeSet<&str>,
+        lookups: &mut usize,
+    ) -> Map<String, Value> {
         let layers: Vec<_> = image["layers"]
             .as_array()
             .into_iter()
@@ -351,9 +392,14 @@ impl Images {
                 // A file in an archive goes where the archive goes.
                 let file = at[start.len()..].split("!/").next().unwrap_or_default();
                 let file = file.trim_start_matches("./").trim_start_matches('/');
+                let file = Place::of(file);
+                *lookups += (layers.len() - index) * file.folders.len();
+                if *lookups > MAX_LOOKUPS {
+                    return hidden;
+                }
                 let mut above = layers.iter().enumerate().skip(index + 1);
                 let found = above.find_map(|(later, location)| {
-                    let how = self.layers.get(*location)?.hides(file)?;
+                    let how = self.layers.get(*location)?.hides(&file)?;
                     Some(json!({"layer": later + 1, "how": how}))
                 });
                 hidden.extend(found.map(|found| ((*at).to_owned(), found)));
@@ -502,6 +548,8 @@ impl<'a> Layers<'a> {
         let hidden = &image["hidden"][location];
         if let Some(how) = hidden["how"].as_str() {
             out = format!("{out}, {how} in layer {}", hidden["layer"]);
+        } else if image["hidden_in_part"] == true {
+            out.push_str(", and whether a later one hides it isn't known");
         }
         Some(out)
     }
@@ -613,8 +661,9 @@ mod tests {
             ("opt/app", Some("replaced")),
             ("opt/other/file", Some("deleted")),
             ("usr/bin/other", None),
+            ("usr/bin/new/file", None),
         ] {
-            assert_eq!(layer.hides(path), expected, "{path}");
+            assert_eq!(layer.hides(&Place::of(path)), expected, "{path}");
         }
     }
 }

@@ -29,10 +29,18 @@ the lists under the table say what is known to go wrong.
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
+| Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | Node.js | npm package | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Rust | Program for Linux on x86-64 | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | The same, not optimized and with its names | Yes | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Static library with its own SHA-256 | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
 
 ## Not found
 
@@ -44,10 +52,8 @@ the lists under the table say what is known to go wrong.
   In: Node.js (npm package).
 - MD5. Python is not read yet.
   In: Python (Wheel).
-- SHA-256. Native code is not read yet.
+- SHA-256. Only that it is there is told, and not who uses it.
   In: Rust (Program for Linux on x86-64).
-- MD5. Native code is not read yet.
-  In: C and C++ (Program for Linux that uses OpenSSL).
 
 ## Found in part
 
@@ -59,6 +65,10 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - ML-DSA-65 in server is reported as ML-DSA. The size is not told.
   In: Container image (Go program, jar and certificate in gzip and zstd layers).
+- HMAC-SHA-256 is reported as HMAC. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
+- PBKDF2-SHA-256 is reported as PBKDF2. The digest that a call takes from another one is told by itself.
+  In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
 
 ## False alarms
 
@@ -77,7 +87,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
 - An algorithm that a program has its own code for, instead of asking a known
-  library for it, is not recognised.
+  library for it, is recognised only in native code, by the names of its
+  functions or by its fixed tables. RC4 and X25519 have none.
+- The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
+  only where they are put in place right before the call.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

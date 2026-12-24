@@ -502,7 +502,7 @@ pub(super) fn aes(object: &object::File, bytes: &[u8], code: &[std::ops::Range<u
 }
 
 fn aes_of_intel(code: &[u8]) -> Aes {
-    let mut found = Aes::None;
+    let (mut found, mut last) = (Aes::None, None);
     for at in 1..code.len().saturating_sub(4) {
         // Before the number of the instruction are 66, perhaps with a register
         // prefix, or the three bytes of the newer form, which end in what stands
@@ -527,9 +527,17 @@ fn aes_of_intel(code: &[u8]) -> Aes {
         };
         match (map, code[rest]) {
             // aeskeygenassist
-            (0x3a, 0xdf) => return Aes::Encrypts,
-            // aesenc, aesenclast, aesdec, aesdeclast
-            (0x38, 0xdc..=0xdf) => found = Aes::Unclear,
+            (0x3a, 0xdf) if code[at] == 0x0f || code[at + 2] & 0x7f == 0x79 => {
+                return Aes::Encrypts;
+            }
+            // aesenc, aesenclast, aesdec, aesdeclast. By chance the same bytes
+            // are there once in a while, but not twice within a few instructions.
+            (0x38, 0xdc..=0xdf) => {
+                if last.is_some_and(|last| at - last < 40) {
+                    found = Aes::Unclear;
+                }
+                last = Some(at);
+            }
             _ => {}
         }
     }
