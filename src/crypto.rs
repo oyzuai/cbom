@@ -56,7 +56,12 @@ fn name(text: &str) -> String {
 
 /// The same for an answer that is read in a terminal.
 fn shown(text: &str) -> String {
-    name(&crate::printable(&name(text)))
+    let text = name(text);
+    // Nearly all of them are, and this is asked for each use.
+    match text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        true => text,
+        false => name(&crate::printable(&text)),
+    }
 }
 
 /// How sure a finding is that the program uses the algorithm.

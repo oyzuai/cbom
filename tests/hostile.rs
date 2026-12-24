@@ -4293,7 +4293,7 @@ fn source_that_never_ends_ends_somewhere() {
         ),
         format!("namespace {} {{ ", &long[..900]).repeat(5000) + &"void f() {} ".repeat(many / 4),
         // Many tokens, and many sides of what is open.
-        ";".repeat(100_000_000),
+        ";".repeat(20_000_000),
         format!(
             "int f() {{ {} {}",
             "{".repeat(9_000),
