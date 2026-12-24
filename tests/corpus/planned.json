@@ -4,7 +4,7 @@
     {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
     {"name": "Kotlin, Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
     {"name": "C#, F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": true},
-    {"name": "Classic .NET Framework (C#, Visual Basic, ASP.NET)", "forms": "Assemblies, programs, web.config", "artifact": null, "source": true},
+    {"name": "Classic .NET Framework (C#, Visual Basic, ASP.NET)", "forms": "Assemblies, programs, web.config", "artifact": ".NET Framework", "source": true},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
     {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, PyInstaller programs", "artifact": "Python", "source": true},
