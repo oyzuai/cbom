@@ -366,7 +366,9 @@ impl Page<'_, '_> {
         if head.contains("//") && head.contains("src") || head.contains("href") {
             self.into.missed(self.file.path, ELSEWHERE);
         }
-        let code = self.file.bytes[body..end].trim_ascii();
+        let code = self.file.bytes[body..end].trim_ascii_start();
+        let start = end - code.len();
+        let code = code.trim_ascii_end();
         // Data that a script reads, which does nothing by itself.
         if head.contains("json") || head.contains("importmap") || code.is_empty() {
             return Ok(());
@@ -386,7 +388,7 @@ impl Page<'_, '_> {
             () if is_in("ts") || is_in("typescript") => Dialect::Typed,
             () => Dialect::Script,
         };
-        self.code(body, code.strip_suffix(b"]]>").unwrap_or(code), dialect)
+        self.code(start, code.strip_suffix(b"]]>").unwrap_or(code), dialect)
     }
 
     /// Code between quotes.

@@ -1413,6 +1413,21 @@ fn components_have_scripts_and_code_around_them() {
 }
 
 #[test]
+fn a_script_in_a_page_keeps_its_line() {
+    let page = "<p>\n<script>\n\n  crypto.createHash('md5')\n</script>\n\
+                <script>crypto.createHash('sha1')</script>\n";
+    let answer = scan("a.html", page.as_bytes(), Limits::default());
+    let lines: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| (&finding["name"], &finding["occurrences"][0]["line"]))
+        .map(|(name, line)| format!("{name} {line}"))
+        .collect();
+    assert_eq!(lines, ["\"MD5\" 4", "\"SHA-1\" 6"]);
+}
+
+#[test]
 fn a_script_that_is_not_understood_says_so() {
     for (code, reason) in [
         ("a = (", "is not JavaScript"),
