@@ -2398,6 +2398,143 @@ fn scripts_are_found_wherever_they_are() {
     }
 }
 
+/// Where in the source the only find of a script comes from, and its evidence.
+fn traced(files: &[(&str, u8, &[u8])]) -> (String, String) {
+    let answer = scan("a.tgz", &gzip(&tar(files)), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    let place = &found[0]["occurrences"][0];
+    assert_eq!(found[0]["seen"], 1, "{answer}");
+    let [source, evidence] = ["source", "evidence"].map(|key| place[key].to_string());
+    (source, evidence)
+}
+
+#[test]
+fn a_source_map_says_where_a_script_comes_from() {
+    let code = b"crypto.createHash('md5')";
+    let linked = |link: &str| format!("crypto.createHash('md5')\n//# sourceMappingURL={link}\n");
+    let map = br#"{"version":3,"sources":["../src/a.ts"],"names":[],"mappings":"AAEA"}"#;
+    let own = ("\"src/a.ts:3\"".to_owned(), "\"own-call\"".to_owned());
+    for files in [
+        // It can come before the script or after it, and be somewhere else.
+        &[("d/a.js", b'0', &code[..]), ("d/a.js.map", b'0', map)][..],
+        &[("d/a.js.map", b'0', map), ("d/a.js", b'0', code)],
+        &[
+            ("d/a.js", b'0', linked("../maps/b.js.map?1").as_bytes()),
+            ("maps/b.js.map", b'0', map),
+        ],
+        &[(
+            "a.js",
+            b'0',
+            linked("data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIi4uL3NyYy9hLnRzIl0sIm5hbWVzIjpbXSwibWFwcGluZ3MiOiJBQUVBIn0=").as_bytes(),
+        )],
+    ] {
+        assert_eq!(traced(files), own);
+    }
+    let map = br#"{"version":3,"sources":["webpack://a/./node_modules/b/c.js"],"mappings":"AAAA"}"#;
+    let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+    let expected = ["\"node_modules/b/c.js:1\"", "\"dependency-call\""].map(str::to_owned);
+    assert_eq!(traced(&files), expected.into());
+    // One that is damaged takes nothing away.
+    let deep = [&b"{\"sources\":"[..], &b"[".repeat(1 << 20)].concat();
+    for map in [&b"{\"mappings\":\"!\"}"[..], b"{", b"", b"crypto", &deep] {
+        let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+        let files = [("a.js.map", b'0', map), ("a.js", b'0', &code[..])];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+    }
+    let map = br#"{"sources":["../node_modules/crypto-js/core.js"],"mappings":"AAAA"}"#;
+    for files in [
+        [("a.js", b'0', &b"a()"[..]), ("a.js.map", b'0', &map[..])],
+        [("a.js.map", b'0', &map[..]), ("a.js", b'0', &b"a()"[..])],
+    ] {
+        let answer = scan("a.tgz", &gzip(&tar(&files)), Limits::default());
+        assert!(
+            unread(&answer).contains("cryptography library in it"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn source_maps_that_ask_for_much_work_end_soon() {
+    let code = "crypto.createHash('md5');".repeat(50_000);
+    let sections: Vec<_> = (0..16_000)
+        .map(|at| {
+            let map = r#"{"sources":["a"],"mappings":"AAAA"}"#;
+            format!(r#"{{"offset":{{"line":0,"column":{at}}},"map":{map}}}"#)
+        })
+        .collect();
+    for map in [
+        // The name of a file is needed for each of the places.
+        format!(
+            r#"{{"sources":["{}"],"mappings":"{}"}}"#,
+            "a/".repeat(15_000_000),
+            "AAAA,yBAAA,".repeat(20_000)
+        ),
+        format!(r#"{{"sections":[{}]}}"#, sections.join(",")),
+        format!(
+            r#"{{"sources":[{}"a"],"mappings":"{}"}}"#,
+            "\"a\",".repeat(1_000_000),
+            "AAAA;".repeat(5_000_000)
+        ),
+    ] {
+        let files = [
+            ("a.js", b'0', code.as_bytes()),
+            ("a.js.map", b'0', map.as_bytes()),
+        ];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn long_names_around_many_uses_are_cheap() {
+    let uses = "c.createHash('md5');".repeat(100_000);
+    let around: String = ('a'..='h')
+        .map(|letter| format!("function {}(){{", letter.to_string().repeat(1 << 20)))
+        .collect();
+    for (before, after) in [
+        (format!("function {}(){{", "x".repeat(5 << 20)), "}"),
+        (around, "}}}}}}}}"),
+    ] {
+        let code = format!("const c=require('crypto');{before}{uses}{after}");
+        is_cheap("a.js", code.as_bytes());
+        is_cheap_source("a.js", code.as_bytes());
+        let map = br#"{"sources":["a.ts"],"mappings":"AAAA"}"#;
+        let files = [("a.js", b'0', code.as_bytes()), ("a.js.map", b'0', map)];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn components_have_scripts_and_code_around_them() {
+    let code = "<script setup lang=\"ts\">const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)</script>";
+    for name in ["a.vue", "a.svelte"] {
+        let (found, missed) = script(name, &format!("<p>{{{{ b }}}}</p>\n{code}"));
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let bare = code.replace("\"ts\"", "ts");
+        let (found, missed) = script(name, &bare);
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let (_, missed) = script(name, &format!("{code}<p @click=\"sha256(b)\"></p>"));
+        assert!(missed.contains("names cryptography"), "{missed}");
+    }
+}
+
+#[test]
+fn a_script_in_a_page_keeps_its_line() {
+    let page = "<p>\n<script>\n\n  crypto.createHash('md5')\n</script>\n\
+                <script>crypto.createHash('sha1')</script>\n";
+    let answer = scan("a.html", page.as_bytes(), Limits::default());
+    let lines: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| (&finding["name"], &finding["occurrences"][0]["line"]))
+        .map(|(name, line)| format!("{name} {line}"))
+        .collect();
+    assert_eq!(lines, ["\"MD5\" 4", "\"SHA-1\" 6"]);
+}
+
 #[test]
 fn a_script_that_is_not_understood_says_so() {
     for (code, reason) in [

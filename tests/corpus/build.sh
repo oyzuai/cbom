@@ -100,6 +100,14 @@ tool webpack --mode production --target node --entry ./index.js --output-library
 cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
+# One program as it is written, and as it is shipped with its source map.
+packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$node_src/app" .
+mkdir -p "$work/shipped/node_modules"
+cp -r "$node_src/app/." "$work/shipped"
+cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
+(cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
+  --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
+packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '

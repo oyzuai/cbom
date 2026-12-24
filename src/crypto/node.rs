@@ -4,20 +4,24 @@
 //! `jwt.sign(…, {algorithm: "RS256"})`. Tools that make the code short change the
 //! names of its variables, and never those of functions in other modules.
 
+mod map;
 mod program;
 mod table;
 mod tokens;
 
 use super::{
     algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
-    material::Marks as Marked,
+    material::{self, Marks as Marked},
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
 use program::{is_asking, Marks, Program, Use, Value, Values, HOLE};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::LazyLock,
 };
 use table::{
@@ -50,7 +54,35 @@ pub(super) struct Later {
     open: BTreeSet<String>,
     /// The names of algorithms in the code of each package.
     choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
+    /// What was found in scripts whose source map hasn't come yet, by its path.
+    waiting: BTreeMap<String, Vec<Waiting>>,
+    /// Maps whose script hasn't come yet, and how much they take.
+    maps: HashMap<String, Vec<u8>>,
+    size: usize,
+    /// The paths of the maps that all scripts so far can have.
+    expected: HashSet<u64>,
 }
+
+/// One find, with the places that its source map is asked for.
+struct Waiting {
+    found: Found,
+    place: Occurrence,
+    at: map::Place,
+    /// The names of the functions around it.
+    callers: Vec<(Rc<str>, map::Place)>,
+}
+
+impl Waiting {
+    /// For a script that has no map.
+    fn report(mut self, into: &mut Cryptography) {
+        self.place.caller = named_well(self.callers.into_iter().map(|(name, _)| name));
+        self.found.report(into, self.place);
+    }
+}
+
+/// What all maps that wait can take.
+const MAX_MAPS: usize = 64 << 20;
+const MAX_MAPPED: usize = 64 << 20;
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const BY_KEY: &str = "signs, agrees or encapsulates with a key, and its kind is not told";
@@ -97,6 +129,141 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     code(into, file, file.bytes, dialect, from)
 }
 
+fn hash_of(path: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Where the source map of a script is, or the map itself.
+enum Mapped {
+    At(String),
+    Inside(Vec<u8>),
+}
+
+fn mapped(file: &File) -> Mapped {
+    static LINK: LazyLock<AhoCorasick> = LazyLock::new(|| crate::finder(&["# sourceMappingURL="]));
+    let beside = || Mapped::At(format!("{}.map", file.path));
+    // It is near the end, and a map that is inside comes behind that.
+    let Some(link) = LINK.find_iter(file.bytes).last() else {
+        return beside();
+    };
+    let link = &file.bytes[link.end()..];
+    let end = link.iter().position(u8::is_ascii_whitespace);
+    let link = &link[..end.unwrap_or(link.len())];
+    if link.starts_with(b"data:") {
+        let start = crate::finder(&["base64,"]).find(link);
+        let map = start.and_then(|start| material::base64(&link[start.end()..]));
+        return map.map_or_else(beside, Mapped::Inside);
+    }
+    let Some(link) = std::str::from_utf8(link).ok().filter(|link| {
+        let is_plain = link.len() < 1000 && !link.contains(':') && !link.starts_with('/');
+        is_plain && !link.is_empty()
+    }) else {
+        return beside();
+    };
+    let link = link.split(['?', '#']).next().unwrap_or(link);
+    let mut folders: Vec<_> = file.path.split('/').collect();
+    folders.pop();
+    for part in link.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                folders.pop();
+            }
+            _ => folders.push(part),
+        }
+    }
+    Mapped::At(folders.join("/"))
+}
+
+/// A source map. The names of cryptography in it are no use of it.
+pub(super) fn map(into: &mut Cryptography, file: &File) {
+    if file.bytes.len() > MAX_MAPPED {
+        return;
+    }
+    if into.node.expected.contains(&hash_of(file.path)) {
+        let waiting = into.node.waiting.remove(file.path).unwrap_or_default();
+        return resolved(into, file, waiting, Some(file.bytes));
+    }
+    let Some(map) = map::shortened(file.bytes, file.budget) else {
+        return;
+    };
+    if into.node.size + map.len() <= MAX_MAPS {
+        into.node.size += map.len();
+        into.node.maps.insert(file.path.to_owned(), map);
+    }
+}
+
+/// Says of each find where it comes from, if the map knows it.
+fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Option<&[u8]>) {
+    let mut places: Vec<_> = waiting
+        .iter()
+        .flat_map(|one| one.callers.iter().map(|caller| caller.1).chain([one.at]))
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let origins = map
+        .filter(|_| !places.is_empty())
+        .and_then(|map| map::origins(map, &places, file.budget));
+    let origin = |place: &map::Place| {
+        let index = places.binary_search(place).ok()?;
+        let origin = origins.as_ref()?.get(index)?.clone()?;
+        // What webpack writes for a module that isn't in the bundle.
+        (!origin.file.starts_with("external ")).then_some(origin)
+    };
+    for mut one in waiting {
+        if let Some(from) = origin(&one.at) {
+            let is_dependency = from.file.contains("node_modules/");
+            if is_dependency && one.place.evidence == Evidence::OwnCall {
+                one.place.evidence = Evidence::DependencyCall;
+            }
+            one.place.source = Some(format!("{}:{}", from.file, from.line));
+        }
+        let names = one.callers.into_iter().map(|(name, place)| {
+            let known = origin(&place).and_then(|origin| origin.name);
+            known.map_or(name, Rc::from)
+        });
+        one.place.caller = named_well(names);
+        one.found.report(into, one.place);
+    }
+    // A library that is in it can do more than was seen.
+    let files = map.and_then(|map| map::files(map, file.budget));
+    let has_library = files.unwrap_or_default().iter().any(|file| {
+        let name = file.rsplit_once("node_modules/").map(|(_, name)| name);
+        name.is_some_and(|name| LIBRARIES.iter().any(|library| starts(name, library)))
+    });
+    if has_library {
+        into.missed(file.path, "is made with a cryptography library in it, and the algorithms that it offers are not listed");
+    }
+}
+
+/// The first name that says something. Short ones are made by tools.
+fn named_well(mut names: impl Iterator<Item = Rc<str>>) -> Option<String> {
+    let name = names.find(|name| name.len() > 2);
+    name.map(|name| name.to_string())
+}
+
+/// The line and column of places in a text, for places in rising order.
+fn columns(bytes: &[u8], places: &[usize]) -> Vec<map::Place> {
+    let (mut at, mut line, mut column) = (0, 0_u32, 0_u32);
+    let mut found = Vec::with_capacity(places.len());
+    for place in places {
+        for byte in &bytes[at.min(*place)..*place] {
+            match byte {
+                b'\n' => (line, column) = (line + 1, 0),
+                // Those that go on a letter, and those that begin one of two units.
+                0x80..=0xbf => {}
+                0xf0.. => column += 2,
+                _ => column += 1,
+            }
+        }
+        at = *place;
+        found.push((line, column));
+    }
+    found
+}
+
 /// Where a piece of code stands.
 #[derive(Clone, Copy)]
 struct From {
@@ -111,7 +278,11 @@ const ELSEWHERE: &str = "loads a script from another place, which is not read";
 
 /// The scripts in a page: as elements, as addresses (`javascript:`), and as what
 /// to do when something happens to an element (`onload=`).
-pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+pub(super) fn page(
+    into: &mut Cryptography,
+    file: &File,
+    marks: &Marked,
+) -> Result<(), &'static str> {
     static MARKS: LazyLock<AhoCorasick> = LazyLock::new(|| {
         AhoCorasick::builder()
             .ascii_case_insensitive(true)
@@ -123,6 +294,11 @@ pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file,
         counted: (0, 1),
     };
+    // What is written around the scripts of Vue and Svelte is code too, in ways of
+    // their own.
+    let name = file.name().to_ascii_lowercase();
+    let is_component = [".vue", ".svelte"].iter().any(|end| name.ends_with(end));
+    let (mut around, mut behind) = (Vec::new(), 0);
     // Where the element begins, and what is in it.
     let mut begun: Option<(usize, usize)> = None;
     for found in MARKS.find_iter(file.bytes) {
@@ -138,6 +314,10 @@ pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     return Err(UNREAD);
                 }
                 page.element(start, body, found.start())?;
+                if is_component {
+                    around.extend_from_slice(&file.bytes[behind..body]);
+                    behind = found.start();
+                }
             }
             (0 | 1, _) => {}
             // In a script these are code and texts.
@@ -153,6 +333,14 @@ pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
             }
         }
+    }
+    if is_component {
+        around.extend_from_slice(&file.bytes[behind..]);
+        let around = File {
+            bytes: &around,
+            ..*file
+        };
+        settings::read(page.into, &around, marks);
     }
     begun.map_or(Ok(()), |_| Err(UNREAD))
 }
@@ -189,7 +377,9 @@ impl Page<'_, '_> {
         if head.contains("//") && head.contains("src") || head.contains("href") {
             self.into.missed(self.file.path, ELSEWHERE);
         }
-        let code = self.file.bytes[body..end].trim_ascii();
+        let code = self.file.bytes[body..end].trim_ascii_start();
+        let start = end - code.len();
+        let code = code.trim_ascii_end();
         // Data that a script reads, which does nothing by itself.
         if head.contains("json") || head.contains("importmap") || code.is_empty() {
             return Ok(());
@@ -200,7 +390,18 @@ impl Page<'_, '_> {
             return Ok(());
         }
         let code = code.strip_prefix(b"<![CDATA[").unwrap_or(code);
-        self.code(body, code.strip_suffix(b"]]>").unwrap_or(code))
+        let is_in = |language: &str| {
+            head.split("lang=").skip(1).any(|rest| {
+                let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+                rest.split(|letter: char| !letter.is_alphanumeric()).next() == Some(language)
+            })
+        };
+        let dialect = match () {
+            () if is_in("tsx") => Dialect::TypedMarkup,
+            () if is_in("ts") || is_in("typescript") => Dialect::Typed,
+            () => Dialect::Script,
+        };
+        self.code(start, code.strip_suffix(b"]]>").unwrap_or(code), dialect)
     }
 
     /// Code between quotes.
@@ -232,10 +433,10 @@ impl Page<'_, '_> {
             self.into.missed(self.file.path, UNREAD);
             return Ok(());
         }
-        self.code(start, code.as_bytes())
+        self.code(start, code.as_bytes(), Dialect::Script)
     }
 
-    fn code(&mut self, start: usize, bytes: &[u8]) -> Result<(), &'static str> {
+    fn code(&mut self, start: usize, bytes: &[u8], dialect: Dialect) -> Result<(), &'static str> {
         let (from, line) = self.counted;
         if start > from {
             let lines = self.file.bytes[from..start].iter();
@@ -248,7 +449,7 @@ impl Page<'_, '_> {
             nested: 0,
         };
         self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
-        if code(self.into, self.file, bytes, Dialect::Script, from).is_err() {
+        if code(self.into, self.file, bytes, dialect, from).is_err() {
             self.into.missed(self.file.path, UNREAD);
         }
         Ok(())
@@ -279,15 +480,17 @@ pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
 }
 
 fn is_library(name: &str) -> bool {
-    LIBRARIES
-        .iter()
-        .any(|library| match library.strip_suffix('/') {
-            Some(_) => name.starts_with(library),
-            None => {
-                let rest = name.strip_prefix(library);
-                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            }
-        })
+    LIBRARIES.iter().any(|library| starts(name, library))
+}
+
+fn starts(name: &str, library: &str) -> bool {
+    match library.strip_suffix('/') {
+        Some(_) => name.starts_with(library),
+        None => {
+            let rest = name.strip_prefix(library);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }
+    }
 }
 
 /// The package a file belongs to, as far as its path says it.
@@ -352,25 +555,81 @@ fn code(
             _ => from.evidence,
         }
     };
+    // Shortened before they are copied, and shared, since many finds can be in one
+    // function.
+    let names: RefCell<HashMap<u32, Rc<str>>> = RefCell::default();
+    let name = |token: u32| {
+        let mut names = names.borrow_mut();
+        let name = names.entry(token).or_insert_with(|| {
+            let text = String::from_utf8_lossy(program.text(token));
+            super::name(&text).into()
+        });
+        name.clone()
+    };
+    let caller = |token: u32| named_well(program.callers(token).into_iter().map(&name));
     let place = |token: u32, symbol: String| Occurrence {
         evidence: evidence(token),
         location: file.path.to_owned(),
         line: line(token),
         symbol,
-        caller: program.caller(token),
+        caller: None,
         source: None,
     };
     if found.len() >= MAX_FOUND {
         into.missed(file.path, MORE_PLACES);
     }
-    for found in found {
-        let mut place = place(found.token, found.symbol);
+    // Only a whole file has a map.
+    let is_whole = bytes.len() == file.bytes.len() && from.nested == 0;
+    let (mut waiting, mut size) = (Vec::new(), 0);
+    let callers: Vec<_> = found
+        .iter()
+        .map(|found| program.callers(found.token))
+        .collect();
+    let mut starts: Vec<_> = callers
+        .iter()
+        .flatten()
+        .chain(found.iter().map(|found| &found.token))
+        .map(|token| program.start(*token))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let columns = match is_whole {
+        true => columns(bytes, &starts),
+        false => Vec::new(),
+    };
+    let at = |token: u32| {
+        let index = starts.binary_search(&program.start(token)).ok();
+        index.and_then(|index| columns.get(index).copied())
+    };
+    for (mut found, callers) in found.into_iter().zip(callers) {
+        let mut place = place(found.token, std::mem::take(&mut found.symbol));
         if found.is_present {
             place.evidence = Evidence::LibraryName;
         }
-        let finding = into.found(found.algorithm, found.function, place);
-        finding.paddings.extend(found.padding);
-        finding.versions.extend(found.version);
+        let one = size_of::<Waiting>()
+            + place.location.len()
+            + place.symbol.len()
+            + callers.len() * size_of::<(Rc<str>, map::Place)>();
+        let start = at(found.token).filter(|_| into.has_room(size + one));
+        let Some(start) = start else {
+            place.caller = named_well(callers.into_iter().map(&name));
+            found.report(into, place);
+            continue;
+        };
+        size += one;
+        let callers = callers.into_iter();
+        let callers = callers.filter_map(|token| Some((name(token), at(token)?)));
+        waiting.push(Waiting {
+            found,
+            place,
+            at: start,
+            callers: callers.collect(),
+        });
+    }
+    if is_whole {
+        let names = names.borrow();
+        let names = names.values().map(|name| name.len());
+        wait(into, file, waiting, size + names.sum::<usize>());
     }
     for reason in missed {
         into.missed(file.path, reason);
@@ -388,6 +647,7 @@ fn code(
         }
         let choice = Occurrence {
             evidence: Evidence::LibraryName,
+            caller: caller(token),
             ..place(token, format!("\"{name}\""))
         };
         let choices = into.node.choices.entry(package.to_owned()).or_default();
@@ -412,10 +672,45 @@ fn code(
 /// what it can be given. They are there, and their use isn't shown.
 pub(super) fn finish(into: &mut Cryptography) {
     let mut later = std::mem::take(&mut into.node);
+    for one in later.waiting.into_values().flatten() {
+        one.report(into);
+    }
     for package in later.open {
         for (algorithm, place) in later.choices.remove(&package).into_iter().flatten() {
             into.found(algorithm, None, place);
         }
+    }
+}
+
+/// Asks the source map of a script, now or when it comes. `size` is what all that
+/// waits takes.
+fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize) {
+    let path = match mapped(file) {
+        Mapped::Inside(map) => return resolved(into, file, waiting, Some(&map)),
+        Mapped::At(path) => path,
+    };
+    into.node.expected.insert(hash_of(&path));
+    if let Some(map) = into.node.maps.remove(&path) {
+        into.node.size -= map.len();
+        return resolved(into, file, waiting, Some(&map));
+    }
+    if waiting.is_empty() {
+        return;
+    }
+    if into.keep(size + path.len()) {
+        into.node.waiting.entry(path).or_default().extend(waiting);
+    } else {
+        for one in waiting {
+            one.report(into);
+        }
+    }
+}
+
+impl Found {
+    fn report(self, into: &mut Cryptography, place: Occurrence) {
+        let finding = into.found(self.algorithm, self.function, place);
+        finding.paddings.extend(self.padding);
+        finding.versions.extend(self.version);
     }
 }
 
@@ -823,7 +1118,7 @@ impl Reader<'_> {
     }
 
     /// Something of a module that may be one for cryptography.
-    fn module(&mut self, module: &str, path: &[std::rc::Rc<str>], asked: &mut Asked) {
+    fn module(&mut self, module: &str, path: &[Rc<str>], asked: &mut Asked) {
         let (module, part) = canonical(module);
         let mut path: Vec<&str> = part
             .as_deref()
