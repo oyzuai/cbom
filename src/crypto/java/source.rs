@@ -11,12 +11,12 @@ use super::{
     archive, ask, asks, by_class, choice, chosen, curve, is_key_builder, is_name, is_piece,
     library, parse,
     parse::{Id, Node, Type, Unit},
-    passes,
+    passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
     says_enough, size, Asked, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, TEXT, TEXTS,
 };
 use crate::{
-    crypto::{Cryptography, Evidence, Occurrence, MORE_PLACES},
+    crypto::{algorithms::tls, Cryptography, Evidence, Occurrence, MORE_PLACES},
     Budget, File, SPENT,
 };
 use std::{
@@ -236,16 +236,20 @@ const PLATFORM: &[&str] = &[
     "java/util/Properties",
     "java/util/concurrent/Callable",
     "javax/crypto/Cipher",
+    "javax/crypto/KDF",
     "javax/crypto/KEM",
     "javax/crypto/KeyAgreement",
     "javax/crypto/KeyGenerator",
     "javax/crypto/Mac",
     "javax/crypto/SecretKeyFactory",
+    "javax/net/ssl/HttpsURLConnection",
     "javax/net/ssl/SSLContext",
     "javax/net/ssl/SSLEngine",
     "javax/net/ssl/SSLParameters",
     "javax/net/ssl/SSLServerSocket",
+    "javax/net/ssl/SSLServerSocketFactory",
     "javax/net/ssl/SSLSocket",
+    "javax/net/ssl/SSLSocketFactory",
 ];
 
 fn is_builder(owner: &str) -> bool {
@@ -1674,6 +1678,11 @@ impl<'a> Follower<'a> {
                     1
                 };
                 let name = program.name(about.name);
+                if let Some(symbol) = plain_tls(path, name) {
+                    let place = self.seen(program, symbol, spot);
+                    into.found(tls(), None, place);
+                    return;
+                }
                 if let Some(asked) = asks(path, name, TAKES, 1) {
                     for argument in arguments.iter().take(most) {
                         self.ask(into, &asked, (file, call), *argument, spot);
