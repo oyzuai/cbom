@@ -170,7 +170,8 @@ impl<'a> Program<'a> {
         let (names, positions, descriptions) = (part(32)?, part(56)?, part(64)?);
         let (packages, files) = (part(40).unwrap_or_default(), part(48).unwrap_or_default());
         let address = segments[index].address.checked_add(at as u64)?;
-        let module = module(segments, loaded, address);
+        let names_at = address.checked_add(u64_at(table, 32)?)?;
+        let module = module(segments, loaded, address, names_at);
         let mut starts: Vec<u64> = vec![u64_at(table, 24)?];
         starts
             .extend(module.and_then(|module| word(segments, loaded, module.checked_add(22 * 8)?)));
@@ -695,11 +696,15 @@ fn word(segments: &[Segment], loaded: &[(u64, u64)], address: u64) -> Option<u64
 
 /// The address of the runtime's description of the program, which begins with
 /// that of the table of functions.
-fn module(segments: &[Segment], loaded: &[(u64, u64)], table: u64) -> Option<u64> {
-    // The table of names follows, with its length twice.
+fn module(segments: &[Segment], loaded: &[(u64, u64)], table: u64, names: u64) -> Option<u64> {
+    // The table of names follows, with its length twice. The headers of the
+    // program can have the first address too, with other things behind it.
     let is_right = |module: &u64| {
-        let length = |at: u64| word(segments, loaded, module.checked_add(at)?);
-        length(16).is_some() && length(16) == length(24) && length(400).is_some()
+        let field = |at: u64| word(segments, loaded, module.checked_add(at)?);
+        field(8) == Some(names)
+            && field(16).is_some()
+            && field(16) == field(24)
+            && field(400).is_some()
     };
     let search = aho_corasick::AhoCorasick::new([table.to_le_bytes()]).ok()?;
     let written = segments.iter().flat_map(|segment| {
@@ -709,4 +714,25 @@ fn module(segments: &[Segment], loaded: &[(u64, u64)], table: u64) -> Option<u64
     let later = loaded.iter().filter(|(_, value)| *value == table);
     let mut all = written.chain(later.map(|(at, _)| *at));
     all.find(is_right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headers_of_a_program_are_not_its_module() {
+        let (table, names) = (0x10_0000_u64, 0x10_0048_u64);
+        let mut words = vec![0_u64; 128];
+        // A section with its address, its place in the file and its size.
+        words[3..7].copy_from_slice(&[table, 0xf_0000, 0x500, 0x500]);
+        words[64..68].copy_from_slice(&[table, names, 0x500, 0x500]);
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let segments = [Segment {
+            address: 0x40_0000,
+            bytes: &bytes,
+        }];
+        let found = module(&segments, &[], table, names);
+        assert_eq!(found, Some(0x40_0000 + 64 * 8));
+    }
 }

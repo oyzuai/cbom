@@ -29,6 +29,10 @@ go_program planted linux amd64 go-pie -buildmode=pie &
 go_program tls linux amd64 go-tls &
 go_program clean linux amd64 go-clean &
 wait
+# These are also read as they were written.
+(cd "$here/src/joined/go" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/go-joined" ./cmd/server)
+pack "$work/go-joined" go-joined
 
 java_classes() { javac -g:source,lines --release 17 -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done

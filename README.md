@@ -9,6 +9,7 @@ SARIF 2.1.0.
 ```
 oyzu-cbom scan app.jar > cbom.json
 oyzu-cbom scan --format sarif --output crypto.sarif ./server image.tar
+oyzu-cbom scan --source ./checkout ./server > cbom.json
 ```
 
 It needs no account, network, source code or build tool. It only reads what it
@@ -55,7 +56,7 @@ cargo test
 them were made for these tests and are used nowhere else.
 [docs/design.md](docs/design.md) describes how it works,
 [docs/settings.md](docs/settings.md) how settings and scripts are read, and
-[docs/source.md](docs/source.md) how source will be joined to what ships.
+[docs/source.md](docs/source.md) how source is joined to what ships.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.

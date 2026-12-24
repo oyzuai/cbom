@@ -4,7 +4,7 @@
 //! list is, in `compositions`: `complete`, `incomplete`, or `unknown` when
 //! nothing could be read. What has no field of its own is a property.
 
-use crate::TOOL;
+use crate::{crypto::MAX_OCCURRENCES, TOOL};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +14,8 @@ pub struct Artifact<'a> {
     /// The SHA-256 digest of a file. A folder has none.
     pub sha256: Option<&'a str>,
     pub answer: &'a Value,
+    /// A checkout, which doesn't ship itself.
+    pub is_source: bool,
 }
 
 type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Value)>;
@@ -28,6 +30,12 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         let record = record(artifact.answer);
         let mut component = json!({"type": "file", "bom-ref": reference, "name": artifact.name,
             "properties": coverage(record)});
+        if artifact.is_source {
+            let properties = component["properties"].as_array_mut();
+            properties
+                .expect("it was just made")
+                .push(property("is-source", "true"));
+        }
         if let Some(digest) = artifact.sha256 {
             component["hashes"] = json!([{"alg": "SHA-256", "content": digest}]);
         }
@@ -52,10 +60,14 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
     }
     let known: BTreeSet<&str> = merged.keys().map(String::as_str).collect();
     components.extend(merged.iter().map(|(id, uses)| asset(id, uses, &known)));
+    let mut phases = vec![json!({"phase": "post-build"})];
+    if artifacts.iter().any(|artifact| artifact.is_source) {
+        phases.insert(0, json!({"phase": "pre-build"}));
+    }
     json!({"$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
         "bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1,
         "metadata": {"tools": {"components": [{"type": "application", "name": TOOL,
-            "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": [{"phase": "post-build"}]},
+            "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
         "components": components, "dependencies": dependencies, "compositions": compositions})
 }
 
@@ -131,6 +143,11 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         .flat_map(|(_, finding)| words(finding, "occurrences", "evidence"))
         .collect();
     properties.extend(evidence.iter().map(|word| property("evidence", word)));
+    let ships: BTreeSet<_> = uses
+        .iter()
+        .flat_map(|(_, finding)| words(finding, "occurrences", "ships"))
+        .collect();
+    properties.extend(ships.iter().map(|word| property("ships", word)));
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
             if let Some(from) = first["groups_from"].as_str() {
@@ -198,13 +215,16 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut occurrences = Vec::new();
     for (artifact, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for place in places {
+        for place in shown(places) {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
             }
             if let Some(source) = place["source"].as_str() {
                 context = format!("{context} at {source}");
+            }
+            if let Some(answer) = shipping(place) {
+                context = format!("{context}; {answer}");
             }
             let mut occurrence = json!({"location": place["location"],
                 "symbol": place["symbol"], "additionalContext": context});
@@ -215,15 +235,58 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
         let (seen, listed) = (finding["seen"].as_u64(), finding["occurrences"].as_array());
         if let (Some(seen), Some(listed)) = (seen, listed) {
-            if seen > listed.len() as u64 {
-                let text = format!("{seen} in {}, {} listed", artifact.name, listed.len());
+            let listed = listed.len().min(MAX_OCCURRENCES);
+            if seen > listed as u64 {
+                let text = format!("{seen} in {}, {listed} listed", artifact.name);
                 properties.push(property("occurrences", &text));
             }
         }
     }
-    json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
+    let mut out = json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
         "cryptoProperties": crypto, "evidence": {"occurrences": occurrences},
-        "properties": properties})
+        "properties": properties});
+    // CycloneDX's word for what a program doesn't have when it runs.
+    if ships.iter().eq(["not-found"].iter()) {
+        out["scope"] = json!("excluded");
+    }
+    out
+}
+
+/// The first places, and at least one for each answer that a join gave.
+pub(crate) fn shown<'a>(
+    places: impl Iterator<Item = &'a Value> + Clone,
+) -> impl Iterator<Item = &'a Value> {
+    let mut answers = BTreeSet::new();
+    let firsts: Vec<_> = places
+        .clone()
+        .filter(|place| {
+            place["ships"]
+                .as_str()
+                .is_some_and(|word| answers.insert(word))
+        })
+        .collect();
+    let is_first = move |place: &&Value| firsts.iter().any(|first| std::ptr::eq(*first, *place));
+    let mut left = MAX_OCCURRENCES;
+    let (must, may): (Vec<_>, Vec<_>) = places.partition(is_first);
+    left -= must.len();
+    must.into_iter().chain(may.into_iter().take(left))
+}
+
+/// What a join says about a place, in words.
+pub(crate) fn shipping(place: &Value) -> Option<String> {
+    let answer = match place["ships"].as_str()? {
+        "yes" => "ships",
+        "dependency" => "came with a dependency",
+        "not-found" => "not found in what ships",
+        _ => "no certain match",
+    };
+    let matched = place["matched_by"]
+        .as_str()
+        .zip(place["counterpart"].as_str());
+    Some(match matched {
+        Some((by, counterpart)) => format!("{answer}, matched by {by} to {counterpart}"),
+        None => answer.to_owned(),
+    })
 }
 
 fn certificate(finding: &Value, known: &BTreeSet<&str>) -> Value {

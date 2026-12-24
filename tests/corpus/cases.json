@@ -1591,5 +1591,8 @@
         "a variable or template chooses which"
       ]
     }
+  ],
+  "joined": [
+    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"}
   ]
 }
