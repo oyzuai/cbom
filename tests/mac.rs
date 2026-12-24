@@ -39,6 +39,11 @@ fn every_form_of_an_image_is_read() {
     for name in FORMS {
         let answer = scan(name, &form(name));
         assert_eq!(findings(&answer), expected, "{name}: {answer}");
+        packs::knows_what_is_inside(&answer);
+        assert!(
+            !unread(&answer).contains("not in the artifact"),
+            "{name}: {answer}"
+        );
         let text = answer["findings"].to_string();
         for file in ["app.jar", "Planted.dll", "cert.pem"] {
             assert!(text.contains(file), "{name} {file}");
@@ -46,12 +51,23 @@ fn every_form_of_an_image_is_read() {
         assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
         if name.ends_with(".pkg") {
             assert!(text.contains("(signature)/certificate 1.cer"), "{name}");
-            assert!(unread(&answer).contains("postinstall"), "{name}: {answer}");
+            assert!(text.contains("/postinstall"), "{name}: {answer}");
         }
     }
     // The other name of a file, which is kept once.
     let answer = scan("a", &image("bzip2.dmg")).to_string();
     assert!(answer.contains("(partition 1)!/again"), "{answer}");
+}
+
+#[test]
+fn links_are_followed_in_every_file_system() {
+    for name in ["links.pkg", "links.hfs", "links.apfs"] {
+        let reason = format!("{name}: has a link to something that is not in the artifact");
+        is_reported(name, &image(name), &reason);
+    }
+    // The one that an app is dropped on leads out of nearly every disk image.
+    let answer = scan("apps.hfs", &image("apps.hfs"));
+    assert!(!unread(&answer).contains("not in the artifact"), "{answer}");
 }
 
 /// In an archive, an image can't be told by its end before all of it is there.

@@ -3,8 +3,8 @@
 //! judges them.
 //!
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
-//! family, parameter, mode, paddings, functions, groups, groups_from, versions,
-//! seen,
+//! family, parameter, mode, paddings, functions, groups, groups_from, suites,
+//! versions, part_of, seen,
 //! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many places of one finding are named. `seen` counts them all.
-const MAX_OCCURRENCES: usize = 20;
+pub(crate) const MAX_OCCURRENCES: usize = 20;
 /// How many places are told apart, so that a hostile file can't fill memory.
 const MAX_SEEN: usize = 100_000;
 const MAX_CERTIFICATES: usize = 5_000;
@@ -53,6 +53,8 @@ enum Evidence {
     DependencyCall,
     /// The source has it, whether or not it is in what ships.
     Source,
+    /// A setting asks for it, whatever program reads that.
+    Config,
     /// The linker kept it, which it does only for code that can be reached.
     Linked,
     /// A certificate or key uses it.
@@ -67,6 +69,7 @@ impl Evidence {
             Self::OwnCall => "own-call",
             Self::DependencyCall => "dependency-call",
             Self::Source => "source",
+            Self::Config => "config",
             Self::Linked => "linked",
             Self::Certificate => "certificate",
             Self::LibraryName => "library-name",
@@ -116,9 +119,9 @@ impl Places {
         self.0.contains(&place)
     }
 
-    fn render(&self, out: &mut Value) {
+    fn render(&self, out: &mut Value, named: usize) {
         out["seen"] = json!(self.0.len());
-        let places = self.0.iter().take(MAX_OCCURRENCES).map(|place| {
+        let places = self.0.iter().take(named).map(|place| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
             if let Some(line) = place.line {
@@ -141,15 +144,22 @@ struct Finding {
     /// CycloneDX crypto functions. Empty when none could be told.
     functions: BTreeSet<&'static str>,
     paddings: BTreeSet<&'static str>,
-    /// The key exchanges a protocol offers.
+    /// The key exchanges a protocol offers when nothing else is set.
     groups: BTreeSet<&'static str>,
+    /// Those that a setting names.
+    set_groups: BTreeSet<&'static str>,
+    /// The cipher suites that a setting names, as IANA calls them.
+    suites: BTreeSet<&'static str>,
     /// The versions of a protocol that the code names.
     versions: BTreeSet<&'static str>,
+    /// The protocols whose own code uses it, and whether anything else does.
+    protocols: BTreeSet<&'static str>,
+    is_used_elsewhere: bool,
     places: Places,
 }
 
 impl Finding {
-    fn render(&self, algorithm: Algorithm) -> Value {
+    fn render(&self, algorithm: Algorithm, named: usize) -> Value {
         let kind = match algorithm.primitive {
             Some(_) => "algorithm",
             None => "protocol",
@@ -165,25 +175,39 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
+        // What is set takes the place of what a program does by itself.
+        let (groups, from) = match self.set_groups.is_empty() {
+            true => (&self.groups, "default"),
+            false => (&self.set_groups, "config"),
+        };
         for (key, values) in [
             ("functions", &self.functions),
             ("paddings", &self.paddings),
-            ("groups", &self.groups),
+            ("groups", groups),
+            ("suites", &self.suites),
             ("versions", &self.versions),
         ] {
             if !values.is_empty() {
                 out[key] = json!(values);
             }
         }
-        if !self.groups.is_empty() {
-            out["groups_from"] = json!("default");
+        if !self.protocols.is_empty() && !self.is_used_elsewhere {
+            out["part_of"] = json!(self.protocols);
         }
-        self.places.render(&mut out);
+        if !groups.is_empty() {
+            out["groups_from"] = json!(from);
+        }
+        self.places.render(&mut out, named);
         out
     }
 }
 
 /// Finds the cryptography in one artifact at a time.
+/// Where a file is when it is used can't be told, so only its own name counts.
+fn script_name(path: &str) -> String {
+    name(path.rsplit('/').next().unwrap_or(path))
+}
+
 #[derive(Default)]
 pub struct Cryptography {
     findings: BTreeMap<Algorithm, Finding>,
@@ -201,10 +225,19 @@ pub struct Cryptography {
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
+    /// Scripts and settings that others run or include, why that matters, and the
+    /// place that does. Then the names of all texts that were read, alone and
+    /// with their folder.
+    needed: BTreeMap<(String, &'static str), String>,
+    texts: BTreeSet<String>,
     assemblies: BTreeSet<String>,
     read: usize,
     /// A checkout is read, and not something that was built.
     is_source: bool,
+    /// Every place is named, and not only the first few.
+    names_all: bool,
+    /// The uses in Go source, until all modules are known.
+    go: go::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -215,6 +248,7 @@ pub struct Cryptography {
 /// What a file is to this detector.
 enum Kind {
     Go,
+    GoSource,
     Java,
     Dotnet,
     /// JavaScript or TypeScript.
@@ -223,12 +257,16 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    /// Where each place of a bundle came from.
+    Map,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
     },
     /// Text that might be, or hold, keys or settings.
     Text,
+    /// Settings or a script in a language that is known.
+    Settings(settings::Format),
     /// Bytes in no known format, unless they are a certificate or key.
     Unknown,
     /// Code that can't be read, by what it is.
@@ -257,16 +295,37 @@ impl Cryptography {
         }
     }
 
+    /// The same, naming every place it finds, which is what a join needs.
+    pub fn naming_all(self) -> Self {
+        Self {
+            names_all: true,
+            ..self
+        }
+    }
+
     fn found(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
+        place: Occurrence,
+    ) -> &mut Finding {
+        self.found_in(algorithm, function, place, &BTreeSet::new())
+    }
+
+    /// The same for one that only the code of these protocols uses.
+    fn found_in(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
         mut place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
     ) -> &mut Finding {
         if self.is_source && place.evidence == Evidence::OwnCall {
             place.evidence = Evidence::Source;
         }
         let finding = self.findings.entry(algorithm).or_default();
+        finding.protocols.extend(protocols);
+        finding.is_used_elsewhere |= protocols.is_empty();
         finding
             .functions
             .extend(function.or(algorithm.only_function()));
@@ -281,6 +340,74 @@ impl Cryptography {
     fn keep(&mut self, size: usize) -> bool {
         self.kept += size + size_of::<String>();
         self.kept <= MAX_KEPT
+    }
+
+    /// The same without taking it.
+    fn has_room(&self, size: usize) -> bool {
+        self.kept + size <= MAX_KEPT
+    }
+
+    /// A text with this path is read.
+    fn text(&mut self, path: &str) {
+        let own = script_name(path);
+        let in_folder = path.rsplit_once('/').map(|(folders, _)| {
+            let folder = script_name(folders);
+            format!("{folder}/{own}")
+        });
+        for name in in_folder.into_iter().chain([own]) {
+            if !name.is_empty() && !self.texts.contains(&name) && self.keep(name.len()) {
+                self.texts.insert(name);
+            }
+        }
+    }
+
+    /// A text runs or includes another one from this place, which is `reason`
+    /// for not knowing all if it isn't there.
+    fn needs(&mut self, path: &str, reason: &'static str, place: String) {
+        let path = path.trim_end_matches('/');
+        let mut name = script_name(path);
+        if name.contains(['*', '?', '[']) {
+            // Which files it means can only be told with their folder.
+            let folder = path.rsplit_once('/').map(|(folders, _)| folders);
+            name = format!("{}/{name}", script_name(folder.unwrap_or_default()));
+        }
+        let key = (name, reason);
+        if self.needed.contains_key(&key) {
+            return;
+        }
+        if self.keep(key.0.len() + place.len()) {
+            self.needed.insert(key, place);
+        } else {
+            self.missed(&place, reason);
+        }
+    }
+
+    /// Reports what was needed and is not there.
+    fn look_for_needed(&mut self) {
+        let texts = std::mem::take(&mut self.texts);
+        // Each looks at all texts in its folder.
+        let mut patterns = 0;
+        for ((name, reason), place) in std::mem::take(&mut self.needed) {
+            let begins = |start: &str| {
+                let start = start.to_owned();
+                texts
+                    .range(start.clone()..)
+                    .take_while(move |text| text.starts_with(&start))
+            };
+            let is_there = match name.split_once('*') {
+                Some((start, end)) if !end.contains(['*', '?', '[']) => {
+                    patterns += 1;
+                    let long = start.len() + end.len();
+                    patterns <= MAX_PATTERNS
+                        && begins(start).any(|text| text.len() >= long && text.ends_with(end))
+                }
+                // The name of a folder means all that is in it.
+                _ => texts.contains(&name) || begins(&format!("{name}/")).next().is_some(),
+            };
+            if !is_there {
+                self.missed(&place, reason);
+            }
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -310,18 +437,29 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "6"
+        "13"
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "node", "certificates", "keys"]
+        &[
+            "go",
+            "java",
+            "dotnet",
+            "node",
+            "settings",
+            "shell",
+            "sql",
+            "certificates",
+            "keys",
+        ]
     }
 
     fn context(&self) -> Value {
         // Answers are kept by this too, and those of a checkout are others.
-        match self.is_source {
-            true => json!({"packages": self.packages, "source": true}),
-            false => json!(self.packages),
+        if self.is_source || self.names_all {
+            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
+        } else {
+            json!(self.packages)
         }
     }
 
@@ -330,21 +468,45 @@ impl Detector for Cryptography {
         *self = Self {
             packages,
             is_source: self.is_source,
+            names_all: self.names_all,
             ..Self::default()
         };
     }
 
     fn file(&mut self, file: &File) -> Look {
-        let kind = kind(file);
+        if self.is_source {
+            // What a version control system keeps is no part of a checkout.
+            let mut folders = file.path.split('/').skip(1);
+            if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
+                return Ok(());
+            }
+            match file.name() {
+                "go.mod" => {
+                    go::module(self, file);
+                    return Ok(());
+                }
+                // The digests of what `go.mod` names.
+                "go.sum" => return Ok(()),
+                _ => {}
+            }
+        }
+        let kind = match kind(file) {
+            Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            kind => kind,
+        };
         // They can be written into any file, also into one that is not read.
-        let is_text = matches!(kind, Kind::Text | Kind::Package);
+        let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
+        if is_text {
+            self.text(file.path);
+        }
         let marks = material::embedded(self, file, is_text);
         match kind {
             Kind::Go => go::read(self, file)?,
+            Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
-            Kind::Page => node::page(self, file)?,
+            Kind::Page => node::page(self, file, &marks)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -365,6 +527,16 @@ impl Detector for Cryptography {
                 settings::read(self, file, &marks);
                 return Ok(());
             }
+            Kind::Map => {
+                node::map(self, file);
+                return Ok(());
+            }
+            Kind::Settings(format) => {
+                settings::known(self, file, format, &marks);
+                if !format.is_code() {
+                    return Ok(());
+                }
+            }
             Kind::Inert => return Ok(()),
         }
         self.read += 1;
@@ -377,7 +549,9 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        go::finish(self);
         node::finish(self);
+        self.look_for_needed();
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -400,21 +574,25 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
+        let named = match self.names_all {
+            true => MAX_SEEN,
+            false => MAX_OCCURRENCES,
+        };
         let mut findings: Vec<_> = self
             .findings
             .iter()
-            .map(|(algorithm, finding)| finding.render(*algorithm))
+            .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
-            places.render(&mut out);
+            places.render(&mut out, named);
             findings.push(out);
         }
         for ((algorithm, what, encrypted), places) in &self.keys {
             let words = what.replace('-', " ");
             let mut out = json!({"kind": "key", "name": format!("{algorithm} {words}"),
                 "type": what, "algorithm": algorithm, "encrypted": encrypted});
-            places.render(&mut out);
+            places.render(&mut out, named);
             findings.push(out);
         }
         Outcome {
@@ -426,6 +604,10 @@ impl Detector for Cryptography {
     }
 }
 
+const NO_SCRIPT: &str = "runs a script that is not there";
+const NO_SETTINGS: &str = "includes settings that are not there";
+/// How many patterns such as `conf.d/*.conf` are looked for.
+const MAX_PATTERNS: usize = 100;
 const LAUNCHES: &str = "starts a .NET program that is not beside it";
 
 /// The path of a program or library without `.exe` or `.dll`.
@@ -481,6 +663,15 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+/// Lists of packages with a digest for each.
+const PACKAGES: &[&str] = &[
+    "package-lock.json",
+    ".package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+];
+
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
@@ -498,17 +689,16 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "changelog",
         "readme",
         "readme.txt",
-        // Lists of packages with a digest for each.
-        "package-lock.json",
-        ".package-lock.json",
-        "npm-shrinkwrap.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
+        // What Helm says once a chart is installed.
+        "notes.txt",
         "[content_types].xml",
         ".rels",
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || PACKAGES.contains(&name)
+        // With places that Helm's own tools fill in.
+        || name.ends_with(".md.gotmpl")
         || [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|end| name.ends_with(end))
@@ -534,7 +724,7 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "pl"
         | "pm" | "lua" | "r" | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp"
-        | "cshtml" | "razor" | "vue" | "svelte" => "source code is not read yet",
+        | "cshtml" | "razor" | "astro" => "source code is not read yet",
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -584,6 +774,14 @@ fn kind(file: &File) -> Kind {
     if bytes.is_empty() {
         return Kind::Inert;
     }
+    let is_text = settings::is_text(bytes);
+    // Lists of packages set nothing, whatever is in their names, and what npm
+    // is told about one has a reader of its own.
+    let is_package = name == "package.json" || PACKAGES.contains(&name);
+    let is_package = is_package || name.ends_with(".deps.json");
+    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
+        return Kind::Settings(format);
+    }
     // Code comes first, since it can begin like anything else.
     let declares = [".d.ts", ".d.mts", ".d.cts"]
         .iter()
@@ -596,14 +794,17 @@ fn kind(file: &File) -> Kind {
             return Kind::Other(what);
         }
     }
-    let is_text = settings::is_text(bytes);
     let is_inert = if is_text {
         is_prose(bytes, name, extension)
     } else {
         is_media(bytes, extension) || is_about_code(bytes, extension)
     };
     if is_inert {
-        return Kind::Inert;
+        let is_map = [".js.map", ".mjs.map", ".cjs.map"];
+        return match is_text && is_map.iter().any(|end| name.ends_with(end)) {
+            true => Kind::Map,
+            false => Kind::Inert,
+        };
     }
     if name == "package.json" && is_text {
         return Kind::Package;
@@ -615,7 +816,7 @@ fn kind(file: &File) -> Kind {
         | "dylib" | "tar" | "gz" | "tgz" | "zst" | "deb" | "rpm" => {
             Kind::Other("is not what its name says it is")
         }
-        "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Page,
+        "html" | "htm" | "xhtml" | "svg" | "vue" | "svelte" if is_text => Kind::Page,
         "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,

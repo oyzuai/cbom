@@ -4,6 +4,7 @@
     {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
     {"name": "Kotlin, Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
     {"name": "C#, F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": true},
+    {"name": "Classic .NET Framework (C#, Visual Basic, ASP.NET)", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": true},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
     {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, PyInstaller programs", "artifact": "Python", "source": true},
@@ -20,15 +21,16 @@
     {"name": "WebAssembly", "forms": "Modules and components", "artifact": null, "source": false},
     {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
     {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
-    {"name": "Shell, PowerShell", "forms": "-", "artifact": null, "source": true},
-    {"name": "SQL", "forms": "-", "artifact": null, "source": true}
+    {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
+    {"name": "PowerShell, batch files", "forms": "-", "artifact": null, "source": true},
+    {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
     {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": "Windows apps", "source": false},
-    {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": null, "source": false},
+    {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": "Mac apps", "source": false},
     {"name": "Android apps", "forms": "apk, aab, aar", "artifact": null, "source": false},
     {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": null, "source": false},
     {"name": "Browser and editor extensions", "forms": "crx, xpi, vsix", "artifact": null, "source": false},
@@ -38,10 +40,14 @@
   ],
   "Settings and keys": [
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS", "artifact": "Certificates and keys", "source": false},
-    {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": null, "source": true},
-    {"name": "Terraform, OpenTofu, Pulumi, CloudFormation, Bicep", "forms": "Plans, modules", "artifact": null, "source": true},
+    {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
+    {"name": "Terraform, OpenTofu", "forms": "Plans, modules", "artifact": "Terraform", "source": "Terraform"},
+    {"name": "Pulumi, CloudFormation, Bicep", "forms": "Templates", "artifact": null, "source": true},
     {"name": "Ansible, Chef, Puppet", "forms": "-", "artifact": null, "source": true},
-    {"name": "Dockerfiles, build and CI files", "forms": "-", "artifact": null, "source": true},
-    {"name": "Server settings", "forms": "nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java", "artifact": null, "source": true}
+    {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
+    {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
+    {"name": "Settings of nginx, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
+    {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},
+    {"name": "Settings of Apache, HAProxy, Envoy, Java and IIS", "forms": "Files", "artifact": null, "source": true}
   ]
 }

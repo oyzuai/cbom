@@ -4,7 +4,8 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22 with npm (which fetches the bundlers), python3 and bcprov.jar
+# gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
+# terraform and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -28,13 +29,23 @@ go_program planted linux amd64 go-pie -buildmode=pie &
 go_program tls linux amd64 go-tls &
 go_program clean linux amd64 go-clean &
 wait
+# These are also read as they were written.
+(cd "$here/src/joined/go" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/go-joined" ./cmd/server)
+pack "$work/go-joined" go-joined
 
-java_classes() { javac -g:source,lines --release 17 -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
+java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
+java_classes pieces
+jar_of "$out/pieces.jar" -C "$work/java/pieces" .
+# Older compilers put texts together in another way.
+rm -r "$work/java/pieces"
+java_classes pieces 8
+jar_of "$out/pieces-8.jar" -C "$work/java/pieces" .
 jar_of "$work/library.jar" -C "$work/java/library" .
 jar_of "$out/shaded.jar" -C "$work/java/planted" . -C "$work/java/library" .
 mkdir -p "$work"/boot/BOOT-INF/{classes,lib} "$work"/war/WEB-INF/{classes,lib}
@@ -46,13 +57,20 @@ jar_of "$out/spring-boot.jar" --no-compress -C "$work/boot" .
 jar_of "$out/planted.war" -C "$work/war" .
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
-for project in planted clean; do
+for project in planted clean classic basic; do
   cp -r "$here/src/dotnet/$project" "$work/dotnet-$project"
 done
 (cd "$work/dotnet-planted" && dotnet publish -v q --nologo -o "$work/dll" \
   && dotnet publish -v q --nologo -r linux-x64 --no-self-contained -p:PublishSingleFile=true -o "$work/single" \
   && dotnet pack -v q --nologo -o "$work/nupkg")
 (cd "$work/dotnet-clean" && dotnet publish -v q --nologo -o "$work/dll")
+for project in classic basic; do
+  (cd "$work/dotnet-$project" && dotnet build -v q --nologo -c Release)
+done
+for version in net20 net48; do
+  cp "$work/dotnet-classic/bin/Release/$version/Classic.exe" "$out/classic-$version.exe"
+done
+cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
@@ -76,6 +94,14 @@ tool webpack --mode production --target node --entry ./index.js --output-library
 cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
+# One program as it is written, and as it is shipped with its source map.
+packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$here/src/joined/node" .
+mkdir -p "$work/shipped/node_modules"
+cp -r "$here/src/joined/node/." "$work/shipped"
+cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
+(cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
+  --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
+packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
 # What is not read yet.
 (cd "$here/src/python" && python3 -I -c '
@@ -90,6 +116,21 @@ pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
 (cd "$work/rust" && cargo build -q --release)
 pack "$work/rust/target/release/planted" rust-linux-amd64
+
+# Settings and scripts, most of which are used the way they are written.
+settings=$here/src/settings
+helm package "$settings/chart" --destination "$work" > /dev/null
+mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
+cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
+cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/dotnet/*.config "$out"
+cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
+# It makes a plan without an account, since nothing in it asks for one.
+cp -r "$settings/terraform" "$work/terraform"
+(cd "$work/terraform" && terraform init -input=false > /dev/null \
+  && terraform plan -input=false -refresh=false -out=plan > /dev/null \
+  && terraform show -json plan > "$out/terraform-plan.json")
 
 # Certificates and keys. The keys are made here and used nowhere.
 mkdir "$work/keys" && cd "$work/keys"

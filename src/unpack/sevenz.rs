@@ -3,7 +3,7 @@
 
 use super::{
     cab::Exactly,
-    compress::TOO_MUCH,
+    compress::{self, TOO_MUCH},
     damaged,
     disk::{bytes, has, u32_at, u64_at, Disk, Pieces},
     Meter, Out, Room,
@@ -99,12 +99,17 @@ impl<'a> List<'a> {
         Ok((0..count).map(bit).collect())
     }
 
+    /// Which ones something is said of.
+    fn known(&mut self, count: usize) -> io::Result<Vec<bool>> {
+        match self.byte()? {
+            0 => self.bits(count),
+            _ => Ok(vec![true; count]),
+        }
+    }
+
     /// Sums, which are not checked.
     fn sums(&mut self, count: usize) -> io::Result<Vec<bool>> {
-        let known = match self.byte()? {
-            0 => self.bits(count)?,
-            _ => vec![true; count],
-        };
+        let known = self.known(count)?;
         self.take(4 * known.iter().filter(|known| **known).count())?;
         Ok(known)
     }
@@ -268,6 +273,7 @@ impl<'a> List<'a> {
 struct Entry {
     name: String,
     has_content: bool,
+    is_link: bool,
 }
 
 fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
@@ -275,6 +281,7 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
     out.hold(64 * count as u64)?;
     let mut entries: Vec<Entry> = Vec::new();
     let mut empty = vec![false; count];
+    let mut links = vec![false; count];
     loop {
         let kind = list.byte()?;
         if kind == 0 {
@@ -298,7 +305,19 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
                     entries.push(Entry {
                         name,
                         has_content: true,
+                        is_link: false,
                     });
+                }
+            }
+            // What it is in Windows, and in the upper half what it is in Unix.
+            21 => {
+                let known = about.known(count)?;
+                if about.byte()? != 0 {
+                    return Err(damaged());
+                }
+                for (is_link, _) in links.iter_mut().zip(known).filter(|(_, known)| *known) {
+                    let about = u32_at(about.take(4)?, 0);
+                    *is_link = about & 0x8000 != 0 && about >> 28 == 0xa;
                 }
             }
             _ => {}
@@ -309,10 +328,12 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
         entries.push(Entry {
             name: format!("(file {})", number + 1),
             has_content: true,
+            is_link: false,
         });
     }
-    for (entry, empty) in entries.iter_mut().zip(empty) {
+    for ((entry, empty), is_link) in entries.iter_mut().zip(empty).zip(links) {
         entry.has_content = !empty;
+        entry.is_link = is_link;
     }
     Ok(entries)
 }
@@ -379,6 +400,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     }
     let size: usize = names.iter().map(|entry| entry.name.len() + 64).sum();
     out.hold(size as u64)?;
+    for entry in names.iter().filter(|entry| !entry.has_content) {
+        out.pay(entry.name.len() + 64)?;
+        out.empty(&entry.name);
+    }
     let mut names = names.into_iter().filter(|entry| entry.has_content);
     let mut first = 0;
     for (index, files) in streams.files.iter().enumerate() {
@@ -386,12 +411,17 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         let mut content = opened(disk, &streams, index, first, &mut room, out)?;
         first += folder.packed.len();
         for size in files {
-            let name = names.next().map(|entry| entry.name);
-            let name = name.unwrap_or_else(|| "(file without a name)".into());
+            let (name, is_link) = names.next().map_or_else(
+                || ("(file without a name)".into(), false),
+                |entry| (entry.name, entry.is_link),
+            );
             match &mut content {
                 Ok(content) => {
                     let mut file = Exactly(content, *size);
-                    out.file(&name, &mut file);
+                    match is_link {
+                        true => super::link(&name, &mut file, out)?,
+                        false => out.file(&name, &mut file),
+                    }
                     // Whoever got it may have had enough.
                     io::copy(&mut file, &mut io::sink())?;
                 }
@@ -533,8 +563,14 @@ impl<'a> Make<'a, '_> {
             [10] => Box::new(BcjReader::new_arm64(input, start)),
             [11] => Box::new(BcjReader::new_riscv(input, start)),
             [4, 1, 8] => Box::new(flate2::read::DeflateDecoder::new(input)),
-            [4, 2, 2] => Box::new(bzip2::read::MultiBzDecoder::new(input)),
-            [4, 0xf7, 0x11, 1] => Box::new(crate::archive::Frames::new(input)),
+            [4, 2, 2] | [4, 0xf7, 0x11, 1] => {
+                let kind = match step.how[..] {
+                    [4, 2, 2] => compress::Kind::Bzip2,
+                    _ => compress::Kind::Zstandard,
+                };
+                let streams = compress::open(kind, &[], input, u64::MAX, &self.meter);
+                Box::new(streams.ok_or_else(damaged)?)
+            }
             [6, 0xf1, 7, 1] => return Ok(Err("is behind a password")),
             _ => return Ok(Err("is compressed in a way that is not read yet")),
         };

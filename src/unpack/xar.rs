@@ -6,6 +6,7 @@ use super::{
     compress::{self, TOO_MUCH},
     damaged,
     disk::{array, bytes, has, Disk, Pieces},
+    link,
     xml::{value, Part, Xml},
     Out,
 };
@@ -32,6 +33,9 @@ struct File {
     packed: u64,
     size: Option<u64>,
     how: String,
+    /// Whether it is a file, a folder or a link, and to what.
+    kind: String,
+    to: String,
 }
 
 /// It returns where the last file ends.
@@ -119,9 +123,17 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                             let path = path(&files, &file, out)?;
                             content(disk, (at, file.packed), &file, &path, out);
                         }
-                    } else if file.size.is_some_and(|size| size > 0) {
+                    } else if name == "file" {
                         let path = path(&files, &file, out)?;
-                        out.missed(&path, "is not in this file");
+                        // Another name of a file has its size too.
+                        let is_name = file.kind == "hardlink";
+                        match file.size {
+                            _ if file.kind == "symlink" => {
+                                link(&path, &mut file.to.as_bytes(), out)?;
+                            }
+                            Some(1..) if !is_name => out.missed(&path, "is not in this file"),
+                            _ => out.empty(&path),
+                        }
                     }
                     continue;
                 }
@@ -146,6 +158,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                         file.packed = number()?;
                     }
                     ("data", "size") => file.size = Some(number()?),
+                    ("file", "type") => file.kind = word,
+                    ("file", "link") => file.to = word,
                     _ => {}
                 }
             }
@@ -177,19 +191,25 @@ fn content(disk: &dyn Disk, (at, size): (u64, u64), file: &File, path: &str, out
     let mut content: Box<dyn Read> = match &file.how[..] {
         "application/x-gzip" => Box::new(flate2::read::ZlibDecoder::new(packed)),
         "application/x-bzip2" | "application/x-lzma" | "application/x-xz" => {
-            let kind = compress::kind(&head);
-            let opened = kind.map(|kind| compress::open(kind, &head, packed, out.memory()));
-            match opened {
-                Some(Ok(Some(content))) => content,
-                Some(Ok(None)) => return out.missed(path, TOO_MUCH),
-                _ => return out.missed(path, "is damaged, so it could not be read"),
+            let Some(kind) = compress::kind(&head) else {
+                return out.missed(path, "is damaged, so it could not be read");
+            };
+            match compress::open(kind, &head, packed, out.memory(), &out.meter()) {
+                Some(content) => Box::new(content),
+                None => return out.missed(path, TOO_MUCH),
             }
         }
         "" | "application/octet-stream" => Box::new(packed),
         _ => return out.missed(path, "is compressed in a way that is not read yet"),
     };
-    match file.size {
-        Some(size) => out.file(path, &mut Exactly(content, size)),
-        None => out.file(path, &mut content),
+    let Some(size) = file.size else {
+        return out.file(path, &mut content);
+    };
+    let mut content = Exactly(content, size);
+    out.file(path, &mut content);
+    // Whoever got it may have had enough of it.
+    let is_whole = content.1 == 0 && content.0.read(&mut [0]).is_ok_and(|more| more == 0);
+    if !is_whole {
+        out.missed(path, "is longer than its archive says");
     }
 }

@@ -446,9 +446,21 @@ pub(super) fn key(
     what: &'static str,
     encrypted: bool,
 ) {
+    key_at(into, algorithm, what, encrypted, place(file, what));
+}
+
+/// A key that is written in this place.
+pub(super) fn key_at(
+    into: &mut Cryptography,
+    algorithm: &str,
+    what: &'static str,
+    encrypted: bool,
+    place: Occurrence,
+) {
+    let path = place.location.clone();
     let places = into.keys.entry((algorithm.to_owned(), what, encrypted));
-    if !places.or_default().add(place(file, what), &mut into.kept) {
-        into.missed(file.path, MORE_PLACES);
+    if !places.or_default().add(place, &mut into.kept) {
+        into.missed(&path, MORE_PLACES);
     }
 }
 
@@ -780,7 +792,7 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
     }
 }
 
-pub fn base64(body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn base64(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(body.len() / 4 * 3);
     let (mut value, mut count) = (0_u32, 0);
     let mut bytes = body.iter().copied().peekable();

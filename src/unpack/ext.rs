@@ -4,7 +4,7 @@ use super::{
     damaged,
     disk::{array, bytes, u16_at, u32_at, Disk, Pieces},
     tree::{self, Node, Tree},
-    Meter, Out,
+    Meter, Out, MAX_LINK,
 };
 use std::io::{self, Read};
 
@@ -237,6 +237,17 @@ impl Ext<'_> {
         Ok(pieces.all)
     }
 
+    /// Where a link leads. A short path stands where the places of blocks would be.
+    fn target(&self, inode: &Inode) -> io::Result<Vec<u8>> {
+        if inode.size < 60 && inode.flags & (HAS_EXTENTS | HAS_INLINE) == 0 {
+            return Ok(inode.raw[40..40 + inode.size as usize].to_vec());
+        }
+        self.meter.pay(inode.size as usize)?;
+        let mut to = Vec::new();
+        self.content(inode)?.take(inode.size).read_to_end(&mut to)?;
+        Ok(to)
+    }
+
     fn content(&self, inode: &Inode) -> io::Result<Box<dyn Read + '_>> {
         if inode.flags & HAS_INLINE != 0 {
             // Linux reads zeros where the inode has less than the size says.
@@ -376,7 +387,12 @@ impl Tree for Ext<'_> {
                     Ok(inode) => match inode.mode() {
                         0x4000 => Node::Folder(number.into(), number),
                         0x8000 => Node::File(number),
-                        0x1000 | 0x2000 | 0x6000 | 0xa000 | 0xc000 => Node::Nothing,
+                        0xa000 if inode.size > MAX_LINK => Node::File(number),
+                        0xa000 => match self.target(&inode) {
+                            Ok(to) => Node::Link(to),
+                            Err(_) => Node::Unread(tree::BROKEN),
+                        },
+                        0x1000 | 0x2000 | 0x6000 | 0xc000 => Node::Nothing,
                         _ => Node::Unread(tree::BROKEN),
                     },
                 };

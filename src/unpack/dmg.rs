@@ -113,13 +113,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     Ok(())
 }
 
+/// Takes a value of the list: the key it is in, its own key, and itself.
+type Each<'a> = dyn FnMut(&str, &str, Vec<u8>, &mut dyn Out) -> io::Result<()> + 'a;
+
 /// Everything the list has under `resource-fork`: what kind it is, its number, and
 /// the bytes.
-fn resources(
-    list: &str,
-    out: &mut dyn Out,
-    each: &mut dyn FnMut(&str, &str, Vec<u8>, &mut dyn Out) -> io::Result<()>,
-) -> io::Result<()> {
+fn resources(list: &str, out: &mut dyn Out, each: &mut Each) -> io::Result<()> {
     // The key that comes before each dictionary or list that is open now.
     let mut open: Vec<String> = Vec::new();
     let (mut key, mut words) = (String::new(), String::new());
@@ -284,9 +283,14 @@ impl Chunks<'_> {
             // What it makes before it starts.
             self.meter
                 .pay(compress::needs(kind, packed).min(DECODER) as usize / 16)?;
-            let opened = compress::open(kind, packed, packed, DECODER)?;
-            let mut opened: Box<dyn Read> = opened.ok_or_else(damaged)?;
-            exactly(&mut opened, chunk.size)
+            let opened = compress::open(kind, packed, packed, DECODER, &self.meter);
+            let mut opened = opened.ok_or_else(damaged)?;
+            let bytes = exactly(&mut opened, chunk.size)?;
+            // Nothing may be left, neither unpacked nor packed.
+            match opened.read(&mut [0])? == 0 && opened.rest()?.is_none() {
+                true => Ok(bytes),
+                false => Err(damaged()),
+            }
         };
         let bytes = match chunk.how {
             How::Deflate => exactly(&mut flate2::read::ZlibDecoder::new(packed), chunk.size)?,

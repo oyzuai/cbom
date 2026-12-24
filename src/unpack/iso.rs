@@ -135,6 +135,25 @@ fn fields(mut area: &[u8]) -> Vec<Field<'_>> {
     fields
 }
 
+/// The steps of a link, each with a mark and a length. One can go on in the next.
+fn leads(mut steps: &[u8], to: &mut Vec<u8>) {
+    while let [mark, length, rest @ ..] = steps {
+        let (step, rest) = rest
+            .split_at_checked((*length).into())
+            .unwrap_or((rest, &[]));
+        steps = rest;
+        match mark & 0x0e {
+            2 => to.push(b'.'),
+            4 => to.extend(b".."),
+            8 => {}
+            _ => to.extend(step),
+        }
+        if mark & 1 == 0 {
+            to.push(b'/');
+        }
+    }
+}
+
 #[derive(Default)]
 struct Ridge {
     name: Vec<u8>,
@@ -143,6 +162,7 @@ struct Ridge {
     moved: Option<u32>,
     is_moved: bool,
     packed: bool,
+    link: Vec<u8>,
 }
 
 impl Iso<'_> {
@@ -170,6 +190,7 @@ impl Iso<'_> {
                     b"PX" => ridge.mode = Some(u32_at(data, 0)),
                     b"CL" => ridge.moved = Some(u32_at(data, 0)),
                     b"RE" => ridge.is_moved = true,
+                    b"SL" => leads(data.get(1..).unwrap_or_default(), &mut ridge.link),
                     b"ZF" => ridge.packed = true,
                     b"CE" if areas.len() < MAX_MORE => {
                         let at = u64::from(u32_at(data, 0)) * self.block;
@@ -272,6 +293,8 @@ impl Tree for Iso<'_> {
                         Node::Unread("is compressed in a way that is not read yet")
                     } else if entry[26] != 0 {
                         Node::Unread("is stored in turns with others, which is not read yet")
+                    } else if size == 0 && !ridge.link.is_empty() {
+                        Node::Link(ridge.link)
                     } else if size == 0 && ridge.mode.is_some_and(|m| m & 0xf000 != 0x8000) {
                         Node::Nothing
                     } else if let Some(before) = &self.before {

@@ -24,6 +24,9 @@ pub fn is_apfs(disk: &dyn Disk) -> bool {
     has(disk, 32, b"NXSB")
 }
 
+/// Takes an entry of a tree: its key and its value.
+type Each<'a> = dyn FnMut(&[u8], &[u8]) -> io::Result<()> + 'a;
+
 struct Container<'a> {
     disk: &'a dyn Disk,
     meter: Meter,
@@ -40,12 +43,7 @@ impl<'a> Container<'a> {
     }
 
     /// Every entry of a tree. With a map, its blocks are named by their numbers.
-    fn tree(
-        &self,
-        root: u64,
-        map: Option<&Map>,
-        each: &mut dyn FnMut(&[u8], &[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
+    fn tree(&self, root: u64, map: Option<&Map>, each: &mut Each) -> io::Result<()> {
         let mut waiting = vec![(root, None)];
         while let Some((number, below)) = waiting.pop() {
             let place = match map {
@@ -223,6 +221,7 @@ struct Volume<'a, 'b> {
     files: HashMap<u64, File>,
     packed: HashMap<u64, More>,
     forks: HashMap<u64, More>,
+    links: HashMap<u64, More>,
 }
 
 fn volume(
@@ -241,6 +240,7 @@ fn volume(
         files: HashMap::new(),
         packed: HashMap::new(),
         forks: HashMap::new(),
+        links: HashMap::new(),
     };
     let mut folders: HashMap<u64, (u64, String)> = HashMap::new();
     let mut names = Vec::new();
@@ -268,6 +268,7 @@ fn volume(
                 let to = match name(10, u16_at(key, 8).into())?.as_str() {
                     apple::PACKED => &mut volume.packed,
                     "com.apple.ResourceFork" => &mut volume.forks,
+                    "com.apple.fs.symlink" => &mut volume.links,
                     _ => return Ok(()),
                 };
                 let content = match u16_at(value, 0) & 1 {
@@ -300,6 +301,11 @@ fn volume(
         }
         Ok(())
     })?;
+    for (above, name) in folders.values() {
+        out.pay(ENTRY)?;
+        let path = path(&folders, *above, name, out)?;
+        out.empty(&format!("{top}{path}"));
+    }
     let mut shown = std::collections::HashSet::new();
     for (folder, name, number) in names {
         out.pay(ENTRY)?;
@@ -409,13 +415,24 @@ impl<'a> Volume<'a, '_> {
                 Err(_) => out.missed(path, BROKEN),
             }
         }
+        if file.mode == 0o120_000 {
+            done = true;
+            match self.links.get(&number) {
+                Some(More::Here(to)) => {
+                    link(path, &mut to.strip_suffix(b"\0").unwrap_or(to), out)?;
+                }
+                Some(More::There(number, size)) => match self.pieces(*number, *size) {
+                    Ok(mut to) => link(path, &mut to, out)?,
+                    Err(_) => out.missed(path, BROKEN),
+                },
+                None => out.missed(path, BROKEN),
+            }
+        }
         if !done || file.size > 0 {
             match (self.pieces(file.contents, file.size), file.mode) {
                 (Ok(mut content), 0o100_000) => out.file(path, &mut content),
-                // What a link leads to is not in its contents.
-                (Ok(mut content), 0o120_000) => link(path, &mut content, out)?,
                 (Ok(mut content), _) if file.size > 0 => out.file(path, &mut content),
-                (Ok(_), _) => {}
+                (Ok(_), _) => out.empty(path),
                 (Err(_), _) => out.missed(path, BROKEN),
             }
         }

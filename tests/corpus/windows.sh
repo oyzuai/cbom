@@ -78,6 +78,13 @@ pack7z "$work/bcj2.7z" -mf=BCJ2; keep "$work/bcj2.7z"
 pack7z "$work/bzip2.7z" -m0=bzip2 -ms=off -mhc=off; keep "$work/bzip2.7z"
 pack7z "$work/deflate.7z" -m0=delta:4 -m1=deflate; keep "$work/deflate.7z"
 pack7z "$work/lzma.7z" -m0=lzma -mf=BCJ; keep "$work/lzma.7z"
+# A link is a file with a mark, as other systems have them.
+mkdir -p "$work/links/usr/empty"
+echo hello > "$work/links/usr/a.txt"
+ln -s usr/a.txt "$work/links/in"
+ln -s usr/empty "$work/links/empty"
+ln -s /etc/ssl/key.pem "$work/links/out"
+(cd "$work/links" && 7z a -bso0 -bsp0 -mtm=off -snl "$work/links.7z" .); keep "$work/links.7z"
 pack7z "$work/ppmd.7z" -m0=ppmd; keep "$work/ppmd.7z"
 pack7z "$work/locked.7z" -psecret -mhe=on; keep "$work/locked.7z"
 (cd "$root" && find . -type f | cut -c3- | LC_ALL=C sort | xargs gcab -c -z "$work/zip.cab")

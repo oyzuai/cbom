@@ -128,7 +128,7 @@ def tree_of(files: dict[str, bytes]) -> list[tuple[int, int, str, bytes | None]]
 # HFS+.
 
 
-def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool = False) -> bytes:
+def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool = False, leads: bytes = b"etc/ssl") -> bytes:
     node = 4096
     blocks = [bytes(block)] * (4096 // block)
     longer: list[bytes] = []
@@ -223,7 +223,7 @@ def hfs(files: dict[str, bytes], how: str = "", block: int = 4096, scatter: bool
             rows.append(((2, "again"), entry(901, 0o100444, special=number, kind=b"hlnkhfs+")))
         rows.append(((folder, name), made))
     # A link, a file with a second fork, and enough of them for more than one node.
-    rows.append(((2, "link"), entry(902, 0o120755, data=store(b"etc/ssl", 902))))
+    rows.append(((2, "link"), entry(902, 0o120755, data=store(leads, 902))))
     rows.append(((2, "icon"), entry(903, 0o100644, fork=store(b"An icon.", 903, 0xFF))))
     for number in range(20):
         rows.append(((2, f"text {number}"), entry(910 + number, 0o100644, data=store(b"Text.", 910 + number))))
@@ -252,7 +252,7 @@ def wrapped(volume: bytes) -> bytes:
 # APFS.
 
 
-def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True) -> bytes:
+def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True, leads: bytes = b"etc/ssl") -> bytes:
     block = 4096
     blocks: list[bytes] = [b""] * 8
 
@@ -347,7 +347,7 @@ def apfs(files: dict[str, bytes], how: str = "", has_sums: bool = True) -> bytes
             inode(folder, number, 0o100644, contents(number, content))
     named(2, "link", 902, 10)
     inode(2, 902, 0o120755)
-    attribute(902, "com.apple.fs.symlink", b"etc/ssl\0")
+    attribute(902, "com.apple.fs.symlink", leads + b"\0")
     for number in range(30):
         named(2, f"text {number}", 910 + number, 8)
         inode(2, 910 + number, 0o100644, contents(910 + number, b"Text."))
@@ -479,8 +479,8 @@ def pbzx(data: bytes) -> bytes:
     return out
 
 
-def pkg(files: dict[str, bytes], payload, certificate: bytes) -> bytes:
-    script = b"#!/bin/sh\nopenssl rand 16 > /etc/planted.key\n"
+def pkg(files: dict[str, bytes], payload, certificate: bytes, leads: str = "../planted.pkg") -> bytes:
+    script = b"#!/bin/sh\nopenssl genrsa -out /etc/planted.key 2048\n"
     inside = {
         "Bom": (b"BOMStore" + bytes(24), "x-bzip2", bz2.compress),
         "Payload": (payload(cpio(files)), "octet-stream", bytes),
@@ -499,7 +499,8 @@ def pkg(files: dict[str, bytes], payload, certificate: bytes) -> bytes:
 <xar><toc><checksum style="sha1"><offset>0</offset><size>20</size></checksum>
 <signature style="RSA"><offset>0</offset><size>20</size><KeyInfo><X509Data>
 <X509Certificate>{text}</X509Certificate></X509Data></KeyInfo></signature>
-<file id="1"><type>directory</type><name>planted.pkg</name>{rows}</file></toc></xar>"""
+<file id="1"><type>directory</type><name>planted.pkg</name>{rows}
+<file id="9"><type>symlink</type><link type="directory">{leads}</link><name>link</name></file></file></toc></xar>"""
     small = zlib.compress(listed.encode())
     return struct.pack(">4sHHQQI", b"xar!", 28, 1, len(small), len(listed), 1) + small + heap
 
@@ -520,6 +521,10 @@ def main(root: Path, out: Path, images: Path) -> None:
         "plain.dmg": dmg([("whole disk", 0, wrapped(hfs(files, "lzvn")))], "plain"),
         "apfs.img": apfs(files, "zlib"),
         "scattered.img": hfs(files, "", 512, True),
+        "links.pkg": pkg({}, pbzx, certificate, "Resources/away"),
+        "links.hfs": hfs({}, leads=b"etc/away"),
+        "apps.hfs": hfs({}, leads=b"/Applications"),
+        "links.apfs": apfs({}, leads=b"etc/away"),
     }.items():
         (images / name).write_bytes(image)
 

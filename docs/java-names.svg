@@ -23,7 +23,7 @@
   <path d="M190 75H238"/><path d="M410 75H458"/><path d="M630 75H678"/>
   <rect class="open" x="240" y="160" width="390" height="60" rx="6"/>
   <text x="435" y="186" text-anchor="middle">Anything that can't be told is open</text>
-  <text class="small" x="435" y="206" text-anchor="middle">a setting, text put together, a method that isn't in the program</text>
+  <text class="small" x="435" y="206" text-anchor="middle">a setting, text from outside, a method that isn't in the program</text>
   <path class="open" d="M630 190H770V112"/>
   <text class="small" x="780" y="160">also reported:</text>
   <text class="small" x="780" y="176">chosen when</text>

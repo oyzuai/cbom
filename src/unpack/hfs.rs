@@ -284,13 +284,22 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let named = files.iter().filter_map(|file| linked.get(&file.linked?));
     let named: HashSet<usize> = named.copied().collect();
+    for (above, name) in folders
+        .iter()
+        .filter(|(number, _)| **number != ROOT)
+        .map(|(_, f)| f)
+    {
+        out.pay(ENTRY)?;
+        let path = path(&folders, *above, name, out)?;
+        out.empty(&path);
+    }
     for (index, file) in files.iter().enumerate() {
         out.pay(ENTRY)?;
         // It is shown under each of its names.
         if named.contains(&index) {
             continue;
         }
-        let path = path(&folders, file, out)?;
+        let path = path(&folders, file.folder, &file.name, out)?;
         let content = file.linked.and_then(|number| linked.get(&number));
         let content = content.map_or(file, |index| &files[*index]);
         show(&volume, content, packed.get(&content.number), &path, out)?;
@@ -300,11 +309,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
 
 fn path(
     folders: &HashMap<u32, (u32, String)>,
-    file: &File,
+    mut folder: u32,
+    name: &str,
     out: &mut dyn Out,
 ) -> io::Result<String> {
-    let mut names = vec![&file.name[..]];
-    let mut folder = file.folder;
+    let mut names = vec![name];
     while folder != ROOT {
         let above = folders.get(&folder).filter(|_| names.len() < MAX_DEPTH);
         let Some((above, name)) = above else {

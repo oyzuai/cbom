@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="Two calls each give a cipher and a mode to the same two fields. The pieces that one call wrote are put together, and pieces of different calls are not">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="250"/>
+  <rect x="20" y="30" width="190" height="60" rx="6"/>
+  <text x="115" y="56" text-anchor="middle">new("AES", "GCM")</text>
+  <text class="small" x="115" y="76" text-anchor="middle">call 1</text>
+  <rect x="20" y="110" width="190" height="60" rx="6"/>
+  <text x="115" y="136" text-anchor="middle">new("Twofish", "CTR")</text>
+  <text class="small" x="115" y="156" text-anchor="middle">call 2</text>
+  <rect x="270" y="30" width="190" height="60" rx="6"/>
+  <text x="365" y="56" text-anchor="middle">Field cipher</text>
+  <text class="small" x="365" y="76" text-anchor="middle">AES (1), Twofish (2)</text>
+  <rect x="270" y="110" width="190" height="60" rx="6"/>
+  <text x="365" y="136" text-anchor="middle">Field mode</text>
+  <text class="small" x="365" y="156" text-anchor="middle">GCM (1), CTR (2)</text>
+  <rect x="520" y="65" width="150" height="70" rx="6"/>
+  <text x="595" y="95" text-anchor="middle">cipher + "/" + mode</text>
+  <text class="small" x="595" y="116" text-anchor="middle">same call together</text>
+  <rect x="720" y="65" width="140" height="70" rx="6"/>
+  <text x="790" y="95" text-anchor="middle">AES/GCM</text>
+  <text x="790" y="116" text-anchor="middle">Twofish/CTR</text>
+  <path d="M210 60H268"/><path d="M210 140H268"/>
+  <path d="M210 68C240 68 240 128 268 128"/><path d="M210 132C240 132 240 72 268 72"/>
+  <path d="M460 60C492 60 492 90 518 90"/><path d="M460 140C492 140 492 110 518 110"/>
+  <path d="M670 100H718"/>
+  <rect class="open" x="400" y="190" width="390" height="40" rx="6"/>
+  <text class="small" x="595" y="214" text-anchor="middle">A piece without its partner makes the whole text open</text>
+  <path class="open" d="M595 135V188"/>
+</svg>

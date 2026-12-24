@@ -6,7 +6,13 @@ mod made;
 #[allow(dead_code)]
 mod packs;
 
+use oyzu_cbom::{
+    crypto::Cryptography,
+    walk::{self, Limits},
+};
 use packs::{built, image, is_cheap, is_reported, scan, survives, unread};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
 
 /// Each has the same three files on every one of its parts.
 const FORMS: [(&str, usize); 23] = [
@@ -98,6 +104,51 @@ fn every_form_of_an_image_is_read() {
             }
         }
         assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
+        packs::knows_what_is_inside(&answer);
+    }
+}
+
+/// An image is read in place, and still has the digest of the whole file.
+#[test]
+fn an_image_has_its_digest() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("images-in-a-folder");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let names = ["planted.iso", "planted.qcow2", "planted.AppImage"];
+    let digest = |bytes: &[u8]| -> String {
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let files = names.map(built);
+    for (name, bytes) in names.iter().zip(&files) {
+        fs::write(folder.join(name), bytes).unwrap();
+    }
+    let on_disk = {
+        let mut detector = Cryptography::new([]);
+        walk::artifact(&folder, "a", &mut [&mut detector], Limits::default())
+    };
+    let packed = names.iter().zip(&files);
+    let packed: Vec<_> = packed.map(|(name, all)| (*name, &all[..])).collect();
+    let in_a_zip = scan("a", &made::zip(&packed));
+    for (answer, between) in [(on_disk, "/"), (in_a_zip, "!/")] {
+        packs::knows_what_is_inside(&answer);
+        for name in names {
+            let path = format!("a{between}{name}");
+            let mut all = answer["containers"].as_array().unwrap().iter();
+            let one = all.find(|one| one["path"] == path.as_str());
+            let one = one.unwrap_or_else(|| panic!("{path}: {answer}"));
+            assert_eq!(one["sha256"], digest(&built(name)).as_str(), "{path}");
+        }
+    }
+}
+
+/// Where a link leads is written in a different way in each.
+#[test]
+fn links_are_followed_in_every_file_system() {
+    for kind in ["squashfs", "ext2", "ext4", "iso", "flatpak"] {
+        let name = format!("links.{kind}");
+        let reason = format!("{name}: has a link to something that is not in the artifact");
+        is_reported(&name, &image(&name), &reason);
     }
 }
 

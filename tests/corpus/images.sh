@@ -8,6 +8,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
+first=$root
 out=$(cd "$2" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -80,6 +81,30 @@ turn mbr "$work/fixed.vhd" vpc -o subformat=fixed; keep "$work/fixed.vhd"
 turn mbr "$work/dynamic.vhdx" vhdx; keep "$work/dynamic.vhdx"
 turn mbr "$work/dynamic.vdi" vdi; keep "$work/dynamic.vdi"
 
+# Links: with a short path and with one that takes a block, through others, to a
+# folder with nothing in it, and one that leads out of it.
+long=$(printf 'usr/../%.0s' $(seq 40))usr/a.txt
+mkdir -p "$work/links/usr/empty" "$work/links/lib"
+root=$work/links
+echo hello > "$root/usr/a.txt"
+ln -s ../usr/a.txt "$root/lib/short"
+ln -s "/$long" "$root/lib/long"
+ln -s lib "$root/lib64"
+ln -s /lib64/long "$root/usr/through"
+ln -s ../usr/empty "$root/lib/empty"
+ln -s /etc/ssl/key.pem "$root/lib/out"
+squash "$work/links.squashfs"; keep "$work/links.squashfs"
+ext "$work/links.ext2" ext2 128K -b 1024 -N 32; keep "$work/links.ext2"
+ext "$work/links.ext4" ext4 1M -N 64 -b 1024 -I 1024 -O inline_data,^resize_inode,^has_journal
+keep "$work/links.ext4"
+genisoimage -quiet -no-pad -R -input-charset utf-8 -o "$work/links.iso" "$root"; keep "$work/links.iso"
+rm -rf "$work/app/files"; mkdir -p "$work/app"; cp -a "$root/." "$work/app/"
+ostree commit --repo="$work/repo" -b "$ref" --tree="dir=$work/app" --owner-uid=0 --owner-gid=0 \
+  --no-xattrs --timestamp="@$SOURCE_DATE_EPOCH" -s Links \
+  --add-metadata-string=xa.metadata="$(cat "$work/app/metadata")" > /dev/null
+flatpak build-bundle "$work/repo" "$work/links.flatpak" org.example.Planted stable > /dev/null
+keep "$work/links.flatpak"
+
 # Made to take long, or to go round and round.
 mkdir -p "$work/large" "$work/many/a"
 truncate -s 1T "$work/large/hole"
@@ -90,7 +115,8 @@ truncate -s 16G "$work/large/hole"
 squash "$work/hole.squashfs" -b 1M; keep "$work/hole.squashfs"
 root=$work/many
 squash "$work/many.squashfs"; keep "$work/many.squashfs"
-root=$work/app
+rm -rf "$work/round"; mkdir -p "$work/round/files" "$work/round/export"; cp "$work/app/metadata" "$work/round/"; cp -a "$first/." "$work/round/files"
+root=$work/round
 ext "$work/round.img" ext2 512K -b 1024
 debugfs -w -R "ln /files /files/usr/files" "$work/round.img" 2> /dev/null
 keep "$work/round.img"

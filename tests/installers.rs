@@ -46,6 +46,7 @@ fn every_form_of_an_installer_is_read() {
             assert!(text.contains(file), "{name} {file}");
         }
         assert!(!unread(&answer).contains("damaged"), "{name}: {answer}");
+        packs::knows_what_is_inside(&answer);
     }
 }
 
@@ -96,6 +97,8 @@ fn what_cannot_be_read_is_named() {
     const PACKED: &str = "is compressed in a way that is not read yet";
     is_reported("ppmd.7z", &image("ppmd.7z"), PACKED);
     is_reported("bzip2.exe", &image("bzip2.exe"), PACKED);
+    let link = "links.7z: has a link to something that is not in the artifact";
+    is_reported("links.7z", &image("links.7z"), link);
     is_reported("locked.7z", &image("locked.7z"), "password");
     let cab = image("zip.cab");
     is_reported("quantum.cab", &changed(cab.clone(), 42, &[2]), PACKED);

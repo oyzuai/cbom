@@ -10,7 +10,9 @@ pub enum Node<F> {
     /// With a number that is its own.
     Folder(u64, F),
     File(F),
-    /// Links, devices and the like: there is nothing in them to read.
+    /// With the path that it leads to.
+    Link(Vec<u8>),
+    /// Devices and the like: there is nothing in them to read.
     Nothing,
     Unread(&'static str),
 }
@@ -62,11 +64,13 @@ pub fn walk<T: Tree>(
                 false => format!("{path}/{name}"),
             };
             match node {
-                Node::Nothing => {}
+                Node::Nothing => out.empty(&name),
+                Node::Link(to) => super::link(&name, &mut &to[..], out)?,
                 Node::Unread(reason) => out.missed(&name, reason),
                 Node::Folder(..) if name.len() > MAX_PATH => out.missed(&name, LONG),
                 Node::Folder(number, _) if !seen.insert(number) => out.missed(&name, LOOP),
                 Node::Folder(_, place) => {
+                    out.empty(&name);
                     out.hold(2 * name.len() as u64 + 64)?;
                     waiting.push((name, place));
                 }
