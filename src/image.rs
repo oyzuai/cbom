@@ -534,6 +534,11 @@ impl Images {
                 Some(digest) => (Of::Itself, Some(digest)),
                 None => (Of::Unpacked, of_files),
             };
+            // Neither Docker nor containerd takes an image where only one is right.
+            let differs = self.blobs.get(location).zip(of_files);
+            if differs.is_some_and(|(blob, of)| !blob.unpacked.eq_ignore_ascii_case(of)) {
+                self.missed(&**location, CHANGED);
+            }
             let mut layer = json!({"location": location, "number": index + 1, "of": count});
             // `docker save` can have layers that nothing says a digest of.
             if (image.by_digest || digest.is_some()) && self.is_right(location, of, digest) {

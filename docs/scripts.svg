@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="A script is split into tokens, the names in it are followed, and a call is looked up in a table">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="300"/>
+  <rect x="20" y="30" width="150" height="100" rx="6"/>
+  <text x="95" y="58" text-anchor="middle">One scanner each</text>
+  <text class="small" x="95" y="79" text-anchor="middle">PHP, Ruby, Perl, Lua</text>
+  <text class="small" x="95" y="96" text-anchor="middle">strings, heredocs,</text>
+  <text class="small" x="95" y="113" text-anchor="middle">comments, brackets</text>
+  <rect x="220" y="30" width="150" height="100" rx="6"/>
+  <text x="295" y="58" text-anchor="middle">Classes, functions</text>
+  <text class="small" x="295" y="79" text-anchor="middle">whose code is whose,</text>
+  <text class="small" x="295" y="96" text-anchor="middle">and which names are</text>
+  <text class="small" x="295" y="113" text-anchor="middle">the file’s own</text>
+  <rect x="420" y="30" width="170" height="100" rx="6"/>
+  <text x="505" y="58" text-anchor="middle">What names stand for</text>
+  <text class="small" x="505" y="79" text-anchor="middle">every value written</text>
+  <text class="small" x="505" y="96" text-anchor="middle">anywhere in the file,</text>
+  <text class="small" x="505" y="113" text-anchor="middle">or open</text>
+  <rect x="640" y="30" width="220" height="100" rx="6"/>
+  <text x="750" y="58" text-anchor="middle">Table of calls</text>
+  <text class="small" x="750" y="79" text-anchor="middle">hash, OpenSSL::Cipher.new,</text>
+  <text class="small" x="750" y="96" text-anchor="middle">Digest::SHA, resty.*, …</text>
+  <text class="small" x="750" y="113" text-anchor="middle">and which argument decides</text>
+  <rect x="640" y="190" width="220" height="80" rx="6"/>
+  <text x="750" y="218" text-anchor="middle">Finding</text>
+  <text class="small" x="750" y="239" text-anchor="middle">with its line and caller</text>
+  <rect x="380" y="190" width="220" height="80" rx="6"/>
+  <text x="490" y="218" text-anchor="middle">Not known, or not read</text>
+  <text class="small" x="490" y="239" text-anchor="middle">a name that is open, eval,</text>
+  <text class="small" x="490" y="256" text-anchor="middle">commands, broken or hidden code</text>
+  <rect x="60" y="190" width="220" height="80" rx="6"/>
+  <text x="170" y="218" text-anchor="middle">Constants of other files</text>
+  <text class="small" x="170" y="239" text-anchor="middle">looked up when all files are read</text>
+  <path d="M170 80H218"/><path d="M370 80H418"/><path d="M590 80H638"/><path d="M750 130V188"/><path d="M660 130L575 188"/><path d="M440 130L262 188"/><path d="M280 230H378"/>
+</svg>

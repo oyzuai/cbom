@@ -85,7 +85,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Ok(());
     }
     let names = Names::read(&object, file)?;
-    into.needs(&object, file, &names);
+    into.needs_libraries(&object, file, &names);
     found(into, file, &object, &names);
     match code {
         Contents::Missing => into.missed(file.path, EMPTY),
@@ -179,16 +179,22 @@ impl Contents {
     }
 }
 
-/// Whether the one who loads this file gets code from it, whatever its sections say.
-fn loads_code(object: &object::File) -> bool {
-    object.segments().any(|part| {
-        let runs = match part.flags() {
-            SegmentFlags::Elf { p_flags, .. } => p_flags.contains(elf::PF_X),
-            SegmentFlags::MachO { initprot, .. } => initprot.contains(macho::VM_PROT_EXECUTE),
+/// Whether the one who loads this file gets something to run from it, whatever its
+/// sections say. A program can start in a library and have no code of its own.
+fn is_loaded(object: &object::File) -> bool {
+    let gives_more_than_notes = object.segments().any(|part| {
+        let counts = match part.flags() {
+            SegmentFlags::Elf { p_flags, .. } => {
+                p_flags.contains(elf::PF_X) || p_flags.contains(elf::PF_W)
+            }
+            SegmentFlags::MachO { initprot, .. } => {
+                initprot.contains(macho::VM_PROT_EXECUTE) || initprot.contains(macho::VM_PROT_WRITE)
+            }
             _ => true,
         };
-        runs && !part.data().is_ok_and(<[u8]>::is_empty)
-    })
+        counts && !part.data().is_ok_and(<[u8]>::is_empty)
+    });
+    gives_more_than_notes || loaded::is_led(object)
 }
 
 /// Whether this is only what a debugger needs to know about a program elsewhere.
@@ -201,7 +207,7 @@ fn is_for_debuggers(object: &object::File) -> bool {
         }
         _ => false,
     };
-    takes_nothing && object.has_debug_symbols() && !loads_code(object)
+    takes_nothing && object.has_debug_symbols() && !is_loaded(object)
 }
 
 /// The functions that a file names.
@@ -247,11 +253,10 @@ impl Names {
         let dynamic = object.dynamic_symbols().map(|symbol| (symbol, true));
         for (symbol, is_dynamic) in all.chain(dynamic) {
             count += 1;
-            // Reading a name goes through it to its end.
-            let name = symbol.name().unwrap_or_default();
-            if count > MAX_SYMBOLS || file.budget.spend(name.len() + 32).is_none() {
+            if count > MAX_SYMBOLS || file.budget.spend(32).is_none() {
                 return Err(WORK.into());
             }
+            let name = calls::name(&symbol, file.bytes.len(), file.budget).ok_or(WORK)?;
             if name.is_empty() {
                 continue;
             }
@@ -302,16 +307,19 @@ impl Names {
             names.needs = loaded.needs;
             names.itself = loaded.own;
         } else if apple {
-            let all = object.imports();
+            // Each is in a part of the file of its own, so this reads it only once.
+            let all = object.import_libraries();
             names.is_unclear |= all.is_err();
-            let all: BTreeSet<_> = all
-                .into_iter()
-                .flatten()
-                .take(MAX_SYMBOLS)
-                .flatten()
-                .map(|one| String::from_utf8_lossy(one.library()).into_owned())
-                .collect();
-            names.needs = all.into_iter().filter(|name| !name.is_empty()).collect();
+            let mut found = BTreeSet::new();
+            for library in all.into_iter().flatten() {
+                match library {
+                    Ok(library) => {
+                        found.insert(String::from_utf8_lossy(library.name()).into_owned());
+                    }
+                    Err(_) => names.is_unclear = true,
+                }
+            }
+            names.needs = found.into_iter().filter(|name| !name.is_empty()).collect();
         }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
@@ -356,7 +364,7 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
 
 /// Everything that the names tell, and the fixed tables of what has no name.
 fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
-    let code = Code::read(object, file.budget);
+    let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
         true => Evidence::DependencyCall,
         false => Evidence::OwnCall,
@@ -877,7 +885,7 @@ fn is_library(object: &object::File, file: &File) -> bool {
 
 impl Cryptography {
     /// The libraries that a file needs, and the one it is.
-    fn needs(&mut self, object: &object::File, file: &File, names: &Names) {
+    fn needs_libraries(&mut self, object: &object::File, file: &File, names: &Names) {
         for name in names
             .itself
             .clone()

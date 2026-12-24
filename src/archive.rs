@@ -2,8 +2,12 @@
 //! image layers and packages use, and ar, which Debian packages are. Reading
 //! them here keeps every length that a file claims under our own limits.
 
+use aho_corasick::AhoCorasick;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    sync::LazyLock,
+};
 
 pub const BLOCK: usize = 512;
 pub const AR: &[u8] = b"!<arch>\n";
@@ -352,8 +356,10 @@ pub fn ends(bytes: &[u8]) -> Vec<usize> {
         long(at + 16).is_some()
             && (starts(20, b"PK\x06\x07") || list > 0 && starts(list, b"PK\x01\x02"))
     };
-    let search = aho_corasick::AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark");
-    let found = search.find_iter(bytes).map(|found| found.start());
+    // Made once, since an artifact can have a million files in it.
+    static SEARCH: LazyLock<AhoCorasick> =
+        LazyLock::new(|| AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark"));
+    let found = SEARCH.find_iter(bytes).map(|found| found.start());
     found.filter(is_right).collect()
 }
 

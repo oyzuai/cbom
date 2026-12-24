@@ -32,6 +32,16 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         .collect();
     for (line, row) in &rows {
         let row = row.trim();
+        // OpenSSL has the first, with or without `=`, and MySQL the others.
+        let include = [".include", "!includedir", "!include"]
+            .iter()
+            .find_map(|word| row.strip_prefix(word))
+            .filter(|path| path.starts_with([' ', '\t', '=']));
+        if let Some(path) = include {
+            let path = path.trim_start_matches([' ', '\t', '=']);
+            reader.includes(&variables(uncommented(path)), *line);
+            continue;
+        }
         if row.is_empty() || row.starts_with(['#', ';', '[', '.']) {
             continue;
         }
@@ -81,7 +91,7 @@ fn uncommented(value: &str) -> &str {
 }
 
 /// Lines with those that a `\` at their end continues, and the number of the first.
-fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
+pub(super) fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
     let mut rows: Vec<(u32, Cow<str>)> = Vec::new();
     let mut goes_on = false;
     for (number, row) in (1..).zip(text.lines()) {
@@ -99,7 +109,7 @@ fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
 }
 
 /// `$dir`, `${dir}` and `$ENV::HOME`.
-fn variables(value: &str) -> String {
+pub(super) fn variables(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(at) = rest.find('$') {
@@ -152,8 +162,42 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
                 None => reader.missed(name, line, UNKNOWN),
             },
             "hostkeyalias" => {}
+            "include" => {
+                for path in value.split_whitespace() {
+                    reader.includes(path, line);
+                }
+            }
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
+        }
+    }
+}
+
+/// `name:hash`, as Apache and Unix keep passwords.
+pub(super) fn passwords(reader: &mut Reader, text: &str) {
+    for (line, row) in (1..).zip(text.lines()) {
+        let mut parts = row.split(':');
+        let (Some(name), Some(hash)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        // Whoever has none of these can't sign in with a password.
+        let hash = hash.trim().trim_start_matches('!');
+        if name.starts_with('#') || matches!(hash, "" | "*" | "x") {
+            continue;
+        }
+        match hash.starts_with(['$', '{']) {
+            true => reader.setting(&Setting {
+                name: "password",
+                shown: "password",
+                value: hash,
+                line,
+                tls: false,
+                named: false,
+                kind: "",
+                beside: &alone,
+            }),
+            // The oldest way of `crypt`, which has no mark, or a digest.
+            false => reader.missed("password", line, UNKNOWN),
         }
     }
 }

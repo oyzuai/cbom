@@ -1272,6 +1272,861 @@
         "kind": "signature"
       }
     ],
+    "web-config": [
+      {
+        "name": "AES-192",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-192 secret key",
+        "kind": "private key",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512 secret key",
+        "kind": "private key",
+        "evidence": "config"
+      }
+    ],
+    "app-config": [
+      {
+        "name": "3DES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "machine-config": [
+      {
+        "name": "3DES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
+    "python": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "AES-CTR-128",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "in": "library.py"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "RC4-128",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "XSalsa20-Poly1305",
+        "kind": "cipher",
+        "in": "others.py"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest",
+        "in": "own.py"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "in": "library.py"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "in": "library.py"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "BLAKE2s",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA-512/256",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "HMAC",
+        "kind": "digest",
+        "in": "names.py"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "in": "library.py"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature",
+        "in": "others.py"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "in": "library.py"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "in": "own.py"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password",
+        "in": "own.py"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "in": "library.py"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password",
+        "in": "others.py"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password",
+        "in": "others.py"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "in": "own.py"
+      }
+    ],
+    "python-tests": [
+      {
+        "name": "SHA3-384",
+        "kind": "digest",
+        "in": "test_planted.py"
+      }
+    ],
+    "python-app": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "in": "main.py"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "dependency-call",
+        "in": "helper.py"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "dependency-call",
+        "in": "helper.py"
+      }
+    ],
+    "python-zipapp": [
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest"
+      }
+    ],
+    "python-notebook": [
+      {
+        "name": "SHA3-224",
+        "kind": "digest"
+      }
+    ],
+    "apache": [
+      {
+        "name": "AES-192",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "haproxy": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-3072",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "php": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "XSalsa20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "XChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "BLAKE2b",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "php page": [
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      }
+    ],
+    "php library": [
+      {
+        "name": "SHA-512/256",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "ruby": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "ruby library": [
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "evidence": "dependency-call"
+      }
+    ],
+    "perl": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "Blowfish-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2-SHA-256",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "lua": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "envoy": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "cloudformation": [
+      {
+        "name": "AES-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
     "c-shipped": [
       {
         "name": "AES-GCM-256",
@@ -1849,6 +2704,58 @@
       "source": true
     },
     {
+      "artifact": "node-electron.asar",
+      "stack": "Node.js",
+      "shape": "Archive of an Electron app",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "node-bun",
+      "stack": "Node.js",
+      "shape": "Program made by Bun",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is not a program that can be read"
+      ]
+    },
+    {
+      "artifact": "node-deno",
+      "stack": "Node.js",
+      "shape": "Program made by Deno",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "also": {
+        "MD5": "Deno keeps the source of a module of which only a type is used"
+      },
+      "unread": [
+        "is not a program that can be read"
+      ]
+    },
+    {
+      "artifact": "node-sea",
+      "stack": "Node.js",
+      "shape": "Node with a script in it",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is not a program that can be read"
+      ]
+    },
+    {
       "artifact": "clean-1.0.0.tgz",
       "stack": "Node.js",
       "shape": "npm package without cryptography",
@@ -1860,15 +2767,97 @@
       "stack": "Python",
       "shape": "Wheel",
       "planted": [
+        "python"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "needs the cryptography library Crypto, which",
+        "needs the cryptography library argon2, which",
+        "needs the cryptography library bcrypt, which",
+        "needs the cryptography library cryptography, which",
+        "needs the cryptography library jwt, which",
+        "needs the cryptography library nacl, which"
+      ],
+      "also": {
+        "AES-128": "The key of AES in counter mode",
+        "SHA-384": "HKDF and the signature of the token use it",
+        "SHA-512": "HMAC is given it"
+      }
+    },
+    {
+      "artifact": "planted-1.0.0.tar.gz",
+      "stack": "Python",
+      "shape": "Source package",
+      "planted": [
+        "python",
+        "python-tests"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "pyproject.toml",
+        "needs the cryptography library Crypto, which",
+        "needs the cryptography library argon2, which",
+        "needs the cryptography library bcrypt, which",
+        "needs the cryptography library cryptography, which",
+        "needs the cryptography library jwt, which",
+        "needs the cryptography library nacl, which"
+      ],
+      "also": {
+        "AES-128": "The key of AES in counter mode",
+        "SHA-384": "HKDF and the signature of the token use it",
+        "SHA-512": "HMAC is given it"
+      }
+    },
+    {
+      "artifact": "app.pyz",
+      "stack": "Python",
+      "shape": "Program in one file (zipapp)",
+      "planted": [
+        "python-zipapp"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "python-app.tar.gz",
+      "stack": "Python",
+      "shape": "Program with its packages installed",
+      "planted": [
+        "python-app"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "notebook.ipynb",
+      "stack": "Python",
+      "shape": "Notebook",
+      "planted": [
+        "python-notebook"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compiled-1.0.0-py3-none-any.whl",
+      "stack": "Python",
+      "shape": "Wheel with only compiled files",
+      "planted": [
         "md5"
       ],
       "coverage": "not-covered",
       "unread": [
-        "Python is not read yet"
+        "is compiled Python without its source"
       ],
       "misses": {
-        "MD5": "Python is not read yet"
+        "MD5": "Compiled Python is not read without its source"
       }
+    },
+    {
+      "artifact": "clean-1.0.0-py3-none-any.whl",
+      "stack": "Python",
+      "shape": "Wheel without cryptography",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "rust-linux-amd64.zst",
@@ -2139,6 +3128,33 @@
       ]
     },
     {
+      "artifact": "httpd.conf",
+      "stack": "Server settings",
+      "shape": "Apache",
+      "planted": [
+        "apache"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "haproxy.cfg",
+      "stack": "Server settings",
+      "shape": "HAProxy",
+      "planted": [
+        "haproxy"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "envoy.yaml",
+      "stack": "Server settings",
+      "shape": "Envoy",
+      "planted": [
+        "envoy"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "keys.sh",
       "stack": "Shell",
       "shape": "Script for Bash",
@@ -2162,18 +3178,193 @@
         "its own default decides",
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "web.config",
+      "stack": ".NET Framework settings",
+      "shape": "web.config",
+      "planted": [
+        "web-config"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "app.config",
+      "stack": ".NET Framework settings",
+      "shape": "app.config",
+      "planted": [
+        "app-config"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "machine.config",
+      "stack": ".NET Framework settings",
+      "shape": "machine.config",
+      "planted": [
+        "machine-config"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "before version 4.5",
+        "in a way that is not known"
+      ]
+    },
+    {
+      "artifact": "cloudformation.yaml",
+      "stack": "CloudFormation",
+      "shape": "Template",
+      "planted": [
+        "cloudformation"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
+      "artifact": "php-composer.zip",
+      "stack": "PHP",
+      "shape": "Composer package",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "planted.phar",
+      "stack": "PHP",
+      "shape": "Phar",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "planted-gz.phar",
+      "stack": "PHP",
+      "shape": "Phar with compressed files",
+      "planted": [
+        "php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "php-app.tar.gz",
+      "stack": "PHP",
+      "shape": "App with its dependencies and a page",
+      "planted": [
+        "php",
+        "php page",
+        "php library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "uses a key whose kind is not told"
+      ]
+    },
+    {
+      "artifact": "php-clean.zip",
+      "stack": "PHP",
+      "shape": "Package without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-1.0.0.gem",
+      "stack": "Ruby",
+      "shape": "Gem",
+      "planted": [
+        "ruby"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "SHA-512": "The hash of the HMAC, which is made by itself"
+      }
+    },
+    {
+      "artifact": "ruby-app.tar.gz",
+      "stack": "Ruby",
+      "shape": "App with its gems",
+      "planted": [
+        "ruby",
+        "ruby library"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "SHA-512": "The hash of the HMAC, which is made by itself"
+      }
+    },
+    {
+      "artifact": "clean-1.0.0.gem",
+      "stack": "Ruby",
+      "shape": "Gem without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "Example-Planted-1.0.0.tar.gz",
+      "stack": "Perl",
+      "shape": "CPAN package",
+      "planted": [
+        "perl"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "perl-clean.tar.gz",
+      "stack": "Perl",
+      "shape": "Package without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-1.0.0-1.src.rock",
+      "stack": "Lua",
+      "shape": "Rock",
+      "planted": [
+        "lua"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "lua-clean.rock",
+      "stack": "Lua",
+      "shape": "Rock without cryptography",
+      "planted": [],
+      "coverage": "covered"
     }
   ],
   "joined": [
-    {
-      "stack": "Go",
-      "source": "go",
-      "artifact": "go-joined.zst"
-    },
-    {
-      "stack": "C and C++",
-      "source": "c",
-      "artifact": "c-shipped.zst"
-    }
+    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"},
+    {"stack": "Node.js", "source": "node", "artifact": "node-shipped.tar.gz"},
+    {"stack": "PHP", "source": "php", "artifact": "php-joined.zip"},
+    {"stack": "Ruby", "source": "ruby", "artifact": "ruby-joined.gem"},
+    {"stack": "C and C++", "source": "c", "artifact": "c-shipped.zst"}
   ]
 }

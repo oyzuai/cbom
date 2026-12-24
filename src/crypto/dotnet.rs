@@ -979,7 +979,8 @@ fn implements(kind: &str) -> Option<Algorithm> {
     })
 }
 
-fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
+/// The algorithm of a type in .NET, and what a member's name says of it.
+pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
     // The older types say who implements them: `SHA256Managed`.
     let base = ["CryptoServiceProvider", "OpenSsl", "Managed", "Cng"]
         .iter()

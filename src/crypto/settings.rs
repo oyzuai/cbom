@@ -4,7 +4,10 @@
 //! one that doesn't has nothing to report. Certificates and keys in it are found
 //! as in any other file.
 
+mod apache;
 mod docker;
+mod dotnet;
+mod haproxy;
 mod lines;
 mod meaning;
 mod names;
@@ -15,9 +18,10 @@ mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod xml;
 mod yaml;
 
-use super::{material, Cryptography, Evidence, File, Occurrence};
+use super::{algorithms::size, material, Cryptography, Evidence, File, Occurrence};
 use aho_corasick::AhoCorasick;
 use meaning::{Reader, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
@@ -30,11 +34,17 @@ pub(super) enum Format {
     Terraform,
     Docker,
     Nginx,
+    Apache,
+    Haproxy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Ssh,
+    /// `name:hash` in lines.
+    Passwords,
     Shell,
     Sql,
+    /// XML for the classic .NET Framework.
+    Dotnet,
 }
 
 impl Format {
@@ -76,6 +86,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }
+    let is_passwords = [".htpasswd", "htpasswd", "shadow", "shadow-"].contains(&name);
+    if is_passwords && bytes.contains(&b':') {
+        return Some(Format::Passwords);
+    }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
     if is_ssh(name)
         || path.contains("sshd_config.d/")
@@ -87,6 +101,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with(".env") || name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if dotnet::is_config(name, bytes) {
+        return Some(Format::Dotnet);
+    }
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     // A text for people that is filled in.
     if name.ends_with(".md.gotmpl") {
@@ -97,17 +114,27 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
+        "htpasswd" => Some(Format::Passwords),
         "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
-        // Those of nginx have no name of their own.
-        "conf" | "" | "vhost" | "nginx" | "inc" => {
-            let is_near = path.contains("nginx/") || name.starts_with("nginx");
-            let is_nginx = || {
-                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
-                nginx::is_nginx(&text)
-            };
-            (!extension.is_empty() || is_near)
-                .then(is_nginx)?
-                .then_some(Format::Nginx)
+        "htaccess" => Some(Format::Apache),
+        // Those of servers have no name of their own.
+        "conf" | "" | "vhost" | "nginx" | "inc" | "cfg" => {
+            let is_nginx = path.contains("nginx/") || name.starts_with("nginx");
+            let is_apache = ["apache2/", "httpd/", "apache/"]
+                .iter()
+                .any(|folder| path.contains(folder))
+                || matches!(name, "httpd.conf" | "apache2.conf");
+            if extension.is_empty() && !is_nginx && !is_apache {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+            if extension != "cfg" && nginx::is_nginx(&text, is_nginx) {
+                Some(Format::Nginx)
+            } else if extension != "cfg" && apache::is_apache(&text, is_apache) {
+                Some(Format::Apache)
+            } else {
+                haproxy::is_haproxy(&text).then_some(Format::Haproxy)
+            }
         }
         _ => None,
     }
@@ -136,6 +163,29 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     of(&mut reader, &text, format);
 }
 
+/// A command in a program of another language, which has it in this line.
+pub(super) fn command(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
+    line: u32,
+    caller: Option<String>,
+) {
+    let mut reader = Reader {
+        into,
+        file,
+        before: line.saturating_sub(1),
+        flat: true,
+        caller,
+        depth: 1,
+        said: 0,
+    };
+    if file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    of(&mut reader, text, Format::Shell);
+}
+
 fn of(reader: &mut Reader, text: &str, format: Format) {
     // Windows ends its lines with two letters.
     let text = match text.contains('\r') {
@@ -147,10 +197,14 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Terraform => terraform::read(reader, &text),
         Format::Docker => docker::read(reader, &text),
         Format::Nginx => nginx::read(reader, &text),
+        Format::Apache => apache::read(reader, &text),
+        Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
+        Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
         Format::Sql => sql::read(reader, &text),
+        Format::Dotnet => dotnet::read(reader, &text),
     }
 }
 
@@ -557,7 +611,7 @@ const LONGEST: usize = 20;
 /// The first word for cryptography. It is written in many ways: `SHA-256`,
 /// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
-fn word(line: &[u8]) -> Option<&'static str> {
+pub(super) fn word(line: &[u8]) -> Option<&'static str> {
     let mut at = 0;
     while at < line.len() {
         let begins = line[at].is_ascii_alphanumeric()
