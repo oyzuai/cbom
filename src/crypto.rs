@@ -4,7 +4,7 @@
 //!
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
 //! family, parameter, mode, paddings, functions, groups, groups_from, versions,
-//! seen,
+//! part_of, seen,
 //! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
@@ -144,6 +144,9 @@ struct Finding {
     groups: BTreeSet<&'static str>,
     /// The versions of a protocol that the code names.
     versions: BTreeSet<&'static str>,
+    /// The protocols whose own code uses it, and whether anything else does.
+    protocols: BTreeSet<&'static str>,
+    is_used_elsewhere: bool,
     places: Places,
 }
 
@@ -173,6 +176,9 @@ impl Finding {
             if !values.is_empty() {
                 out[key] = json!(values);
             }
+        }
+        if !self.protocols.is_empty() && !self.is_used_elsewhere {
+            out["part_of"] = json!(self.protocols);
         }
         if !self.groups.is_empty() {
             out["groups_from"] = json!("default");
@@ -273,12 +279,25 @@ impl Cryptography {
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
+        place: Occurrence,
+    ) -> &mut Finding {
+        self.found_in(algorithm, function, place, &BTreeSet::new())
+    }
+
+    /// The same for one that only the code of these protocols uses.
+    fn found_in(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
         mut place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
     ) -> &mut Finding {
         if self.is_source && place.evidence == Evidence::OwnCall {
             place.evidence = Evidence::Source;
         }
         let finding = self.findings.entry(algorithm).or_default();
+        finding.protocols.extend(protocols);
+        finding.is_used_elsewhere |= protocols.is_empty();
         finding
             .functions
             .extend(function.or(algorithm.only_function()));
@@ -322,7 +341,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "9"
+        "10"
     }
 
     fn covers(&self) -> &'static [&'static str] {
