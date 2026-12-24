@@ -809,12 +809,23 @@ const OPEN: &[(&str, &[&str], usize)] = &[
     ),
     ("feign/Feign$Builder", &["Feign.target"], 2),
     (
+        "io/ktor/client/plugins/DefaultRequest$DefaultRequestBuilder",
+        &["DefaultRequestBuilder.url"],
+        1,
+    ),
+    (
+        "io/ktor/client/plugins/websocket/BuildersKt",
+        &["HttpClient.webSocket", "HttpClient.webSocket$default"],
+        1,
+    ),
+    (
         "io/ktor/client/request/HttpRequestKt",
         &["HttpRequestBuilder.url"],
         1,
     ),
     ("jakarta/ws/rs/client/Client", &["Client.target"], 1),
     ("javax/ws/rs/client/Client", &["Client.target"], 1),
+    ("kotlin/io/TextStreamsKt", &["URL.readBytes"], 0),
     ("kong/unirest/Unirest", UNIREST, 0),
     ("kong/unirest/core/Unirest", UNIREST, 0),
     ("okhttp3/Request$Builder", &["Request.url"], 1),
@@ -943,9 +954,24 @@ fn opens(owner: &str, name: &str, call: &Call) -> Option<Asked> {
     })
 }
 
+/// Classes that put an address together. Each of their methods gives back the
+/// builder, or in the end the address.
+const ADDRESS_BUILDERS: &[&str] = &[
+    "android/net/Uri$Builder",
+    "okhttp3/HttpUrl$Builder",
+    "org/apache/hc/core5/net/URIBuilder",
+    "org/apache/http/client/utils/URIBuilder",
+    "org/springframework/web/util/UriComponentsBuilder",
+];
+
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
 fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
+    if ADDRESS_BUILDERS.contains(&owner) {
+        // What else they are given doesn't change how to get to the address.
+        let is_start = matches!(name, "scheme" | "setScheme") && arguments == 2;
+        return (arguments > 0).then_some((usize::from(is_start), false));
+    }
     Some(match (owner, name, arguments) {
         (
             "java/lang/String",
@@ -966,10 +992,22 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
         | ("java/net/URI", "create", 1)
         // As it is in source. In a class, the object has them.
         | ("java/net/URL" | "java/net/URI", "<init>", 1 | 3..)
-        | ("okhttp3/HttpUrl" | "android/net/Uri", "get" | "parse" | "toString", 1)
+        | (
+            "okhttp3/HttpUrl" | "android/net/Uri",
+            "buildUpon" | "get" | "newBuilder" | "parse" | "toString" | "uri" | "url",
+            1,
+        )
+        | ("okhttp3/HttpUrl", "newBuilder" | "resolve", 2)
+        | (
+            "org/springframework/web/util/UriComponents",
+            "encode" | "expand" | "normalize" | "toString" | "toUri" | "toUriString",
+            _,
+        )
         // Every address that a loader has is of the same kind.
         | ("java/util/Enumeration", "nextElement", 1) => (0, false),
-        ("java/net/URL", "<init>", 2) => (1, false),
+        ("java/net/URL", "<init>", 2) | ("okhttp3/HttpUrl$Companion", "get" | "parse", 2) => {
+            (1, false)
+        }
         ("java/lang/System", "getProperty", 2)
         | ("java/util/Objects", "requireNonNullElse" | "toString", 2) => (1, true),
         ("java/util/Properties", "getProperty", 3) | ("java/util/Map", "getOrDefault", 3) => {

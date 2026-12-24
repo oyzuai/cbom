@@ -234,7 +234,14 @@ impl<'a> Flow<'a> {
                 self.put(array, &UNKNOWN, room)
             }
             // `new URL(context, address)` can have the start in either of them.
-            ("java/net/URL" | "java/net/URI", "<init>", [made, all @ ..]) => {
+            (
+                "java/net/URL"
+                | "java/net/URI"
+                | "org/apache/hc/core5/net/URIBuilder"
+                | "org/apache/http/client/utils/URIBuilder",
+                "<init>",
+                [made, all @ ..],
+            ) => {
                 for source in made.sources() {
                     if let Source::Made(place) = source {
                         self.addresses.insert(place);

@@ -1682,12 +1682,17 @@ fn addresses_that_java_source_opens_say_whether_by_tls() {
         r#"return rest.getForObject(BASE + "/{id}", String.class, 1);"#,
         r#"return new StringRequest(1, BASE, null, null);"#,
         r#"return IOUtils.toString(new URL(BASE), "UTF-8");"#,
+        r#"return new Request.Builder().url(okhttp3.HttpUrl.parse(BASE).newBuilder().build()).build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("https").host(host).build()).build();"#,
     ] {
         assert_eq!(program(body), (true, false), "{body}");
     }
     for body in [
         r#"return new URL("http://" + host + "?to=https://example.com").openStream();"#,
         r#"return new Request.Builder().url("http://example.com").build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("http").host(host).build()).build();"#,
         r#"return URI.create("https://example.com/only-a-name");"#,
         r#"return A.class.getResource("a").openStream();"#,
         r#"return file.toURI().toURL().openStream();"#,

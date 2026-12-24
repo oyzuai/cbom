@@ -13,8 +13,8 @@ use super::{
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
-    TEXT, TEXTS,
+    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH,
+    MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
     crypto::{algorithms::tls, Cryptography, Evidence, Occurrence, MORE_PLACES},
@@ -266,6 +266,9 @@ fn is_builder(owner: &str) -> bool {
     matches!(owner, "java/lang/StringBuilder" | "java/lang/StringBuffer")
 }
 
+const TEXT_CLASS: &str = "java/lang/String";
+const URI_BUILDER: &str = "org/apache/http/client/utils/URIBuilder";
+const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
 const WEB_CLIENT: &str = "org/springframework/web/reactive/function/client/WebClient";
 
 /// The class of what a call on the way to an address gives back.
@@ -293,6 +296,22 @@ fn made_by(owner: &str, name: &str) -> Option<&'static str> {
             "org/springframework/web/client/RestClient",
             "get" | "head" | "post" | "put" | "patch" | "delete" | "options" | "method",
         ) => "org/springframework/web/client/RestClient$UriSpec",
+        ("okhttp3/HttpUrl", "get" | "parse" | "resolve") => "okhttp3/HttpUrl",
+        ("okhttp3/HttpUrl", "newBuilder") => "okhttp3/HttpUrl$Builder",
+        ("okhttp3/HttpUrl$Builder", "build") => "okhttp3/HttpUrl",
+        ("android/net/Uri", "parse") => "android/net/Uri",
+        ("android/net/Uri", "buildUpon") => "android/net/Uri$Builder",
+        ("android/net/Uri$Builder", "build") => "android/net/Uri",
+        ("org/springframework/web/util/UriComponentsBuilder", "build" | "buildAndExpand") => {
+            "org/springframework/web/util/UriComponents"
+        }
+        ("org/springframework/web/util/UriComponentsBuilder", "toUriString") => TEXT_CLASS,
+        ("org/springframework/web/util/UriComponents", "toUri") => "java/net/URI",
+        ("org/springframework/web/util/UriComponents", "toUriString") => TEXT_CLASS,
+        (URI_BUILDER | URI_BUILDER_5, "build") => "java/net/URI",
+        _ if ADDRESS_BUILDERS.contains(&owner) => {
+            ADDRESS_BUILDERS.iter().find(|class| **class == owner)?
+        }
         // Each of their methods gives back the builder, except for the last.
         (_, "build" | "buildAsync" | "target") => return None,
         _ => OPEN
