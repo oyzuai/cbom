@@ -30,14 +30,18 @@
   <text class="small" x="415" y="170" text-anchor="middle">every number in it</text>
   <rect x="315" y="212" width="200" height="56" rx="6"/>
   <text x="415" y="237" text-anchor="middle">data</text>
-  <text class="small" x="415" y="256" text-anchor="middle">tables</text>
+  <text class="small" x="415" y="256" text-anchor="middle">tables, files of Rust crates</text>
   <rect x="620" y="40" width="240" height="56" rx="6"/>
   <text x="740" y="65" text-anchor="middle">the lists of native programs</text>
   <text class="small" x="740" y="84" text-anchor="middle">sha256_init, EVP_aes_256_gcm</text>
-  <rect x="620" y="169" width="240" height="56" rx="6"/>
-  <text x="740" y="194" text-anchor="middle">fixed numbers and tables</text>
-  <text class="small" x="740" y="213" text-anchor="middle">of each algorithm</text>
+  <rect x="620" y="147" width="240" height="56" rx="6"/>
+  <text x="740" y="172" text-anchor="middle">fixed numbers and tables</text>
+  <text class="small" x="740" y="191" text-anchor="middle">of each algorithm</text>
   <path d="M515 68L618 68"/>
-  <path d="M515 154L618 188"/>
-  <path d="M515 240L618 206"/>
+  <path d="M515 154L618 168"/>
+  <path d="M515 232L618 186"/>
+  <path d="M515 250L618 254"/>
+  <rect x="620" y="226" width="240" height="56" rx="6"/>
+  <text x="740" y="251" text-anchor="middle">the crates of Rust</text>
+  <text class="small" x="740" y="270" text-anchor="middle">argon2-0.5.3/src/block.rs</text>
 </svg>

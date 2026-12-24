@@ -5398,6 +5398,29 @@ fn webassembly_that_leaves_cryptography_to_its_host_is_reported() {
 }
 
 #[test]
+fn webassembly_made_from_rust_names_its_crates() {
+    let data = b"\x01\x01\x60/a/argon2-0.5.3/src/block.rs /a/aes-gcm-0.10.3/src/lib.rs \
+        /a/snow-0.9.6/src/lib.rs /a/bcrypt-rust-1.0.2/src/lib.rs";
+    let bytes = [WASM_MODULE, &wasm_section(11, data)].concat();
+    let answer = scan("a.wasm", &bytes, Limits::default());
+    let expected = ["AES-GCM", "Argon2", "bcrypt"];
+    assert_eq!(wasm_names(&answer), expected);
+    let missed = unread(&answer);
+    assert!(
+        missed.contains("cryptography of their own: snow"),
+        "{missed}"
+    );
+    // In a script each of them is at its line.
+    let code = format!("a\nb = '{}'", base64(&bytes));
+    let answer = scan("a.js", code.as_bytes(), Limits::default());
+    assert_eq!(wasm_names(&answer), expected);
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    for one in found {
+        assert_eq!(one["occurrences"][0]["line"], 2, "{one}");
+    }
+}
+
+#[test]
 fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
     let count = 1_000_000_u32;
     let mut names = b"\x04name\x01".to_vec();

@@ -859,10 +859,9 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
          - Of WebAssembly only names, fixed numbers and tables are told, and always that\n\
-         \x20 there can be more. The crates that a module of Rust was made from are not\n\
-         \x20 told yet. A module in a script is found in base64, hex, a list of numbers or\n\
-         \x20 the bytes themselves, also compressed as zlib or gzip. One that was packed in\n\
-         \x20 another way is only told by the code that runs it.\n\
+         \x20 there can be more. A module in a script is found in base64, hex, a list of\n\
+         \x20 numbers or the bytes themselves, also compressed as zlib or gzip. One that was\n\
+         \x20 packed in another way is only told by the code that runs it.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
