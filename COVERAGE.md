@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -23,11 +23,16 @@ the lists under the table say what is known to go wrong.
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | War | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
+| Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
+| Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
+| .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – |
+| .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
+| .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Linux packages | deb | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
@@ -53,10 +58,25 @@ the lists under the table say what is known to go wrong.
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
+| Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
+| Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
+| Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – |
+| Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
+| SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
+| .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
+| .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
+| .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -93,19 +113,21 @@ not counted as used.
 ## What is still to come
 
 Everything that this tool is meant to read. *Started* means that a row in the
-table at the top shows some of it. What isn't there yet is reported as not
+table at the top shows some of it, and for source, that a program was planted
+both as written and as built. What isn't there yet is reported as not
 read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 
 ### Languages
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | Not yet |
+| Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
@@ -120,8 +142,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
-| Shell, PowerShell | – | – | Not yet |
-| SQL | – | – | Not yet |
+| Shell | – | – | **Started** |
+| PowerShell, batch files | – | – | Not yet |
+| SQL | – | – | **Started** |
 
 ### Packages and apps
 
@@ -144,11 +167,15 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
-| Helm charts, Kubernetes | Charts, manifests | Not yet | Not yet |
-| Terraform, OpenTofu, Pulumi, CloudFormation, Bicep | Plans, modules | Not yet | Not yet |
+| Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
+| Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
+| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
 | Ansible, Chef, Puppet | – | – | Not yet |
-| Dockerfiles, build and CI files | – | – | Not yet |
-| Server settings | nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java | Not yet | Not yet |
+| Dockerfiles | – | – | **Started** |
+| Build and CI files | – | – | Not yet |
+| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
+| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
@@ -167,6 +194,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   not read.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is not recognised.
+- A name that Java code puts into a field by reflection, by the field's name,
+  is not seen.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.
@@ -177,3 +206,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - What was deleted from a file system, what stands between the parts of a disk,
   and what a file system keeps beside a file (extended attributes) is not
   looked at.
+- The sums that packages keep of their files, such as `md5sums` in a deb and the
+  digests in the headers of an rpm, are cryptography in use that isn't listed.
+- Frames that LZ4 and Zstandard tell every reader to skip are skipped without
+  saying so.

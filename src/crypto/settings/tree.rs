@@ -1,0 +1,450 @@
+//! Settings in settings, which is what YAML, JSON and Terraform's language all
+//! come down to. Each reader fills one of these, and what the settings mean is
+//! told in one place.
+
+use super::{
+    meaning::{self, low, names_any, Reader, Setting, BESIDE, KEYED, OPEN, OPEN_NAMED, UNKNOWN},
+    names, word, Format,
+};
+use crate::shortened;
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
+
+/// More than any file has that people write.
+const MAX_SETTINGS: usize = 1 << 20;
+/// Settings in settings.
+const MAX_DEEP: u16 = 200;
+/// How many of the names that a setting is in are shown with it.
+const SHOWN: usize = 3;
+/// No name is longer. Each setting in a group or thing uses the group's again.
+/// In Kubernetes they have at most 253 letters.
+const MAX_NAME: usize = 1 << 8;
+
+pub(super) fn cut(name: &str) -> Cow<'_, str> {
+    shortened(name, MAX_NAME)
+}
+
+const LABELS: &[&str] = &[
+    "default_tags",
+    "labels",
+    "matchLabels",
+    "nodeSelector",
+    "required_providers",
+    "selector",
+    "tags",
+    "tags_all",
+];
+
+struct Level {
+    up: usize,
+    deep: u16,
+    name: Rc<str>,
+    tls: bool,
+    named: bool,
+    /// What is in it only says what something is called.
+    is_label: bool,
+    /// What belongs together: a resource, or a document.
+    thing: usize,
+}
+
+struct Leaf {
+    level: usize,
+    name: Rc<str>,
+    value: String,
+    line: u32,
+    /// Its line ends are written as `\n`.
+    flat: bool,
+    /// The one before it is in the same list.
+    follows: bool,
+}
+
+/// A resource of Kubernetes or Terraform.
+#[derive(Default)]
+pub(super) struct Thing {
+    pub kind: String,
+    pub name: String,
+    pub line: u32,
+    /// It sets nothing.
+    pub skip: bool,
+}
+
+pub(super) struct Tree {
+    levels: Vec<Level>,
+    leaves: Vec<Leaf>,
+    things: Vec<Thing>,
+}
+
+impl Tree {
+    pub(super) fn new() -> Self {
+        Self {
+            levels: vec![Level {
+                up: 0,
+                deep: 0,
+                name: "".into(),
+                tls: false,
+                named: false,
+                is_label: false,
+                thing: 0,
+            }],
+            leaves: Vec::new(),
+            things: vec![Thing::default()],
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.leaves.len()
+    }
+
+    /// A new group of settings in another. An item of a list has the name of the
+    /// list. `None` when there is too much of it.
+    pub(super) fn inside(&mut self, up: usize, name: Option<&str>) -> Option<usize> {
+        let name = name.map(cut);
+        let name = name.as_deref();
+        let above = &self.levels[up];
+        if above.deep >= MAX_DEEP || self.levels.len() >= MAX_SETTINGS {
+            return None;
+        }
+        self.levels.push(Level {
+            up,
+            deep: above.deep + 1,
+            tls: above.tls || name.is_some_and(meaning::is_tls),
+            named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
+            is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
+            name: name.map_or_else(|| above.name.clone(), Into::into),
+            thing: above.thing,
+        });
+        Some(self.levels.len() - 1)
+    }
+
+    /// The same for what is a thing of its own.
+    pub(super) fn thing(&mut self, up: usize, thing: Thing) -> Option<usize> {
+        let thing = thing.cut();
+        let level = self.inside(up, Some(""))?;
+        self.things.push(thing);
+        self.levels[level].thing = self.things.len() - 1;
+        Some(level)
+    }
+
+    pub(super) fn add(
+        &mut self,
+        level: usize,
+        name: Option<&str>,
+        value: String,
+        line: u32,
+        flat: bool,
+    ) -> Option<()> {
+        if self.leaves.len() >= MAX_SETTINGS {
+            return None;
+        }
+        let own = name.map_or_else(|| self.levels[level].name.clone(), |name| cut(name).into());
+        let before = self.leaves.last();
+        let follows = name.is_none() && before.is_some_and(|before| before.level == level);
+        self.leaves.push(Leaf {
+            level,
+            name: own,
+            value,
+            line,
+            flat,
+            follows,
+        });
+        Some(())
+    }
+
+    /// Kubernetes says in each document what it is. A document is its level and
+    /// where its settings begin.
+    pub(super) fn documents(&mut self, documents: &[(usize, usize)]) {
+        let ends = documents.iter().skip(1).map(|(_, start)| *start);
+        let ends: Vec<_> = ends.chain([self.leaves.len()]).collect();
+        for ((level, start), end) in documents.iter().zip(ends) {
+            let leaves = &self.leaves[*start..end];
+            let find = |up: &str, name: &str| {
+                leaves.iter().find(|leaf| {
+                    let at = &self.levels[leaf.level];
+                    *leaf.name == *name
+                        && match up {
+                            "" => leaf.level == *level,
+                            _ => *at.name == *up && at.up == *level,
+                        }
+                })
+            };
+            let (Some(kind), Some(_)) = (find("", "kind"), find("", "apiVersion")) else {
+                // A schema describes settings, and sets none.
+                if find("", "$schema").is_some_and(|leaf| leaf.value.contains("json-schema.org")) {
+                    let thing = self.levels[*level].thing;
+                    self.things[thing].skip = true;
+                }
+                continue;
+            };
+            let made = Thing {
+                kind: cut(&kind.value).into_owned(),
+                name: find("metadata", "name")
+                    .map_or(String::new(), |leaf| cut(&leaf.value).into_owned()),
+                line: kind.line,
+                skip: kind.value == "CustomResourceDefinition",
+            };
+            let thing = self.levels[*level].thing;
+            self.things[thing] = made;
+        }
+    }
+
+    /// A plan of Terraform has each resource with its kind beside its values, and
+    /// much of it twice: how it was, how it will be, and how it is written.
+    pub(super) fn plan(&mut self) {
+        let is_top = |level: &Level| level.deep == 2;
+        if !self
+            .levels
+            .iter()
+            .any(|at| is_top(at) && &*at.name == "planned_values")
+        {
+            return;
+        }
+        let mut kinds: HashMap<usize, (&str, &str)> = HashMap::new();
+        for leaf in &self.leaves {
+            match &*leaf.name {
+                "type" => kinds.entry(leaf.level).or_default().0 = &leaf.value,
+                "name" => kinds.entry(leaf.level).or_default().1 = &leaf.value,
+                _ => {}
+            }
+        }
+        let mut made = vec![Thing {
+            skip: true,
+            ..Thing::default()
+        }];
+        let skipped = self.things.len();
+        // `algorithm: true` in it means that it is only known once it is made.
+        made.push(Thing::default());
+        let unknown = skipped + 1;
+        let mut of: Vec<usize> = self.levels.iter().map(|level| level.thing).collect();
+        for (at, level) in self.levels.iter().enumerate().skip(1) {
+            if is_top(level) && &*level.name != "planned_values"
+                || &*level.name == "sensitive_values"
+                || of[level.up] == skipped && &*level.name != "after_unknown"
+            {
+                of[at] = skipped;
+            } else if &*level.name == "after_unknown" {
+                of[at] = unknown;
+            } else if let Some((kind, name)) =
+                kinds.get(&level.up).filter(|_| &*level.name == "values")
+            {
+                of[at] = skipped + made.len();
+                made.push(Thing {
+                    kind: cut(kind).into_owned(),
+                    name: cut(name).into_owned(),
+                    line: 1,
+                    skip: false,
+                });
+            } else {
+                of[at] = of[level.up];
+            }
+        }
+        for leaf in &mut self.leaves {
+            if of[leaf.level] == unknown {
+                let is_choice = leaf.value == "true" && meaning::chooses(&leaf.name);
+                leaf.value = if is_choice {
+                    OPEN.to_string()
+                } else {
+                    String::new()
+                };
+            }
+        }
+        for (level, thing) in self.levels.iter_mut().zip(of) {
+            level.thing = thing;
+        }
+        self.things.extend(made);
+    }
+
+    /// The names that lead to a setting, without the ones furthest out.
+    fn shown(&self, leaf: &Leaf) -> String {
+        let mut names = vec![&*leaf.name];
+        let mut level = leaf.level;
+        while level != 0 && names.len() < SHOWN {
+            let name = &*self.levels[level].name;
+            if !name.is_empty() && names.last() != Some(&name) {
+                names.push(name);
+            }
+            level = self.levels[level].up;
+        }
+        names.reverse();
+        names.join(".").replace([OPEN, OPEN_NAMED], "?")
+    }
+
+    /// Tells what all the settings mean.
+    pub(super) fn tell(&self, reader: &mut Reader) {
+        let outer = reader.caller.clone();
+        // Only what can say more about a setting beside it.
+        let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
+        for leaf in &self.leaves {
+            let low = low(&leaf.name);
+            if BESIDE.iter().any(|names| names.contains(&&*low)) {
+                beside
+                    .entry((leaf.level, low))
+                    .or_insert_with(|| cut(&leaf.value));
+            }
+        }
+        let mut said = vec![false; self.things.len()];
+        let mut at = 0;
+        while let Some(leaf) = self.leaves.get(at) {
+            let more = &self.leaves[at + 1..];
+            let count = 1 + more.iter().take_while(|leaf| leaf.follows).count();
+            let list = &self.leaves[at..at + count];
+            at += count;
+            let level = &self.levels[leaf.level];
+            let thing = &self.things[level.thing];
+            // `kubernetes.io/tls` says what else is in it.
+            let is_type = thing.kind == "Secret" && &*leaf.name == "type";
+            if thing.skip || level.is_label || is_type {
+                continue;
+            }
+            let before = reader.said;
+            reader.caller = thing.caller().or_else(|| outer.clone());
+            if matches!(&*leaf.name, "command" | "args" | "entrypoint") {
+                let words = list.iter().map(|leaf| leaf.value.clone()).collect();
+                super::shell::command(reader, words, leaf.line);
+            } else if thing.kind == "Secret" && matches!(&*level.name, "data" | "stringData") {
+                // Certificates in it are found, and nothing else is looked at.
+                if &*level.name == "data" {
+                    super::hidden(reader, &leaf.value, leaf.line);
+                }
+            } else {
+                for leaf in list {
+                    let find = |names: &[&str]| {
+                        let find = |name: &&str| beside.get(&(leaf.level, (*name).to_owned()));
+                        names.iter().find_map(find).map(|value| &**value)
+                    };
+                    // `- name: TLS_MIN_VERSION` with its `value` beside it.
+                    let pair = (&*leaf.name == "value")
+                        .then(|| find(&["name", "key"]))
+                        .flatten();
+                    let shown = match pair {
+                        Some(name) => name.replace([OPEN, OPEN_NAMED], "?"),
+                        None => self.shown(leaf),
+                    };
+                    let setting = Setting {
+                        name: pair.unwrap_or(&leaf.name),
+                        shown: &shown,
+                        value: &leaf.value,
+                        line: leaf.line,
+                        tls: level.tls,
+                        named: level.named,
+                        kind: &thing.kind,
+                        beside: &find,
+                    };
+                    self.one(reader, &setting, leaf);
+                }
+            }
+            said[level.thing] |= reader.said != before;
+        }
+        // Some kinds do cryptography by being there.
+        for (thing, _) in self.things.iter().zip(&said).filter(|(_, said)| !**said) {
+            if !thing.skip {
+                reader.caller = thing.caller();
+                thing.by_itself(reader);
+            }
+        }
+        reader.caller = outer;
+    }
+
+    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf) {
+        let Setting {
+            name, value, line, ..
+        } = *setting;
+        // What encrypts the things that Kubernetes keeps is known by its name.
+        if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
+            return;
+        }
+        let low = low(name);
+        let is_script = matches!(&*low, "run" | "script" | "beforescript" | "afterscript");
+        if is_script || value.trim_end().contains('\n') {
+            let format = is_script.then_some(Format::Shell);
+            return super::embedded(reader, name, value, line, leaf.flat, format);
+        }
+        // `--tls-min-version=VersionTLS12`, wherever arguments are written.
+        if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
+            return reader.setting(&Setting {
+                name,
+                shown: name,
+                value,
+                named: false,
+                tls: false,
+                ..*setting
+            });
+        }
+        reader.setting(setting);
+    }
+
+    /// `aescbc: {keys: [...]}`. The keys are never looked at.
+    fn provider(&self, reader: &mut Reader, leaf: &Leaf) -> bool {
+        let mut level = leaf.level;
+        while level != 0 {
+            let name = &*self.levels[level].name;
+            let algorithm = match name {
+                "aescbc" => "AES-CBC",
+                "aesgcm" => "AES-GCM",
+                "secretbox" => "XSalsa20-Poly1305",
+                _ => {
+                    level = self.levels[level].up;
+                    continue;
+                }
+            };
+            let algorithms = names::algorithms(algorithm).unwrap_or_default();
+            reader.set(&algorithms, name, leaf.line);
+            return true;
+        }
+        false
+    }
+}
+
+fn is_flag(name: &str) -> bool {
+    let rest = name.strip_prefix("--").unwrap_or_default();
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+impl Thing {
+    fn cut(self) -> Self {
+        Self {
+            kind: cut(&self.kind).into_owned(),
+            name: cut(&self.name).into_owned(),
+            ..self
+        }
+    }
+
+    fn caller(&self) -> Option<String> {
+        let is_known = |text: &str| !text.contains([OPEN, OPEN_NAMED]);
+        let name = if is_known(&self.name) {
+            &self.name
+        } else {
+            "?"
+        };
+        match (&*self.kind, name) {
+            ("", _) => None,
+            (kind, "") => Some(kind.to_owned()),
+            (kind, name) => Some(format!("{kind}/{name}")),
+        }
+    }
+
+    /// Nothing in it said anything about cryptography.
+    fn by_itself(&self, reader: &mut Reader) {
+        let line = self.line;
+        match &*self.kind {
+            // What Amazon makes when nothing else is said, by its documentation.
+            "aws_kms_key" | "aws_kms_external_key" | "aws_kms_replica_key" => {
+                let algorithms = names::algorithms("SYMMETRIC_DEFAULT").unwrap_or_default();
+                reader.set(&algorithms, &self.kind, line);
+            }
+            // The issuer makes a key, and its default says of which kind.
+            "Certificate" | "aws_acm_certificate" | "google_kms_crypto_key" => {
+                reader.missed(&self.kind, line, KEYED);
+            }
+            // They take what the key beside them has.
+            "tls_self_signed_cert"
+            | "tls_locally_signed_cert"
+            | "tls_cert_request"
+            | "tls_public_key"
+            | "tls_certificate" => {}
+            kind if names_any(kind) => reader.missed(kind, line, UNKNOWN),
+            _ => {}
+        }
+    }
+}

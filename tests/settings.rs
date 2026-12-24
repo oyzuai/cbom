@@ -1,0 +1,878 @@
+//! Settings and scripts that are made to fool this tool, to break it, or to get
+//! a password out of it.
+
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    sarif,
+    walk::{self, Limits},
+};
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+fn scan(name: &str, text: &str) -> Value {
+    let mut detector = Cryptography::new([]);
+    let bytes = text.as_bytes();
+    walk::bytes(bytes, name, &mut [&mut detector], Limits::default())
+}
+
+fn state(answer: &Value) -> &str {
+    answer["detectors"][0]["state"].as_str().unwrap()
+}
+
+fn unread(answer: &Value) -> String {
+    answer["detectors"][0]["parts"].to_string()
+}
+
+fn names(answer: &Value) -> Vec<&str> {
+    let findings = answer["findings"]["cryptography"].as_array();
+    let findings = findings.into_iter().flatten();
+    findings.map(|of| of["name"].as_str().unwrap()).collect()
+}
+
+/// Everything that this tool can write about a file.
+fn written(name: &str, text: &str) -> String {
+    let answer = scan(name, text);
+    let artifact = [Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }];
+    let (bill, log) = (cyclonedx::bill(&artifact), sarif::log(&artifact));
+    format!("{answer}\n{bill}\n{log}")
+}
+
+/// Every language, by a name that it goes by.
+const FILES: [(&str, &str); 14] = [
+    (
+        "values.yaml",
+        include_str!("corpus/src/settings/chart/values.yaml"),
+    ),
+    (
+        "deployment.yaml",
+        include_str!("corpus/src/settings/chart/templates/deployment.yaml"),
+    ),
+    (
+        "all.yaml",
+        include_str!("corpus/src/settings/kubernetes/all.yaml"),
+    ),
+    (
+        "main.tf",
+        include_str!("corpus/src/settings/terraform/main.tf"),
+    ),
+    (
+        "plan.json",
+        include_str!("corpus/built/terraform-plan.json"),
+    ),
+    (
+        "Dockerfile",
+        include_str!("corpus/src/settings/docker/Dockerfile"),
+    ),
+    (
+        "nginx.conf",
+        include_str!("corpus/src/settings/nginx/nginx.conf"),
+    ),
+    (
+        "openssl.cnf",
+        include_str!("corpus/src/settings/openssl/openssl.cnf"),
+    ),
+    (
+        "sshd_config",
+        include_str!("corpus/src/settings/ssh/sshd_config"),
+    ),
+    ("keys.sh", include_str!("corpus/src/settings/shell/keys.sh")),
+    (
+        "schema.sql",
+        include_str!("corpus/src/settings/sql/schema.sql"),
+    ),
+    (
+        "web.config",
+        include_str!("corpus/src/settings/dotnet/web.config"),
+    ),
+    (
+        "app.config",
+        include_str!("corpus/src/settings/dotnet/app.config"),
+    ),
+    (
+        "machine.config",
+        include_str!("corpus/src/settings/dotnet/machine.config"),
+    ),
+];
+
+/// It has the names of algorithms in it, so that nothing leaves it out only
+/// because it doesn't look like cryptography.
+const SECRET: &str = "Tls-md5-7Hx9QzSecret";
+
+#[test]
+fn a_secret_is_never_repeated() {
+    for (name, text) in [
+        ("a.yaml", "tls:\n  password: SECRET\n  key: SECRET\n  cipher: SECRET\n"),
+        ("a.yaml", "encryption_key: SECRET\nalgorithm: SECRET\njwt_alg: [SECRET, HS256]\n"),
+        ("a.yaml", "ssl_ciphers: SECRET:AES128-SHA\nminTLSVersion: SECRET\ntls_groups: SECRET\n"),
+        ("a.yaml", "tls: |\n  SECRET\n  sha256 SECRET\n"),
+        ("a.yaml", "args: [--tls-password=SECRET, --cipher, SECRET, -pSECRET]\n"),
+        ("a.yaml", "env:\n- name: TLS_KEY\n  value: SECRET\n- {name: CIPHER, value: SECRET}\n"),
+        ("a.yaml", "tls: \"SECRET\n"),
+        ("a.yaml", "tls: {password: SECRET\n"),
+        ("a.yaml", "{{ if }}\nSECRET\n{{ end }}\ntls: {{ .Values.x }}SECRET\n"),
+        ("a.yaml", "{{ include \"SECRET\" . }}\n{{ genCA \"SECRET\" 365 }}\n"),
+        ("a.yaml", "apiVersion: v1\nkind: Secret\nstringData:\n  tls: SECRET\n  a.conf: |\n    ssl_ciphers SECRET;\n"),
+        ("a.json", "{\"cipher\": \"SECRET\", \"tls\": {\"secret\": \"SECRET\"}"),
+        ("a.tf", "variable \"tls\" {\n default = \"SECRET\"\n}\nlocals { cipher = \"SECRET\" }\n"),
+        ("a.tf", "resource \"x\" \"tls\" {\n password = \"SECRET\"\n algorithm = \"SECRET\"\n"),
+        ("a.tf", "x = <<EOF\ncipher SECRET\nEOF\ny = md5(\"SECRET\")\n"),
+        ("Dockerfile", "FROM a\nENV TLS_PASSWORD SECRET\nENV CIPHER=SECRET\nRUN x --md5 SECRET\n"),
+        ("Dockerfile", "FROM a\nRUN echo SECRET | sha256sum && SECRET\nSECRET tls\n"),
+        ("nginx.conf", "server {\n ssl_password SECRET;\n ssl_ciphers SECRET;\n ssl_protocols SECRET;\n}\n"),
+        ("nginx.conf", "server {\n ssl_ecdh_curve SECRET;\n set $tls \"SECRET\";\n ssl_x SECRET"),
+        ("a.cnf", "default_md = SECRET\ninput_password = SECRET\nCipherString = SECRET\nSECRET\nSECRET md5 aes\n"),
+        (".env", "TLS_KEY=SECRET\nTLS_TEXT=\"one\nSECRET\"\nCIPHER=SECRET\n"),
+        ("sshd_config", "Ciphers SECRET\nMACs SECRET\nKexAlgorithms SECRET,SECRET\nFingerprintHash SECRET\n"),
+        ("a.sh", "openssl enc -aes-256-cbc -k SECRET -pass pass:SECRET -K SECRET\nopenssl passwd -6 SECRET\n"),
+        ("a.sh", "openssl dgst -sha256 -hmac SECRET\nopenssl dgst -SECRET x\nopenssl SECRET SECRET\n"),
+        ("a.sh", "mysqldump -pSECRET x\nmysql -pSECRET -e \"SELECT md5('SECRET')\"\n"),
+        ("a.sh", "tool --tls-password SECRET --cipher=SECRET -k SECRET SECRET\nsshpass -p SECRET ssh a\n"),
+        ("a.sh", "TLS_KEY=SECRET CIPHER='SECRET' tool\nexport MD5=SECRET\necho 'SECRET' > tls.conf\n"),
+        ("a.sh", "gpg --passphrase SECRET -c x\ngpg --cipher-algo SECRET -c x\nhtpasswd -bB a b SECRET\n"),
+        ("a.sh", "keytool -genkeypair -keyalg SECRET -storepass SECRET\ncurl -u a:SECRET --ciphers SECRET https://a\n"),
+        ("a.sh", "cat <<EOF > a.conf\ntls SECRET\nEOF\nx <<< SECRET\n$(echo SECRET) tls\n'a SECRET b' x\n"),
+        ("a.sh", "openssl enc -aes-256-cbc -k 'SECRET"),
+        ("a.sql", "CREATE USER a IDENTIFIED WITH SECRET BY 'SECRET';\nCREATE USER b PASSWORD 'SECRET';\n"),
+        ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
+        ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
+        ("a.sql", "CREATE CERTIFICATE c ENCRYPTION BY PASSWORD = 'SECRET';\nSELECT md5('SECRET"),
+        ("web.config", "<a><machineKey validation='SECRET' validationKey='SECRET' decryption='SECRET' decryptionKey='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation='SHA1' validationKey='SECRET' decryption='Auto' decryptionKey='SECRET,IsolateApps'/></a>"),
+        ("web.config", "<a><machineKey validationKey='SECRET' compatibilityMode='SECRET'/><httpRuntime targetFramework='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation=\"SHA1\" validationKey=\"SECRET decryption=\"AES\"/></a>"),
+        ("web.config", "<a><machineKey validationKey='x'SECRET/></a>"),
+        ("web.config", "<a><machineKey SECRET/></a>"),
+        ("web.config", "<a><add key='TlsKey' value='SECRET'/><add key='Cipher' value='SECRET'/><SECRET"),
+        ("web.config", "<a><add name='a' connectionString='Server=a;Password=SECRET;Encrypt=SECRET;SslMode=SECRET;TlsVersion=SECRET'/></a>"),
+        ("web.config", "<a><add name='a' connectionString='Password=\"a;Encrypt=True;SECRET=SECRET\";SECRET'/></a>"),
+        ("web.config", "<a><setting name='TlsPassword'><value>SECRET</value></setting><tls>SECRET</tls></a>"),
+        ("web.config", "<a><EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#SECRET'/><CipherValue>SECRET</CipherValue></a>"),
+        ("web.config", "<a><security mode='SECRET'><transport sslProtocols='SECRET'/><message algorithmSuite='SECRET'/></security></a>"),
+        ("web.config", "<a><cryptoClass a='SECRET'/><membership hashAlgorithmType='SECRET'><add passwordFormat='SECRET'/></membership></a>"),
+        ("web.config", "<a><AppContextSwitchOverrides value='Switch.SECRET=true;SECRET'/><access sslFlags='SECRET'/></a>"),
+        ("web.config", "<a><user name='a' password='SECRET'/><credentials passwordFormat='SHA1'><user password='SECRET'/></credentials></a>"),
+    ] {
+        let said = written(name, &text.replace("SECRET", SECRET));
+        assert!(!said.contains("7Hx9QzSecret"), "{name}: {text}\n{said}");
+    }
+    for (name, text) in FILES {
+        let said = written(name, text);
+        for secret in [
+            "hunter2",
+            "01020304",
+            "41424344",
+            "cGxhbnRlZC1kYXRh",
+            "cGxhbnRlZC1",
+            "LS0tLS1CRUdJTiB",
+            "MIGHAgEA",
+        ] {
+            assert!(!said.contains(secret), "{name}: {said}");
+        }
+    }
+}
+
+#[test]
+fn what_a_variable_or_a_template_chooses_is_not_guessed() {
+    for (name, text) in [
+        ("a.yaml", "jwt:\n  algorithm: {{ .Values.alg | default \"HS256\" }}\n"),
+        ("a.yaml", "{{ if .Values.a }}\nalgorithm: {{ .Values.alg }}\n{{ end }}\n"),
+        ("a.yaml", "ssl_ciphers: {{ .Values.ciphers }}\n"),
+        ("a.yml", "env:\n  JWT_ALGORITHM: ${{ inputs.alg }}\n"),
+        ("a.tf", "resource \"tls_private_key\" \"a\" {\n  algorithm = var.algorithm\n}\n"),
+        ("a.tf", "resource \"tls_private_key\" \"a\" {\n  algorithm = var.x ? \"RSA\" : \"ED25519\"\n}\n"),
+        ("a.tf", "locals {\n  cipher = \"aes-${var.bits}-gcm\"\n}\n"),
+        ("plan.json", "{\"planned_values\":{\"root_module\":{\"resources\":[]}},\"resource_changes\":[{\"change\":{\"after\":{},\"after_unknown\":{\"id\":true,\"algorithm\":true}}}]}"),
+        ("Dockerfile", "FROM a\nRUN openssl dgst -$HASH a\n"),
+        ("Dockerfile", "FROM a\nRUN ssh-keygen -t ${TYPE:-rsa} -f a\n"),
+        ("nginx.conf", "server {\n  ssl_ciphers $ciphers;\n}\n"),
+        ("a.cnf", "default_md = $ENV::DIGEST\n"),
+        (".env", "CIPHER=${OTHER}\n"),
+        ("a.sh", "openssl enc \"-$cipher\" -in a\n"),
+        ("a.sh", "openssl genpkey -algorithm \"$(cat kind)\"\n"),
+        ("a.sh", "\"$TOOL\" --cipher \"$CIPHER\"\n"),
+        ("web.config", "<a><machineKey validation='#{Validation}'/></a>"),
+        ("web.config", "<a><machineKey validation='$(Kind)' decryption='__Kind__'/></a>"),
+        ("web.config", "<a><add key='JwtAlgorithm' value='%ALG%'/></a>"),
+        ("web.config", "<a><add connectionString='Server=a;Encrypt={{Encrypt}}'/></a>"),
+        ("web.config", "<a><message algorithmSuite='#{Suite}'/></a>"),
+        ("a.sql", "SELECT digest(x, kind) FROM a;\n"),
+        ("a.sql", "SELECT hmac(x, 'k', :'kind');\n"),
+        ("a.sql", "SELECT encrypt(x, 'k', 'aes-' || mode);\n"),
+    ] {
+        let answer = scan(name, text);
+        let named = names(&answer);
+        assert!(named.iter().all(|name| *name == "TLS"), "{text}: {named:?}");
+        assert_ne!(state(&answer), "covered", "{text}");
+        let said = unread(&answer);
+        assert!(said.contains("a variable or template chooses"), "{text}: {said}");
+    }
+}
+
+#[test]
+fn what_is_turned_off_is_not_in_use() {
+    for (name, text, gone) in [
+        (
+            "nginx.conf",
+            "server { ssl_ciphers AES128-SHA:RC4-SHA:!RC4; }\n",
+            "RC4",
+        ),
+        (
+            "nginx.conf",
+            "server { ssl_ciphers DES-CBC3-SHA:AES128-SHA:-3DES; }\n",
+            "3DES",
+        ),
+        ("a.yaml", "tls:\n  enabled: false\n", "TLS"),
+        ("a.yaml", "tls: false\n", "TLS"),
+        (
+            "a.tf",
+            "resource \"aws_ebs_volume\" \"a\" {\n  encrypted = false\n}\n",
+            "AES",
+        ),
+        ("sshd_config", "Port 22\nMACs -hmac-md5\n", "MD5"),
+        (
+            "web.config",
+            "<a><!-- <machineKey validation='MD5'/> --></a>",
+            "MD5",
+        ),
+        (
+            "web.release.config",
+            "<a><machineKey validation='MD5' xdt:Transform='Remove'/></a>",
+            "MD5",
+        ),
+        (
+            "web.config",
+            "<a><add connectionString='Server=a;Encrypt=False;SslMode=None'/></a>",
+            "TLS",
+        ),
+        (
+            "web.config",
+            "<a><access sslFlags='None'/><forms requireSSL='false'/></a>",
+            "TLS",
+        ),
+        ("a.sh", "# md5sum a\necho md5\n", "MD5"),
+        (
+            "a.sql",
+            "-- md5('a')\n/* sha1('a') */ SELECT 'md5(1)';\n",
+            "MD5",
+        ),
+    ] {
+        let answer = scan(name, text);
+        let named = names(&answer);
+        assert!(
+            !named.iter().any(|name| name.contains(gone)),
+            "{text}: {named:?}"
+        );
+    }
+    let answer = scan("a.yaml", "ssl_protocols: \"all -SSLv3 -TLSv1\"\n");
+    let versions = answer["findings"].to_string();
+    assert!(
+        !versions.contains("SSLv3") && !versions.contains("\"1.0\""),
+        "{versions}"
+    );
+    assert!(unread(&answer).contains("as a group"), "{answer}");
+}
+
+#[test]
+fn what_is_not_written_correctly_is_reported() {
+    for (name, text) in [
+        ("a.yaml", "tls:\n  a: \"never ends\n  cipher: aes-128-gcm\n"),
+        ("a.yaml", "a: {b: [c}\ncipher: aes-128-gcm\n"),
+        ("a.yaml", "a: {{ .Values.a\ncipher: aes-128-gcm\n"),
+        ("a.json", "{\"a\": [1, 2}\n"),
+        (
+            "a.tf",
+            "resource \"a\" \"b\" {\n  cipher = \"aes-128-gcm\"\n",
+        ),
+        ("a.tf", "a = <<EOF\ncipher\n"),
+        ("Dockerfile", "FROM a\nRUN <<EOF\nmd5sum a\n"),
+        ("nginx.conf", "server {\n  ssl_protocols TLSv1.2;\n"),
+        ("a.sh", "echo 'never ends\nmd5sum a\n"),
+        ("a.sh", "cat <<EOF\nmd5sum a\n"),
+        ("a.sql", "SELECT 'never ends;\nSELECT md5(a);\n"),
+        ("web.config", "<a><machineKey validation='SHA1'></a>"),
+        (
+            "web.config",
+            "<a b='never ends><machineKey validation='SHA1'/></a>",
+        ),
+        ("web.config", "<a><!-- never ends"),
+    ] {
+        let answer = scan(name, text);
+        let said = unread(&answer);
+        assert!(said.contains("not written correctly"), "{text}: {said}");
+    }
+}
+
+/// Numbers that look random and are the same in each run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end.max(1) as u64) as usize
+    }
+}
+
+#[test]
+fn damaged_settings() {
+    const ODD: &[u8] = b"\"'`{}[]()$<>#\\|&;:=,-*/%!~@\n\t \0\x01\xff\xc3";
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    for (name, text) in FILES {
+        for round in 0..150 {
+            let mut bytes = text.as_bytes().to_vec();
+            if round % 3 == 0 {
+                bytes.truncate(numbers.below(bytes.len()));
+            }
+            for _ in 0..numbers.below(6) {
+                let at = numbers.below(bytes.len());
+                let odd = ODD[numbers.below(ODD.len())];
+                match numbers.below(3) {
+                    0 if at < bytes.len() => bytes[at] = odd,
+                    1 if at < bytes.len() => drop(bytes.remove(at)),
+                    _ => bytes.insert(at, odd),
+                }
+            }
+            let mut detector = Cryptography::new([]);
+            let answer = walk::bytes(&bytes, name, &mut [&mut detector], Limits::default());
+            // A reader that breaks is caught, and it says so.
+            assert!(!unread(&answer).contains("broke"), "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_text_cannot_take_long() {
+    let many = |part: &str| part.repeat((2 << 20) / part.len());
+    let long = |part: &str| part.repeat((256 << 10) / part.len());
+    let mut texts: Vec<(&str, String)> = Vec::new();
+    for part in [
+        "[",
+        "{a: ",
+        "- ",
+        "\"",
+        "'",
+        "a: b\n",
+        "- a\n",
+        "a:\n- ",
+        "? ",
+        "&a ",
+        "*a\n",
+        "{{",
+        "{{ if }}",
+        "{{ sha256sum }}",
+        "cipher: aes\n",
+        "| \n",
+        "---\n",
+        "tls: RC4:!RC4:\n",
+        " a\n",
+        "- - a\n",
+        "a: >\n",
+    ] {
+        texts.push(("a.yaml", many(part)));
+    }
+    for part in ["{\"a\":", "[1,", "{\"tls\":{\"cipher\":\"RC4\"}},"] {
+        texts.push(("a.json", format!("[{}", many(part))));
+    }
+    for part in [
+        "a {\n",
+        "a = [",
+        "\"${",
+        "a = <<E\n",
+        "a = md5(",
+        "/*",
+        "a = 1\n",
+        "a = \"x\"\n",
+        "(",
+        "${md5(\"a\")}",
+        "tls = \"RC4\"\n",
+    ] {
+        texts.push(("a.tf", many(part)));
+    }
+    for part in [
+        "RUN <<A <<B\n",
+        "RUN a \\\n",
+        "ENV A=B\n",
+        "RUN md5sum a\n",
+        "ONBUILD ",
+        "RUN [\"a\"]\n",
+        "#\n",
+    ] {
+        texts.push(("Dockerfile", format!("FROM a\n{}", many(part))));
+    }
+    for part in [
+        "a {",
+        "a b;",
+        "ssl_ciphers AES128-SHA;",
+        "\"",
+        "}",
+        "ssl_ciphers !RC4:",
+        "a ",
+    ] {
+        texts.push((
+            "nginx.conf",
+            format!("server {{ listen 443 ssl;\n{}", many(part)),
+        ));
+    }
+    for part in [
+        "[a]\n",
+        "a = $b",
+        "a = b\\\n",
+        "Ciphers = RC4:!RC4\n",
+        "a",
+        "$ENV::",
+    ] {
+        texts.push(("a.cnf", many(part)));
+    }
+    for part in ["Ciphers aes128-ctr\n", "Ciphers !a,", "Match all\n"] {
+        texts.push(("sshd_config", many(part)));
+    }
+    for part in [
+        "$(",
+        "`",
+        "((",
+        "${a:-",
+        "<<A ",
+        "<<A\n",
+        "a|",
+        "a;",
+        "if ",
+        "case a in ",
+        "{ ",
+        "\"$(",
+        "a=(",
+        "md5sum a\n",
+        "sh -c '",
+        "[[ ",
+        "\\\n",
+        "a () {\n",
+        "$((",
+        "openssl enc -",
+        "a \"b\" ",
+        "sudo ",
+        "A=B ",
+    ] {
+        texts.push(("a.sh", format!("#!/bin/sh\n{}", many(part))));
+    }
+    for part in [
+        "(",
+        "md5(",
+        "$$",
+        "$a$",
+        "/*",
+        "'a",
+        "md5(a),",
+        "SELECT md5(a);\n",
+        "digest(a, ",
+        "\"",
+        "SET a = 'b';\n",
+        "CREATE FUNCTION a() AS '",
+        "--\n",
+    ] {
+        texts.push(("a.sql", many(part)));
+    }
+    for part in [
+        "<a>",
+        "<a/>",
+        "<a b='c'/>",
+        "<!--",
+        "<![CDATA[",
+        "<machineKey validation='SHA1'/>",
+        "<security mode='Transport'>",
+        "<wsHttpBinding>",
+        "<add key='tls' value='x;y=z;'/>",
+        "&#60;",
+        "& ",
+        "<x>__a</x>",
+        "\n<b\n c='1'\n",
+    ] {
+        texts.push(("web.config", format!("<a>{}", many(part))));
+    }
+    for part in [
+        "__a",
+        "%a",
+        "#{a",
+        "{{",
+        "Encrypt=True;",
+        "a=b,",
+        "&lt;",
+        "&",
+    ] {
+        let value = many(part);
+        texts.push((
+            "web.config",
+            format!("<a><add key='a' value='{value}'/></a>"),
+        ));
+    }
+    let many_attributes = many("a='1' ");
+    texts.push(("web.config", format!("<a {many_attributes}/>")));
+    // One value alone.
+    for (name, start, part) in [
+        ("a.yaml", "ssl_ciphers: ", "RC4-SHA:"),
+        ("a.yaml", "ssl_ciphers: ", "!RC4:RC4-SHA:"),
+        ("a.yaml", "algorithm: ", "HS256,"),
+        ("a.yaml", "ssl_protocols: ", "TLSv1.2 "),
+        ("a.yaml", "tls_groups: ", "X25519:"),
+        ("sshd_config", "Ciphers ", "aes128-ctr,"),
+        ("a.sh", "openssl ciphers ", "RC4-SHA:"),
+        ("a.sh", "echo ", "md5 "),
+        ("web.config", "<a sslProtocols='", "Tls12,"),
+    ] {
+        texts.push((name, format!("{start}{}\n", long(part))));
+    }
+    let threads: Vec<_> = (0..4)
+        .map(|own| {
+            let part: Vec<_> = texts.iter().skip(own).step_by(4).cloned().collect();
+            std::thread::spawn(move || {
+                for (name, text) in part {
+                    let start = Instant::now();
+                    if std::env::var_os("SHOW").is_some() {
+                        eprintln!("begin {name} {}", &text[..40.min(text.len())]);
+                    }
+                    let answer = scan(name, &text);
+                    let took = start.elapsed();
+                    let begins: String = text.chars().take(50).collect();
+                    assert!(
+                        took < Duration::from_secs(20),
+                        "{name} {begins:?}: {took:?}"
+                    );
+                    let size = answer.to_string().len();
+                    assert!(size < 4 << 20, "{name} {begins:?}: {size} bytes");
+                    if std::env::var_os("SHOW").is_some() {
+                        eprintln!("{took:?} {name} {begins:?}");
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+fn a_place_is_the_line_in_the_file() {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    for (file, code, name) in [
+        ("keys.sh", "sha1sum < a", "SHA-1"),
+        ("keys.sh", "ssl_protocols TLSv1.2", "TLS"),
+        ("schema.sql", "'sha224'", "HMAC-SHA-224"),
+        ("Dockerfile", "dhparam", "DH-2048"),
+        ("kubernetes.yaml", "-sha3-512", "SHA3-512"),
+        ("nginx.conf", "Ciphersuites", "ChaCha20-Poly1305"),
+        ("sshd_config", "umac", "UMAC"),
+    ] {
+        let text = fs::read_to_string(built.join(file)).unwrap();
+        let line = 1 + text.lines().position(|line| line.contains(code)).unwrap();
+        let answer = scan(file, &text);
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let found = findings.iter().any(|finding| {
+            finding["name"] == name && finding.to_string().contains(&format!("\"line\":{line},"))
+        });
+        assert!(found, "{file}: {name} in line {line}: {answer}");
+    }
+}
+
+/// Each of these once made two functions call each other until the stack was full.
+#[test]
+fn a_version_that_is_written_apart_has_an_end() {
+    for value in ["TLS1 2", "TLS- 1", "T LS1", "TLS1 2, T LS1 : TLS- 1"] {
+        for name in ["Protocol", "MinProtocol", "ssl_protocols", "protocol"] {
+            for (file, text) in [
+                ("openssl.cnf", format!("{name} = {value}\n")),
+                ("nginx.conf", format!("server {{ {name} {value}; }}\n")),
+                ("a.yaml", format!("tls:\n  {name}: \"{value}\"\n")),
+                (".env", format!("TLS_{name}=\"{value}\"\n")),
+            ] {
+                scan(file, &text);
+            }
+        }
+    }
+}
+
+/// A long name is not copied for each of the many settings under it.
+#[test]
+fn a_long_name_is_not_used_again_and_again() {
+    let long = "x".repeat(2 << 20);
+    let settings = "  ssl_ciphers: zz\n".repeat(100_000);
+    let head = format!("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {long}\n");
+    let started = std::time::Instant::now();
+    for (name, text) in [
+        (
+            "a.yaml",
+            format!("ssl_{long}: [{}]\n", "zz,".repeat(200_000)),
+        ),
+        ("a.yaml", format!("{head}a:\n{settings}")),
+        (
+            "a.tf",
+            format!(
+                "resource \"tls_private_key\" \"{long}\" {{\n{}}}\n",
+                "  algorithm = \"RSA\"\n".repeat(100_000)
+            ),
+        ),
+    ] {
+        assert!(written(name, &text).len() < 4 << 20, "{name}");
+    }
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
+#[test]
+fn a_command_that_another_one_runs_is_read() {
+    for (name, text) in [
+        ("a.sh", "find . -type f -exec md5sum {} \\;\n"),
+        ("a.sh", "find . -name a -o -exec md5sum {} +\n"),
+        ("a.sh", "function g { md5sum x; }\ng\n"),
+        ("a.sh", "trap \"openssl md5 x\" EXIT\n"),
+        ("a.sh", "ssh -p 22 -i key host openssl md5 x\n"),
+        ("a.sh", "f() { \"$@\"; }\nf openssl md5 x\n"),
+        ("a.sh", "eval \"openssl md5 x\"\n"),
+        ("a.sh", "$SUDO openssl md5 x\n"),
+        ("a.sql", "EXECUTE 'select md5(1)';\n"),
+        ("a.sql", "EXEC('select md5' || '(1)');\n"),
+    ] {
+        let answer = scan(name, text);
+        let named = names(&answer);
+        assert!(named.contains(&"MD5"), "{text}: {named:?}");
+    }
+}
+
+/// Finding nothing in these must not look as if nothing was there.
+#[test]
+fn what_is_only_known_when_it_runs_is_said() {
+    const RUNS: &str = "runs a command that is only known when it runs";
+    const GONE: &str = "runs a script that is not there";
+    const OTHER: &str = "is in the language that `SHELL` names";
+    for (name, text, reason) in [
+        ("a.sh", "eval \"$X\"\n", RUNS),
+        ("a.sh", "eval \"$(ssh-agent -s)\"\n", RUNS),
+        ("a.sh", "curl https://a/b | sh\n", RUNS),
+        ("a.sh", "curl https://a/b |\n  sudo bash -s -- -y\n", RUNS),
+        ("a.sh", "echo aaaa | base64 -d | bash\n", RUNS),
+        ("a.sh", "sh -c \"$1\"\n", RUNS),
+        ("a.sh", "\"$TOOL\" x\n", RUNS),
+        ("a.sh", ". ./gone.sh\n", GONE),
+        ("a.sh", "bash scripts/gone.sh\n", GONE),
+        ("a.sql", "EXECUTE 'select ' || x;\n", RUNS),
+        (
+            "Dockerfile",
+            "FROM a\nSHELL [\"python3\", \"-c\"]\nRUN import hashlib\n",
+            OTHER,
+        ),
+    ] {
+        let answer = scan(name, text);
+        assert_ne!(state(&answer), "covered", "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+    }
+    // Everything that these run is there.
+    for text in [
+        "bash a.sh\n",
+        ". /etc/os-release\n",
+        "echo a | sh -c 'cat'\n",
+    ] {
+        assert_eq!(state(&scan("a.sh", text)), "covered", "{text}");
+    }
+}
+
+/// The setting and line of each finding with this name.
+fn places(answer: &Value, name: &str) -> Vec<(String, u64)> {
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let places = findings
+        .iter()
+        .filter(|finding| finding["name"] == name)
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+    let place = |of: &Value| {
+        let setting = of["symbol"].as_str().unwrap().to_owned();
+        (setting, of["line"].as_u64().unwrap())
+    };
+    places.map(place).collect()
+}
+
+#[test]
+fn the_keys_of_asp_net_are_told_by_their_place_alone() {
+    let key = "0123456789abcdef".repeat(4);
+    let text = format!(
+        "<a>\n<machineKey validation='SHA1'\nvalidationKey='{key}'\ndecryption='AES'\ndecryptionKey='{key}'/></a>"
+    );
+    let answer = scan("web.config", &text);
+    let one = |name: &str, line| vec![(name.to_owned(), line)];
+    let key_of = |name: &str| places(&answer, name);
+    assert_eq!(key_of("HMAC-SHA-1 secret key"), one("validationKey", 3));
+    assert_eq!(key_of("AES-256 secret key"), one("decryptionKey", 5));
+    for value in ["AutoGenerate,IsolateApps", "#{Key}", ""] {
+        let text = format!("<a><machineKey validation='SHA1' validationKey='{value}'/></a>");
+        let answer = scan("web.config", &text);
+        assert_eq!(names(&answer), ["HMAC-SHA-1"], "{value}");
+    }
+}
+
+#[test]
+fn settings_of_the_classic_net_framework() {
+    for (text, found, missed) in [
+        ("<machineKey validation='AES' decryption='Auto'/>", "AES HMAC-SHA-1", ""),
+        ("<machineKey validation='3DES' decryption='DES'/>", "3DES DES HMAC-SHA-1", ""),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='#{Key}'/>", "HMAC-SHA-1", "a variable or template"),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='0123456789abcdef'/>", "DES DES secret key HMAC-SHA-1", ""),
+        ("<machineKey validation='alg:HMACSHA384'/>", "HMAC-SHA-384", ""),
+        ("<machineKey validation='alg:Own.Hash'/>", "", "not known"),
+        ("<machineKey/>", "", "its own default"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework20SP2'/>", "HMAC-SHA-256", "before version 4.5"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework45'/><httpRuntime targetFramework='4.0'/>", "HMAC-SHA-256", ""),
+        ("<httpRuntime targetFramework='4.0'/>", "", "before version 4.5"),
+        ("<httpRuntime targetFramework='4.5'/>", "", ""),
+        ("<httpRuntime targetFramework='4.7.2'/>", "", ""),
+        ("<membership><providers><add passwordFormat='Clear'/></providers></membership>", "", ""),
+        ("<membership><providers><add passwordFormat='Hashed'/></providers></membership>", "", "its own default"),
+        ("<membership hashAlgorithmType='SHA1'><providers><add passwordFormat='Hashed'/></providers></membership>", "SHA-1", ""),
+        ("<forms><credentials passwordFormat='MD5'/></forms>", "MD5", ""),
+        ("<basicHttpBinding><binding><security mode='Transport'/></binding></basicHttpBinding>", "TLS", ""),
+        ("<basicHttpBinding><binding><security mode='None'/></binding></basicHttpBinding>", "", ""),
+        ("<netTcpBinding><binding><security mode='Transport'/></binding></netTcpBinding>", "", "does not say with which"),
+        ("<wsHttpBinding><binding><security mode='Message'/></binding></wsHttpBinding>", "", "its own default"),
+        ("<wsHttpBinding><binding><security mode='Message'><message algorithmSuite='Basic128'/></security></binding></wsHttpBinding>", "AES-128 RSAES-OAEP SHA-1", ""),
+        ("<transport sslProtocols='None'/>", "TLS", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=true'/>", "", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=false'/>", "", ""),
+        ("<connectionStrings configProtectionProvider='DataProtectionConfigurationProvider'/>", "DPAPI", ""),
+        ("<SignatureMethod Algorithm='http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'/>", "RSASSA-PKCS1 SHA-256", ""),
+        ("<DigestMethod Algorithm='http://www.w3.org/2000/09/xmldsig#sha1'/>", "SHA-1", ""),
+        ("<Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>", "", ""),
+        ("<add key='StorageConnection' value='DefaultEndpointsProtocol=https;AccountName=a;AccountKey=b'/>", "TLS", ""),
+        ("<runtime><assemblyBinding><dependentAssembly><assemblyIdentity name='System.Security.Cryptography.Algorithms' publicKeyToken='b03f5f7f11d50a3a'/></dependentAssembly></assemblyBinding></runtime>", "", ""),
+        ("<compilation><assemblies><add assembly='BouncyCastle.Crypto, Version=1.8.0.0'/></assemblies></compilation>", "", ""),
+    ] {
+        let answer = scan("web.config", &format!("<configuration>{text}</configuration>"));
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named.join(" "), found, "{text}: {answer}");
+        let said = unread(&answer);
+        match missed {
+            "" => assert_eq!(state(&answer), "covered", "{text}: {said}"),
+            missed => assert!(said.contains(missed), "{text}: {said}"),
+        }
+    }
+    let answer = scan("a.config", "<a><transport sslProtocols='Tls|Tls11'/></a>");
+    let versions = answer["findings"].to_string();
+    assert!(
+        versions.contains("\"1.0\"") && versions.contains("\"1.1\""),
+        "{versions}"
+    );
+}
+
+/// Settings that are in a file which isn't there could be anything.
+#[test]
+fn settings_that_are_not_there_are_said() {
+    const GONE: &str = "includes settings that are not there";
+    let nginx = |of: &str| format!("server {{\n  listen 443 ssl;\n  include {of};\n}}\n");
+    let cases = [
+        ("nginx.conf", nginx("/etc/nginx/ssl.conf"), "ssl.conf"),
+        ("nginx.conf", nginx("conf.d/*.conf"), "conf.d/a.conf"),
+        (
+            "nginx.conf",
+            "http { include conf.d/*.conf; }\n".to_owned(),
+            "conf.d/b.conf",
+        ),
+        (
+            "nginx.conf",
+            "include conf.d/*.conf;\n".to_owned(),
+            "conf.d/b.conf",
+        ),
+        ("nginx.conf", nginx("\"sites/$host.conf\""), ""),
+        (
+            "sshd_config",
+            "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n".to_owned(),
+            "sshd_config.d/50-a.conf",
+        ),
+        (
+            "openssl.cnf",
+            ".include /etc/ssl/other.cnf\n[req]\ndefault_md = sha256\n".to_owned(),
+            "other.cnf",
+        ),
+        (
+            "openssl.cnf",
+            ".include = conf.d\n[req]\ndefault_md = sha256\n".to_owned(),
+            "conf.d/a.cnf",
+        ),
+        (
+            "web.config",
+            "<configuration><system.web><machineKey configSource=\"Config\\Keys.config\"/></system.web></configuration>".to_owned(),
+            "Config/Keys.config",
+        ),
+    ];
+    for (index, (name, text, other)) in cases.into_iter().enumerate() {
+        let alone = scan(name, &text);
+        assert!(unread(&alone).contains(GONE), "{text}: {}", unread(&alone));
+        assert_ne!(state(&alone), "covered", "{text}");
+        if other.is_empty() {
+            continue;
+        }
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let _ = fs::remove_dir_all(&folder);
+        for (path, text) in [(name, &*text), (other, "# nothing\n")] {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
+    }
+    let said = unread(&scan("nginx.conf", &nginx("mime.types")));
+    assert!(!said.contains(GONE), "{said}");
+}
+
+#[test]
+fn what_protects_sections_of_net_settings_is_named() {
+    let provider = |more: &str| {
+        format!("<configuration><configProtectedData><providers><add name=\"p\" type=\"System.Configuration.{more}/></providers></configProtectedData></configuration>")
+    };
+    for (text, expected) in [
+        (provider("RsaProtectedConfigurationProvider\""), vec!["3DES", "RSAES-PKCS1"]),
+        (
+            provider("RsaProtectedConfigurationProvider, System.Configuration\" useOAEP=\"true\" useFIPS=\"true\""),
+            vec!["AES", "RSAES-OAEP"],
+        ),
+        (provider("DpapiProtectedConfigurationProvider\""), vec!["DPAPI"]),
+        (
+            "<a><connectionStrings configProtectionProvider=\"RsaProtectedConfigurationProvider\"/></a>".to_owned(),
+            vec!["RSA"],
+        ),
+    ] {
+        let answer = scan("web.config", &text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+    }
+    let open = provider("RsaProtectedConfigurationProvider\" useFIPS=\"#{Fips}\"");
+    let said = unread(&scan("web.config", &open));
+    assert!(said.contains("a variable or template chooses"), "{said}");
+}
+
+/// Each text in an element uses its name again.
+#[test]
+fn a_long_name_in_net_settings_is_not_used_again_and_again() {
+    let long = "x".repeat(2 << 20);
+    let started = Instant::now();
+    for text in [
+        format!(
+            "<a><b name=\"{long}\">{}</b></a>",
+            "<value>ssl</value>".repeat(100_000)
+        ),
+        format!("<{long}>{}</{long}>", "t<a/>".repeat(200_000)),
+    ] {
+        assert!(written("web.config", &text).len() < 4 << 20);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}

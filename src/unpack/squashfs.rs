@@ -62,6 +62,7 @@ enum Inode {
         size: u32,
     },
     File(Contents),
+    Link(Vec<u8>),
     Other,
 }
 
@@ -157,7 +158,7 @@ impl Squash<'_> {
                     Packing::Xz => compress::Kind::Xz,
                     _ => compress::Kind::Zstandard,
                 };
-                let opened = compress::open(kind, packed, packed, 64 << 20)?;
+                let opened = compress::open(kind, packed, packed, 64 << 20, &self.meter);
                 read(&mut opened.ok_or_else(damaged)?)
             }
             Packing::Lzo => lzo::unpack(packed, most).ok_or_else(damaged),
@@ -258,7 +259,17 @@ impl Squash<'_> {
                     &rest[28..36],
                 )?
             }
-            3..=7 | 10..=14 => Inode::Other,
+            3 | 10 => {
+                let rest = self.take(&mut cursor, 8)?;
+                // Linux takes none that is longer than this.
+                let size = u32_at(&rest, 4) as usize;
+                if size > 64 << 10 {
+                    return Err(damaged());
+                }
+                self.meter.pay(size)?;
+                Inode::Link(self.take(&mut cursor, size)?)
+            }
+            4..=7 | 11..=14 => Inode::Other,
             _ => return Err(damaged()),
         })
     }
@@ -384,6 +395,7 @@ impl Tree for Squash<'_> {
                         Node::Folder(number.into(), place)
                     }
                     Ok(Inode::File(_)) => Node::File(Place::File(place)),
+                    Ok(Inode::Link(to)) => Node::Link(to),
                     Ok(Inode::Other) => Node::Nothing,
                     Err(_) => Node::Unread(tree::BROKEN),
                 };

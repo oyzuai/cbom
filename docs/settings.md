@@ -1,0 +1,106 @@
+# Settings and scripts
+
+Much cryptography is chosen outside any program: the versions of TLS a server takes,
+the ciphers it offers, the kind of key a certificate gets, whether a disk is
+encrypted. This is how those files are read. The code is in `src/crypto/settings.rs`
+and the folder beside it.
+
+![A file goes to the reader for its language, which gives settings and commands to a table of what they mean](settings.svg)
+
+| Language | Files |
+| --- | --- |
+| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, any other |
+| Terraform | `.tf`, `.tfvars`, `.hcl` |
+| Dockerfile | Its commands, variables and the scripts in it |
+| nginx | By what is in the file, since its settings have no name of their own |
+| Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
+| SSH | `sshd_config`, `ssh_config` |
+| Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
+| SQL | Functions that hash and encrypt, how passwords are kept, TLS |
+| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
+
+A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
+in Terraform, SQL in a command. It goes to its own reader, and what is found has the
+line in the file it was written in.
+
+## One table for all
+
+Each reader only takes its language apart. What a setting means is in one place,
+`settings/meaning.rs`, because `ssl_ciphers`, `sslCiphers` and
+`nginx.ingress.kubernetes.io/ssl-ciphers` are the same thing. Names of algorithms,
+suites and groups are in `settings/names.rs`.
+
+A list of cipher suites is taken apart: each finding of TLS has the suites, and the
+algorithms in them are findings of their own at the same place. Such a finding has the
+evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
+is the script's `own-call`.
+
+## What isn't known
+
+- **A variable or a template chooses it.** `algorithm = var.kind` and
+  `{{ .Values.cipher }}` are reported as chosen when it is used. A default that is
+  written beside the choice isn't taken for the answer.
+- **It is a group.** What `HIGH`, `DEFAULT` or a cloud's ready-made policy has in it
+  depends on the program that reads it, so it is reported as left to that. Versions of
+  TLS that a policy's own documentation gives are listed.
+- **It isn't understood.** A setting that names cryptography in a way that no rule
+  fits is reported with its name and line.
+- **It is not written correctly.** The file is reported from the line on where reading
+  it ended.
+- **A script runs what isn't written in it.** `eval "$X"`, `curl … | sh` and
+  `"$TOOL" x` are reported as running a command that is only known when it runs, and
+  `. ./other.sh` as running a script that is not there, unless a file with that name
+  was read, wherever it is.
+- **It is in another file.** `include` in nginx, SSH, OpenSSL and MySQL and
+  `configSource` in .NET are reported when no such file was read. For `conf.d/*.conf`
+  one has to be in a folder with that name. The files that nginx itself brings, such
+  as `mime.types`, set nothing here and are left out.
+
+`!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
+of a list is.
+
+A few settings only say *on*. Where a provider's documentation names the algorithm, as
+Amazon's does for its disks and databases, it is listed. In China some of Amazon's
+services use others, which can't be told from the file. Everywhere else it is reported
+as encryption without an algorithm.
+
+## The classic .NET Framework
+
+Some of its settings mean something that their names don't say, so they are read before
+the table is asked, as Microsoft's documentation has them:
+
+- `machineKey` protects cookies and view state. `validation="SHA1"` is an HMAC with
+  SHA-1, and `AES` or `3DES` there is a cipher and that HMAC. `decryption="Auto"` is AES,
+  or DES if the key has 8 bytes. `validationKey` and `decryptionKey` are secrets: that one is
+  written there is a finding of its own, a secret key, with its line and nothing else.
+  The length of a key for AES is told, since it is part of the algorithm.
+- `httpRuntime targetFramework` below 4.5, or a `compatibilityMode` for 2.0, keeps the
+  older way to protect cookies. No setting names the algorithms of it, so it is reported.
+- `algorithmSuite` of WCF, such as `Basic256Sha256`, is a cipher, a digest and the way a
+  key is sent. `Transport` is TLS over HTTP, and over TCP only with a certificate.
+- `sslProtocols="Tls"` is version 1.0 there, and `None` leaves it to Windows.
+- A switch that brings back what older versions did for TLS is reported.
+- A connection string is taken apart for whether it asks for TLS.
+- Where a transformation takes a setting out, it isn't in use.
+
+Names of classes and assemblies aren't settings. What is in them is found where they are.
+
+## Secrets
+
+These files are full of passwords. The value of a setting is never written into the
+answer, neither in a finding nor in what wasn't read: only the name of the setting, the
+line and, when it is one, the name of an algorithm from this tool's own tables.
+Names are shown: of settings, of the resources they belong to, and of the programs a
+script starts. A password that someone uses as such a name would be seen. A
+Secret of Kubernetes is only looked through for certificates and keys. The tests put a
+password into every place where one can be, and look for it in all that is written.
+
+## Choices
+
+- The parsers are written here. A general one stops at the first template, has no lines
+  for its values, or can be made to take minutes. These read what settings are written
+  in, and report the rest.
+- Names are cut to 256 letters where they are read, and what calls itself has a limit
+  to its depth, so that a small file can't take minutes or all memory.
+- Reading settings alone never makes a file of a program count as read. A script and a
+  file of SQL do count, since they are the program.
