@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -54,6 +54,18 @@ the lists under the table say what is known to go wrong.
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
+<<<<<<< HEAD
+=======
+| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+>>>>>>> origin/main
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -62,8 +74,27 @@ the lists under the table say what is known to go wrong.
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
+| .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
+| .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
+| .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| CloudFormation | Template | In part, and it says so | 2 of 2 | 1 of 1 | 3 of 3 | – | – | 1 of 1 | – | – |
+| PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | App with its dependencies and a page | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
+| PHP | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Ruby | Gem | In part, and it says so | 5 of 5 | 5 of 5 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | App with its gems | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Ruby | Gem without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Perl | CPAN package | In part, and it says so | 4 of 4 | 5 of 5 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
+| Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
 
 ## Not found
 
@@ -73,8 +104,8 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. Python is not read yet.
-  In: Python (Wheel).
+- MD5. Compiled Python is not read without its source.
+  In: Python (Wheel with only compiled files).
 - SHA-256. Native code is not read yet.
   In: Rust (Program for Linux on x86-64).
 - MD5. Native code is not read yet.
@@ -114,20 +145,22 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
-| PHP | Composer packages, phar | Not yet | Not yet |
-| Ruby | Gems | Not yet | Not yet |
+| PHP | Composer packages, phar, apps | **Started** | **Started** |
+| Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
-| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
+| Perl | CPAN packages | **Started** | Not yet |
+| Lua | Rocks, OpenResty apps | **Started** | Not yet |
+| R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules and components | Not yet | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
@@ -158,12 +191,14 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
-| Pulumi, CloudFormation, Bicep | Templates | Not yet | Not yet |
+| CloudFormation | Templates | **Started** | **Started** |
+| Pulumi, Bicep | Templates | Not yet | Not yet |
 | Ansible, Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
-| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
-| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
+| Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
+| Settings of Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
@@ -184,6 +219,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   library for it, is not recognised.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
+<<<<<<< HEAD
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. If neither its name nor its class is written in the code,
   nothing is said, since many programs do that for other things.
@@ -191,6 +227,15 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   taken for a part of the app.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
+=======
+- A name that others give to a public method of a Java or Python library is not
+  known, and only the names that are given inside the artifact are listed.
+- Python that opens a TLS connection without saying so, such as `requests` does
+  for an `https` address, is not listed as using TLS.
+- What Python asks other programs for, as with `subprocess`, is reported and not read.
+- A compiled Python file that was made by the date of its source is taken for that
+  source when the source is there and as long as the compiled file says.
+>>>>>>> origin/main
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

@@ -114,6 +114,8 @@ struct Known {
 
 struct Follower<'a> {
     all: Index<'a>,
+    /// Those of the [`LIBRARIES`] that the checkout has the code of.
+    libraries: BTreeSet<&'static str>,
     known: Vec<Known>,
     budget: Budget,
     types: RefCell<HashMap<(usize, u32, Name), Option<Name>>>,
@@ -329,6 +331,74 @@ impl<'a> Index<'a> {
     }
 }
 
+/// Libraries that use cryptography for who calls them, or are for nothing else.
+/// Their classes say what they do, and source that only names them doesn't.
+const LIBRARIES: &[&str] = &[
+    "at.favre.lib.crypto",
+    "cn.hutool.crypto",
+    "com.amazonaws.encryptionsdk",
+    "com.auth0.jwt",
+    "com.google.common.hash",
+    "com.jcraft.jsch",
+    "com.nimbusds.jose",
+    "com.nimbusds.jwt",
+    "com.password4j",
+    "de.mkammerer.argon2",
+    "io.jsonwebtoken",
+    "io.netty.handler.ssl",
+    "javax.xml.crypto",
+    "net.schmizz.sshj",
+    "org.apache.commons.codec.digest",
+    "org.apache.commons.crypto",
+    "org.apache.shiro.crypto",
+    "org.apache.sshd",
+    "org.apache.wss4j",
+    "org.apache.xml.security",
+    "org.jasypt",
+    "org.jose4j",
+    "org.mindrot.jbcrypt",
+    "org.springframework.security.crypto",
+    "org.springframework.util.DigestUtils",
+    "software.amazon.cryptography",
+];
+
+/// Whoever makes a class of these has an algorithm, or a way to one, of its own.
+const PARTS: &[&str] = &[
+    "AlgorithmParameterGeneratorSpi",
+    "CipherSpi",
+    "KeyAgreementSpi",
+    "KeyGeneratorSpi",
+    "KeyPairGenerator",
+    "KeyPairGeneratorSpi",
+    "MacSpi",
+    "MessageDigest",
+    "MessageDigestSpi",
+    "Provider",
+    "SecretKeyFactorySpi",
+    "Signature",
+    "SignatureSpi",
+];
+
+/// Whether the name of a type is that of one of the [`PARTS`] of Java.
+fn is_security_part(simple: &str, name: &str, unit: &Unit, program: &Program) -> bool {
+    let packages = ["java.security", "javax.crypto"];
+    PARTS.contains(&simple)
+        && (packages.iter().any(|package| is_below(name, package))
+            || unit.imports.iter().any(|import| {
+                let path = program.name(import.path);
+                packages.iter().any(|package| match import.is_all {
+                    true => path == *package,
+                    false => is_below(path, package) && path.rsplit('.').next() == Some(simple),
+                })
+            }))
+}
+
+/// Whether a path is this one, or below it.
+fn is_below(path: &str, above: &str) -> bool {
+    let rest = path.strip_prefix(above);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// Follow what all files have, and leave it to the program.
 pub(super) fn follow(into: &mut Cryptography) {
     let files = std::mem::take(&mut into.java.sources).0;
@@ -338,8 +408,24 @@ pub(super) fn follow(into: &mut Cryptography) {
     let sizes = files.iter().map(|file| file.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
     let work = work.saturating_add(WORK);
+    // They end with a slash.
+    let packages = files.iter().map(|file| file.unit.package.replace('/', "."));
+    let packages: BTreeSet<String> = packages.collect();
+    let mut libraries = BTreeSet::new();
+    for library in LIBRARIES {
+        let has = |package: &String| {
+            let package = package.trim_end_matches('.');
+            // `DigestUtils` is a class, and not a package.
+            let owner = library.trim_end_matches(".DigestUtils");
+            is_below(package, owner)
+        };
+        if packages.iter().any(has) {
+            libraries.insert(*library);
+        }
+    }
     let mut follower = Follower {
         all: Index::new(&files),
+        libraries,
         known: Vec::new(),
         budget: Budget::new(work),
         types: RefCell::default(),
@@ -353,6 +439,7 @@ pub(super) fn follow(into: &mut Cryptography) {
     // Each step needs what the one before found in all files.
     let mut is_spent = vec![false; files.len()];
     for step in [
+        Follower::unread,
         Follower::above,
         Follower::sign,
         Follower::know,
@@ -373,6 +460,58 @@ pub(super) fn follow(into: &mut Cryptography) {
 impl<'a> Follower<'a> {
     fn unit(&self, file: usize) -> &'a Unit {
         self.all.unit(file)
+    }
+
+    /// Say what a file uses that isn't followed, so that it is never taken for
+    /// one without cryptography.
+    fn unread(&mut self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        let path = &self.all.files[file].path;
+        let mut said: BTreeSet<&str> = BTreeSet::new();
+        for import in &unit.imports {
+            let program = &into.java.program;
+            let name = program.name(import.path);
+            if self.budget.spend(64 + name.len()).is_none() {
+                return;
+            }
+            let found = LIBRARIES.iter().find(|library| {
+                is_below(name, library)
+                    || import.is_all
+                        && library.rsplit_once('.').is_some_and(|(above, class)| {
+                            above == name && program.find(class).is_some()
+                        })
+            });
+            // Who has the library's code has what it does as well.
+            let found = found.filter(|library| !self.libraries.contains(*library));
+            said.extend(found);
+        }
+        for library in said {
+            let reason = format!("uses {library}, and what that does is not told from source yet");
+            into.missed(path, reason);
+        }
+        let asks = unit.calls.iter().any(|call| {
+            let (from, to) = call.arguments;
+            self.budget.spend(1);
+            call.on.is_some() && to - from == 2 && into.java.program.name(call.name) == "getService"
+        });
+        let is_security = unit.imports.iter().any(|import| {
+            let name = into.java.program.name(import.path);
+            is_below(name, "java.security")
+        });
+        if asks && is_security {
+            let reason = "asks a provider for an algorithm, which is not followed yet";
+            into.missed(path, reason);
+        }
+        let has_own = unit.classes.iter().flat_map(|class| &class.above).any(|kind| {
+            self.budget.spend(4);
+            let name = into.java.program.name(kind.name);
+            let simple = name.rsplit('.').next().unwrap_or(name);
+            is_security_part(simple, name, unit, &into.java.program)
+        });
+        if has_own {
+            let reason = "has cryptography of its own, and which it is is not told yet";
+            into.missed(path, reason);
+        }
     }
 
     /// The path of a type that is named in a class.

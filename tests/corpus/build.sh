@@ -5,7 +5,7 @@
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
 # gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
-# terraform and bcprov.jar
+# terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
 set -euo pipefail
@@ -101,22 +101,19 @@ cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
 # One program as it is written, and as it is shipped with its source map.
-packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$node_src/app" .
+packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$here/src/joined/node" .
 mkdir -p "$work/shipped/node_modules"
-cp -r "$node_src/app/." "$work/shipped"
+cp -r "$here/src/joined/node/." "$work/shipped"
 cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
 (cd "$work/shipped" && "$work/tools/node_modules/.bin/esbuild" src/main.ts --log-level=error \
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
 packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
+"$here/scripts.sh" "$out"
+# `src/python/run.py` runs what is planted against the real libraries.
+python3 -I "$here/python.py" "$here/src/python" "$out"
+
 # What is not read yet.
-(cd "$here/src/python" && python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as wheel:
-    for name in ("planted.py", "planted-1.0.0.dist-info/METADATA"):
-        text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
-        wheel.writestr(zipfile.ZipInfo(name), text)
-' "$out/planted-1.0.0-py3-none-any.whl")
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
 pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
@@ -129,6 +126,10 @@ helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
+cp "$settings/envoy/envoy.yaml" "$out"
+cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
+cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 # It makes a plan without an account, since nothing in it asks for one.

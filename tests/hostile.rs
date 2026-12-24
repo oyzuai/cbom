@@ -115,6 +115,207 @@ fn damaged_assemblies() {
 }
 
 #[test]
+fn damaged_python() {
+    survives("planted-1.0.0-py3-none-any.whl", 200);
+    survives("notebook.ipynb", 200);
+    // Not packed, so that what is damaged is the program.
+    let source = include_bytes!("corpus/src/python/project/src/planted/names.py");
+    let mut numbers = Numbers(0x5851_f42d_4c95_7f2d);
+    let pieces: Vec<&[u8]> = source
+        .split_inclusive(|byte| b" \n(".contains(byte))
+        .collect();
+    for round in 0..400 {
+        let mut pieces = pieces.clone();
+        for _ in 0..=numbers.below(8) {
+            let (one, other) = (numbers.below(pieces.len()), numbers.below(pieces.len()));
+            pieces.swap(one, other);
+        }
+        let start = Instant::now();
+        scan("a.py", &pieces.concat(), Limits::default());
+        assert!(start.elapsed() < Duration::from_secs(20), "{round}");
+    }
+}
+
+/// Programs of a few MiB in which a lot can stand for a lot.
+#[test]
+fn a_small_python_program_cannot_take_forever() {
+    let import = "import hashlib\n";
+    let each =
+        |count: usize, line: &dyn Fn(usize) -> String| -> String { (0..count).map(line).collect() };
+    let programs: Vec<(&str, String)> = vec![
+        (
+            "brackets",
+            format!("x={}1{}", "(".repeat(400_000), ")".repeat(400_000)),
+        ),
+        (
+            "attributes",
+            format!("{import}hashlib{}()", ".a".repeat(2_000_000)),
+        ),
+        (
+            "calls",
+            format!("{import}hashlib.md5{}", "()".repeat(2_000_000)),
+        ),
+        ("signs", format!("x={}1", "-".repeat(4_000_000))),
+        ("choices", format!("x={}a", "a if a else ".repeat(500_000))),
+        ("functions", format!("x={}1", "lambda:".repeat(1_000_000))),
+        (
+            "sums",
+            format!(
+                "{import}x=\"a\"{}\nhashlib.new(x)",
+                "+\"a\"".repeat(1_000_000)
+            ),
+        ),
+        (
+            "one name",
+            format!(
+                "{import}def {}():\n{}",
+                "n".repeat(4_000_000),
+                " hashlib.md5()\n".repeat(200_000)
+            ),
+        ),
+        (
+            "doubled",
+            format!(
+                "{import}a0=\"a\"\n{}hashlib.new(a90000)",
+                each(100_000, &|n| format!("a{}=a{n}+a{n}\n", n + 1))
+            ),
+        ),
+        (
+            "all with all",
+            format!(
+                "{import}{}{}",
+                each(3_000, &|n| format!("a=\"{n}\"\n")),
+                each(30_000, &|n| format!("b{n}=a+a+a\nhashlib.new(b{n}+a)\n"))
+            ),
+        ),
+        (
+            "long joined",
+            format!(
+                "{import}{}{}",
+                each(63, &|n| format!("a=\"{}{n}\"\n", "z".repeat(250))),
+                each(200_000, &|n| format!("hashlib.new(a+\"{n}\")\n"))
+            ),
+        ),
+        (
+            "circles",
+            format!(
+                "{import}{}",
+                each(3_000, &|n| format!(
+            "def f{n}(x,y):\n f{}(y,x)\n f{}(x+y,\"a{n}\")\n hashlib.new(x)\n return f{}(y,y)\n",
+            (n + 1) % 3_000, n * 7 % 3_000, n * 3 % 3_000,
+        ))
+            ),
+        ),
+        (
+            "classes",
+            format!(
+                "{import}class C0:\n a=\"md5\"\n{}",
+                each(8_000, &|n| format!(
+                    "class C{}(C{n},C{},C{}):\n def f(self):\n  hashlib.new(self.a)\n",
+                    n + 1,
+                    n / 2,
+                    n / 3,
+                ))
+            ),
+        ),
+        (
+            "dictionary",
+            format!(
+                "{import}D={{{}}}\n{}",
+                each(200_000, &|n| format!("\"k{n}\":\"v{n}\",")),
+                "hashlib.new(D[a])\nfor k,v in D.items(): hashlib.new(v)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "long text, many places",
+            format!(
+                "{import}a=\"{}\"\n{}",
+                "z".repeat(3_000_000),
+                each(20_000, &|n| format!(
+                    "b{n}=a\nhashlib.new(b{n})\ngetattr(hashlib,b{n})()\n__import__(b{n})\n"
+                ))
+            ),
+        ),
+        (
+            "set from outside",
+            format!(
+                "{import}class C: pass\n{}",
+                each(20_000, &|n| format!(
+                    "def f{n}(a):\n a.x=\"{n}\"\n a.x=a.x\n hashlib.new(a.x)\n"
+                ))
+            ),
+        ),
+        (
+            "lists in lists",
+            format!(
+                "{import}a0=[\"md5\"]\n{}",
+                each(20_000, &|n| format!(
+                    "a{}=[a{n},a{n}]\na{n}.append(a{})\na0.extend(a{n})\nhashlib.new(a{n}[0])\n",
+                    n + 1,
+                    n / 2
+                ))
+            ),
+        ),
+        (
+            "many reasons",
+            format!(
+                "{import}{}",
+                each(300_000, &|n| format!("hashlib.new(\"sha{n}\")\n"))
+            ),
+        ),
+    ];
+    // Each needs most of a second or two, so they share the processors.
+    std::thread::scope(|scope| {
+        for some in programs.chunks(5) {
+            scope.spawn(move || {
+                for (what, program) in some {
+                    let said = is_cheap("a.py", program.as_bytes());
+                    assert!(said.contains("a.py"), "{what}: {said}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn python_files_that_take_everything_from_each_other_end_somewhere() {
+    let stars: String = (0..300).map(|n| format!("from m{n} import *\n")).collect();
+    let files: Vec<_> = (0..300)
+        .map(|n| {
+            (
+                format!("m{n}.py"),
+                format!("{stars}import hashlib\nhashlib.new(x{n})\nq{n}=\"md5\"\n"),
+            )
+        })
+        .collect();
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    let said = is_cheap("stars.zip", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn python_files_in_deep_folders_are_cheap() {
+    let deep = |number: usize| format!("{}m{number}.py", "a/".repeat(2_000));
+    let files: Vec<_> = (0..4_000)
+        .map(|n| {
+            let program = format!(
+                "import hashlib, m{0}\nfrom . import m{0} as b\nb.md5()\n",
+                n / 2
+            );
+            (deep(n), program)
+        })
+        .collect();
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    is_cheap("deep.zip", &zip(&files));
+}
+
+#[test]
 fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
@@ -213,11 +414,11 @@ fn the_number_of_files_has_an_end() {
 fn a_name_that_leads_out_of_the_archive_is_only_a_name() {
     let answer = scan(
         "odd.zip",
-        &zip(&[("../../etc/evil.py", b"import hashlib")]),
+        &zip(&[("../../etc/evil.swift", b"import CryptoKit")]),
         Limits::default(),
     );
     assert!(
-        unread(&answer).contains("Python is not read yet"),
+        unread(&answer).contains("source code is not read yet"),
         "{answer}"
     );
 }
@@ -632,7 +833,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
+        ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
             "a.ps1",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
@@ -643,7 +844,6 @@ fn text_that_names_cryptography_in_any_way_says_so() {
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
         ),
         // They begin like a picture or a sound, or are called documentation.
-        ("id3.py", "ID3 = 1\nimport hashlib\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
     }
@@ -1324,6 +1524,35 @@ fn java_source_is_read_as_java_reads_it() {
     assert_eq!(program(keys), is("RSA-3072"));
 }
 
+/// Nothing that asks for cryptography is taken for a file without any.
+#[test]
+fn java_source_says_what_it_does_not_follow() {
+    for text in [
+        "import org.apache.commons.codec.digest.DigestUtils;
+         class A { String f(String a) { return DigestUtils.md5Hex(a); } }",
+        "import org.springframework.util.*;
+         class A { String f(byte[] a) { return DigestUtils.md5DigestAsHex(a); } }",
+        "import static com.google.common.hash.Hashing.md5;
+         class A { Object f(byte[] a) { return md5().hashBytes(a); } }",
+        "import java.security.*;
+         class A { Object f(Provider p) { return p.getService(\"MessageDigest\", \"MD5\"); } }",
+        "import java.security.MessageDigest;
+         abstract class A extends MessageDigest { A() { super(\"mine\"); } }",
+        "abstract class A extends javax.crypto.CipherSpi { }",
+    ] {
+        assert_eq!(state(&java_source(text)), "partial", "{text}");
+    }
+    // The same names, for other things.
+    for text in [
+        "import org.springframework.util.*;
+         class A { boolean f(String a) { return StringUtils.hasText(a); } }",
+        "class A extends Signature { Object f() { return a.getService(b, c); } }",
+        "package io.jsonwebtoken.lang; import io.jsonwebtoken.Claims; class A { }",
+    ] {
+        assert_eq!(state(&java_source(text)), "covered", "{text}");
+    }
+}
+
 #[test]
 fn broken_java_source_is_not_said_to_be_read() {
     for text in [
@@ -1687,7 +1916,7 @@ fn many_reasons_make_a_short_answer() {
 
 #[test]
 fn a_name_cannot_act_on_the_terminal() {
-    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.py";
+    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.swift";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
@@ -1695,7 +1924,7 @@ fn a_name_cannot_act_on_the_terminal() {
 
 #[test]
 fn names_stay_plain_text_in_sarif() {
-    let name = "../../../a [b](https://example.com) {0}.py";
+    let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
     let class = asks("a/A[b](https://example.com){0}", DIGEST, "MD5");
     let found = scan(

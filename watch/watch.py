@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Finds new releases of the libraries that people use, measures what each one can do,
+and holds that against what our own program says. It uses no AI, and changes nothing
+but its own folder.
+
+    watch.py releases           which releases there are, and which were measured
+    watch.py run                measures the ones that weren't, and writes WATCHED.md
+    watch.py report             writes WATCHED.md again
+"""
+
+import argparse
+import fnmatch
+import json
+import sys
+import tempfile
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import reader
+import releases
+import report
+import stacks
+
+HERE = Path(__file__).parent
+MEASURED = HERE / "measured"
+CACHE = Path.home() / ".cache/oyzu-cbom-watch"
+
+
+def load(name):
+    return tomllib.loads((HERE / name).read_text())
+
+
+def state(library, version, settings):
+    """The file for a line of releases, with what its newest one was found to do."""
+    return MEASURED / f"{library}-{releases.line(version, settings['lines'])}.json"
+
+
+def read(path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def reason(decided, name):
+    """Why a person decided that a name needs nothing from us."""
+    for pattern, why in decided.items():
+        if fnmatch.fnmatchcase(name, pattern):
+            return why
+    return None
+
+
+def gaps(result, before, decided):
+    """Everything that keeps this release from counting as checked."""
+    nothing, gone = decided.get("nothing", {}), decided.get("gone", {})
+    found = [f"silent about {name}" for name, answer in result["names"].items()
+             if answer == "silent" and not reason(nothing, name)]
+    found += [f"couldn't try {name}: {why}" for name, why in result["untried"].items() if not reason(nothing, name)]
+    for setting, offer in result["offers"].items():
+        found += [f"TLS offers {one}, which has no name here" for one in offer["groups"] if one.startswith("0x")]
+        if offer["reader"] is None:
+            found.append(f"doesn't say what TLS offers with {setting} set")
+        elif set(offer["reader"]) != set(offer["groups"]):
+            wrong = ", ".join(sorted(set(offer["reader"]) ^ set(offer["groups"])))
+            found.append(f"wrong about what TLS offers with {setting} set: {wrong}")
+    if before:
+        lost = set(before["names"]) - set(result["names"])
+        found += [f"{name} was there in {before['version']}" for name in sorted(lost) if not reason(gone, name)]
+    return found
+
+
+def measure(library, version, program, cache, before, decided):
+    """One release, as the file about it says."""
+    root = releases.unpacked(library, version, cache)
+    with tempfile.TemporaryDirectory(prefix=f"watch-{library}-") as folder:
+        found = stacks.measure(library, root, version, Path(folder))
+        names = reader.answers(reader.report(program, found, found.files), found.uses)
+        offers = {}
+        for setting, offer in found.offers.items():
+            # Apart, so that one setting's program can't answer for another's.
+            groups = reader.groups(reader.report(program, found, [found.programs[setting]]))
+            offers[setting] = {"groups": offer["groups"], "reader": groups}
+    result = {
+        "library": library,
+        "version": version,
+        "platform": "linux x86-64",
+        "offers": offers,
+        "defaults": found.offers.get("nothing"),
+        "settings": found.settings,
+        "names": dict(sorted(names.items())),
+        "untried": dict(sorted(found.untried.items())),
+    }
+    # The same release again, such as for a newer reader, is held against the one before it.
+    if before and before["version"] == version:
+        result["new"], result["since"] = before["new"], before["since"]
+    else:
+        result["new"] = sorted(set(names) - set(before["names"])) if before else []
+        result["since"] = before["version"] if before else None
+    result["gaps"] = gaps(result, before, decided)
+    return result
+
+
+def work(arguments):
+    libraries, decided = load("libraries.toml"), load("decided.toml")
+    chosen = arguments.library or list(libraries)
+    todo = []
+    for library in chosen:
+        settings = libraries[library]
+        versions = arguments.version or releases.listed(library, settings)
+        for version in versions:
+            before = read(state(library, version, settings))
+            if arguments.again or not before or before["version"] != version:
+                todo.append((library, version, before))
+
+    def one(task):
+        library, version, before = task
+        try:
+            return measure(library, version, arguments.reader, arguments.cache, before, decided.get(library, {}))
+        except Exception as error:  # One that breaks must not hide the others.
+            return f"{library} {version} could not be measured: {type(error).__name__}: {error}"
+
+    broken = 0
+    MEASURED.mkdir(exist_ok=True)
+    with ThreadPoolExecutor(2) as pool:
+        for task, result in zip(todo, pool.map(one, todo)):
+            if isinstance(result, str):
+                print(result, file=sys.stderr)
+                broken += 1
+                continue
+            path = state(task[0], task[1], libraries[task[0]])
+            path.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n")
+            print(f"{task[0]} {task[1]}: {len(result['names'])} names, {len(result['new'])} new, {len(result['gaps'])} gaps")
+    write(libraries)
+    return 1 if broken else 0
+
+
+def write(libraries):
+    results = [read(path) for path in MEASURED.glob("*.json")]
+    results.sort(key=lambda one: releases.key(one["version"]), reverse=True)
+    results.sort(key=lambda one: list(libraries).index(one["library"]))
+    (HERE.parent / "WATCHED.md").write_text(report.text(libraries, results))
+
+
+def show(libraries):
+    for library, settings in libraries.items():
+        for version in releases.listed(library, settings):
+            before = read(state(library, version, settings))
+            word = "never measured" if not before else "measured" if before["version"] == version else f"last measured {before['version']}"
+            print(f"{settings['title']} {version}: {word}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["releases", "run", "report"])
+    parser.add_argument("--library", action="append", choices=list(stacks.ALL))
+    parser.add_argument("--version", action="append", help="with one --library, these instead of the newest")
+    parser.add_argument("--again", action="store_true", help="measures what was measured before too")
+    parser.add_argument("--reader", type=Path, default=HERE.parent / "target/release/oyzu-cbom")
+    parser.add_argument("--cache", type=Path, default=CACHE)
+    arguments = parser.parse_args()
+    if arguments.version and len(arguments.library or []) != 1:
+        parser.error("--version needs one --library")
+    if arguments.command == "releases":
+        return show(load("libraries.toml"))
+    if arguments.command == "report":
+        return write(load("libraries.toml"))
+    return work(arguments)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
