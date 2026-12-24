@@ -177,4 +177,5 @@ printf '\177ELF not Go' > "$work/root/usr/bin/native"
 cp "$out/planted.jar" "$work/root/lib/app.jar"
 python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
+bash "$here/packages.sh" "$out"
 du -sh "$out"; ls -la "$out"

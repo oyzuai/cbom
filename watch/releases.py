@@ -1,5 +1,6 @@
 """Which releases there are, and fetching one. Every file is held against the
-checksum that its publisher gives for it."""
+checksum that its publisher gives for it. That shows that it arrived whole, and not
+who made it: the checksum comes from the same place, and signatures aren't checked."""
 
 import hashlib
 import json
@@ -13,11 +14,18 @@ MOST = 1 << 30
 VERSION = re.compile(r"\d+(\.\d+){0,4}([a-z+.-]*\d*){0,2}")
 
 
+class OnlyHttps(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, file, code, message, headers, url):
+        if not url.startswith("https://"):
+            raise ValueError(f"led away from https: {url}")
+        return super().redirect_request(request, file, code, message, headers, url)
+
+
 def fetch(url, most=64 << 20):
     if not url.startswith("https://"):
         raise ValueError(f"not https: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "release-watch"})
-    with urllib.request.urlopen(request, timeout=60) as answer:
+    with urllib.request.build_opener(OnlyHttps).open(request, timeout=60) as answer:
         data = answer.read(most + 1)
     if len(data) > most:
         raise ValueError(f"larger than expected: {url}")

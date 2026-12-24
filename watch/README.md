@@ -12,8 +12,9 @@ python3 watch/watch.py run --again       # everything, such as after a change to
 python3 watch/test_watch.py
 ```
 
-It needs Linux on x86-64, Python 3.12, bubblewrap, a C compiler with make and Perl for
-OpenSSL, and the `openssl` command for its own tests. Everything takes about ten minutes
+It needs Linux on x86-64, Python 3.12, [gVisor](https://gvisor.dev)'s `runsc`, an ordinary
+user (as root it refuses to run a release), a C compiler with make and Perl for
+OpenSSL, and the `openssl` command for its own tests. Everything takes about 25 minutes
 the first time, most of it for building OpenSSL.
 
 | File | What it does |
@@ -25,6 +26,7 @@ the first time, most of it for building OpenSSL.
 | `hello.py` | Reads what that client offers, outside the box |
 | `reader.py` | Asks `oyzu-cbom` about the same uses and programs |
 | `watch.py`, `report.py` | Compare the two, and write `measured/` and `WATCHED.md` |
+| `service/` | Starts all of this every hour, and opens a pull request with the results |
 | `decided.toml` | Names that have no algorithm, and why |
 
 ## What it doesn't see
@@ -36,6 +38,41 @@ the first time, most of it for building OpenSSL.
 - TLS is looked at from the client's side.
 - It asks for each name with nothing around it. A reader that says nothing about
   `key.Bytes()` may well have named the key where it was made.
-- The box is a container and not a virtual machine. That is enough for releases with the
-  checksum of their own publisher, and not for anything that a stranger sent.
-- Nothing starts it by itself yet.
+- The checksum of a release comes from the same place as the release, so it shows that it
+  arrived whole and not who made it. Signatures aren't checked. The box is therefore
+  what we rely on.
+
+## By itself
+
+`service/` has a timer for systemd that looks every hour. **It isn't turned on anywhere
+yet.** A look without anything new takes seconds, a release up to a minute, and OpenSSL
+up to ten, because it is built from source. All of them together took 23 minutes.
+
+| Part | Runs as | Has the key | Runs releases |
+| --- | --- | --- | --- |
+| `cbom-watch-source` gets the program from `main`, and results that wait in a pull request | `cbom-publish` | Yes | No |
+| `cbom-watch` builds the reader and measures | `cbom-watch` | No | In the box |
+| `cbom-watch-publish` checks the results, and opens a pull request or adds to the open one | `cbom-publish` | Yes | No |
+
+So someone who breaks out of gVisor is a user without rights and without a key, who can only
+hand over files that are checked before anything uses them. They could still use the
+network that this user has.
+
+**The key** is a fine-grained token for `oyzuai/cbom` alone, with *Contents: read and write*
+and *Pull requests: read and write*. GitHub has nothing smaller that can push a branch and
+open a pull request. It could also push to `main`, unless a rule for that branch forbids it.
+
+On Ubuntu 24.04, as root and from a checkout:
+
+```
+sh watch/service/install.sh                                        # installs, starts nothing
+install -m 0600 /dev/stdin /etc/cbom-watch/github                  # paste the key, then Ctrl-D
+systemctl start cbom-watch.service                                 # once, to try it
+systemctl enable --now cbom-watch.timer                            # every hour
+sh watch/service/install.sh remove                                 # takes all of it away
+```
+
+The installer makes the two users, puts gVisor in `/opt/cbom-watch` if its checksum is
+right, lets that one program make a sandbox where Ubuntu forbids it, and copies the four
+units. It needs `oyzu`, Python and a C compiler with make and Perl to be there. A run that
+fails shows in `systemctl --failed`; nothing sends an alert yet.
