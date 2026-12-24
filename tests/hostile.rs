@@ -1407,6 +1407,55 @@ fn long_names_in_many_files_cannot_fill_memory() {
 }
 
 #[test]
+fn addresses_that_a_program_moves_around_end_somewhere() {
+    let get = [&made::CREATE[..5], &[0x26]].concat();
+    // Every jump leads further, with all that is on the stack.
+    let jumps = |from: &[u8]| {
+        let mut code = from.to_vec();
+        for _ in 0..200_000 {
+            code.extend([0x02, 0x2c, 0x7f]);
+        }
+        code
+    };
+    let array = [0x17, 0x8d, 1, 0, 0, 1, 0x25, 0x16, 0x02, 0xa2, 0x26];
+    for (name, code, is_whole) in [
+        (
+            "calls",
+            [&[0x02, 0x03][..], &get].concat().repeat(100_000),
+            true,
+        ),
+        ("deep", [&[0x02; 4_000_000][..], &get].concat(), true),
+        ("jumps", jumps(&[0x02; 1_000]), false),
+        ("arrays", array.repeat(700_000), false),
+        (
+            "variables",
+            (0..=u8::MAX)
+                .cycle()
+                .take(500_000)
+                .flat_map(|at| [0x11, at, 0x13, at.wrapping_mul(7).wrapping_add(1)])
+                .collect(),
+            true,
+        ),
+    ] {
+        let assembly = Assembly {
+            uses: ("System.Net.Http", "HttpClient"),
+            member: "GetAsync",
+            signature: &[0x20, 1, 0x12, 5, 0x0e],
+            code: &[&[0x02, 0x03][..], &get, &code].concat(),
+            ..Assembly::default()
+        };
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        let of_address = "only known when it runs, maybe with TLS";
+        let expected = if is_whole {
+            of_address
+        } else {
+            "too much work"
+        };
+        assert!(said.contains(expected), "{name}: {said}");
+    }
+}
+
+#[test]
 fn long_texts_that_a_program_uses_everywhere_end_somewhere() {
     let long = "x".repeat(4 << 20);
     let calls = made::CREATE[..5].repeat(200_000);
@@ -1902,6 +1951,132 @@ fn csharp_source_says_what_it_does_not_follow() {
         "{using} class A {{\n#if false\nit's {{ nothing\n#endif\nobject a = MD5.Create(); }}"
     );
     assert_eq!(used(&csharp_source(&never)), ["MD5"]);
+}
+
+#[test]
+fn addresses_that_csharp_source_opens_say_whether_by_tls() {
+    let of = |text: &str| {
+        let text = format!("using System; using System.Net.Http; {text}");
+        let answer = csharp_source(&text);
+        let is_open = answer.to_string().contains("only known when it runs");
+        (used(&answer) == ["TLS"], is_open)
+    };
+    let body = |code: &str| {
+        of(&format!(
+            "class A {{ HttpClient c = new(); void F(string a) {{ {code} }} }}"
+        ))
+    };
+    let (tls, open, neither) = ((true, false), (false, true), (false, false));
+    let mut wrong = Vec::new();
+    for (code, expected) in [
+        ("c.GetAsync(\"https://a.b\");", tls),
+        ("c.GetAsync(\"HTTPS://a.b\");", tls),
+        ("c.GetAsync(\"http://a.b\");", neither),
+        ("c.GetAsync(\"items?at=https://a.b\");", neither),
+        ("c.GetAsync(a);", open),
+        ("c.GetAsync(a + \"/items\");", open),
+        ("c.GetAsync(\"https://a.b/\" + a);", tls),
+        ("c.GetAsync(\"http://a.b/\" + a);", neither),
+        ("c.GetAsync(\"http\" + \"s://a.b\");", open),
+        ("c.GetAsync(\"https\" + \"://\" + a);", tls),
+        ("c.GetAsync(Uri.UriSchemeHttps + \"://\" + a);", tls),
+        ("c.GetAsync($\"https://{a}\");", tls),
+        ("c.GetAsync($\"http://{a}\");", neither),
+        ("c.GetAsync($\"{a}/items\");", open),
+        ("c.GetAsync($@\"https://{a}\");", tls),
+        ("c.GetAsync($\"\"\"https://{a}\"\"\");", tls),
+        ("c.GetAsync(string.Format(\"https://{0}\", a));", tls),
+        ("c.GetAsync(String.Concat(\"https://\", a));", tls),
+        ("c.GetAsync(string.Join(\"/\", \"https://a.b\", a));", tls),
+        ("c.GetAsync(requestUri: \"https://a.b\");", tls),
+        (
+            "string b; if (a == null) b = \"https://a.b\"; else b = \"http://a.b\"; c.GetAsync(b);",
+            tls,
+        ),
+        (
+            "string b = null; b ??= \"https://a.b\"; c.GetAsync(b);",
+            tls,
+        ),
+        ("var b = a ?? \"https://a.b\"; c.GetAsync(b);", tls),
+        (
+            "var b = a switch { \"x\" => \"https://a.b\", _ => \"http://a.b\" }; c.GetAsync(b);",
+            tls,
+        ),
+        (
+            "Uri b = new(\"https://a.b\"); c.GetAsync(b.AbsoluteUri);",
+            tls,
+        ),
+        (
+            "Uri.TryCreate(a, UriKind.Absolute, out Uri b); c.GetAsync(b);",
+            open,
+        ),
+        (
+            "Uri.TryCreate(\"http://a.b\", UriKind.Absolute, out Uri b); c.GetAsync(b);",
+            neither,
+        ),
+        ("G(out var b); c.GetAsync(b);", open),
+        (
+            "foreach (var b in new[] { \"https://a.b\" }) c.GetAsync(b);",
+            open,
+        ),
+        ("c.BaseAddress = new Uri(\"https://a.b\");", tls),
+        (
+            "new HttpClient { BaseAddress = new Uri(\"https://a.b\") };",
+            tls,
+        ),
+        ("Add(b => b.BaseAddress = new Uri(\"https://a.b\"));", tls),
+        ("Make().GetStringAsync(\"https://a.b\");", tls),
+        ("Factory.CreateClient().GetAsync(\"https://a.b\");", tls),
+        ("System.Net.HttpWebRequest.Create(\"https://a.b\");", tls),
+        ("new RestClient(\"https://a.b\");", tls),
+        (
+            "new RestClient(new RestClientOptions(\"https://a.b\"));",
+            tls,
+        ),
+        ("RestService.For<IApi>(\"https://a.b\");", tls),
+        ("GrpcChannel.ForAddress(\"https://a.b\");", tls),
+        (
+            "new HubConnectionBuilder().WithUrl(\"https://a.b\").Build();",
+            tls,
+        ),
+        (
+            "\"https://a.b\".AppendPathSegment(a).WithHeader(a, a).GetJsonAsync<A>();",
+            tls,
+        ),
+        ("Console.WriteLine(\"https://a.b\");", neither),
+        ("c.SendAsync(null);", neither),
+    ] {
+        if body(code) != expected {
+            wrong.push(code);
+        }
+    }
+    for (code, expected) in [
+        ("class A { const string B = \"https://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", tls),
+        ("class A { string b = \"https://a.b\"; HttpClient c; void F() { c.GetAsync(b); } }", tls),
+        ("class A { string b; HttpClient c; void F() { c.GetAsync(b); } }", open),
+        ("class A { string B => \"https://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", tls),
+        ("class A { string B { get; set; } = \"http://a.b\"; HttpClient c; void F() { c.GetAsync(B); } }", neither),
+        ("class A { string b; A(string b) { this.b = b; } HttpClient c; void F() { c.GetAsync(b); }
+          static A Make() => new A(\"https://a.b\"); }", tls),
+        ("class A { HttpClient c; void F(string b) { c.GetAsync(b); } void G() { F(\"http://a.b\"); } }", neither),
+        ("class A { HttpClient c; void F(int a, string b = \"https://a.b\") { c.GetAsync(b); }
+          void G() { F(1); } }", open),
+        ("class A { HttpClient c; void F(string b, string d) { c.GetAsync(d); }
+          void G() { F(d: \"https://a.b\", b: \"x\"); } }", tls),
+        ("class B { protected string b; protected B(string b) { this.b = b; } }
+          class A : B { HttpClient c; A() : base(\"https://a.b\") { } void F() { c.GetAsync(b); } }", tls),
+        ("static class A { static void Open(this HttpClient c, string b) { c.GetAsync(b); }
+          static void F(HttpClient c) { c.Open(\"https://a.b\"); } }", tls),
+        ("class HttpClient { public void GetAsync(string a) { } }
+          class A { HttpClient c; void F() { c.GetAsync(\"https://a.b\"); } }", neither),
+    ] {
+        if of(code) != expected {
+            wrong.push(code);
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+    let handed = csharp_source("class A { object a = new ServiceClient(\"https://a.b\"); }");
+    assert_eq!(state(&handed), "partial");
 }
 
 #[test]

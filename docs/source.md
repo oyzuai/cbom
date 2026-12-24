@@ -137,6 +137,10 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 - Names are followed through locals, constants, fields and what methods give back. What a
   method is given by those who call it is open, and is reported where an algorithm depends
   on it.
+- Addresses go further: `HttpClient` and its kind only use TLS if theirs starts with
+  `https:`. `addresses.rs` keeps where each one goes, also into and out of methods, fields
+  and the pieces of a text, and looks at it once all of the checkout is known. The same
+  code does that for assemblies. One that is only known when the program runs is reported.
 - Two projects of a checkout that both have the same method can't be told apart yet, and
   the answer for these is `unknown`.
 - Commands that C# code runs are not looked for yet. Nothing is said about these.

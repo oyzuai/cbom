@@ -4,6 +4,7 @@
 //! Nothing here fails on what it doesn't know. The language grows every year,
 //! and only what is told apart from everything around it is taken from a file.
 
+use super::super::address::is_tls;
 use super::tokens::{self, *};
 use crate::{Budget, SPENT};
 
@@ -88,6 +89,8 @@ pub(super) struct Body {
     pub code: Span,
     /// It is the value of a field, and not statements.
     pub is_value: bool,
+    /// Which field or property that is.
+    pub field: Option<Word>,
     /// It makes an object, with what the type above is given for that if it
     /// says so.
     pub makes: Option<Made>,
@@ -305,7 +308,10 @@ pub(super) fn declared(
     let (tokens, left_out) = tokens::tokens(text, words, budget)?;
     let is_telling = tokens.iter().any(|token| match token.what {
         What::Name(word) => words.is_telling(word),
-        What::Text(word) => words.text(word).starts_with("http://www.w3.org/"),
+        What::Text(word) => {
+            let text = words.text(word);
+            text.starts_with("http://www.w3.org/") || is_tls(text.as_bytes())
+        }
         _ => false,
     });
     let code = Code::new(tokens)?;
@@ -545,6 +551,7 @@ impl Parser<'_> {
             gives: Written::default(),
             code: (start as u32, self.at as u32),
             is_value: false,
+            field: None,
             makes: None,
         });
     }
@@ -730,6 +737,7 @@ impl Parser<'_> {
                 gives: Written::default(),
                 code: (start as u32, start as u32),
                 is_value: false,
+                field: None,
                 makes: Some(made),
             });
         }
@@ -998,7 +1006,7 @@ impl Parser<'_> {
             });
             self.property(kind, &text, from, of, Vec::new());
             if self.is(b'=') {
-                self.value(kind, made, Written::default());
+                self.value(kind, made, name, Written::default());
                 self.finish();
             }
             return Ok(());
@@ -1012,7 +1020,7 @@ impl Parser<'_> {
             }
             let mut constant = None;
             if self.is(b'=') {
-                let code = self.value(kind, made, of.clone());
+                let code = self.value(kind, made, name, of.clone());
                 constant = modifiers.is_constant.then_some(code);
             }
             self.unit.fields.push(Field {
@@ -1038,7 +1046,7 @@ impl Parser<'_> {
     }
 
     /// `= RSA.Create()`, up to the comma or the end of the declaration.
-    fn value(&mut self, kind: u32, name: Word, of: Written) -> Span {
+    fn value(&mut self, kind: u32, name: Word, field: Word, of: Written) -> Span {
         self.at += 1;
         let start = self.at;
         while self.at < self.end() {
@@ -1069,6 +1077,7 @@ impl Parser<'_> {
             gives: of,
             code,
             is_value: true,
+            field: Some(field),
             makes: None,
         });
         code
@@ -1169,6 +1178,7 @@ impl Parser<'_> {
             gives,
             code,
             is_value,
+            field: None,
             makes,
         });
     }

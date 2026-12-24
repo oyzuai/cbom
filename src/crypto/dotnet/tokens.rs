@@ -643,7 +643,10 @@ impl<'a> Scanner<'a, '_> {
                 if opens {
                     if !is_list {
                         self.push(What::Sign(b'('), line)?;
-                        self.push(What::Text(EMPTY), line)?;
+                        // How it starts is enough to know an address.
+                        let start = &value[..value.floor_char_boundary(8)];
+                        let start = self.words.number(start);
+                        self.push(What::Text(start), line)?;
                         is_list = true;
                     }
                     self.push(What::Sign(b','), self.line)?;
