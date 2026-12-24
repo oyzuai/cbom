@@ -12,12 +12,15 @@ pub(super) use source::{follow as finish, project, read as source, Files};
 use addresses::Shape;
 
 use super::{
-    address::{Address, ADDRESS},
+    address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
@@ -172,6 +175,8 @@ struct Method<'a> {
     gives: Option<Option<Algorithm>>,
     kind: Rc<Kind>,
     name: String,
+    /// Who can call it, and whether another can take its place (II.23.1.10).
+    flags: usize,
     code: &'a [u8],
 }
 
@@ -199,7 +204,7 @@ struct Assembly<'a> {
     /// The highest of these numbers.
     last: u32,
     /// What each method takes, by its number, also where whose it is isn't known.
-    shapes: BTreeMap<u32, Shape>,
+    shapes: BTreeMap<u32, Rc<Shape>>,
     /// The methods that are used with types of one's choice, in their table's
     /// order: `For<IApi>`.
     chosen: Vec<u32>,
@@ -366,6 +371,16 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let (from, length) = compressed(signature)?;
         signature.get(from..from.checked_add(length)?)
     };
+    // Any number of members can have the same one, by its place.
+    let mut known = HashMap::new();
+    let mut shape = |at: usize| -> Option<Rc<Shape>> {
+        let found = known.entry(read(at, blob)?).or_insert_with(|| {
+            let signature = signature(at)?;
+            budget.spend(8 * signature.len())?;
+            Shape::read(signature).map(Rc::new)
+        });
+        found.clone()
+    };
     // Whether the signature says that the method returns a cipher, and which.
     let gives_cipher = |at: usize| {
         let signature = signature(at)?;
@@ -393,10 +408,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     for row in 0..rows[0x0a] {
         let member = start(0x0a) + row * (parent + string + blob);
         let owner = read(member, parent)?;
-        if let Some(shape) = signature(member + parent + string).and_then(|signature| {
-            budget.spend(signature.len())?;
-            Shape::read(signature)
-        }) {
+        if let Some(shape) = shape(member + parent + string) {
             shapes.insert(MEMBER | (row as u32 + 1), shape);
         }
         // Tag 1 is a type of another assembly.
@@ -477,10 +489,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             let row = start(0x06) + (method - 1) * widths[0x06];
             // Methods without code are those of interfaces, and of others.
             let address = u32_at(tables, row)?;
-            if let Some(shape) = signature(row + 8 + string).and_then(|signature| {
-                budget.spend(signature.len())?;
-                Shape::read(signature)
-            }) {
+            if let Some(shape) = shape(row + 8 + string) {
                 shapes.insert(METHOD | u32::try_from(method).ok()?, shape);
             }
             if address == 0 {
@@ -496,6 +505,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                     gives: gives_cipher(row + 8 + string),
                     kind: owner.clone(),
                     name: short(text(row + 8)?),
+                    flags: u16_at(tables, row + 6)?,
                     code,
                 }),
                 None => broken.code = true,
@@ -774,7 +784,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         }
     }
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
-    for opening in openings {
+    if openings.is_handed {
+        into.missed(file.path, HANDED);
+    }
+    for opening in openings.calls {
         let method = &assembly.methods[opening.method];
         if method.kind.space.starts_with(BOUNCY_CASTLE) {
             continue;

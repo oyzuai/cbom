@@ -8,7 +8,7 @@ use super::{
     step_at, u32_at, Assembly, Member, MEMBER, METHOD,
 };
 use crate::Budget;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What a value can be, as bits, since it can be more than one of them.
 const TLS: u8 = 1;
@@ -18,11 +18,17 @@ const OPEN: u8 = 4;
 const WORD: u8 = 8;
 /// `https`, as in `new UriBuilder("https", host)`.
 const SCHEME: u8 = 16;
+/// It begins with what `Format` puts there: `{0}://…`.
+const HOLE: u8 = 32;
+/// It has no scheme, so what it is relative to decides: `/items`.
+const REST: u8 = 64;
 
 /// More places than this for one value are as good as any.
 const MAX_PLACES: usize = 16;
 /// Compilers rarely make this deeper than ten.
 const MAX_STACK: usize = 1 << 10;
+/// Methods that take more are told as not known. People write under a hundred.
+const MAX_ARGUMENTS: usize = 1 << 10;
 /// How much may be remembered of one assembly: places, ways between them, and
 /// what is on the stack where jumps lead to.
 const MAX_KEPT: usize = 1 << 21;
@@ -132,6 +138,20 @@ pub(super) fn opened(namespace: &str, kind: &str, name: &str) -> Option<usize> {
         .map(|(.., argument)| *argument)
 }
 
+/// Whether something that isn't known sounds like it connects to what it is
+/// made with.
+pub(super) fn may_connect(kind: &str) -> bool {
+    ["Client", "Channel", "Connection", "Service"]
+        .iter()
+        .any(|end| kind.ends_with(end))
+}
+
+fn is_client(member: &Member) -> bool {
+    member.name == ".ctor"
+        && may_connect(&member.kind)
+        && opened(&member.namespace, &member.kind, ".ctor").is_none()
+}
+
 /// The same for source, which doesn't always say where something is from, and
 /// has extensions as if they were the type's own.
 pub(super) fn opened_by(kind: &str, name: &str) -> Option<usize> {
@@ -162,6 +182,45 @@ pub(super) enum Gives {
     Same(usize),
     /// What begins with it.
     Begins(usize),
+    /// Something of it was changed, which can be the beginning.
+    Changed(usize),
+}
+
+/// How a value goes to a place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum How {
+    Same,
+    /// As the first piece of a text.
+    Piece,
+    /// As the text that says how others are put together.
+    Format,
+    Changed,
+}
+
+impl How {
+    fn of(self, bits: u8) -> u8 {
+        let hole = if bits & HOLE != 0 { OPEN } else { 0 };
+        match self {
+            Self::Same => bits,
+            Self::Piece => begun(bits),
+            Self::Format => begun(bits) | hole,
+            Self::Changed if bits & !TLS != 0 => bits & TLS | OPEN,
+            Self::Changed => bits,
+        }
+    }
+}
+
+/// Whether a method changes how the object begins that it is called on.
+/// Gives how the argument behind it goes there, if that says it.
+pub(super) fn changes(kind: &str, name: &str) -> Option<Option<How>> {
+    match (kind, name) {
+        ("UriBuilder", "set_Scheme") => Some(Some(How::Piece)),
+        (
+            "StringBuilder",
+            "Clear" | "Insert" | "Remove" | "Replace" | "set_Chars" | "set_Length",
+        ) => Some(None),
+        _ => None,
+    }
 }
 
 pub(super) fn gives(kind: &str, name: &str, count: usize) -> Option<Gives> {
@@ -172,7 +231,12 @@ pub(super) fn gives(kind: &str, name: &str, count: usize) -> Option<Gives> {
         ("RestClientOptions" | "StringBuilder" | "Uri" | "UriBuilder" | "Url", ".ctor") => {
             Gives::Same(1)
         }
-        ("StringBuilder", "Append" | "ToString") | ("Object", "ToString") => Gives::Same(0),
+        // It can have got more since `new StringBuilder("http")`.
+        ("StringBuilder", "ToString") => Gives::Begins(0),
+        ("StringBuilder", "Append" | "Insert" | "Replace") | ("Object", "ToString") => {
+            Gives::Same(0)
+        }
+        ("String", "Replace") => Gives::Changed(0),
         // `"https://…".AppendPathSegment("items").WithHeader(…)`
         ("GeneratedExtensions" | "StringExtensions" | "String" | "Url", _)
             if name.starts_with("AppendPath")
@@ -183,8 +247,7 @@ pub(super) fn gives(kind: &str, name: &str, count: usize) -> Option<Gives> {
         }
         (
             "String",
-            "Replace" | "ToLower" | "ToLowerInvariant" | "ToString" | "Trim" | "TrimEnd"
-            | "TrimStart",
+            "ToLower" | "ToLowerInvariant" | "ToString" | "Trim" | "TrimEnd" | "TrimStart",
         )
         | (
             "Uri" | "UriBuilder" | "Url",
@@ -221,7 +284,7 @@ impl Shape {
         let count = number(&mut rest)?;
         let returns = skip(&mut rest, 0)? != 0x01;
         // Each takes at least a byte.
-        if count > rest.len() {
+        if count > rest.len().min(MAX_ARGUMENTS) {
             return None;
         }
         let mut arguments = Vec::new();
@@ -326,7 +389,7 @@ pub(super) struct Value {
     bits: u8,
     places: Vec<u32>,
     number: Option<i32>,
-    /// It is the address of this variable, and not what is in it.
+    /// It is the address of this variable or field, and not what is in it.
     variable: Option<u32>,
 }
 
@@ -341,10 +404,6 @@ impl Value {
         Self::bits(SCHEME | WORD)
     }
 
-    pub(super) fn is_tls(&self) -> bool {
-        self.bits & TLS != 0
-    }
-
     fn bits(bits: u8) -> Self {
         Self {
             bits,
@@ -354,6 +413,11 @@ impl Value {
 
     pub(super) fn open() -> Self {
         Self::bits(OPEN)
+    }
+
+    /// Nothing that comes to it later says more.
+    pub(super) fn is_open(&self) -> bool {
+        self.bits & OPEN != 0
     }
 
     fn place(place: u32) -> Self {
@@ -391,8 +455,8 @@ pub(super) struct Program {
     places: HashMap<Place, u32>,
     /// What each place can have by itself.
     bits: Vec<u8>,
-    /// Where it goes from there, and whether as the first piece of a text.
-    goes: Vec<Vec<(u32, bool)>>,
+    /// Where it goes from there, and how.
+    goes: Vec<Vec<(u32, How)>>,
     /// Whether anything is ever put there.
     is_set: Vec<bool>,
     kept: usize,
@@ -422,8 +486,53 @@ impl Program {
     pub(super) fn puts(&mut self, place: Place, value: &Value) {
         if self.kept <= MAX_KEPT {
             let place = self.number(place);
-            self.put(place, value, false);
+            self.put(place, value, How::Same);
         }
+    }
+
+    /// Something else can put anything there, if it is of interest at all.
+    pub(super) fn opens(&mut self, place: Place) {
+        if let Some(place) = self.places.get(&place) {
+            self.is_set[*place as usize] = true;
+            self.bits[*place as usize] |= OPEN;
+        }
+    }
+
+    /// A place of its own for something that can get more later.
+    pub(super) fn fresh(&mut self, value: &Value, how: How) -> Value {
+        // Only what is in a variable can change.
+        if value.places.is_empty() && how != How::Same {
+            return Value::bits(how.of(value.bits));
+        }
+        if self.kept > MAX_KEPT {
+            return Value::open();
+        }
+        let place = self.number(Place::Made(u32::MAX, self.bits.len() as u32));
+        self.put(place, value, how);
+        Value::place(place)
+    }
+
+    /// Whatever is in the places of one gets the other as well.
+    pub(super) fn adds(&mut self, to: &Value, value: &Value, how: How) {
+        if self.kept <= MAX_KEPT {
+            for place in &to.places {
+                self.put(*place, value, how);
+            }
+        }
+    }
+
+    /// A variable gets something else as well.
+    pub(super) fn gets(&mut self, variable: &mut Value, value: &Value) {
+        match variable.places.is_empty() {
+            true => variable.merge(value),
+            false => self.adds(variable, value, How::Same),
+        }
+    }
+
+    /// What is known by now.
+    pub(super) fn is_tls(&self, value: &Value) -> bool {
+        let mut places = value.places.iter();
+        value.bits & TLS != 0 || places.any(|place| self.bits[*place as usize] & TLS != 0)
     }
 
     /// One more call is remembered until all addresses are known.
@@ -433,37 +542,30 @@ impl Program {
 
     /// What begins with this.
     pub(super) fn begins(&mut self, value: &Value) -> Value {
-        if value.places.is_empty() {
-            return Value::bits(begun(value.bits));
-        }
-        if self.kept > MAX_KEPT {
-            return Value::open();
-        }
-        let place = self.number(Place::Made(u32::MAX, self.bits.len() as u32));
-        self.put(place, value, true);
-        Value::place(place)
+        self.fresh(value, How::Piece)
     }
 
     /// Once everything is where it goes: how this one starts, unless it is
-    /// known to be nothing of interest.
-    pub(super) fn address(&self, value: &Value) -> Option<Address> {
+    /// known to be nothing of interest. `is_based` says that a part of an address
+    /// is no reason to ask, since what it belongs to is told elsewhere.
+    pub(super) fn address(&self, value: &Value, is_based: bool) -> Option<Address> {
         let places = value.places.iter().map(|at| self.bits[*at as usize]);
         match places.fold(value.bits, |all, bits| all | bits) {
             bits if bits & TLS != 0 => Some(Address::Tls),
             bits if bits & OPEN != 0 => Some(Address::Open),
+            // A part that was put together in a way that isn't followed.
+            bits if bits & (WORD | REST) == WORD => Some(Address::Open),
+            bits if bits & REST != 0 && !is_based => Some(Address::Open),
             _ => None,
         }
     }
 
-    fn put(&mut self, to: u32, value: &Value, is_piece: bool) {
+    fn put(&mut self, to: u32, value: &Value, how: How) {
         self.is_set[to as usize] = true;
-        self.bits[to as usize] |= match is_piece {
-            true => begun(value.bits),
-            false => value.bits,
-        };
+        self.bits[to as usize] |= how.of(value.bits);
         self.kept += value.places.len();
         for from in &value.places {
-            self.goes[*from as usize].push((to, is_piece));
+            self.goes[*from as usize].push((to, how));
         }
     }
 
@@ -482,8 +584,8 @@ impl Program {
         while let Some(from) = waiting.pop() {
             let bits = self.bits[from as usize];
             budget.spend(1 + self.goes[from as usize].len())?;
-            for (to, is_piece) in &self.goes[from as usize] {
-                let bits = if *is_piece { begun(bits) } else { bits };
+            for (to, how) in &self.goes[from as usize] {
+                let bits = how.of(bits);
                 let there = &mut self.bits[*to as usize];
                 if bits & !*there != 0 {
                     *there |= bits;
@@ -497,7 +599,7 @@ impl Program {
 
 /// What a text is that begins with these.
 fn begun(bits: u8) -> u8 {
-    let mut out = bits & (TLS | PLAIN | OPEN);
+    let mut out = bits & (TLS | PLAIN | OPEN | REST);
     if bits & WORD != 0 {
         out |= OPEN;
     }
@@ -511,27 +613,40 @@ fn of_text(text: &str) -> u8 {
     if matches!(text, "https" | "wss") {
         return SCHEME | WORD;
     }
+    let hole = if text.starts_with('{') { HOLE } else { 0 };
     match of(text, &[]) {
         Address::Tls => TLS,
+        _ if text.is_empty() => WORD | REST,
         // What comes after it can make it one.
         _ if "https:".starts_with(text) || "wss:".starts_with(text) => WORD,
-        _ => PLAIN,
+        _ if text[..text.find(['/', '?', '#']).unwrap_or(text.len())].contains(':') => PLAIN | hole,
+        _ => PLAIN | REST | hole,
     }
+}
+
+/// What an assembly connects to.
+#[derive(Default)]
+pub(super) struct Openings {
+    pub calls: Vec<Opening>,
+    /// Something that isn't known is made with an address that uses TLS.
+    pub is_handed: bool,
 }
 
 /// Every call that opens an address, and what is known of that. `None` when it
 /// is too much work.
-pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Vec<Opening>> {
+pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings> {
     let opens = |member: &Member| opened(&member.namespace, &member.kind, &member.name);
     if !assembly
         .members
         .values()
-        .any(|member| opens(member).is_some())
+        .any(|member| opens(member).is_some() || is_client(member))
     {
-        return Some(Vec::new());
+        return Some(Openings::default());
     }
     let mut program = Program::default();
     let mut found = Vec::new();
+    let mut reached = Vec::new();
+    let mut handed = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -544,18 +659,66 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Vec<Openi
             texts: BTreeMap::new(),
             new_text: None,
             found: &mut found,
+            reached: &mut reached,
+            handed: &mut handed,
         };
         run.follow(method.code, method.token)?;
     }
+    let mut opens = |token: u32| {
+        let count = assembly
+            .shapes
+            .get(&token)
+            .map_or(0, |of| of.arguments.len());
+        for index in 0..=count as u32 {
+            program.opens(Place::Argument(token, index));
+        }
+        budget.spend(1 + count)
+    };
+    for token in reached {
+        opens(token)?;
+    }
+    for method in &assembly.methods {
+        // Others can call it through what it is declared in.
+        let is_virtual = method.flags & 0x40 != 0;
+        // Settings are filled from files by whoever finds the property.
+        let is_setting = method.flags & 7 == 6 && method.name.starts_with("set_");
+        if is_virtual || is_setting {
+            opens(method.token)?;
+        }
+    }
+    for method in &assembly.methods {
+        // Compilers write a private setter also where nothing sets it.
+        if method.flags & 7 == 1 && method.name.starts_with("set_") {
+            let place = Place::Argument(method.token, 1);
+            if let Some(place) = program.places.get(&place) {
+                program.is_set[*place as usize] = true;
+            }
+        }
+        // One below it can give something else back.
+        if method.flags & 0x60 == 0x40 {
+            program.opens(Place::Returned(method.token));
+        }
+    }
     program.solve(budget)?;
+    let is_http = |member: &u32| {
+        let member = &assembly.members[member];
+        member.namespace.starts_with("System.Net.Http")
+    };
+    let has_base = found.iter().any(|(_, member, _)| {
+        let member = &assembly.members[member];
+        member.name == "set_BaseAddress"
+    });
     let known = found.into_iter().filter_map(|(method, member, value)| {
         Some(Opening {
             method,
             member,
-            address: program.address(&value)?,
+            address: program.address(&value, has_base || !is_http(&member))?,
         })
     });
-    Some(known.collect())
+    Some(Openings {
+        calls: known.collect(),
+        is_handed: handed.iter().any(|value| program.is_tls(value)),
+    })
 }
 
 /// Follows the code of one method from its first instruction to the last.
@@ -567,11 +730,15 @@ struct Run<'a, 'b> {
     stack: Vec<Value>,
     /// What is on the stack where a jump leads to.
     later: BTreeMap<usize, Vec<Value>>,
-    /// The variables that put a text together out of pieces, and what for.
+    /// The places that put a text together out of pieces, and what for.
     texts: BTreeMap<u32, (u32, bool)>,
     /// One of these that is made, and not in a variable yet.
     new_text: Option<u32>,
     found: &'b mut Vec<(usize, u32, Value)>,
+    /// Methods that are handed on, to be called by anyone.
+    reached: &'b mut Vec<u32>,
+    /// What is given to something that may connect to it.
+    handed: &'b mut Vec<Value>,
 }
 
 impl Run<'_, '_> {
@@ -628,7 +795,10 @@ impl Run<'_, '_> {
         if to <= from || self.stack.is_empty() {
             return Some(());
         }
-        self.budget.spend(self.stack.len())?;
+        let places = self.stack.iter().map(|value| 4 + value.places.len());
+        let size = places.sum::<usize>();
+        // Each is looked for among those that are there.
+        self.budget.spend(size)?;
         match self.later.get_mut(&to) {
             Some(there) => {
                 for (there, here) in there.iter_mut().zip(&self.stack) {
@@ -636,8 +806,7 @@ impl Run<'_, '_> {
                 }
             }
             None => {
-                let places = self.stack.iter().map(|value| 4 + value.places.len());
-                self.program.kept += places.sum::<usize>();
+                self.program.kept += size;
                 self.later.insert(to, self.stack.clone());
             }
         }
@@ -680,7 +849,7 @@ impl Run<'_, '_> {
             0x2a => {
                 let value = self.pop();
                 let place = self.program.number(Place::Returned(token));
-                self.program.put(place, &value, false);
+                self.program.put(place, &value, How::Same);
                 self.stack.clear();
             }
             0x2b | 0x38 => {
@@ -700,9 +869,13 @@ impl Run<'_, '_> {
             0x45 => {
                 self.pops(1);
                 if !self.stack.is_empty() {
+                    let mut seen = HashSet::new();
+                    self.budget.spend((next - at) * 4)?;
                     for case in (at + 5..next).step_by(4) {
                         let to = next.checked_add_signed(long(case)? as i32 as isize)?;
-                        self.jump(at, to)?;
+                        if seen.insert(to) {
+                            self.jump(at, to)?;
+                        }
                     }
                 }
             }
@@ -714,14 +887,14 @@ impl Run<'_, '_> {
             // A field of its own, or of a type of others.
             0x7b | 0x7c => {
                 self.pops(1);
-                self.field(long(at + 1)?);
+                self.field(long(at + 1)?, opcode == 0x7c);
             }
-            0x7e | 0x7f => self.field(long(at + 1)?),
+            0x7e | 0x7f => self.field(long(at + 1)?, opcode == 0x7f),
             0x7d | 0x80 => {
                 let value = self.pop();
                 self.pops(usize::from(opcode == 0x7d));
                 let place = self.program.number(Place::Field(long(at + 1)?));
-                self.program.put(place, &value, false);
+                self.program.put(place, &value, How::Same);
             }
             0x8d => {
                 self.pops(1);
@@ -733,7 +906,7 @@ impl Run<'_, '_> {
                 let (value, index, array) = (self.pop(), self.pop(), self.pop());
                 if index.number == Some(0) {
                     for place in array.places {
-                        self.program.put(place, &value, false);
+                        self.program.put(place, &value, How::Same);
                     }
                 }
             }
@@ -765,12 +938,21 @@ impl Run<'_, '_> {
                 0x0c => self.load(short(at + 2)?),
                 0x0d => self.reference(short(at + 2)?),
                 0x0e => self.store(short(at + 2)?),
-                0x00 | 0x06 | 0x0a | 0x1c => self.stack.push(Value::open()),
+                0x06 | 0x07 => {
+                    let method = self.assembly.meant(long(at + 2)?);
+                    if method >> 24 == METHOD >> 24 {
+                        self.program.kept += 1;
+                        self.reached.push(method);
+                    }
+                    self.pops(usize::from(code[at + 1] == 7));
+                    self.stack.push(Value::open());
+                }
+                0x00 | 0x0a | 0x1c => self.stack.push(Value::open()),
                 0x01..=0x05 => {
                     self.pops(2);
                     self.stack.push(Value::open());
                 }
-                0x07 | 0x0f | 0x1d => {
+                0x0f | 0x1d => {
                     self.pops(1);
                     self.stack.push(Value::open());
                 }
@@ -801,7 +983,7 @@ impl Run<'_, '_> {
         let value = self.pop();
         let place = self.program.number(Place::Argument(token, index));
         // Whoever calls it gives it something too.
-        self.program.put(place, &value, false);
+        self.program.put(place, &value, How::Same);
         self.program.bits[place as usize] |= OPEN;
     }
 
@@ -813,29 +995,36 @@ impl Run<'_, '_> {
     fn store(&mut self, variable: u32) {
         let value = self.pop();
         if let Some(text) = self.new_text.take_if(|text| value.places == [*text]) {
-            self.texts.insert(variable, (text, false));
+            let place = self.variable(variable);
+            self.texts.insert(place, (text, false));
         }
         let place = self.variable(variable);
-        self.program.put(place, &value, false);
+        self.program.put(place, &value, How::Same);
     }
 
     fn reference(&mut self, variable: u32) {
         let place = self.variable(variable);
         self.stack.push(Value {
             places: vec![place],
-            variable: Some(variable),
+            variable: Some(place),
             ..Value::default()
         });
     }
 
-    fn field(&mut self, token: u32) {
+    fn field(&mut self, token: u32, is_address: bool) {
         let value = match self.assembly.members.get(&token) {
             Some(member) if member.kind == "Uri" && member.name == "UriSchemeHttps" => {
                 Value::bits(SCHEME | WORD)
             }
             Some(_) => Value::open(),
             None if token & 0xff00_0000 == MEMBER => Value::open(),
-            None => Value::place(self.program.number(Place::Field(token))),
+            None => {
+                let place = self.program.number(Place::Field(token));
+                Value {
+                    variable: is_address.then_some(place),
+                    ..Value::place(place)
+                }
+            }
         };
         self.stack.push(value);
     }
@@ -844,12 +1033,18 @@ impl Run<'_, '_> {
         let token = self.assembly.meant(token);
         let Some(shape) = self.assembly.shapes.get(&token) else {
             // How much it takes from the stack isn't known.
+            if let Some(member) = self.assembly.members.get(&token) {
+                if opened(&member.namespace, &member.kind, &member.name).is_some() {
+                    self.program.kept += 8;
+                    self.found.push((self.method, token, Value::open()));
+                }
+            }
             self.stack.clear();
             self.stack.push(Value::open());
             return Some(());
         };
         let count = shape.arguments.len() + usize::from(shape.has_object && !is_new);
-        self.budget.spend(1 + count)?;
+        self.budget.spend(1 + 16 * count)?;
         let mut given: Vec<_> = (0..count).map(|_| self.pop()).collect();
         if is_new {
             // The object comes first, as in any other call.
@@ -861,8 +1056,9 @@ impl Run<'_, '_> {
             None if token & 0xff00_0000 == METHOD => {
                 for (index, value) in (0..).zip(&given) {
                     let place = self.program.number(Place::Argument(token, index));
-                    self.program.put(place, value, false);
+                    self.program.put(place, value, How::Same);
                 }
+                self.loses(&given);
                 Value::place(self.program.number(Place::Returned(token)))
             }
             None => {
@@ -881,8 +1077,7 @@ impl Run<'_, '_> {
     /// Others can put anything into the variables that they are given.
     fn loses(&mut self, given: &[Value]) {
         for variable in given.iter().filter_map(|value| value.variable) {
-            let place = self.variable(variable);
-            self.program.put(place, &Value::open(), false);
+            self.program.put(variable, &Value::open(), How::Same);
         }
     }
 
@@ -906,6 +1101,14 @@ impl Run<'_, '_> {
                 self.found.push((self.method, token, given[index].clone()));
             }
         }
+        if is_client(member) {
+            for (value, kind) in given[1..].iter().zip(&shape.arguments) {
+                if matches!(*kind, TEXT | CLASS) {
+                    self.program.kept += 8;
+                    self.handed.push(value.clone());
+                }
+            }
+        }
         // `$"https://{host}/"`
         if kind == "DefaultInterpolatedStringHandler" {
             let variable = given.first().and_then(|value| value.variable);
@@ -925,7 +1128,7 @@ impl Run<'_, '_> {
                     if !*is_begun {
                         *is_begun = true;
                         let value = given.get(1).cloned().unwrap_or_default();
-                        self.program.put(*place, &value, true);
+                        self.program.put(*place, &value, How::Piece);
                     }
                 }
             } else if let Some((place, _)) = self.texts.get(&variable) {
@@ -936,8 +1139,7 @@ impl Run<'_, '_> {
         if (namespace, kind, name) == ("System", "Uri", "TryCreate") {
             // Its last argument is the variable that gets it.
             if let Some(variable) = given.last().and_then(|value| value.variable) {
-                let place = self.variable(variable);
-                self.program.put(place, &given[0], false);
+                self.program.put(variable, &given[0], How::Same);
             }
             return Value::open();
         }
@@ -945,6 +1147,21 @@ impl Run<'_, '_> {
         let gives = SPACES
             .contains(&namespace)
             .then(|| gives(kind, name, given.len()));
+        if let (Some(how), true) = (changes(kind, name), SPACES.contains(&namespace)) {
+            let value = how.and_then(|_| given.get(1)).cloned();
+            let value = value.unwrap_or_else(Value::open);
+            if let Some(object) = given.first() {
+                self.program.adds(object, &value, how.unwrap_or(How::Same));
+            }
+        }
+        // These can get more, or something else, once they are made.
+        if gives.flatten() == Some(Gives::Same(1)) && matches!(kind, "StringBuilder" | "UriBuilder")
+        {
+            let place = self.made(at);
+            let value = given.get(1).cloned().unwrap_or_else(Value::open);
+            self.program.put(place, &value, How::Same);
+            return Value::place(place);
+        }
         match gives.flatten() {
             // Between the language and the text, as in `Format(culture, text, …)`.
             Some(Gives::Begins(index)) => {
@@ -958,7 +1175,17 @@ impl Run<'_, '_> {
                 let index = index + usize::from(name == "Join");
                 let place = self.made(at);
                 let value = given.get(index).cloned().unwrap_or_else(Value::open);
-                self.program.put(place, &value, true);
+                let how = match name {
+                    "Format" => How::Format,
+                    _ => How::Piece,
+                };
+                self.program.put(place, &value, how);
+                Value::place(place)
+            }
+            Some(Gives::Changed(index)) => {
+                let place = self.made(at);
+                let value = given.get(index).cloned().unwrap_or_else(Value::open);
+                self.program.put(place, &value, How::Changed);
                 Value::place(place)
             }
             Some(Gives::Same(index)) => given.get(index).cloned().unwrap_or_else(Value::open),

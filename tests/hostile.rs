@@ -2302,7 +2302,59 @@ fn addresses_that_csharp_source_opens_say_whether_by_tls() {
         ("c.GetAsync(\"https://a.b\");", tls),
         ("c.GetAsync(\"HTTPS://a.b\");", tls),
         ("c.GetAsync(\"http://a.b\");", neither),
-        ("c.GetAsync(\"items?at=https://a.b\");", neither),
+        ("c.GetAsync(\"items?at=https://a.b\");", open),
+        (
+            "c.BaseAddress = new Uri(\"http://a.b\"); c.GetAsync(\"/items\");",
+            neither,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\") { Scheme = \"https\" }; c.GetAsync(b.Uri);",
+            tls,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\"); b.Scheme = \"https\"; c.GetAsync(b.Uri);",
+            tls,
+        ),
+        (
+            "var b = new UriBuilder(\"http://a.b\"); b.Port = 1; c.GetAsync(b.Uri);",
+            neither,
+        ),
+        (
+            "c.GetAsync(\"http://a.b\".Replace(\"http:\", \"https:\"));",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"\"); b.Append(\"https://a.b\"); c.GetAsync(b.ToString());",
+            open,
+        ),
+        (
+            "c.GetAsync(new StringBuilder(\"http\").Append(\"s://a.b\").ToString());",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"//a.b\"); b.Insert(0, \"https:\"); c.GetAsync(b.ToString());",
+            open,
+        ),
+        (
+            "var b = new StringBuilder(\"http://a.b\"); b.Append(a); c.GetAsync(b.ToString());",
+            neither,
+        ),
+        ("var b = \"http\"; b += \"s://a.b\"; c.GetAsync(b);", open),
+        ("var b = \"http://a.b\"; b += a; c.GetAsync(b);", neither),
+        ("c.GetAsync(\"http\");", open),
+        ("c.GetAsync(string.Format(\"{0}://b/\", a));", open),
+        (
+            "c.GetAsync(string.Format(\"{0}\", \"https://a.b\"));",
+            open,
+        ),
+        (
+            "c.GetAsync(string.Format(\"http://{0}\", a));",
+            neither,
+        ),
+        (
+            "var b = \"http://a.b\"; while (a == null) { c.GetAsync(b); b = \"https://a.b\"; }",
+            tls,
+        ),
         ("c.GetAsync(a);", open),
         ("c.GetAsync(a + \"/items\");", open),
         ("c.GetAsync(\"https://a.b/\" + a);", tls),
@@ -2397,6 +2449,23 @@ fn addresses_that_csharp_source_opens_say_whether_by_tls() {
           class A : B { HttpClient c; A() : base(\"https://a.b\") { } void F() { c.GetAsync(b); } }", tls),
         ("static class A { static void Open(this HttpClient c, string b) { c.GetAsync(b); }
           static void F(HttpClient c) { c.Open(\"https://a.b\"); } }", tls),
+        ("class A { HttpClient c; protected virtual string B => \"http://a.b\"; void F() { c.GetAsync(B); } }
+          class D : A { protected override string B => \"https://a.b\"; }", open),
+        ("class A { HttpClient c; protected virtual string B() => \"http://a.b\"; void F() { c.GetAsync(B()); } }", open),
+        ("interface I { void Open(string b); }
+          class A : I { HttpClient c; public void Open(string b) { c.GetAsync(b); }
+          void F(I i) { Open(\"http://a.b\"); i.Open(\"https://a.b\"); } }", open),
+        ("class A { HttpClient c; void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); Action<string> f = Open; f(\"https://a.b\"); } }", open),
+        ("class A { HttpClient c; void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); Action<string> f = this.Open; f(\"https://a.b\"); } }", open),
+        ("class A : IDisposable { HttpClient c; public void Open(string b) { c.GetAsync(b); }
+          void F() { Open(\"http://a.b\"); } public void Dispose() { } }", neither),
+        ("class A { string f = \"http://a.b\"; HttpClient c; static void Set(ref string b) { }
+          void F() { Set(ref f); c.GetAsync(f); } }", open),
+        ("class A { HttpClient c; public string B { get; set; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", open),
+        ("class A { HttpClient c; public string B { get; private set; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", neither),
+        ("class A { HttpClient c; public string B { get; } = \"http://a.b\"; void F() { c.GetAsync(B); } }", neither),
         ("class HttpClient { public void GetAsync(string a) { } }
           class A { HttpClient c; void F() { c.GetAsync(\"https://a.b\"); } }", neither),
     ] {
@@ -2407,6 +2476,157 @@ fn addresses_that_csharp_source_opens_say_whether_by_tls() {
     assert_eq!(wrong, [""; 0]);
     let handed = csharp_source("class A { object a = new ServiceClient(\"https://a.b\"); }");
     assert_eq!(state(&handed), "partial");
+}
+
+#[test]
+fn addresses_that_reach_a_client_in_other_ways_are_reported() {
+    // Made from `corpus/src/dotnet/opens`.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/opens.zip");
+    let answer = scan("a.zip", &fs::read(folder).unwrap(), Limits::default());
+    let reasons = unread(&answer);
+    assert_eq!(used(&answer), [""; 0]);
+    let open = "12 times, such as in a.zip!/Delegate.dll: connects to an address";
+    assert!(reasons.contains(open), "{reasons}");
+    assert!(reasons.contains("Handed.dll: gives an https"), "{reasons}");
+}
+
+/// An assembly with one method of its own, and calls to `HttpClient.GetAsync`.
+/// These have signatures that can say anything.
+fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
+    let long = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
+    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0m\0";
+    let mut names = names.to_vec();
+    // Makes places in it four bytes wide.
+    names.resize(1 << 16 | 4, 0);
+    let mut blobs = vec![0];
+    let [own, other] = [own, other].map(|signature| {
+        let at = blobs.len();
+        let length = 0xc000_0000 | u32::try_from(signature.len()).unwrap();
+        blobs.extend(length.to_be_bytes());
+        blobs.extend(signature);
+        long(at)
+    });
+    blobs.resize(blobs.len().max(1 << 16).next_multiple_of(4), 0);
+    let width = if members < 1 << 13 { 2 } else { 4 };
+    let tables = |code: usize| {
+        let mut out = vec![0, 0, 0, 0, 2, 0, 5, 1];
+        let present: u64 = 1 << 1 | 1 << 2 | 1 << 6 | 1 << 10;
+        out.extend(present.to_le_bytes());
+        out.extend([0; 8]);
+        for rows in [1, 1, 1, members] {
+            out.extend(rows.to_le_bytes());
+        }
+        // The type of another assembly, then its own and the method.
+        for part in [
+            &[0; 2][..],
+            &long(27),
+            &long(11),
+            &[0; 4],
+            &long(6),
+            &long(1),
+        ] {
+            out.extend(part);
+        }
+        out.extend([0, 0, 1, 0, 1, 0]);
+        for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
+            out.extend(part);
+        }
+        for _ in 0..members {
+            out.extend(&[9, 0, 0, 0][..width]);
+            out.extend(long(38));
+            out.extend(other);
+        }
+        out.resize(out.len().next_multiple_of(4), 0);
+        out
+    };
+    let metadata = |code: usize| {
+        let tables = tables(code);
+        let mut out = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
+        let mut at = out.len() + 48;
+        let streams: [(&[u8], &[u8]); 3] = [
+            (b"#~\0\0", &tables),
+            (b"#Strings\0\0\0\0", &names),
+            (b"#Blob\0\0\0", &blobs),
+        ];
+        for (name, stream) in streams {
+            out.extend(long(at));
+            out.extend(long(stream.len()));
+            out.extend(name);
+            at += stream.len();
+        }
+        for (_, stream) in streams {
+            out.extend(stream);
+        }
+        out
+    };
+    let section = 0x1000;
+    let start = section + 72 + metadata(0).len();
+    let mut content = vec![0; 72];
+    content[8..12].copy_from_slice(&long(section + 72));
+    content.extend(metadata(start));
+    content.extend([3, 0x30, 8, 0]);
+    content.extend(long(code.len()));
+    content.extend([0; 4]);
+    content.extend(code);
+    let mut out = b"MZ".to_vec();
+    out.resize(60, 0);
+    out.extend(long(64));
+    out.extend(b"PE\0\0\x4c\x01\x01\0");
+    out.resize(out.len() + 12, 0);
+    out.extend([224, 0, 2, 0]);
+    let options = out.len();
+    out.extend([0x0b, 1]);
+    out.resize(options + 208, 0);
+    out.extend(long(section));
+    out.extend(long(72));
+    out.resize(options + 224, 0);
+    out.extend(b".text\0\0\0");
+    for number in [content.len(), section, content.len(), 0x400] {
+        out.extend(long(number));
+    }
+    out.resize(0x400, 0);
+    out.extend(content);
+    out
+}
+
+#[test]
+fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
+    let plain: &[u8] = &[0x20, 1, 0x12, 5, 0x0e];
+    let texts = |count: u32| {
+        let mut out = vec![0x20];
+        out.extend((0xc000_0000 | count).to_be_bytes());
+        out.resize(out.len() + count as usize + 1, 0x0e);
+        out
+    };
+    let open = [2, 3, 0x28, 1, 0, 0, 0x0a, 0x26];
+    let is_open = |name: &str, bytes: &[u8]| {
+        let reasons = is_cheap(name, bytes);
+        assert!(reasons.contains("only known when it runs"), "{reasons}");
+    };
+    is_open("plain.dll", &assembly(&open, plain, plain, 1));
+    // Each member has the same signature, which is long.
+    is_open("many.dll", &assembly(&open, plain, &texts(4 << 20), 200));
+    // Each call takes many arguments.
+    let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
+    is_open("calls.dll", &assembly(&calls, &texts(60_000), plain, 1));
+    let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
+    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, 1));
+    // Sixteen ways lead to one place with a thousand values, and then each of a
+    // million cases to another.
+    let mut code = open.to_vec();
+    let way = 1000 * 2 + 5;
+    for one in 0..16_u32 {
+        for value in 0..1000 {
+            code.extend([0x11, ((one * 16 + value / 64) & 0xff) as u8]);
+        }
+        code.push(0x38);
+        code.extend(((15 - one) * way).to_le_bytes());
+    }
+    code.extend([0x16, 0x45]);
+    code.extend((1_u32 << 20).to_le_bytes());
+    code.extend([1, 0, 0, 0].repeat(1 << 20));
+    code.extend([0, 0, 0x2a]);
+    is_open("cases.dll", &assembly(&code, plain, plain, 1));
 }
 
 #[test]

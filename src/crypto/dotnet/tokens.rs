@@ -198,7 +198,8 @@ pub(super) const ADDS: u8 = 142;
 pub(super) const CHANGES: u8 = 143;
 
 const SIGNS: &[(&str, u8)] = &[
-    ("??=", CHANGES),
+    // What was there stays possible either way.
+    ("??=", b'='),
     ("<<=", CHANGES),
     ("=>", ARROW),
     ("==", SAME),
