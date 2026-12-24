@@ -17,10 +17,12 @@ mod iso;
 mod lzo;
 mod machine;
 mod msi;
+mod nsis;
 mod ole;
 mod parts;
 pub mod program;
 pub mod rpm;
+mod sevenz;
 mod squashfs;
 mod tree;
 
@@ -70,6 +72,20 @@ pub trait Out {
     fn memory(&self) -> u64;
 }
 
+/// Memory for one after the other, of which the largest counts.
+#[derive(Default)]
+struct Room(u64);
+
+impl Room {
+    fn take(&mut self, bytes: u64, out: &mut dyn Out) -> io::Result<()> {
+        if bytes > self.0 {
+            out.hold(bytes - self.0)?;
+            self.0 = bytes;
+        }
+        Ok(())
+    }
+}
+
 pub fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged archive")
 }
@@ -114,12 +130,20 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             behind(disk, end, out)
         }));
     }
-    let kinds: [Kind; 7] = [
+    let kinds: [Kind; 9] = [
         (cab::is_cab, |disk, out| {
             let end = cab::read(disk, &mut Default::default(), out)?;
             behind(disk, end, out)
         }),
         (ole::is_ole, msi::read),
+        (sevenz::is_sevenz, |disk, out| {
+            let end = sevenz::read(disk, out)?;
+            behind(disk, end, out)
+        }),
+        (nsis::is_nsis, |disk, out| {
+            let end = nsis::read(disk, out)?;
+            behind(disk, end, out)
+        }),
         (squashfs::is_squashfs, squashfs::read),
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
@@ -145,7 +169,17 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 14] = [
+const UNREAD: [(u64, &[u8], &str); 16] = [
+    (
+        0,
+        b"Inno Setup Setup Data (",
+        "are in an installer of Inno Setup, which is not read yet",
+    ),
+    (
+        0,
+        b"MSWIM\0\0\0",
+        "is an image of Windows (wim), which is not read yet",
+    ),
     (0, b"XFSB", "is an XFS file system, which is not read yet"),
     (
         65_600,
