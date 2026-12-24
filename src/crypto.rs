@@ -16,16 +16,13 @@ mod dotnet;
 mod go;
 mod java;
 mod material;
+mod node;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
-use aho_corasick::AhoCorasick;
 use algorithms::Algorithm;
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many places of one finding are named. `seen` counts them all.
 const MAX_OCCURRENCES: usize = 20;
@@ -198,6 +195,8 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    /// The same for JavaScript.
+    node: node::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -217,6 +216,12 @@ enum Kind {
     Go,
     Java,
     Dotnet,
+    /// JavaScript or TypeScript.
+    Script,
+    /// A page or drawing with scripts in it.
+    Page,
+    /// What npm knows of a package.
+    Package,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -304,11 +309,11 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "5"
+        "6"
     }
 
     fn covers(&self) -> &'static [&'static str] {
-        &["go", "java", "dotnet", "certificates", "keys"]
+        &["go", "java", "dotnet", "node", "certificates", "keys"]
     }
 
     fn context(&self) -> Value {
@@ -331,11 +336,14 @@ impl Detector for Cryptography {
     fn file(&mut self, file: &File) -> Look {
         let kind = kind(file);
         // They can be written into any file, also into one that is not read.
-        let marks = material::embedded(self, file, matches!(kind, Kind::Text));
+        let is_text = matches!(kind, Kind::Text | Kind::Package);
+        let marks = material::embedded(self, file, is_text);
         match kind {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Script => node::read(self, file)?,
+            Kind::Page => node::page(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -348,6 +356,10 @@ impl Detector for Cryptography {
             }
             // These aren't what an answer rests on: a package of unread code
             // with a list of its files is not read.
+            Kind::Package => {
+                node::package(self, file, &marks);
+                return Ok(());
+            }
             Kind::Text => {
                 settings::read(self, file, &marks);
                 return Ok(());
@@ -364,6 +376,7 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        node::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -486,12 +499,18 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "readme.txt",
         // Lists of packages with a digest for each.
         "package-lock.json",
+        ".package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
         "[content_types].xml",
         ".rels",
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
-        || name.ends_with(".d.ts")
+        || [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|end| name.ends_with(end))
         || name.ends_with(".deps.json")
         || extension == "xml" && is_documentation(bytes)
         || matches!(extension, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") && is_manual(bytes)
@@ -507,8 +526,6 @@ fn is_manual(bytes: &[u8]) -> bool {
 /// Code in text, by its first line or the end of its name.
 fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
-        "js" | "mjs" | "cjs" | "jsx" => "JavaScript is not read yet",
-        "ts" | "tsx" | "mts" | "cts" => "TypeScript is not read yet",
         "py" | "pyw" | "pyc" => "Python is not read yet",
         "rs" => "Rust source is not read yet",
         "rb" => "Ruby is not read yet",
@@ -520,34 +537,7 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
-        // Pages and drawings can have code in them.
-        "html" | "htm" | "xhtml" | "svg" if has_script(bytes) => {
-            "has JavaScript in it, which is not read yet"
-        }
         _ => return None,
-    })
-}
-
-/// Whether a page has code of its own, or links to some: as an element, as an
-/// address, or as what to do when something happens to an element (`onload=`).
-fn has_script(page: &[u8]) -> bool {
-    static CODE: LazyLock<AhoCorasick> = LazyLock::new(|| {
-        AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(["<script", ":script", "javascript:", "on"])
-            .expect("a few fixed words")
-    });
-    CODE.find_iter(page).any(|found| {
-        let is_event = || {
-            let rest = &page[found.end()..];
-            let name = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
-            let starts = found
-                .start()
-                .checked_sub(1)
-                .is_some_and(|before| b" \t\r\n\x0c/\"'".contains(&page[before]));
-            starts && name > 1 && name < 40 && rest[name..].trim_ascii_start().starts_with(b"=")
-        };
-        found.pattern().as_usize() < 3 || is_event()
     })
 }
 
@@ -594,9 +584,16 @@ fn kind(file: &File) -> Kind {
         return Kind::Inert;
     }
     // Code comes first, since it can begin like anything else.
-    let declares = name.ends_with(".d.ts") && !bytes.starts_with(b"#!");
-    if let Some(what) = script(bytes, extension).filter(|_| !declares) {
-        return Kind::Other(what);
+    let declares = [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    if !declares || bytes.starts_with(b"#!") {
+        if node::is_script(bytes, extension) {
+            return Kind::Script;
+        }
+        if let Some(what) = script(bytes, extension) {
+            return Kind::Other(what);
+        }
     }
     let is_text = settings::is_text(bytes);
     let is_inert = if is_text {
@@ -607,6 +604,9 @@ fn kind(file: &File) -> Kind {
     if is_inert {
         return Kind::Inert;
     }
+    if name == "package.json" && is_text {
+        return Kind::Package;
+    }
     match extension {
         "class" => Kind::Other("is not a class that can be read"),
         // Archives are opened before, and programs told by their first bytes.
@@ -614,7 +614,8 @@ fn kind(file: &File) -> Kind {
         | "dylib" | "tar" | "gz" | "tgz" | "zst" | "deb" | "rpm" => {
             Kind::Other("is not what its name says it is")
         }
-        "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Inert,
+        "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Page,
+        "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,
     }
