@@ -2670,6 +2670,23 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "iis": [
+      {
+        "name": "AES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -4612,6 +4629,15 @@
       "shape": "Spring, java.security and Tomcat",
       "planted": [
         "java-settings"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "applicationHost.config",
+      "stack": "IIS settings",
+      "shape": "applicationHost.config",
+      "planted": [
+        "iis"
       ],
       "coverage": "covered"
     },

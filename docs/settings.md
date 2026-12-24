@@ -22,7 +22,7 @@ and the folder beside it.
 | PowerShell, batch files | `.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd`, and `.reg` files, also in UTF-16 |
 | Templates | `nginx.conf.j2`, `sshd_config.erb` and `my.cnf.template` are read as what their name says before the end |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
-| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
+| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework, `applicationHost.config` of IIS |
 
 A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
 in Terraform, SQL in a command. It goes to its own reader, and what is found has the
@@ -93,6 +93,22 @@ the table is asked, as Microsoft's documentation has them:
 - Where a transformation takes a setting out, it isn't in use.
 
 Names of classes and assemblies aren't settings. What is in them is found where they are.
+
+## IIS
+
+Its part of `web.config` and `applicationHost.config` are read with the settings of
+.NET, since both are in one file. `settings/iis.rs` has what IIS means by them, also for
+`appcmd`, `netsh http add sslcert` and the commands of PowerShell that set the same.
+
+- A `binding` for `https` is TLS. Its `sslFlags` say how it finds a certificate, and those
+  of `access` say whether TLS is needed, by names or as a number.
+- An FTP server uses TLS only when it is given a certificate. With `SslAllow` it is up to
+  the other side, and reported so.
+- Which versions and ciphers there are is chosen in the registry of Windows (SCHANNEL),
+  not here. Those are read in scripts and `.reg` files.
+- `[enc:AesProvider:…:enc]` is a password that IIS encrypted with AES. The key for it is
+  written in the same file, encrypted with RSA. Neither is ever in the output.
+- Digest authentication is reported: no setting names its hash.
 
 ## CloudFormation
 
