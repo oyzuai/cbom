@@ -270,8 +270,9 @@ is made from the same data files that the reader uses, so it can become a public
 
 Actions are switched off for our repositories, and this repository is private. So the
 loop starts as a timer on our own development server, where other nightly checks run
-already. The boxes need virtual machines on it that share nothing with its other work.
-Each step is a plain command, so it can move.
+already. A publisher's release runs there in gVisor, as a user without rights and without
+the key: [watch/](../watch/README.md#by-itself) says how. What a stranger sent needs a
+virtual machine that shares nothing with the server's other work. Each step is a plain command, so it can move.
 
 Once the repository is public, GitHub's own runners fit better: they are new machines
 each time, are free for public repositories, and let anyone check that the knowledge
