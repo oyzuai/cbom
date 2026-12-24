@@ -1,0 +1,47 @@
+{
+  "Languages": [
+    {"name": "Go", "forms": "Programs", "artifact": "Go", "source": true},
+    {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
+    {"name": "Kotlin, Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
+    {"name": "C#, F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": true},
+    {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
+    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
+    {"name": "Python", "forms": "Wheels, sdists, zipapps, PyInstaller programs", "artifact": "Python", "source": true},
+    {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": true},
+    {"name": "C, C++", "forms": "Programs, libraries, archives", "artifact": "C and C++", "source": true},
+    {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": null, "source": true},
+    {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
+    {"name": "PHP", "forms": "Composer packages, phar", "artifact": null, "source": true},
+    {"name": "Ruby", "forms": "Gems", "artifact": null, "source": true},
+    {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": null, "source": true},
+    {"name": "Elixir, Erlang", "forms": "BEAM files, releases, Hex packages", "artifact": null, "source": true},
+    {"name": "Haskell, OCaml, Nim, Crystal, D, Ada", "forms": "Native programs", "artifact": null, "source": true},
+    {"name": "Perl, Lua, R, Julia", "forms": "Packages", "artifact": null, "source": true},
+    {"name": "WebAssembly", "forms": "Modules and components", "artifact": null, "source": false},
+    {"name": "Solidity", "forms": "Contracts", "artifact": null, "source": true},
+    {"name": "COBOL", "forms": "Programs", "artifact": null, "source": true},
+    {"name": "Shell, PowerShell", "forms": "-", "artifact": null, "source": true},
+    {"name": "SQL", "forms": "-", "artifact": null, "source": true}
+  ],
+  "Packages and apps": [
+    {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
+    {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": null, "source": false},
+    {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": null, "source": false},
+    {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": null, "source": false},
+    {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": null, "source": false},
+    {"name": "Android apps", "forms": "apk, aab, aar", "artifact": null, "source": false},
+    {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": null, "source": false},
+    {"name": "Browser and editor extensions", "forms": "crx, xpi, vsix", "artifact": null, "source": false},
+    {"name": "Serverless functions", "forms": "zip, layers", "artifact": null, "source": false},
+    {"name": "Disk images and firmware", "forms": "iso, squashfs, qcow2, UEFI", "artifact": null, "source": false},
+    {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
+  ],
+  "Settings and keys": [
+    {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS", "artifact": "Certificates and keys", "source": false},
+    {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": null, "source": true},
+    {"name": "Terraform, OpenTofu, Pulumi, CloudFormation, Bicep", "forms": "Plans, modules", "artifact": null, "source": true},
+    {"name": "Ansible, Chef, Puppet", "forms": "-", "artifact": null, "source": true},
+    {"name": "Dockerfiles, build and CI files", "forms": "-", "artifact": null, "source": true},
+    {"name": "Server settings", "forms": "nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java", "artifact": null, "source": true}
+  ]
+}
