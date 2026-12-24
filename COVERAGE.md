@@ -310,10 +310,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
 - Of WebAssembly only names, fixed numbers and tables are told, and always that
-  there can be more. The crates that a module of Rust was made from are not
-  told yet. A module in a script is found in base64, hex, a list of numbers or
-  the bytes themselves, also compressed as zlib or gzip. One that was packed in
-  another way is only told by the code that runs it.
+  there can be more. A module in a script is found in base64, hex, a list of
+  numbers or the bytes themselves, also compressed as zlib or gzip. One that was
+  packed in another way is only told by the code that runs it.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,

@@ -272,7 +272,9 @@ and those it offers or has a name for, and looks these up in the same lists. Too
 that make a module small leave no names. Then the numbers and tables remain: some lie
 in the data as in any program, others in the code, in groups of seven bits. So every
 place in the code that could be a number is taken for one, and no list of instructions
-is needed that would have to grow with each version of WebAssembly. A module with code
+is needed that would have to grow with each version of WebAssembly. One made from Rust
+also names source files of its crates in the messages of a panic, and `crypto/rust.rs`
+reads those as it does in a program (see below). A module with code
 is always reported as read in part.
 
 Many packages for JavaScript have the module inside a script: in base64, hex, a list
