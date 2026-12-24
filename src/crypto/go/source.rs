@@ -4,14 +4,26 @@
 //! the method leaves no doubt.
 
 use super::{
-    package,
+    may_bring_its_own, package,
     table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, SSH, TLS},
 };
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
-    Cryptography, Evidence, File, Occurrence,
+    name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
-use std::collections::{BTreeMap, HashMap};
+use crate::SPENT;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+    sync::LazyLock,
+};
+
+/// Each token takes many times what the text of a short one does. The largest
+/// files that people generate have a tenth of these.
+const MAX_TOKENS: usize = 4 << 20;
+/// Paths of real packages have a few parts.
+const MAX_FOLDERS: usize = 32;
 
 /// Methods that only one kind of value has, by what they are called.
 const METHODS: &[&str] = &[
@@ -22,11 +34,92 @@ const METHODS: &[&str] = &[
     "ServeTLS",
 ];
 
+/// Packages with another name than the end of their path.
+const NAMES: &[(&str, &str)] = &[
+    ("github.com/minio/md5-simd", "md5simd"),
+    ("github.com/minio/sha256-simd", "sha256"),
+];
+
+/// The hashes that the package `crypto` has numbers for.
+const HASHES: &[(&str, &str)] = &[
+    ("crypto.BLAKE2b_256", "BLAKE2b"),
+    ("crypto.BLAKE2b_384", "BLAKE2b"),
+    ("crypto.BLAKE2b_512", "BLAKE2b"),
+    ("crypto.BLAKE2s_256", "BLAKE2s"),
+    ("crypto.MD4", "MD4"),
+    ("crypto.MD5", "MD5"),
+    ("crypto.MD5SHA1", "MD5"),
+    ("crypto.RIPEMD160", "RIPEMD-160"),
+    ("crypto.SHA1", "SHA-1"),
+    ("crypto.SHA224", "SHA-224"),
+    ("crypto.SHA256", "SHA-256"),
+    ("crypto.SHA384", "SHA-384"),
+    ("crypto.SHA3_224", "SHA3-224"),
+    ("crypto.SHA3_256", "SHA3-256"),
+    ("crypto.SHA3_384", "SHA3-384"),
+    ("crypto.SHA3_512", "SHA3-512"),
+    ("crypto.SHA512", "SHA-512"),
+    ("crypto.SHA512_224", "SHA-512/224"),
+    ("crypto.SHA512_256", "SHA-512/256"),
+];
+
+/// All that the tables say about one name.
+#[derive(Default)]
+struct Row {
+    symbol: &'static str,
+    cipher: Option<&'static str>,
+    function: Option<(&'static str, Option<&'static str>)>,
+    mode: Option<(&'static str, Option<&'static str>)>,
+    curve: Option<&'static str>,
+    protocol: Option<fn() -> Algorithm>,
+    /// A number for a hash, which is no use of it by itself.
+    is_number: bool,
+}
+
+/// By package, and by the name in it.
+type Table = HashMap<&'static str, HashMap<&'static str, Row>>;
+
+static TABLE: LazyLock<Table> = LazyLock::new(|| {
+    let mut table = Table::new();
+    let mut set = |symbol: &'static str, set: &dyn Fn(&mut Row)| {
+        let package = package(symbol);
+        let name = symbol[package.len()..].trim_start_matches('.');
+        let row = table.entry(package).or_default().entry(name).or_default();
+        row.symbol = symbol;
+        set(row);
+    };
+    for (symbol, name) in CIPHERS {
+        set(symbol, &|row| row.cipher = Some(name));
+    }
+    for (symbol, name, function) in FUNCTIONS {
+        set(symbol, &|row| row.function = Some((name, *function)));
+    }
+    for (symbol, name) in HASHES {
+        set(symbol, &|row| {
+            row.function = Some((name, None));
+            row.is_number = true;
+        });
+    }
+    for (symbol, mode, function) in MODES {
+        set(symbol, &|row| row.mode = Some((mode, *function)));
+    }
+    for (symbol, on) in CURVES {
+        set(symbol, &|row| row.curve = Some(on));
+    }
+    for symbol in TLS {
+        set(symbol, &|row| row.protocol = Some(tls));
+    }
+    for symbol in SSH {
+        set(symbol, &|row| row.protocol = Some(ssh));
+    }
+    table
+});
+
 /// What waits until every `go.mod` is known.
 #[derive(Default)]
 pub(in crate::crypto) struct Later {
     /// The path of each module, by its folder.
-    modules: BTreeMap<String, String>,
+    modules: HashMap<String, String>,
     uses: Vec<Pending>,
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
@@ -51,7 +144,7 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
         let line = line.split("//").next()?.trim();
         let path = line.strip_prefix("module")?;
         path.starts_with([' ', '\t'])
-            .then(|| path.trim().trim_matches(['"', '`']).to_owned())
+            .then(|| short(path.trim().trim_matches(['"', '`'])))
     });
     if let Some(path) = path {
         if into.keep(file.path.len() + path.len()) {
@@ -63,11 +156,11 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
 
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.go);
+    let own: HashSet<&str> = later.modules.values().map(String::as_str).collect();
     for (path, file) in &later.unknown {
-        let is_own = later.modules.values().any(|module| {
-            let rest = path.strip_prefix(&**module);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        });
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        let mut around = ends.take(MAX_FOLDERS).chain([path.len()]);
+        let is_own = around.any(|end| own.contains(&path[..end]));
         if !is_own {
             into.missed(
                 file,
@@ -75,26 +168,35 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             );
         }
     }
+    // Uses come file by file, so the last folder is mostly the next one too.
+    let mut last = (String::new(), None);
     for mut pending in later.uses {
         let own = folder(&pending.place.location);
-        // The nearest module around it.
-        let mut around = Some(own);
-        let module = loop {
-            let Some(folder) = around else { break None };
-            if let Some(module) = later.modules.get(folder) {
-                break Some(format!("{module}{}", &own[folder.len()..]));
-            }
-            around = folder.rsplit_once('/').map(|(up, _)| up);
-        };
-        let package = match module {
-            _ if pending.is_main => "main".to_owned(),
-            Some(module) => module,
-            // At least the folder is certain.
-            None => own.split_once('/').map_or("", |(_, own)| own).to_owned(),
+        if last.1.is_none() || last.0 != own {
+            last = (
+                own.to_owned(),
+                Some(short(&package_of(own, &later.modules))),
+            );
+        }
+        let package = match &last.1 {
+            Some(package) if !pending.is_main => package,
+            _ => "main",
         };
         let caller = pending.place.caller.unwrap_or_default();
         pending.place.caller = Some(format!("{package}.{caller}"));
         into.found(pending.algorithm, pending.function, pending.place);
+    }
+}
+
+/// The path of the package in a folder, by the nearest module around it.
+fn package_of<'a>(own: &'a str, modules: &HashMap<String, String>) -> Cow<'a, str> {
+    let ups = own.rmatch_indices('/').map(|(at, _)| at).take(MAX_FOLDERS);
+    let mut around = [own.len()].into_iter().chain(ups);
+    let module = around.find_map(|end| Some((modules.get(&own[..end])?, end)));
+    match module {
+        Some((module, end)) => format!("{module}{}", &own[end..]).into(),
+        // At least the folder is certain.
+        None => own.split_once('/').map_or("", |(_, own)| own).into(),
     }
 }
 
@@ -113,10 +215,23 @@ struct Token<'a> {
 }
 
 /// The tokens of a file, without its comments.
-fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
+fn tokens(text: &str) -> Result<Vec<Token<'_>>, &'static str> {
+    let mut out = Vec::new();
+    let whole = scan(text, &mut |token| {
+        out.push(token);
+        out.len() < MAX_TOKENS
+    });
+    match whole {
+        Some(()) if out.len() < MAX_TOKENS => Ok(out),
+        Some(()) => Err("has more code in it than is read of one file"),
+        None => Err("is not whole, so it could not be read as Go"),
+    }
+}
+
+/// Gives each token to `each`, until that says to stop.
+fn scan<'a>(text: &'a str, each: &mut dyn FnMut(Token<'a>) -> bool) -> Option<()> {
     let bytes = text.as_bytes();
     let (mut at, mut line) = (0, 1_u32);
-    let mut out = Vec::new();
     let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || *b >= 0x80;
     while let Some(&byte) = bytes.get(at) {
         let (start, from) = (at, line);
@@ -175,9 +290,11 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
                 What::Sign(byte)
             }
         };
-        out.push(Token { what, line: from });
+        if !each(Token { what, line: from }) {
+            break;
+        }
     }
-    Some(out)
+    Some(())
 }
 
 fn count_lines(bytes: &[u8]) -> u32 {
@@ -187,6 +304,9 @@ fn count_lines(bytes: &[u8]) -> u32 {
 
 /// The name that a file calls a package by when it doesn't choose one.
 fn usual_name(path: &str) -> &str {
+    if let Some((_, name)) = NAMES.iter().find(|(known, _)| *known == path) {
+        return name;
+    }
     let mut parts = path.rsplit('/');
     let last = parts.next().unwrap_or(path);
     let is_version = |part: &str| {
@@ -203,47 +323,93 @@ fn usual_name(path: &str) -> &str {
         .map_or(name, |(name, _)| name)
 }
 
+/// A package that a file imports.
+#[derive(Clone, Copy)]
+struct Import<'a> {
+    path: &'a str,
+    /// What the tables have of it.
+    names: Option<&'static HashMap<&'static str, Row>>,
+    /// The one algorithm that it is.
+    algorithm: Option<&'static str>,
+}
+
+impl<'a> Import<'a> {
+    fn new(path: &'a str) -> Self {
+        // No path in the tables is longer, and this one could be very long.
+        let path = if path.len() < 256 { path } else { "" };
+        let mut packages = PACKAGES.iter().filter(|(known, _)| *known == path);
+        Self {
+            path,
+            names: TABLE.get(path),
+            algorithm: packages.next().map(|(_, name)| *name),
+        }
+    }
+
+    fn is_known(&self) -> bool {
+        self.names.is_some() || self.algorithm.is_some()
+    }
+}
+
 struct Source<'a> {
     tokens: Vec<Token<'a>>,
-    /// The path of each package by the name it has here.
-    imports: HashMap<&'a str, &'a str>,
-    /// Those whose names need nothing in front.
-    open: Vec<&'a str>,
+    /// The path of every import.
+    paths: Vec<&'a str>,
+    /// Each package by the name it has here.
+    imports: HashMap<&'a str, Import<'a>>,
+    /// Known ones whose names need nothing in front.
+    open: Vec<Import<'a>>,
+    /// Known ones that say nothing of their name, which can't be what their
+    /// path ends with.
+    unnamed: Vec<Import<'a>>,
+    /// What each of `METHODS` is with these imports.
+    methods: HashMap<&'static str, &'static Row>,
     /// Constants, of which some aren't plain numbers.
     numbers: HashMap<&'a str, Option<i32>>,
 }
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let text = std::str::from_utf8(file.bytes).map_err(|_| "is not text that Go can read")?;
-    let tokens = tokens(text).ok_or("is not whole, so it could not be read as Go")?;
     let mut source = Source {
-        tokens,
+        tokens: tokens(text.trim_start_matches('\u{feff}'))?,
+        paths: Vec::new(),
         imports: HashMap::new(),
         open: Vec::new(),
+        unnamed: Vec::new(),
+        methods: HashMap::new(),
         numbers: HashMap::new(),
     };
     let is_main = source.header();
-    if source.imports.values().any(|path| *path == "C") {
+    if source.paths.contains(&"C") {
         into.missed(file.path, "the C code in it is not read yet");
     }
-    for path in source.imports.values() {
-        if super::may_bring_its_own(path)
-            && !into.go.unknown.contains_key(*path)
+    if source.paths.iter().any(|path| path.contains('\\')) {
+        into.missed(
+            file.path,
+            "writes the path of an import in a way that is not read",
+        );
+    }
+    if source.open.iter().any(|open| open.algorithm.is_some()) {
+        into.missed(file.path, "uses names of a package without saying of which");
+    }
+    for path in &source.paths {
+        let path = short(path);
+        if may_bring_its_own(&path)
+            && !into.go.unknown.contains_key(&path)
             && into.keep(path.len() + file.path.len())
         {
-            into.go
-                .unknown
-                .insert((*path).to_owned(), file.path.to_owned());
+            into.go.unknown.insert(path, file.path.to_owned());
         }
     }
+    source.methods();
     source.numbers();
-    let found = source.uses(file).ok_or(crate::SPENT)?;
+    let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
+    let mut room = |found: &Found| {
+        let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
+        into.keep(size + found.symbol.len() + caller)
+    };
+    let found = source.uses(file, &mut room)?;
     let is_vendored = file.path.split('/').any(|part| part == "vendor");
     for used in found {
-        let caller = used.caller.unwrap_or_else(|| "init".to_owned());
-        if !into.keep(size_of::<Pending>() + file.path.len() + caller.len()) {
-            return Err(super::super::MORE_PLACES);
-        }
         into.go.uses.push(Pending {
             algorithm: used.algorithm,
             function: used.function,
@@ -254,8 +420,8 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 },
                 location: file.path.to_owned(),
                 line: Some(used.line),
-                symbol: used.symbol,
-                caller: Some(caller),
+                symbol: used.symbol.into_owned(),
+                caller: Some(used.caller.as_deref().unwrap_or("init").to_owned()),
                 source: None,
             },
             is_main,
@@ -267,17 +433,31 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
 struct Found {
     algorithm: Algorithm,
     function: Option<&'static str>,
-    symbol: String,
+    symbol: Cow<'static, str>,
     line: u32,
-    caller: Option<String>,
+    caller: Option<Rc<str>>,
 }
 
-/// A name of another package, and where it stands.
-struct Reference {
-    symbol: String,
-    /// Of its first token, and of the first one behind it.
-    at: usize,
+/// A name of another package, and the first token behind it.
+struct Reference<'a> {
+    what: Known<'a>,
     behind: usize,
+}
+
+enum Known<'a> {
+    Row(&'static Row),
+    /// Something of a package that is one algorithm: its path, the name in it,
+    /// and the algorithm.
+    Package(&'a str, &'a str, &'static str),
+}
+
+impl Reference<'_> {
+    fn row(&self) -> Option<&'static Row> {
+        match self.what {
+            Known::Row(row) => Some(row),
+            Known::Package(..) => None,
+        }
+    }
 }
 
 impl<'a> Source<'a> {
@@ -317,12 +497,18 @@ impl<'a> Source<'a> {
                             break;
                         };
                         at += 1;
+                        self.paths.push(path);
+                        let import = Import::new(path);
                         match name {
                             Some("_") => {}
-                            Some(".") => self.open.push(path),
+                            Some(".") if import.is_known() => self.open.push(import),
+                            Some(".") => {}
                             _ => {
-                                let name = name.unwrap_or(usual_name(path));
-                                self.imports.insert(name, path);
+                                let usual = usual_name(path);
+                                self.imports.insert(name.unwrap_or(usual), import);
+                                if name.is_none() && import.is_known() && usual.contains('-') {
+                                    self.unnamed.push(import);
+                                }
                             }
                         }
                         if !is_list {
@@ -337,7 +523,26 @@ impl<'a> Source<'a> {
                 _ => break,
             }
         }
+        // The same one many times says no more than once.
+        for known in [&mut self.open, &mut self.unnamed] {
+            known.sort_unstable_by_key(|import| import.path);
+            known.dedup_by_key(|import| import.path);
+        }
         is_main
+    }
+
+    fn methods(&mut self) {
+        let paths: HashSet<&str> = self.paths.iter().copied().collect();
+        for method in METHODS {
+            let end = format!(").{method}");
+            let packages = TABLE.iter().filter(|(path, _)| paths.contains(*path));
+            let rows = packages.flat_map(|(_, names)| names.values());
+            let mut rows = rows.filter(|row| row.symbol.ends_with(&end));
+            // One of several sizes. Making the key says which.
+            if let (Some(row), None) = (rows.next(), rows.next()) {
+                self.methods.insert(method, row);
+            }
+        }
     }
 
     /// The number that is given to the name here, in `bits := 2048`. The inner
@@ -395,65 +600,61 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// The name of a package's function, if one stands here.
-    fn reference(&self, at: usize) -> Option<Reference> {
+    /// The name of a package's function, if one stands here that is known.
+    fn reference(&self, at: usize) -> Option<Reference<'a>> {
         let Some(What::Name(name)) = self.what(at) else {
             return None;
         };
-        let after_dot = at > 0 && self.is(at - 1, b'.');
-        if after_dot {
-            if !METHODS.contains(&name) || !self.is(at + 1, b'(') {
-                return None;
-            }
+        if at > 0 && self.is(at - 1, b'.') {
+            let row = self.methods.get(name).filter(|_| self.is(at + 1, b'('))?;
             // `box.ECDH(` of a package is a function and was seen before.
             let is_package = at > 1
                 && matches!(self.what(at - 2), Some(What::Name(of)) if self.imports.contains_key(of));
-            if is_package {
-                return None;
-            }
-            let end = format!(").{name}");
-            let mut all = FUNCTIONS
-                .iter()
-                .map(|(symbol, ..)| *symbol)
-                .chain(TLS.iter().copied())
-                .filter(|symbol| symbol.ends_with(&end))
-                .filter(|symbol| self.imports.values().any(|path| *path == package(symbol)));
-            let first = all.next()?;
-            // One of several sizes. Making the key says which.
-            return all.next().is_none().then(|| Reference {
-                symbol: first.to_owned(),
-                at,
+            return (!is_package).then_some(Reference {
+                what: Known::Row(row),
                 behind: at + 1,
             });
         }
-        if let (Some(path), true, Some(What::Name(member))) = (
-            self.imports.get(name),
-            self.is(at + 1, b'.'),
-            self.what(at + 2),
-        ) {
+        if let (true, Some(What::Name(member))) = (self.is(at + 1, b'.'), self.what(at + 2)) {
+            let row = |import: &Import| Some(Known::Row(import.names?.get(member)?));
+            let what = match self.imports.get(name) {
+                Some(import) => match import.algorithm {
+                    Some(algorithm) => Known::Package(import.path, member, algorithm),
+                    None => row(import)?,
+                },
+                None => self.unnamed.iter().find_map(row)?,
+            };
             return Some(Reference {
-                symbol: format!("{path}.{member}"),
-                at,
+                what,
                 behind: at + 3,
             });
         }
-        let known = |symbol: &str| {
-            let mut all = FUNCTIONS
-                .iter()
-                .map(|row| row.0)
-                .chain(MODES.iter().map(|row| row.0))
-                .chain(CURVES.iter().map(|row| row.0));
-            all.any(|known| known == symbol)
+        let row = |import: &Import| import.names?.get(name);
+        Some(Reference {
+            what: Known::Row(self.open.iter().find_map(row)?),
+            behind: at + 1,
+        })
+    }
+
+    /// What it costs to ask that about a token.
+    fn price(&self, at: usize) -> usize {
+        let length = match self.tokens[at].what {
+            What::Name(name) => name.len(),
+            _ => 0,
         };
-        self.open
-            .iter()
-            .map(|path| format!("{path}.{name}"))
-            .find(|symbol| known(symbol))
-            .map(|symbol| Reference {
-                symbol,
-                at,
-                behind: at + 1,
-            })
+        6 + length / 16 + (self.open.len() + self.unnamed.len()) * 2
+    }
+
+    /// Whether the number of a hash is used here, and not only one of several
+    /// that could be, as in `case crypto.SHA1:`.
+    fn is_used(&self, at: usize, behind: usize, in_call: bool) -> bool {
+        let is_given = in_call && (self.is(behind, b',') || self.is(behind, b')'));
+        let is_kept = at > 0
+            && (self.is(at - 1, b'=') && !(at > 1 && self.is(at - 2, b'='))
+                || self.what(at - 1) == Some(What::Name("return")));
+        let is_made = self.is(behind, b'.')
+            && matches!(self.what(behind + 1), Some(What::Name("New" | "HashFunc")));
+        is_given || is_kept || is_made
     }
 
     /// Where the bracket that opens here ends, and where the commas in it are.
@@ -484,9 +685,22 @@ impl<'a> Source<'a> {
         Some(out)
     }
 
-    /// All names of packages between two places.
-    fn within(&self, (from, to): (usize, usize)) -> impl Iterator<Item = String> + '_ {
-        (from..to).filter_map(|at| Some(self.reference(at)?.symbol))
+    /// The first of the known names between two places that fits. `None` when it
+    /// is too much work.
+    fn within<T>(
+        &self,
+        (from, to): (usize, usize),
+        file: &File,
+        fits: impl Fn(&'static Row) -> Option<T>,
+    ) -> Option<Option<T>> {
+        for at in from..to {
+            file.budget.spend(self.price(at))?;
+            let row = self.reference(at).and_then(|reference| reference.row());
+            if let Some(found) = row.and_then(&fits) {
+                return Some(Some(found));
+            }
+        }
+        Some(None)
     }
 
     /// The number of an argument, in the function that starts at `start`.
@@ -512,21 +726,30 @@ impl<'a> Source<'a> {
         (!inside.any(changes)).then_some(number)
     }
 
-    /// `None` when it is too much work.
-    fn uses(&self, file: &File) -> Option<Vec<Found>> {
+    /// Every use of something known, as long as there is room for it.
+    fn uses(
+        &self,
+        file: &File,
+        room: &mut dyn FnMut(&Found) -> bool,
+    ) -> Result<Vec<Found>, &'static str> {
         let mut out = Vec::new();
         // Ciphers by the variable they are in, and all of the same function.
         let mut ciphers: HashMap<&str, &'static str> = HashMap::new();
         let mut of_function: Vec<&'static str> = Vec::new();
         // Modes of ciphers that are only known at the end of the function.
         let mut waiting: Vec<(usize, &'static str)> = Vec::new();
-        let (mut depth, mut caller, mut start) = (0_usize, None, 0);
+        // For each open bracket, whether it is that of a call.
+        let mut brackets: Vec<bool> = Vec::new();
+        let (mut caller, mut start) = (None, 0);
         for at in 0..self.tokens.len() {
-            file.budget.spend(1)?;
+            file.budget.spend(self.price(at)).ok_or(SPENT)?;
             match self.tokens[at].what {
-                What::Sign(b'(' | b'[' | b'{') => depth += 1,
-                What::Sign(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
-                What::Name(word @ ("func" | "var" | "const" | "type")) if depth == 0 => {
+                What::Sign(b'(') => brackets.push(self.is_call(at)),
+                What::Sign(b'[' | b'{') => brackets.push(false),
+                What::Sign(b')' | b']' | b'}') => {
+                    brackets.pop();
+                }
+                What::Name(word @ ("func" | "var" | "const" | "type")) if brackets.is_empty() => {
                     // `var f = func() {` stays where it is.
                     let next = match word {
                         "func" => self.declared(at),
@@ -536,7 +759,7 @@ impl<'a> Source<'a> {
                         settle(&mut out, &mut waiting, &of_function);
                         ciphers.clear();
                         of_function.clear();
-                        (caller, start) = (next, at);
+                        (caller, start) = (next.map(Rc::from), at);
                     }
                 }
                 _ => {}
@@ -544,94 +767,146 @@ impl<'a> Source<'a> {
             let Some(reference) = self.reference(at) else {
                 continue;
             };
-            let symbol = &*reference.symbol;
-            // The table is looked through for each name.
-            file.budget.spend(8)?;
-            let mut add = |algorithm, function| {
-                out.push(Found {
-                    algorithm,
-                    function,
-                    symbol: symbol.to_owned(),
-                    line: self.tokens[at].line,
-                    caller: caller.clone(),
-                });
-            };
-            if let Some((_, name)) = CIPHERS.iter().find(|(function, _)| *function == symbol) {
-                of_function.push(name);
-                if let Some(variable) = self.assigned(reference.at) {
-                    ciphers.insert(variable, name);
+            let behind = reference.behind;
+            let (algorithm, function, symbol) = match reference.what {
+                Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
+                    let algorithm = named(algorithm).expect("the table names known algorithms");
+                    (
+                        algorithm,
+                        None,
+                        short(&format!("{path}.{}", short(member))).into(),
+                    )
                 }
+                Known::Package(..) => continue,
+                Known::Row(row) => {
+                    if let Some(name) = row.cipher {
+                        of_function.push(name);
+                        if let Some(variable) = self.assigned(at) {
+                            ciphers.insert(variable, name);
+                        }
+                    }
+                    let in_call = brackets.last() == Some(&true);
+                    if row.is_number && !self.is_used(at, behind, in_call) {
+                        continue;
+                    }
+                    let used = self.used(row, behind, start, file, &ciphers).ok_or(SPENT)?;
+                    let Some((algorithm, function)) = used else {
+                        continue;
+                    };
+                    if let (Some((mode, _)), true) = (row.mode, algorithm == unknown(row)) {
+                        waiting.push((out.len(), mode));
+                    }
+                    (algorithm, function, row.symbol.into())
+                }
+            };
+            let found = Found {
+                algorithm,
+                function,
+                symbol,
+                line: self.tokens[at].line,
+                caller: caller.clone(),
+            };
+            if !room(&found) {
+                return Err(MORE_PLACES);
             }
-            if let Some((_, name, function)) = FUNCTIONS.iter().find(|row| row.0 == symbol) {
-                let arguments = self.arguments(reference.behind, file)?;
-                let algorithm = named(name).expect("the table names known algorithms");
-                let parameter = match symbol {
-                    "crypto/rsa.GenerateKey" => {
-                        file.budget.spend(at - start)?;
-                        let bits = arguments.get(1).and_then(|bits| self.number(*bits, start));
-                        bits.filter(|bits| *bits >= 512).and_then(size)
+            out.push(found);
+        }
+        settle(&mut out, &mut waiting, &of_function);
+        Ok(out)
+    }
+
+    /// Whether the bracket here has what a function is given.
+    fn is_call(&self, at: usize) -> bool {
+        match at.checked_sub(1).and_then(|before| self.what(before)) {
+            Some(What::Name(name)) => !matches!(
+                name,
+                "func" | "if" | "for" | "switch" | "return" | "const" | "var"
+            ),
+            Some(What::Sign(b')' | b']')) => true,
+            _ => false,
+        }
+    }
+
+    /// What a use of something in the tables is. The outer `None` is for too
+    /// much work.
+    fn used(
+        &self,
+        row: &'static Row,
+        behind: usize,
+        start: usize,
+        file: &File,
+        ciphers: &HashMap<&str, &'static str>,
+    ) -> Option<Option<(Algorithm, Option<&'static str>)>> {
+        if let Some((name, function)) = row.function {
+            let arguments = self.arguments(behind, file)?;
+            let algorithm = named(name).expect("the table names known algorithms");
+            let parameter = match row.symbol {
+                "crypto/rsa.GenerateKey" => {
+                    file.budget.spend(behind - start)?;
+                    let bits = arguments.get(1).and_then(|bits| self.number(*bits, start));
+                    bits.filter(|bits| *bits >= 512).and_then(size)
+                }
+                "crypto/ecdsa.GenerateKey" => match arguments.first() {
+                    Some(on) => self.within(*on, file, |row| row.curve)?,
+                    None => None,
+                },
+                _ if matches!(name, "HMAC" | "HKDF" | "PBKDF2") => {
+                    let digest = |row: &'static Row| {
+                        let (name, _) = row.function?;
+                        hash(name).map(|_| name)
+                    };
+                    let mut found = None;
+                    for part in arguments {
+                        found = self.within(part, file, digest)?;
+                        if found.is_some() {
+                            break;
+                        }
                     }
-                    "crypto/ecdsa.GenerateKey" => arguments.first().and_then(|on| {
-                        self.within(*on)
-                            .find_map(|symbol| Some(CURVES.iter().find(|row| row.0 == symbol)?.1))
-                    }),
-                    _ if matches!(*name, "HMAC" | "HKDF" | "PBKDF2") => {
-                        let mut digests = arguments.iter().flat_map(|part| self.within(*part));
-                        digests.find_map(|symbol| {
-                            let row = FUNCTIONS.iter().find(|row| row.0 == symbol)?;
-                            hash(row.1).map(|_| row.1)
-                        })
-                    }
-                    _ => None,
-                };
-                let own = parameter.filter(|_| *name == "HMAC").and_then(hmac);
-                add(own.unwrap_or_else(|| algorithm.with(parameter)), *function);
-            } else if let Some((_, mode, function)) = MODES.iter().find(|row| row.0 == symbol) {
-                let arguments = self.arguments(reference.behind, file)?;
-                let cipher = arguments.first().and_then(|part| {
+                    found
+                }
+                _ => None,
+            };
+            let own = parameter.filter(|_| name == "HMAC").and_then(hmac);
+            return Some(Some((
+                own.unwrap_or_else(|| algorithm.with(parameter)),
+                function,
+            )));
+        }
+        if let Some((mode, function)) = row.mode {
+            let cipher = match self.arguments(behind, file)?.first() {
+                None => None,
+                Some(part) => {
                     let variable = match self.what(part.0) {
                         Some(What::Name(name)) if part.1 == part.0 + 1 => ciphers.get(name),
                         _ => None,
                     };
-                    variable.copied().or_else(|| {
-                        self.within(*part)
-                            .find_map(|symbol| Some(CIPHERS.iter().find(|row| row.0 == symbol)?.1))
-                    })
-                });
-                let known = named(cipher.unwrap_or("Unknown cipher")).expect("it has a row");
-                add(known.in_mode(mode), *function);
-                if cipher.is_none() {
-                    waiting.push((out.len() - 1, mode));
+                    match variable {
+                        Some(cipher) => Some(*cipher),
+                        None => self.within(*part, file, |row| row.cipher)?,
+                    }
                 }
-            } else if let Some((_, on)) = CURVES
-                .iter()
-                .find(|row| row.0 == symbol && symbol.starts_with("crypto/ecdh."))
-            {
-                let algorithm = match curve(on) {
-                    Some(on) => named("ECDH").map(|ecdh| ecdh.with(Some(on))),
-                    None => named(on),
-                };
-                add(algorithm.expect("known curves"), None);
-            } else if TLS.contains(&symbol) {
-                add(tls(), None);
-            } else if SSH.contains(&symbol) {
-                add(ssh(), None);
-            } else if let Some((_, name)) = PACKAGES
-                .iter()
-                .find(|row| row.0 == package(symbol) && self.is(reference.behind, b'('))
-            {
-                add(named(name).expect("the table names known algorithms"), None);
-            }
+            };
+            let known = match cipher {
+                Some(cipher) => named(cipher).expect("it has a row").in_mode(mode),
+                None => unknown(row),
+            };
+            return Some(Some((known, function)));
         }
-        settle(&mut out, &mut waiting, &of_function);
-        Some(out)
+        if let Some(on) = row.curve.filter(|_| row.symbol.starts_with("crypto/ecdh.")) {
+            let algorithm = match curve(on) {
+                Some(on) => named("ECDH").map(|ecdh| ecdh.with(Some(on))),
+                None => named(on),
+            };
+            return Some(Some((algorithm.expect("known curves"), None)));
+        }
+        Some(row.protocol.map(|protocol| (protocol(), None)))
     }
 
     /// The function that is declared here, as the compiler calls it, without
     /// its package: `Login`, `(*Server).Login`.
     fn declared(&self, at: usize) -> Option<String> {
         match (self.what(at + 1)?, self.what(at + 2)?) {
-            (What::Name(name), What::Sign(b'(' | b'[')) => Some(name.to_owned()),
+            (What::Name(name), What::Sign(b'(' | b'[')) => Some(short(name)),
             (What::Sign(b'('), _) => {
                 let mut names = Vec::new();
                 let (mut end, mut is_pointer, mut depth) = (at + 2, false, 0_usize);
@@ -653,6 +928,7 @@ impl<'a> Source<'a> {
                 let What::Name(name) = self.what(end + 1)? else {
                     return None;
                 };
+                let (of, name) = (short(of), short(name));
                 Some(match is_pointer {
                     true => format!("(*{of}).{name}"),
                     false => format!("{of}.{name}"),
@@ -691,10 +967,28 @@ fn settle(out: &mut [Found], waiting: &mut Vec<(usize, &'static str)>, ciphers: 
     }
 }
 
+/// A mode of a cipher that nothing says.
+fn unknown(row: &Row) -> Algorithm {
+    let cipher = named("Unknown cipher").expect("it has a row");
+    row.mode.map_or(cipher, |(mode, _)| cipher.in_mode(mode))
+}
+
 fn value(number: &str) -> Option<i32> {
     let plain = number.replace('_', "");
     match plain.strip_prefix("0x").or(plain.strip_prefix("0X")) {
         Some(hex) => i32::from_str_radix(hex, 16).ok(),
         None => plain.parse().ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_hash_is_a_known_one() {
+        for (symbol, name) in HASHES {
+            assert!(hash(name).is_some(), "{symbol}: {name}");
+        }
     }
 }
