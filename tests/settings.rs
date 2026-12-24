@@ -40,6 +40,7 @@ fn written(name: &str, text: &str) -> String {
     let artifact = [Artifact {
         name,
         sha256: None,
+        is_source: false,
         answer: &answer,
     }];
     let (bill, log) = (cyclonedx::bill(&artifact), sarif::log(&artifact));
