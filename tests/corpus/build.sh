@@ -4,7 +4,8 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, cargo, node 22 with npm (which fetches the bundlers), python3 and bcprov.jar
+# gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
+# terraform and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -115,6 +116,20 @@ pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
 (cd "$work/rust" && cargo build -q --release)
 pack "$work/rust/target/release/planted" rust-linux-amd64
+
+# Settings and scripts, most of which are used the way they are written.
+settings=$here/src/settings
+helm package "$settings/chart" --destination "$work" > /dev/null
+mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
+cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
+cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
+# It makes a plan without an account, since nothing in it asks for one.
+cp -r "$settings/terraform" "$work/terraform"
+(cd "$work/terraform" && terraform init -input=false > /dev/null \
+  && terraform plan -input=false -refresh=false -out=plan > /dev/null \
+  && terraform show -json plan > "$out/terraform-plan.json")
 
 # Certificates and keys. The keys are made here and used nowhere.
 mkdir "$work/keys" && cd "$work/keys"

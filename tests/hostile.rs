@@ -10,7 +10,8 @@ use oyzu_cbom::{
     walk::{self, Limits},
     Detector, File, Look, Outcome, State,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -453,11 +454,13 @@ fn an_archive_behind_something_else_is_opened() {
         "two.jar",
         &[zip(&[("c.txt", b"hello")]), jar.clone()].concat(),
     );
-    is_reported(
+    // The script that starts it is read by itself.
+    let answer = is_not_overlooked(
         "run.jar",
-        &[b"#!/bin/sh\n", &jar[..]].concat(),
-        "scripts are not read",
+        &[b"#!/bin/sh\nsha1sum x\nexit 0\n", &jar[..]].concat(),
     );
+    let found = answer["findings"].to_string();
+    assert!(found.contains("MD5") && found.contains("SHA-1"), "{answer}");
     let inside = [b"GIF89a", &jar[..], &[0; 70_000]].concat();
     is_reported("picture.gif", &inside, "an archive in it");
 }
@@ -587,7 +590,6 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("run", "#!/bin/sh\nsha256sum x\n"),
         ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
         (
             "a.ps1",
@@ -600,11 +602,16 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         ),
         // They begin like a picture or a sound, or are called documentation.
         ("id3.py", "ID3 = 1\nimport hashlib\n"),
-        ("LICENSE", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("x.css", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("tool.map", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
+    }
+    // A script is one, whatever it is called.
+    for name in ["run", "LICENSE", "x.css", "tool.map", "values.yaml"] {
+        let answer = scan(name, b"#!/bin/sh\nmd5sum x\n", Limits::default());
+        assert!(
+            answer["findings"].to_string().contains("MD5"),
+            "{name}: {answer}"
+        );
     }
 }
 
@@ -1400,6 +1407,89 @@ fn names_stay_plain_text_in_sarif() {
         let place = place.as_str().unwrap();
         assert!(place.split('/').all(|part| part != ".."), "{place}");
     }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A jar in a compressed layer in an image, each with the digest that whoever
+/// made it knows it by.
+#[test]
+fn what_is_around_a_finding_has_the_digest_of_its_own_bill() {
+    let jar = zip(&[("a/A.class", &md5()), ("notes.txt", b"nothing")]);
+    let mut layer = entry("app/x.jar", b'0', &jar);
+    layer.extend(entry("empty.zip", b'0', &zip(&[("a.txt", b"nothing")])));
+    layer.extend(END);
+    let packed = gzip(&layer);
+    let program = Assembly::default().build();
+    let image = zip(&[("layer.tar.gz", &packed), ("a.dll", &program)]);
+    let answer = scan("image", &image, Limits::default());
+    let archive = |path: &str, bytes: &[u8]| json!({"path": path, "kind": "archive", "sha256": digest(bytes)});
+    let mut layer_answer = archive("image!/layer.tar.gz", &packed);
+    layer_answer["unpacked_sha256"] = json!(digest(&layer));
+    let mut expected = vec![
+        json!({"path": "image!/a.dll", "kind": "program", "sha256": digest(&program)}),
+        layer_answer,
+        archive("image!/layer.tar.gz!/app/x.jar", &jar),
+    ];
+    assert_eq!(answer["containers"], json!(expected));
+
+    let artifact = Artifact {
+        name: "image",
+        sha256: None,
+        answer: &answer,
+        is_source: false,
+    };
+    let bill = cyclonedx::bill(&[artifact]);
+    let inner = &bill["components"][0]["components"];
+    assert_eq!(inner[0]["name"], "a.dll");
+    let jar = &inner[1]["components"][0];
+    assert_eq!(jar["name"], "app/x.jar");
+    assert_eq!(
+        jar["hashes"][0]["content"],
+        expected.pop().unwrap()["sha256"]
+    );
+    let edges = |from: &str| {
+        let all = bill["dependencies"].as_array().unwrap();
+        let mut one = all.iter().filter(|one| one["ref"] == from);
+        one.next().unwrap()["dependsOn"].clone()
+    };
+    let layer = "artifact:1:image!/layer.tar.gz";
+    let jar = format!("{layer}!/app/x.jar");
+    let md5 = "crypto:algorithm:md5";
+    assert_eq!(
+        edges("artifact:1:image"),
+        json!(["artifact:1:image!/a.dll", layer, md5])
+    );
+    assert_eq!(edges(layer), json!([jar]));
+    assert_eq!(edges(&jar), json!([md5]));
+}
+
+#[test]
+fn a_digest_that_is_not_certain_is_not_given() {
+    // Two files with the same path, and which of them the class is in can't be
+    // told.
+    let one = zip(&[("a/A.class", &md5())]);
+    let other = zip(&[("a/B.class", &md5())]);
+    let mut twice = entry("x.jar", b'0', &one);
+    twice.extend(entry("x.jar", b'0', &other));
+    twice.extend(END);
+    let answer = scan("twice.tar", &twice, Limits::default());
+    let expected = json!([{"path": "twice.tar!/x.jar", "kind": "archive"}]);
+    assert_eq!(answer["containers"], expected);
+    // A name that only looks like the path of something in an archive.
+    let named = zip(&[("b.jar!/A.class", &md5())]);
+    let answer = scan("a.jar", &named, Limits::default());
+    assert_eq!(answer["containers"], json!([]));
+    // A layer that ends in the middle.
+    let mut layer = entry("A.class", b'0', &md5());
+    layer.extend(END);
+    let packed = gzip(&layer);
+    let cut = zip(&[("layer.gz", &packed[..packed.len() - 4])]);
+    let answer = scan("cut.zip", &cut, Limits::default());
+    assert_ne!(answer["containers"][0]["sha256"], json!(digest(&packed)));
 }
 
 #[test]

@@ -43,8 +43,10 @@ it is, and has a reader for each:
   around a module (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
-- *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
-  yet, and are reported as not read.
+- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
+  Dockerfiles, nginx, OpenSSL, SSH, shell and SQL each have a reader, and one table
+  says what a setting means. [settings.md](settings.md) describes it.
+- *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
@@ -94,6 +96,29 @@ taken at its word, so it changes what is said about a find and never removes one
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Bills inside bills
+
+![An image has a layer, the layer has a jar, and the jar has a class that asks for MD5. Each one has its own digest, and the same digest is in the bill that was made when the jar was built](containers.svg)
+
+A finding in an image is in some jar or program, which was built by itself and can
+have a bill of its own. So the walk makes the SHA-256 digest of every archive and
+program that it opens (`src/contents.rs`), and the answer lists those that a finding
+is in. In CycloneDX they are components inside the artifact's component, and
+`dependencies` goes from the artifact to each of them and on to what is found there.
+The digest is what joins two bills: it is the same whether a jar is read by itself or
+in an image.
+
+- `oyzu-cbom:location` is the path from the artifact's name on, and `oyzu-cbom:kind`
+  is `archive` or `program`.
+- An image names a layer by the digest of the compressed file, and in its settings by
+  that of what is in it. The second is `oyzu-cbom:unpacked-sha256`.
+- One without a digest could not be read to its end, or two files have its path.
+- The artifact also points at everything that is found anywhere in it, so a reader
+  that doesn't follow the parts misses nothing.
+
+`serialNumber` is made from the bill, so the same bill always has the same one and
+another can refer to it.
 
 ## Choices
 
