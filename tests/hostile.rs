@@ -1187,3 +1187,55 @@ fn many_layers_over_many_deep_files_end_somewhere() {
     let names: Vec<_> = layers.iter().map(|name| &**name).collect();
     is_cheap("image.tar", &image(&all, &names));
 }
+
+/// A static library with these members. Each name is as the format has it.
+fn members(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, contents) in members {
+        let size = contents.len();
+        out.extend(format!("{name:<16}{:<32}{size:<10}`\n", "0").bytes());
+        out.extend(*contents);
+        out.resize(out.len().next_multiple_of(2), b'\n');
+    }
+    out
+}
+
+#[test]
+fn members_of_a_library_have_their_whole_names() {
+    let class = md5();
+    let gnu = members(&[("//", b"a_name_that_is_long.class/\n"), ("/0", &class)]);
+    let bsd = members(&[(
+        "#1/28",
+        &[b"a_name_that_is_long.class\0\0\0", &class[..]].concat(),
+    )]);
+    for bytes in [gnu, bsd] {
+        let answer = scan("lib.a", &bytes, Limits::default());
+        let place = "lib.a!/a_name_that_is_long.class\"";
+        assert!(answer["findings"].to_string().contains(place), "{answer}");
+    }
+    // Names that lead nowhere.
+    is_found("lib.a", &members(&[("//", b"x"), ("/99", &class)]));
+    is_reported("lib.a", &members(&[("#1/9999", &class)]), "damaged");
+}
+
+#[test]
+fn data_of_a_system_is_known_by_more_than_its_name() {
+    let terminal = [0x1a, 1, 0x30, 0, 0xff, 0, 1, 2];
+    for (path, bytes, inert) in [
+        ("zoneinfo/UTC", &b"TZif2\0\0\0"[..], true),
+        ("zoneinfo/UTC", b"\0\x01\x02\x03", false),
+        ("terminfo/x/xterm", &terminal, true),
+        ("other/x/xterm", &terminal, false),
+        ("locale/C/LC_TIME", b"\x17\x11\x03\x20\0\0", true),
+        (
+            "lib/libc.so",
+            b"/* GNU ld script\n*/\nGROUP ( libc.so.6 )",
+            true,
+        ),
+        ("lib/libc.so", b"GROUP ( libc.so.6 )", false),
+    ] {
+        let bytes = tar(&[(&format!("usr/share/{path}"), b'0', bytes)]);
+        let answer = scan("root.tar", &bytes, Limits::default());
+        assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
+    }
+}
