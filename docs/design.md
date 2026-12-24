@@ -37,6 +37,8 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
+  whatever has no reader of its own. Three things show what they use, see below.
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
@@ -54,6 +56,30 @@ mean the method of any class below it, so more names can be listed than one run 
 A helper that asks any of Java's classes for the name it is given would mix them up,
 so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
 `Mac`, not of `Cipher`.
+An array can be changed by whoever has it, so what a method puts into one goes back
+to where the array came from, but not to others who only gave theirs to the same
+method. A method that the platform can call has open parameters.
+
+![A native program is looked at in three ways: the functions it names, the arguments of their calls, and fixed tables](native.svg)
+
+A native program has to name each function it takes from a library, also when it was
+stripped. `native/names.rs` knows what those of OpenSSL, GnuTLS, libgcrypt, Nettle,
+libsodium, Mbed TLS, wolfSSL, Windows and macOS stand for. Many functions take the
+algorithm as a name or a number, so `native/calls.rs` finds their calls and looks at
+what was put into the registers right before. Where that can't be told, the names in
+the program's data are listed as only being there. Cryptography that a program brings
+itself is known by the names of its functions, or by the numbers and tables that an
+algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, so a
+program without names is always reported as read in part. Libraries that a program
+needs and that aren't in the artifact are named.
+
+**Container images** (`src/image.rs`) are archives of layers, which lie on each other
+in the order that a document in the image gives. The walk remembers the paths in each
+layer, as digests, and the marks that delete files of the layers below. So each find
+has its layer, whether that came with the base image, and which later layer replaces or
+deletes the file. A base image is told by the image's history: it ends by saying what
+to run, and what is built on it follows. If the history doesn't show that, nothing is
+said about it. A layer that is named and isn't there is reported as not read.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

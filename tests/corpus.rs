@@ -510,6 +510,8 @@ the lists under the table say what is known to go wrong.
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
+         - A name that others give to a public method of a Java library is not known, and\n\
+         \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",

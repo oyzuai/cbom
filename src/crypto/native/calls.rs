@@ -266,7 +266,8 @@ impl<'a> Code<'a> {
                             // The jumps of the linker have no arguments before.
                             let is_stub = at >= 4 && bytes[at + 1] == 0x25 && {
                                 let before = &bytes[..at - usize::from(bytes[at - 1] == 0xf2)];
-                                before.ends_with(&[0xf3, 0x0f, 0x1e, 0xfa]) || here % 16 == 0
+                                before.ends_with(&[0xf3, 0x0f, 0x1e, 0xfa])
+                                    || here.is_multiple_of(16)
                             };
                             if !is_stub {
                                 each(here, (here + 6).wrapping_add_signed(far), true);
@@ -444,7 +445,7 @@ fn arm64(code: &[u8], from: usize, base: u64) -> [Option<Argument>; 16] {
             let turned = word >> 16 & 63;
             let size = if word >> 22 & 1 == 1 { 64 } else { 32 };
             let one_bit = ones == 1 && turned > 0 && turned < size;
-            registers[into] = one_bit.then(|| Argument::Number(1 << (size - turned) % 63));
+            registers[into] = one_bit.then(|| Argument::Number(1 << ((size - turned) % 63)));
         } else if word & 0x7fff_ffe0 == 0x2a1f_03e0 {
             // mov register, zero
             registers[into] = Some(Argument::Number(0));

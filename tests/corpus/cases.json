@@ -184,6 +184,32 @@
         "kind": "signature"
       }
     ],
+    "arrays": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      }
+    ],
     "library": [
       {
         "name": "SHA-384",
@@ -696,6 +722,18 @@
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
       }
+    },
+    {
+      "artifact": "arrays.jar",
+      "stack": "Java",
+      "shape": "Jar that keeps names in arrays",
+      "planted": [
+        "arrays"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
     },
     {
       "artifact": "clean.jar",

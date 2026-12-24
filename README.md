@@ -37,6 +37,12 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
 
+In a container image, the layer follows: `own-call from main, in layer 2 of 5 (base
+image), replaced in layer 4`. Such a file is still in the image that ships, and
+nobody who runs it sees it. The artifact has one `oyzu-cbom:layer` property for each
+layer, with its digest and the kind of instruction that made it. What an instruction
+was given is left out, since passwords end up there.
+
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
 

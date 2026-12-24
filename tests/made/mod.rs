@@ -143,13 +143,46 @@ impl Class {
         [vec![0xb2, high, low], vec![0xb3, high, low]]
     }
 
-    pub fn build(mut self, name: &str, methods: &[Vec<u8>]) -> Vec<u8> {
+    /// The instruction that makes an array of texts.
+    pub fn array(&mut self) -> Vec<u8> {
+        let [high, low] = self.class("java/lang/String").to_be_bytes();
+        vec![0xbd, high, low]
+    }
+
+    pub fn build(self, name: &str, methods: &[Vec<u8>]) -> Vec<u8> {
+        self.build_with(name, "()V", 4, &[], methods)
+    }
+
+    /// With methods of this type, and with these interfaces.
+    pub fn build_with(
+        mut self,
+        name: &str,
+        kind: &str,
+        locals: u16,
+        interfaces: &[&str],
+        methods: &[Vec<u8>],
+    ) -> Vec<u8> {
         let this = self.class(name);
-        let (code, method, kind) = (self.text("Code"), self.text("m"), self.text("()V"));
+        let (code, method, kind) = (self.text("Code"), self.text("m"), self.text(kind));
+        let mut known: Vec<(&str, u16)> = Vec::new();
+        let mut above = Vec::new();
+        for interface in interfaces {
+            let index = match known.iter().find(|(name, _)| name == interface) {
+                Some((_, index)) => *index,
+                None => self.class(interface),
+            };
+            known.truncate(8);
+            known.insert(0, (interface, index));
+            above.extend(index.to_be_bytes());
+        }
         let mut out = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
         out.extend((self.count + 1).to_be_bytes());
         out.extend(&self.constants);
-        for value in [1, this, this, 0, 0, methods.len() as u16] {
+        for value in [1, this, this, interfaces.len() as u16] {
+            out.extend(value.to_be_bytes());
+        }
+        out.extend(above);
+        for value in [0, methods.len() as u16] {
             out.extend(value.to_be_bytes());
         }
         for instructions in methods {
@@ -157,7 +190,8 @@ impl Class {
                 out.extend(value.to_be_bytes());
             }
             out.extend((instructions.len() as u32 + 12).to_be_bytes());
-            out.extend([0, 4, 0, 4]);
+            out.extend([0, 4]);
+            out.extend(locals.to_be_bytes());
             out.extend((instructions.len() as u32).to_be_bytes());
             out.extend(instructions);
             out.extend([0; 4]);

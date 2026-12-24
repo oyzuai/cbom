@@ -10,8 +10,9 @@ use std::{
     sync::LazyLock,
 };
 
-/// The numbers of a mark are at most this far apart: a few instructions each.
-const NEAR: usize = 256;
+/// The numbers of a mark are at most this far apart. In code there is a round of
+/// the algorithm between two of them.
+const NEAR: usize = 1024;
 
 /// What is looked for. Some only tell apart what others found.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -67,10 +68,11 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Is("DES"),
         Words(&[0x0101_0400, 0x0001_0000, 0x0101_0404, 0x0101_0004], 24),
     ),
-    // The first numbers of pi, which Blowfish and bcrypt start from.
+    // The start of its second S-box, also of bcrypt. It begins with the first
+    // digits of pi, but so do the numbers that maps with fast hashes start from.
     (
         Is("Blowfish"),
-        Words(&[0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344], NEAR),
+        Words(&[0x4b7a_70e9, 0xb5b3_2944, 0xdb75_092e, 0xc419_2623], NEAR),
     ),
     (Is("ChaCha"), Bytes(b"expand 32-byte k")),
     (
@@ -202,6 +204,9 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
                 }
             }
             Bytes(bytes) => {
+                if let Ok(eight) = <[u8; 8]>::try_from(*bytes) {
+                    values.insert(u64::from_le_bytes(eight), (sign, 0));
+                }
                 texts.push(bytes.to_vec());
                 parts.push((sign, 0));
             }
@@ -331,9 +336,15 @@ pub(super) fn find(bytes: &[u8], arm64: &[std::ops::Range<usize>]) -> Vec<Mark> 
 /// The numbers that ARM code puts into its registers, after each piece.
 fn pieces(code: &[u8], mut each: impl FnMut(usize, u64)) {
     let mut registers = [0_u64; 32];
-    for (index, word) in code.chunks_exact(4).enumerate() {
-        let word = u32::from_le_bytes(word.try_into().expect("they are four"));
-        // sf opc 100101 hw imm16 Rd
+    for (index, word) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*word);
+        // movi, which puts one byte into all of a register for vectors.
+        if word & 0xbff8_fc00 == 0x0f00_e400 {
+            let byte = word >> 11 & 0xe0 | word >> 5 & 0x1f;
+            each(index * 4, u64::from(byte) * 0x0101_0101_0101_0101);
+            continue;
+        }
+        // movn, movz, movk: sf opc 100101 hw imm16 Rd
         if word & 0x1f80_0000 != 0x1280_0000 {
             continue;
         }
@@ -377,6 +388,13 @@ mod tests {
         let big: Vec<_> = ROUNDS.iter().flat_map(|word| word.to_be_bytes()).collect();
         assert_eq!(names(&big), ["SHA-256"]);
         assert!(names(&words(&ROUNDS[..3])).is_empty());
+    }
+
+    #[test]
+    fn the_digits_of_pi_are_no_blowfish() {
+        // The numbers that the maps of foldhash and ahash start from.
+        let pi = words(&[0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344]);
+        assert!(names(&pi).is_empty());
     }
 
     #[test]

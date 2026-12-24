@@ -22,6 +22,7 @@ the lists under the table say what is known to go wrong.
 | Java | Jar with its libraries merged in (shaded) | In part, and it says so | 6 of 6 | 7 of 8, 1 in part | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | War | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -91,6 +92,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   functions or by its fixed tables. RC4 and X25519 have none.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
+- A name that others give to a public method of a Java library is not known, and
+  only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

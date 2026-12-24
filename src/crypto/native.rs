@@ -92,6 +92,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
 
 /// The libraries of C and C++ in a program, or used by it, for the readers of
 /// other languages: what they can't tell is reported.
+// The reader of Rust programs comes with a change of its own.
+#[allow(dead_code)]
 pub(super) fn libraries(into: &mut Cryptography, file: &File) {
     if is_fat(file.bytes) {
         let _ = each_processor(file, |part| {
