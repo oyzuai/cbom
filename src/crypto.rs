@@ -341,7 +341,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "9"
+        "10"
     }
 
     fn covers(&self) -> &'static [&'static str] {
