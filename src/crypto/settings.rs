@@ -10,6 +10,7 @@ mod bicep;
 mod docker;
 mod dotnet;
 mod haproxy;
+mod iis;
 mod java;
 mod lines;
 mod meaning;
