@@ -300,7 +300,8 @@ fn place(
     }
 }
 
-/// `#define NAME value`, and `name = value` of a variable.
+/// `#define NAME value`, and `name = value` of a variable. An empty one stands for
+/// what this file doesn't tell.
 fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
     let mut found: Values = HashMap::new();
     let ends = |token: &Token| matches!(token.kind, Sign(b';' | b',' | b')' | b'{') | End);
@@ -318,6 +319,14 @@ fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
                 };
                 (*name, start)
             }
+            // `const char *name)`, which each caller gives.
+            (Word(name), Some(Sign(b',' | b')'))) if is_declared(all, at) => {
+                let known = found.entry(name).or_default();
+                if known.last().is_none_or(|last| !last.is_empty()) {
+                    known.push(&[]);
+                }
+                continue;
+            }
             _ => continue,
         };
         let length = all[start..].iter().take(16).position(ends);
@@ -325,11 +334,23 @@ fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
             continue;
         };
         let known = found.entry(name).or_default();
-        if known.len() < MAX_VALUES {
-            known.push(&all[start..start + length]);
+        match known.len() {
+            0..MAX_VALUES => known.push(&all[start..start + length]),
+            MAX_VALUES => known.push(&[]),
+            _ => {}
         }
     }
     found
+}
+
+/// Whether a type is in front of this name.
+fn is_declared(all: &[Token], at: usize) -> bool {
+    let mut before = all[..at].iter().rev().map(|token| &token.kind);
+    match before.next() {
+        Some(Word(word)) => *word != "return",
+        Some(Sign(b'*')) => matches!(before.next(), Some(Word(_) | Sign(b'*'))),
+        _ => false,
+    }
 }
 
 struct Reader<'a, 'b> {
@@ -601,7 +622,7 @@ impl<'a> Reader<'a, '_> {
                 let version = match value {
                     Value::Name(name) => version(name),
                     Value::Number(number) => super::names::version(number),
-                    Value::Text(_) => None,
+                    Value::Text(_) | Value::Or => None,
                 };
                 if let Some(version) = version {
                     let finding = self.into.found(tls(), None, place(word));
@@ -629,11 +650,10 @@ impl<'a> Reader<'a, '_> {
             Some(Meaning::Unread(what)) => drop(self.reasons.insert(what)),
             Some(Meaning::Later) => drop(self.reasons.insert(LATER)),
             Some(Meaning::Chooses(argument, by)) if is_call => {
-                self.chooses = true;
                 let (argument, by) = match by {
                     By::NameAndMore => {
                         let kind = self.argument(at + 1, usize::from(argument))?;
-                        match kind.first() {
+                        match kind.iter().find(|value| !matches!(value, Value::Or)) {
                             Some(Value::Text("EC")) => (argument + 1, By::Curve),
                             Some(Value::Text("RSA")) => (argument + 1, By::Bits("RSA")),
                             _ => (argument, By::Name),
@@ -642,9 +662,23 @@ impl<'a> Reader<'a, '_> {
                     _ => (argument, by),
                 };
                 let values = self.argument(at + 1, usize::from(argument))?;
-                let all: Vec<_> = values.iter().flat_map(|value| chosen(value, by)).collect();
-                if all.is_empty() {
+                let mut all = Vec::new();
+                let mut is_unclear = false;
+                for values in values.split(|value| matches!(value, Value::Or)) {
+                    let known = values.iter().flat_map(|value| chosen(value, by));
+                    let before = all.len();
+                    all.extend(known);
+                    // One that is only made empty is given another value later.
+                    let is_empty = |value| {
+                        matches!(value, &Value::Name("NULL" | "nullptr") | Value::Number(0))
+                    };
+                    is_unclear |= all.len() == before && !values.iter().all(is_empty);
+                }
+                if is_unclear || all.is_empty() {
                     self.reasons.insert(LATER);
+                    self.chooses = true;
+                }
+                if all.is_empty() {
                     if let By::Bits(name) = by {
                         let known = named(name)?;
                         self.into.found(known, Some("keygen"), place(word));
@@ -689,6 +723,9 @@ impl<'a> Reader<'a, '_> {
     fn value(&self, kind: &'a Kind<'a>, depth: usize, out: &mut Vec<Value<'a>>) -> Option<()> {
         self.file.budget.spend(8)?;
         if out.len() >= MAX_VALUES * MAX_VALUES {
+            if out.len() == MAX_VALUES * MAX_VALUES {
+                out.extend([Value::Or, Value::Name("")]);
+            }
             return Some(());
         }
         match kind {
@@ -696,9 +733,16 @@ impl<'a> Reader<'a, '_> {
             Number(number) => out.extend(i64::try_from(*number).map(Value::Number)),
             Word(word) => match self.values.get(word).filter(|_| depth < MAX_DEPTH) {
                 Some(given) => {
-                    for token in given.iter().copied().flatten() {
-                        self.value(&token.kind, depth + 1, out)?;
+                    for given in given {
+                        out.push(Value::Or);
+                        for token in *given {
+                            self.value(&token.kind, depth + 1, out)?;
+                        }
+                        if given.is_empty() {
+                            out.push(Value::Name(word));
+                        }
                     }
+                    out.push(Value::Or);
                 }
                 None => out.push(Value::Name(word)),
             },
@@ -712,6 +756,8 @@ enum Value<'a> {
     Text(&'a str),
     Number(i64),
     Name(&'a str),
+    /// What follows is given somewhere else, and takes the place of the others.
+    Or,
 }
 
 /// Whether a word that isn't called looks like the name of a function: not all

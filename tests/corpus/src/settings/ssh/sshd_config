@@ -1,0 +1,9 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+# Ciphers 3des-cbc
+KexAlgorithms mlkem768x25519-sha256,diffie-hellman-group14-sha256
+Ciphers chacha20-poly1305@openssh.com,aes256-ctr
+MACs hmac-sha2-512-etm@openssh.com,umac-128@openssh.com
+HostKeyAlgorithms rsa-sha2-256,ecdsa-sha2-nistp256
+PubkeyAcceptedAlgorithms +ssh-dss
+PasswordAuthentication no

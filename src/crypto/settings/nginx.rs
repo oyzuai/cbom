@@ -1,0 +1,234 @@
+//! The settings of nginx: a name, values, and `;` or a block in braces.
+
+use super::{
+    super::Evidence,
+    meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
+    names,
+};
+
+/// Whether a text is one, by its blocks or what it says of TLS.
+pub(super) fn is_nginx(text: &str) -> bool {
+    text.lines().map(str::trim).any(|line| {
+        let block = line.strip_suffix('{').map(str::trim);
+        let name = block.and_then(|block| block.split_whitespace().next());
+        matches!(
+            name,
+            Some("server" | "http" | "location" | "upstream" | "stream")
+        ) || line.ends_with(';')
+            && ["ssl_", "proxy_ssl_", "grpc_ssl_"]
+                .iter()
+                .any(|start| line.starts_with(start))
+    })
+}
+
+/// Settings with texts for people, logs or other servers.
+const OTHERS: &[&str] = &[
+    "access_log",
+    "add_header",
+    "add_trailer",
+    "alias",
+    "charset",
+    "default_type",
+    "error_log",
+    "error_page",
+    "fastcgi_param",
+    "grpc_set_header",
+    "if",
+    "include",
+    "index",
+    "load_module",
+    "location",
+    "log_format",
+    "map",
+    "proxy_hide_header",
+    "proxy_pass",
+    "proxy_set_header",
+    "return",
+    "rewrite",
+    "root",
+    "server",
+    "server_name",
+    "try_files",
+    "upstream",
+    "uwsgi_param",
+];
+
+pub(super) fn read(reader: &mut Reader, text: &str) {
+    let mut words: Vec<String> = Vec::new();
+    let (mut line, mut start) = (1, 1);
+    let mut deep = 0_usize;
+    let mut letters = text.char_indices().peekable();
+    while let Some((at, letter)) = letters.next() {
+        match letter {
+            '\n' => line += 1,
+            _ if letter.is_whitespace() => {}
+            '#' => while letters.next_if(|(_, letter)| *letter != '\n').is_some() {},
+            ';' | '{' | '}' => {
+                let name = words.first().map_or("", String::as_str);
+                if letter == '{' && name.ends_with("_by_lua_block") {
+                    // Where the code ends can only be told by reading it.
+                    return reader.missed(
+                        name,
+                        line,
+                        "has Lua in it, which is not read yet, and neither is what follows",
+                    );
+                }
+                directive(reader, &words, start);
+                words.clear();
+                match letter {
+                    '{' => deep += 1,
+                    '}' if deep == 0 => return reader.missed("", line, BROKEN),
+                    '}' => deep -= 1,
+                    _ => {}
+                }
+            }
+            _ => {
+                if words.is_empty() {
+                    start = line;
+                }
+                let mut word = String::new();
+                let quote = (letter == '"' || letter == '\'').then_some(letter);
+                if quote.is_none() {
+                    word.push(letter);
+                }
+                let mut before = letter;
+                let mut closed = quote.is_none();
+                while let Some((_, next)) = letters.peek().copied() {
+                    let ends = match quote {
+                        Some(quote) => next == quote && before != '\\',
+                        // `${name}` is a variable, and no block.
+                        None => {
+                            next.is_whitespace()
+                                || next == ';'
+                                || next == '{' && before != '$'
+                                || next == '}' && !word.contains("${")
+                        }
+                    };
+                    if ends {
+                        if quote.is_some() {
+                            letters.next();
+                            closed = true;
+                        }
+                        break;
+                    }
+                    line += u32::from(next == '\n');
+                    word.push(next);
+                    before = next;
+                    letters.next();
+                }
+                if !closed {
+                    return reader.missed("", start, BROKEN);
+                }
+                words.push(variables(&word));
+                debug_assert!(at < text.len());
+            }
+        }
+    }
+    if !words.is_empty() || deep > 0 {
+        directive(reader, &words, start);
+        reader.missed("", line, BROKEN);
+    }
+}
+
+/// The word with a mark for each variable, which nginx only knows when it runs.
+fn variables(word: &str) -> String {
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let name = &rest[at + 1..];
+        let name = name.strip_prefix('{').unwrap_or(name);
+        let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        rest = &name[end.unwrap_or(name.len())..];
+        rest = rest.strip_prefix('}').unwrap_or(rest);
+        out.push(OPEN);
+    }
+    out.push_str(rest);
+    out
+}
+
+fn directive(reader: &mut Reader, words: &[String], line: u32) {
+    let Some((name, values)) = words.split_first() else {
+        return;
+    };
+    // The same settings exist for the connections to other servers.
+    let own = ["proxy_ssl", "grpc_ssl", "uwsgi_ssl", "zone_sync_ssl"];
+    let own = own.iter().find(|start| name.starts_with(*start));
+    let base = own.map_or(name.as_str(), |start| &name[start.len() - 3..]);
+    let value = values.join(" ");
+    let mut setting = |name: &str, value: &str| {
+        reader.setting(&Setting {
+            name,
+            shown: name,
+            value,
+            line,
+            tls: name.starts_with("ssl") || base == "ssl_conf_command",
+            named: false,
+            kind: "",
+            beside: &alone,
+        });
+    };
+    match base {
+        "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
+        "ssl_conf_command" => {
+            if let Some((command, value)) = values.split_first() {
+                setting(command, &value.join(" "));
+            }
+        }
+        "ssl_certificate" | "ssl_certificate_key" => {
+            reader.tls(name, line);
+        }
+        "ssl" if value == "on" => {
+            reader.tls(name, line);
+        }
+        "ssl_dhparam" => {
+            let dh = names::algorithms("DH").unwrap_or_default();
+            reader.set(&dh, name, line);
+        }
+        "listen" => {
+            if values.iter().any(|value| value == "ssl") {
+                reader.tls("listen ssl", line);
+            }
+            if values.iter().any(|value| value == "quic") {
+                // There is no other version for it.
+                reader.tls("listen quic", line).versions.insert("1.3");
+            }
+        }
+        "secure_link_md5" => {
+            for md5 in names::algorithms("MD5").unwrap_or_default() {
+                reader.found(md5, None, name, line, Evidence::Config);
+            }
+        }
+        // They say how it is used, and not what.
+        _ if base == "ssl" || HOW.iter().any(|start| base.starts_with(start)) => {}
+        _ if OTHERS.contains(&base) => {}
+        _ => {
+            let is_named =
+                |value: &String| names_any(value) && !super::meaning::is_place(&low(name), value);
+            if super::meaning::is_crypto(name) || values.iter().any(is_named) {
+                reader.missed(name, line, UNKNOWN);
+            }
+        }
+    }
+}
+
+const HOW: &[&str] = &[
+    "ssl_buffer_size",
+    "ssl_certificate_",
+    "ssl_client_certificate",
+    "ssl_crl",
+    "ssl_early_data",
+    "ssl_engine",
+    "ssl_handshake_timeout",
+    "ssl_name",
+    "ssl_ocsp",
+    "ssl_password_file",
+    "ssl_prefer_server_ciphers",
+    "ssl_preread",
+    "ssl_reject_handshake",
+    "ssl_server_name",
+    "ssl_session_",
+    "ssl_stapling",
+    "ssl_trusted_certificate",
+    "ssl_verify",
+];

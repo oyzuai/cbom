@@ -1,0 +1,4 @@
+apiVersion: v2
+name: planted
+description: Settings for TLS and tokens, planted on purpose
+version: 1.0.0

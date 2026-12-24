@@ -28,6 +28,7 @@ fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
     cyclonedx::bill(&[Artifact {
         name,
         sha256: None,
+        is_source: false,
         answer: &answer,
     }]);
     answer
@@ -469,11 +470,13 @@ fn an_archive_behind_something_else_is_opened() {
         "two.jar",
         &[zip(&[("c.txt", b"hello")]), jar.clone()].concat(),
     );
-    is_reported(
+    // The script that starts it is read by itself.
+    let answer = is_not_overlooked(
         "run.jar",
-        &[b"#!/bin/sh\n", &jar[..]].concat(),
-        "scripts are not read",
+        &[b"#!/bin/sh\nsha1sum x\nexit 0\n", &jar[..]].concat(),
     );
+    let found = answer["findings"].to_string();
+    assert!(found.contains("MD5") && found.contains("SHA-1"), "{answer}");
     let inside = [b"GIF89a", &jar[..], &[0; 70_000]].concat();
     is_reported("picture.gif", &inside, "an archive in it");
 }
@@ -603,7 +606,6 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("run", "#!/bin/sh\nsha256sum x\n"),
         ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
         (
             "a.ps1",
@@ -612,21 +614,20 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         ("a.bat", "certutil -hashfile x\n"),
         (
             "page.html",
-            "<script>crypto.subtle.digest('SHA-1', x)</script>",
+            "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
         ),
-        ("page.html", "<html><ScRiPt>crypto.subtle</ScRiPt></html>"),
-        ("page.html", "<body onLoad = \"crypto.subtle\"></body>"),
-        ("page.html", "<a href='JavaScript:crypto.subtle'>x</a>"),
-        ("a.svg", "<svg:script>crypto.subtle</svg:script>"),
         // They begin like a picture or a sound, or are called documentation.
-        ("poly.js", "GIF89a=1;crypto.createHash('md5')\n"),
         ("id3.py", "ID3 = 1\nimport hashlib\n"),
-        ("LICENSE", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("x.css", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("tool.map", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("a.d.ts", "#!/usr/bin/env node\nrequire('crypto')\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
+    }
+    // A script is one, whatever it is called.
+    for name in ["run", "LICENSE", "x.css", "tool.map", "values.yaml"] {
+        let answer = scan(name, b"#!/bin/sh\nmd5sum x\n", Limits::default());
+        assert!(
+            answer["findings"].to_string().contains("MD5"),
+            "{name}: {answer}"
+        );
     }
 }
 
@@ -713,6 +714,15 @@ fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
+    is_cheap_as(name, bytes, false)
+}
+
+/// The same for a checkout.
+fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
+    is_cheap_as(name, bytes, true)
+}
+
+fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     // Tests run beside each other, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -729,7 +739,15 @@ fn is_cheap(name: &str, bytes: &[u8]) -> String {
         Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
     };
     let start = Instant::now();
-    let ran = command.arg("scan").arg(&path).arg("-o").arg(&out).output();
+    command.args(["scan", "-o"]).arg(&out);
+    if is_source {
+        // Something has to be built from it.
+        fs::write(folder.join("built"), "").unwrap();
+        command.arg("--source").arg(&path).arg(folder.join("built"));
+    } else {
+        command.arg(&path);
+    }
+    let ran = command.output();
     let (ran, took) = (ran.unwrap(), start.elapsed());
     let said = String::from_utf8(ran.stderr).unwrap();
     assert!(ran.status.success(), "{name}: {said}");
@@ -883,11 +901,11 @@ fn arrays_in_arrays_end_somewhere() {
 fn names_that_others_put_into_an_array_are_not_missed() {
     let bytes = built("arrays.jar");
     let answer = scan("arrays.jar", &bytes, Limits::default());
-    // A name from outside can get to the calls in two of these, and which call
-    // gets it can't be told in the third.
+    // A name from outside can get to the calls in seven of these, and which call
+    // gets it can't be told in the eighth.
     let parts = &answer["detectors"][0]["parts"];
-    assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
-    assert!(parts[0].as_str().unwrap().contains("3 times"), "{parts}");
+    assert_eq!(parts.as_array().unwrap().len(), 3, "{parts}");
+    assert!(parts.to_string().contains("8 times"), "{parts}");
     let one = |class: &str| {
         let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
         let mut class_bytes = Vec::new();
@@ -900,10 +918,19 @@ fn names_that_others_put_into_an_array_are_not_missed() {
             .unwrap();
         scan("A.class", &class_bytes, Limits::default())
     };
-    for class in ["Put", "Copied"] {
+    for class in ["Put", "Copied", "Looked"] {
         assert_eq!(state(&one(class)), "covered");
     }
-    for class in ["Handed", "Called", "Several"] {
+    let answer = one("Unknown");
+    for name in ["AES", "DES/ECB"] {
+        assert!(
+            unread(&answer).contains(&format!("for \\\"{name}\\\", which")),
+            "{answer}"
+        );
+    }
+    for class in [
+        "Handed", "Called", "Several", "Nested", "Listed", "Passed", "Shared", "Boxed",
+    ] {
         let answer = one(class);
         assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
@@ -1005,6 +1032,49 @@ fn many_names_through_many_fields_end_somewhere() {
     assert!(said.contains("not read"), "{said}");
 }
 
+/// Each text is put together from others that are, and some from themselves.
+#[test]
+fn texts_put_together_from_each_other_end_somewhere() {
+    const TEXT: &str = "Ljava/lang/String;";
+    let mut classes = Vec::new();
+    for file in 0..40 {
+        let mut class = Class::default();
+        let concat = class.call(
+            "java/lang/String",
+            "concat",
+            &format!("({TEXT}{TEXT}){TEXT}"),
+        );
+        let fields: Vec<_> = (0..1_000)
+            .map(|index| class.field("a/A", &format!("f{}", (file * 700 + index) % 20_000)))
+            .collect();
+        let mut code = Vec::new();
+        for index in 0..1_000 {
+            let (one, other) = (&fields[index][0], &fields[(index * 7 + 1) % 1_000][0]);
+            let to = &fields[(index * 3 + 2) % 1_000][1];
+            code.extend([&one[..], other, &concat, to].concat());
+        }
+        for (index, field) in fields.iter().enumerate() {
+            let name = class.load(&format!("AES/{file}/{index}"));
+            code.extend([&name[..], &field[1]].concat());
+        }
+        let ask = class.call(DIGEST, "getInstance", KIND);
+        code.extend([&fields[400][0][..], &ask].concat());
+        code.push(0xb1);
+        let name = if file == 0 {
+            "a/A".to_owned()
+        } else {
+            format!("a/A{file}")
+        };
+        classes.push((format!("A{file}.class"), class.build(&name, &[code])));
+    }
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    let said = is_cheap("texts.jar", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
+}
+
 #[test]
 fn long_names_in_many_files_cannot_fill_memory() {
     let long = "p".repeat(1_000_000);
@@ -1018,6 +1088,48 @@ fn long_names_in_many_files_cannot_fill_memory() {
     bytes.extend(END);
     let said = is_cheap("paths.tar.gz", &gzip(&bytes));
     assert!(said.contains("1 findings"), "{said}");
+}
+
+#[test]
+fn long_texts_that_a_program_uses_everywhere_end_somewhere() {
+    let long = "x".repeat(4 << 20);
+    let calls = made::CREATE[..5].repeat(200_000);
+    let kind = format!("Sha256`{long}");
+    let caller = Assembly {
+        method: &long,
+        code: &calls,
+        ..Assembly::default()
+    };
+    let member = Assembly {
+        member: &long,
+        code: &calls,
+        uses: ("System.Security.Cryptography", "Aes"),
+        ..Assembly::default()
+    };
+    // `new` of its own type.
+    let makes = [0x73, 1, 0, 0, 0x06].repeat(200_000);
+    let kind = Assembly {
+        kind: &kind,
+        method: ".ctor",
+        code: &makes,
+        ..Assembly::default()
+    };
+    let signature = Assembly {
+        uses: ("System.Security.Cryptography", "Rfc2898DeriveBytes"),
+        member: ".ctor",
+        signature: &[&[0x20, 2, 1][..], &vec![0x0e; 16 << 20]].concat(),
+        code: &calls,
+        ..Assembly::default()
+    };
+    for (name, assembly) in [
+        ("caller", caller),
+        ("member", member),
+        ("kind", kind),
+        ("signature", signature),
+    ] {
+        let said = is_cheap(name, &zip(&[("a.dll", &assembly.build())]));
+        assert!(said.contains(" 1 findings"), "{name}: {said}");
+    }
 }
 
 #[test]
@@ -1063,6 +1175,200 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+/// The answer for one file of Go in a checkout.
+fn go_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "a.go", detectors, Limits::default())
+}
+
+fn names(answer: &Value) -> Vec<String> {
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    all.iter()
+        .map(|finding| finding["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn go_source_is_read_as_go_reads_it() {
+    let program = |import: &str, body: &str| {
+        names(&go_source(&format!(
+            "package a\n{import}\nfunc f() {{\n{body}\n}}\n"
+        )))
+    };
+    let md5 = "import \"crypto/md5\"";
+    assert_eq!(program(md5, "md5.New()"), ["MD5"]);
+    assert_eq!(program("import m \"crypto/md5\"", "m.New()"), ["MD5"]);
+    assert_eq!(program("import . \"crypto/md5\"", "New()"), ["MD5"]);
+    // Packages with another name than the end of their path.
+    let simd = "import \"github.com/minio/md5-simd\"";
+    assert_eq!(program(simd, "md5simd.NewServer()"), ["MD5"]);
+    let simd = "import \"github.com/minio/sha256-simd\"";
+    assert_eq!(program(simd, "sha256.Sum256(b)"), ["SHA-256"]);
+    // The number of a hash makes it, or is given to who does.
+    let numbers = "import (\n\"crypto\"\n_ \"crypto/sha1\"\n)";
+    assert_eq!(program(numbers, "h := crypto.SHA1.New()"), ["SHA-1"]);
+    assert_eq!(program(numbers, "sign(key, crypto.SHA256, d)"), ["SHA-256"]);
+    let choice = "switch h {\ncase crypto.SHA1, crypto.MD5:\n}";
+    assert!(program(numbers, choice).is_empty());
+    // None of these calls it.
+    for body in [
+        "// md5.New()",
+        "/* md5.New() */",
+        "x := \"md5.New()\"",
+        "x := `md5.New()`",
+        "a.md5.New()",
+        "sha1.New()",
+    ] {
+        assert!(program(md5, body).is_empty(), "{body}");
+    }
+    let rsa = "import \"crypto/rsa\"\nconst bits = 2048";
+    let make = "rsa.GenerateKey(r, bits)";
+    assert_eq!(program(rsa, make), ["RSA-2048"]);
+    assert_eq!(program(rsa, &format!("bits := 3072; {make}")), ["RSA-3072"]);
+    // Whatever these are, they aren't the constant.
+    for body in [
+        "bits := g()",
+        "bits := 2048 * n",
+        "bits := 1024; bits = g()",
+    ] {
+        assert_eq!(program(rsa, &format!("{body}; {make}")), ["RSA"], "{body}");
+    }
+    let taken = go_source(&format!(
+        "package a\n{rsa}\nfunc f(r io.Reader, bits int) {{ {make} }}"
+    ));
+    assert_eq!(names(&taken), ["RSA"]);
+    let modes = "import (\"crypto/aes\"; \"crypto/cipher\"; \"crypto/des\")";
+    let two = "a, _ := aes.NewCipher(k); b, _ := des.NewCipher(k);";
+    let found = program(modes, &format!("{two} cipher.NewCTR(b, iv)"));
+    assert_eq!(found, ["AES", "DES", "DES-CTR"]);
+    let found = program(modes, &format!("{two} cipher.NewCTR(c, iv)"));
+    assert_eq!(found, ["AES", "DES", "Unknown cipher-CTR"]);
+}
+
+#[test]
+fn broken_go_source_is_not_said_to_be_read() {
+    for text in [
+        "package a /*",
+        "package a\nvar x = `",
+        "package a\nvar x = \"\\",
+    ] {
+        let answer = go_source(text);
+        assert_eq!(state(&answer), "not-covered", "{text}");
+        assert!(unread(&answer).contains("not whole"), "{answer}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    let whole = include_str!("corpus/src/go/planted/main.go");
+    for end in (0..whole.len()).step_by(7) {
+        let said = unread(&go_source(&whole[..end]));
+        assert!(!said.contains("broke this tool"), "{end}: {said}");
+    }
+}
+
+#[test]
+fn calls_in_calls_end_somewhere() {
+    let start = Instant::now();
+    let calls = "sha256.Sum256(hmac.New(".repeat(200_000);
+    let imports = "import (\"crypto/hmac\"; \"crypto/sha256\")";
+    let answer = go_source(&format!("package a\n{imports}\nfunc f() {{ {calls} }}"));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn an_import_that_is_not_followed_is_named() {
+    let answer = |import: &str| go_source(&format!("\u{feff}package main\nimport {import}\n"));
+    for import in [
+        ". \"example.com/crypto/thing\"",
+        "_ \"example.com/crypto/thing\"",
+        "\"example.com/crypto/thing\"",
+    ] {
+        let answer = answer(import);
+        assert!(
+            unread(&answer).contains("cryptography of its own"),
+            "{answer}"
+        );
+    }
+    assert!(unread(&answer(r#""crypto/\x6dd5""#)).contains("not read"));
+    assert_eq!(state(&answer("\"fmt\"")), "covered");
+}
+
+/// Each of these took minutes or gigabytes once.
+#[test]
+fn go_source_that_asks_for_too_much_ends_somewhere() {
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let text = |import: &str, body: &str| {
+        format!("package main\nimport (\n{import}\n)\nfunc f() {{\n{body}\n}}\n")
+    };
+    let aes = "a \"crypto/aes\"";
+    let named = "a.NewCipher(k);".repeat(20_000);
+    let long = format!(
+        "package main\nimport {aes}\nfunc {}() {{{named}}}\n",
+        "f".repeat(1 << 20)
+    );
+    let imports = many(50_000, &|index| format!("a{index} \"x/{index}\"\n"));
+    let open = many(3_000, &|index| format!(". \"x/{index}\"\n"));
+    let path = format!("a \"{}\"", "x".repeat(4 << 20));
+    for (name, text) in [
+        ("caller.go", long),
+        ("signs.go", ";".repeat(40 << 20)),
+        (
+            "small.go",
+            text(
+                "a \"golang.org/x/crypto/salsa20/salsa\"",
+                &"a.b(1);".repeat(4 << 20),
+            ),
+        ),
+        ("method.go", text(&imports, &"b.ECDH(k);".repeat(50_000))),
+        ("open.go", text(&open, &"b;".repeat(100_000))),
+        ("path.go", text(&path, &"a.b;".repeat(20_000))),
+        (
+            "nested.go",
+            text("h \"crypto/hmac\"", &"h.New(".repeat(8_000)),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+    let own = many(20_000, &|index| {
+        format!("a{index} \"x.y/crypto/{index}\"\n")
+    });
+    let own = text(&own, "");
+    let modules: Vec<_> = (0..20_000)
+        .map(|index| (format!("{index}/go.mod"), format!("module q/{index}")))
+        .collect();
+    let mut files: Vec<_> = modules
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    let module = format!("module {}", "m".repeat(8 << 20));
+    let calls = text(aes, &"a.NewCipher(k);".repeat(50_000));
+    files.extend([("a.go", own.as_bytes()), ("b/go.mod", module.as_bytes())]);
+    files.push(("b/b.go", calls.as_bytes()));
+    is_cheap_source("modules.zip", &zip(&files));
+}
+
+#[test]
+fn many_uses_that_look_the_same_are_joined_in_time() {
+    let calls = "md5.New()\n".repeat(50_000);
+    let source = format!("package main\nimport \"crypto/md5\"\nfunc main() {{\n{calls}}}\n");
+    let mut detector = Cryptography::of_source([]).naming_all();
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let mut source = walk::bytes(source.as_bytes(), "a.go", detectors, Limits::default());
+    let mut built = source.clone();
+    for place in built["findings"]["cryptography"][0]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+    {
+        place["evidence"] = "own-call".into();
+        place["source"] = "b.go:1".into();
+    }
+    let start = Instant::now();
+    oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(source.to_string().contains("\"unknown\":50000"));
+}
+
 #[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();
@@ -1103,6 +1409,7 @@ fn names_stay_plain_text_in_sarif() {
     let artifact = |name, answer| Artifact {
         name,
         sha256: None,
+        is_source: false,
         answer,
     };
     let log = sarif::log(&[artifact("odd.zip", &answer), artifact("../a.jar", &found)]);
@@ -1115,6 +1422,652 @@ fn names_stay_plain_text_in_sarif() {
         let place = &result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
         let place = place.as_str().unwrap();
         assert!(place.split('/').all(|part| part != ".."), "{place}");
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A jar in a compressed layer in an image, each with the digest that whoever
+/// made it knows it by.
+#[test]
+fn what_is_around_a_finding_has_the_digest_of_its_own_bill() {
+    let jar = zip(&[("a/A.class", &md5()), ("notes.txt", b"nothing")]);
+    let mut layer = entry("app/x.jar", b'0', &jar);
+    layer.extend(entry("empty.zip", b'0', &zip(&[("a.txt", b"nothing")])));
+    layer.extend(END);
+    let packed = gzip(&layer);
+    let program = Assembly::default().build();
+    let image = zip(&[("layer.tar.gz", &packed), ("a.dll", &program)]);
+    let answer = scan("image", &image, Limits::default());
+    let archive = |path: &str, bytes: &[u8]| json!({"path": path, "kind": "archive", "sha256": digest(bytes)});
+    let mut layer_answer = archive("image!/layer.tar.gz", &packed);
+    layer_answer["unpacked_sha256"] = json!(digest(&layer));
+    let mut expected = vec![
+        json!({"path": "image!/a.dll", "kind": "program", "sha256": digest(&program)}),
+        layer_answer,
+        archive("image!/layer.tar.gz!/app/x.jar", &jar),
+    ];
+    assert_eq!(answer["containers"], json!(expected));
+
+    let artifact = Artifact {
+        name: "image",
+        sha256: None,
+        answer: &answer,
+        is_source: false,
+    };
+    let bill = cyclonedx::bill(&[artifact]);
+    let inner = &bill["components"][0]["components"];
+    assert_eq!(inner[0]["name"], "a.dll");
+    let jar = &inner[1]["components"][0];
+    assert_eq!(jar["name"], "app/x.jar");
+    assert_eq!(
+        jar["hashes"][0]["content"],
+        expected.pop().unwrap()["sha256"]
+    );
+    let edges = |from: &str| {
+        let all = bill["dependencies"].as_array().unwrap();
+        let mut one = all.iter().filter(|one| one["ref"] == from);
+        one.next().unwrap()["dependsOn"].clone()
+    };
+    let layer = "artifact:1:image!/layer.tar.gz";
+    let jar = format!("{layer}!/app/x.jar");
+    let md5 = "crypto:algorithm:md5";
+    assert_eq!(
+        edges("artifact:1:image"),
+        json!(["artifact:1:image!/a.dll", layer, md5])
+    );
+    assert_eq!(edges(layer), json!([jar]));
+    assert_eq!(edges(&jar), json!([md5]));
+}
+
+#[test]
+fn a_digest_that_is_not_certain_is_not_given() {
+    // Two files with the same path, and which of them the class is in can't be
+    // told.
+    let one = zip(&[("a/A.class", &md5())]);
+    let other = zip(&[("a/B.class", &md5())]);
+    let mut twice = entry("x.jar", b'0', &one);
+    twice.extend(entry("x.jar", b'0', &other));
+    twice.extend(END);
+    let answer = scan("twice.tar", &twice, Limits::default());
+    let expected = json!([{"path": "twice.tar!/x.jar", "kind": "archive"}]);
+    assert_eq!(answer["containers"], expected);
+    // A name that only looks like the path of something in an archive.
+    let named = zip(&[("b.jar!/A.class", &md5())]);
+    let answer = scan("a.jar", &named, Limits::default());
+    assert_eq!(answer["containers"], json!([]));
+    // A layer that ends in the middle.
+    let mut layer = entry("A.class", b'0', &md5());
+    layer.extend(END);
+    let packed = gzip(&layer);
+    let cut = zip(&[("layer.gz", &packed[..packed.len() - 4])]);
+    let answer = scan("cut.zip", &cut, Limits::default());
+    assert_ne!(answer["containers"][0]["sha256"], json!(digest(&packed)));
+}
+
+#[test]
+fn damaged_scripts() {
+    survives("node-esbuild.mjs", 1500);
+    survives("node-webpack.js", 1500);
+    survives("web.ts", 1500);
+    survives("page.html", 500);
+}
+
+/// What is found in one file with this code: names, and what isn't read.
+fn script(name: &str, code: &str) -> (Vec<String>, String) {
+    let answer = scan(name, code.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let used = found.iter().filter(|finding| {
+        let places = finding["occurrences"].as_array().unwrap();
+        places
+            .iter()
+            .any(|place| place["evidence"] != "library-name")
+    });
+    let names = used.map(|finding| finding["name"].as_str().unwrap().to_owned());
+    (names.collect(), unread(&answer))
+}
+
+#[test]
+fn names_in_scripts_are_followed_to_what_they_stand_for() {
+    for (code, expected) in [
+        // Every way to get to the module.
+        ("import {createHash as a} from 'crypto'; a('md5')", "MD5"),
+        ("import a from 'node:crypto'; a.createHash('md5')", "MD5"),
+        ("import * as a from 'crypto'; a.hash('md5', b)", "MD5"),
+        ("(await import('crypto')).createHash('md5')", "MD5"),
+        (
+            "const a = __importStar(require('crypto')); a.hash('md5', b)",
+            "MD5",
+        ),
+        ("var a = require('crypto'); (0, a.createHash)('md5')", "MD5"),
+        (
+            "var a = require('crypto'); Object(a.createHash)('md5')",
+            "MD5",
+        ),
+        (
+            "process.getBuiltinModule('crypto').createHash('md5')",
+            "MD5",
+        ),
+        (
+            "const a = b ? require('crypto') : c; a['createHash']('md5')",
+            "MD5",
+        ),
+        (
+            "const a = require('util').promisify(require('crypto').scrypt); a(b)",
+            "scrypt",
+        ),
+        (
+            "({7(e){e.exports=require('crypto')},8(e,t,n){const{hash:r}=n(7);r('md5',t)}})",
+            "MD5",
+        ),
+        (
+            "({7:function(e){e.exports=require('bcrypt')},8:(e,t,n)=>{n(7).hash(t)}})",
+            "bcrypt",
+        ),
+        (
+            "const {subtle: a} = window.crypto; a.digest('SHA-1', b)",
+            "SHA-1",
+        ),
+        // Every way to write a name.
+        ("const a = 'md'; crypto.createHash(a + 5)", "MD5"),
+        ("const a = 5; crypto.createHash(`md${a}`)", "MD5"),
+        ("crypto.createHash('\\x6dd5')", "MD5"),
+        ("const a = {b: ['md5']}; crypto.createHash(a.b[0])", "MD5"),
+        (
+            "const {a = 'md5'} = {}; crypto.createHash('MD5'.toLowerCase())",
+            "MD5",
+        ),
+        (
+            "function a(b, c) { return crypto.createHash(c) } a(1, 'md5')",
+            "MD5",
+        ),
+        ("const a = (b) => crypto.createHash(b); a('md5')", "MD5"),
+        (
+            "const a = async function (b) { crypto.createHash(b) }; a('md5')",
+            "MD5",
+        ),
+        (
+            "class A { b = 'md5'; c() { crypto.createHash(this.b) } }",
+            "MD5",
+        ),
+        ("exports.a = 'md5'; crypto.createHash(exports.a)", "MD5"),
+        ("let a\na = 'md5'\ncrypto.createHash(a)", "MD5"),
+        ("eval('crypto.createHash(\"md5\")')", "MD5"),
+        ("window.eval('crypto.createHash(\"md5\")')", "MD5"),
+        ("setTimeout('crypto.createHash(\"md5\")', 1)", "MD5"),
+        (
+            "require('vm').runInThisContext('crypto.createHash(\"md5\")')",
+            "MD5",
+        ),
+        // A value that is given later, by any name of the thing that gets it.
+        (
+            "const a = {b: 'sha1'}; a.b = 'md5'; crypto.createHash(a.b)",
+            "MD5",
+        ),
+        (
+            "const a = {}; a['b'] = 'md5'; crypto.createHash(a.b)",
+            "MD5",
+        ),
+        (
+            "const a = {b: 'sha1'}; Object.assign(a, {b: 'md5'}); crypto.createHash(a.b)",
+            "MD5",
+        ),
+        (
+            "const a = {b: 'sha1'}; function c(d) { d.b = 'md5' } c(a); crypto.createHash(a.b)",
+            "MD5",
+        ),
+        (
+            "class A { b = 'sha1'; c() { crypto.createHash(this.b) } } const a = new A; a.b = 'md5'",
+            "MD5",
+        ),
+        (
+            "function a() { b = 'md5' } let b = 'sha1'; a(); crypto.createHash(b)",
+            "MD5",
+        ),
+        (
+            "const a = {}; a.algorithm = 'HS512'; require('jsonwebtoken').sign(b, c, a)",
+            "HMAC-SHA-512",
+        ),
+        // What stands beside it.
+        (
+            "const a = <p title='it\\'>don't {crypto.createHash('md5')}</p>",
+            "MD5",
+        ),
+        (
+            "a = b / c; crypto.createHash('md5') / /['\"]/.exec(d)",
+            "MD5",
+        ),
+        ("jwt.sign(a, b, {algorithm: 'HS256'})", "HMAC-SHA-256"),
+        ("require('jsonwebtoken').sign(a, b)", "HMAC-SHA-256"),
+        ("require('crypto-js').AES.encrypt(a, b)", "AES-CBC"),
+        ("require('crypto-js/hmac-sha1')(a, b)", "HMAC-SHA-1"),
+        (
+            "new (require('elliptic').ec)('secp256k1')",
+            "ECDSA-secp256k1",
+        ),
+        (
+            "import {sha256} from '@noble/hashes/sha2.js'; sha256(a)",
+            "SHA-256",
+        ),
+        ("require('tls').connect(a)", "TLS"),
+    ] {
+        let (found, missed) = script("a.js", code);
+        assert!(found.contains(&expected.to_owned()), "{code}: {found:?}");
+        assert_eq!(missed, "null", "{code}");
+    }
+    let (found, missed) = script(
+        "a.ts",
+        "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
+    );
+    assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+}
+
+#[test]
+fn scripts_are_found_wherever_they_are() {
+    for (name, code) in [
+        (
+            "a.html",
+            "<html><ScRiPt>crypto.createHash('md5')</ScRiPt></html>",
+        ),
+        (
+            "a.html",
+            "<body\nonLoad = \"crypto.createHash('md5')\"></body>",
+        ),
+        (
+            "a.html",
+            "<a href='JavaScript:crypto.createHash(\"md5\")'>x</a>",
+        ),
+        (
+            "a.html",
+            "<p onclick='a &amp;&amp; crypto.createHash(&quot;md5&quot;)'>",
+        ),
+        (
+            "a.html",
+            "<script src='a.js' onload=\"crypto.createHash('md5')\"></script>",
+        ),
+        (
+            "a.svg",
+            "<svg><script><![CDATA[crypto.createHash('md5')]]></script></svg>",
+        ),
+        // It begins like a picture, or is called a declaration.
+        ("a.js", "GIF89a=1;crypto.createHash('md5')\n"),
+        (
+            "a.d.ts",
+            "#!/usr/bin/env node\nrequire('crypto').createHash('md5')\n",
+        ),
+        (
+            "a",
+            "#!/usr/bin/env node\nrequire('crypto').createHash('md5')\n",
+        ),
+    ] {
+        let (found, missed) = script(name, code);
+        assert_eq!(
+            (found, &*missed),
+            (vec!["MD5".to_owned()], "null"),
+            "{code}"
+        );
+    }
+    let typed = gzip(b"const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)");
+    is_found("a.ts.gz", &typed);
+    for (name, code) in [
+        ("a.svg", "<svg:script>crypto.subtle</svg:script>"),
+        ("a.html", "<p onclick=crypto.createHash(a)>"),
+        ("a.html", "<p onclick='c&#114;ypto.a()'>"),
+        ("a.html", "<a href='javascript:c%72ypto.a()'>x</a>"),
+        ("a.html", "<script>crypto.createHash('md5')"),
+        ("a.html", "<script src='https://a.example/b.js'></script>"),
+    ] {
+        let (_, missed) = script(name, code);
+        assert!(missed.contains("script"), "{code}: {missed}");
+    }
+}
+
+/// Where in the source the only find of a script comes from, and its evidence.
+fn traced(files: &[(&str, u8, &[u8])]) -> (String, String) {
+    let answer = scan("a.tgz", &gzip(&tar(files)), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    let place = &found[0]["occurrences"][0];
+    assert_eq!(found[0]["seen"], 1, "{answer}");
+    let [source, evidence] = ["source", "evidence"].map(|key| place[key].to_string());
+    (source, evidence)
+}
+
+#[test]
+fn a_source_map_says_where_a_script_comes_from() {
+    let code = b"crypto.createHash('md5')";
+    let linked = |link: &str| format!("crypto.createHash('md5')\n//# sourceMappingURL={link}\n");
+    let map = br#"{"version":3,"sources":["../src/a.ts"],"names":[],"mappings":"AAEA"}"#;
+    let own = ("\"src/a.ts:3\"".to_owned(), "\"own-call\"".to_owned());
+    for files in [
+        // It can come before the script or after it, and be somewhere else.
+        &[("d/a.js", b'0', &code[..]), ("d/a.js.map", b'0', map)][..],
+        &[("d/a.js.map", b'0', map), ("d/a.js", b'0', code)],
+        &[
+            ("d/a.js", b'0', linked("../maps/b.js.map?1").as_bytes()),
+            ("maps/b.js.map", b'0', map),
+        ],
+        &[(
+            "a.js",
+            b'0',
+            linked("data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIi4uL3NyYy9hLnRzIl0sIm5hbWVzIjpbXSwibWFwcGluZ3MiOiJBQUVBIn0=").as_bytes(),
+        )],
+    ] {
+        assert_eq!(traced(files), own);
+    }
+    let map = br#"{"version":3,"sources":["webpack://a/./node_modules/b/c.js"],"mappings":"AAAA"}"#;
+    let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+    let expected = ["\"node_modules/b/c.js:1\"", "\"dependency-call\""].map(str::to_owned);
+    assert_eq!(traced(&files), expected.into());
+    // One that is damaged takes nothing away.
+    let deep = [&b"{\"sources\":"[..], &b"[".repeat(1 << 20)].concat();
+    for map in [&b"{\"mappings\":\"!\"}"[..], b"{", b"", b"crypto", &deep] {
+        let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+        let files = [("a.js.map", b'0', map), ("a.js", b'0', &code[..])];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+    }
+    let map = br#"{"sources":["../node_modules/crypto-js/core.js"],"mappings":"AAAA"}"#;
+    for files in [
+        [("a.js", b'0', &b"a()"[..]), ("a.js.map", b'0', &map[..])],
+        [("a.js.map", b'0', &map[..]), ("a.js", b'0', &b"a()"[..])],
+    ] {
+        let answer = scan("a.tgz", &gzip(&tar(&files)), Limits::default());
+        assert!(
+            unread(&answer).contains("cryptography library in it"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn source_maps_that_ask_for_much_work_end_soon() {
+    let code = "crypto.createHash('md5');".repeat(50_000);
+    let sections: Vec<_> = (0..16_000)
+        .map(|at| {
+            let map = r#"{"sources":["a"],"mappings":"AAAA"}"#;
+            format!(r#"{{"offset":{{"line":0,"column":{at}}},"map":{map}}}"#)
+        })
+        .collect();
+    for map in [
+        // The name of a file is needed for each of the places.
+        format!(
+            r#"{{"sources":["{}"],"mappings":"{}"}}"#,
+            "a/".repeat(15_000_000),
+            "AAAA,yBAAA,".repeat(20_000)
+        ),
+        format!(r#"{{"sections":[{}]}}"#, sections.join(",")),
+        format!(
+            r#"{{"sources":[{}"a"],"mappings":"{}"}}"#,
+            "\"a\",".repeat(1_000_000),
+            "AAAA;".repeat(5_000_000)
+        ),
+    ] {
+        let files = [
+            ("a.js", b'0', code.as_bytes()),
+            ("a.js.map", b'0', map.as_bytes()),
+        ];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn long_names_around_many_uses_are_cheap() {
+    let uses = "c.createHash('md5');".repeat(100_000);
+    let around: String = ('a'..='h')
+        .map(|letter| format!("function {}(){{", letter.to_string().repeat(1 << 20)))
+        .collect();
+    for (before, after) in [
+        (format!("function {}(){{", "x".repeat(5 << 20)), "}"),
+        (around, "}}}}}}}}"),
+    ] {
+        let code = format!("const c=require('crypto');{before}{uses}{after}");
+        is_cheap("a.js", code.as_bytes());
+        is_cheap_source("a.js", code.as_bytes());
+        let map = br#"{"sources":["a.ts"],"mappings":"AAAA"}"#;
+        let files = [("a.js", b'0', code.as_bytes()), ("a.js.map", b'0', map)];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn components_have_scripts_and_code_around_them() {
+    let code = "<script setup lang=\"ts\">const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)</script>";
+    for name in ["a.vue", "a.svelte"] {
+        let (found, missed) = script(name, &format!("<p>{{{{ b }}}}</p>\n{code}"));
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let bare = code.replace("\"ts\"", "ts");
+        let (found, missed) = script(name, &bare);
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let (_, missed) = script(name, &format!("{code}<p @click=\"sha256(b)\"></p>"));
+        assert!(missed.contains("names cryptography"), "{missed}");
+    }
+}
+
+#[test]
+fn a_script_in_a_page_keeps_its_line() {
+    let page = "<p>\n<script>\n\n  crypto.createHash('md5')\n</script>\n\
+                <script>crypto.createHash('sha1')</script>\n";
+    let answer = scan("a.html", page.as_bytes(), Limits::default());
+    let lines: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| (&finding["name"], &finding["occurrences"][0]["line"]))
+        .map(|(name, line)| format!("{name} {line}"))
+        .collect();
+    assert_eq!(lines, ["\"MD5\" 4", "\"SHA-1\" 6"]);
+}
+
+#[test]
+fn a_script_that_is_not_understood_says_so() {
+    for (code, reason) in [
+        ("a = (", "is not JavaScript"),
+        ("<%= a %>", "is not JavaScript"),
+        ("cr\\u0079pto.createHash('md5')", "written as numbers"),
+        ("crypto.createHash(a)", "chosen when it runs"),
+        (
+            "exports.a = (b) => crypto.createHash(b)",
+            "chosen when it runs",
+        ),
+        (
+            "export function a(b) { crypto.createHash(b) } a('md5')",
+            "chosen when it runs",
+        ),
+        ("crypto[a]('md5')", "is not known"),
+        // Something else can be in it by then.
+        (
+            "const a = ['sha1']; a[0] = 'md5'; crypto.createHash(a[0])",
+            "chosen when it runs",
+        ),
+        (
+            "const a = ['sha1']; function b(c) { c.unshift('md5') } b(a); crypto.createHash(a[0])",
+            "chosen when it runs",
+        ),
+        (
+            "const a = {b: 'sha1'}; c.d(a); crypto.createHash(a.b)",
+            "chosen when it runs",
+        ),
+        (
+            "let a = 'sha1'; [a] = ['md5']; crypto.createHash(a)",
+            "chosen when it runs",
+        ),
+        (
+            "let a = 'sha1'; ({b: a} = {b: 'md5'}); crypto.createHash(a)",
+            "chosen when it runs",
+        ),
+        (
+            "let a = 'sha1'; for (a of ['md5']) crypto.createHash(a)",
+            "chosen when it runs",
+        ),
+        (
+            "class A { b = 'sha1'; constructor(c) { Object.assign(this, c); crypto.createHash(this.b) } }",
+            "chosen when it runs",
+        ),
+        (
+            "function a(b) { arguments[0] = 'md5'; crypto.createHash(b) } a('sha1')",
+            "chosen when it runs",
+        ),
+        ("window.eval(a)", "puts together"),
+        ("setTimeout('a' + b, 1)", "puts together"),
+        ("crypto.createHash('md55')", "md55"),
+        ("a(crypto.createHash)", "chosen when it runs"),
+        ("a(crypto)", "hands on crypto"),
+        ("a(crypto.subtle)", "hands on crypto.subtle"),
+        ("a(require('crypto'))", "asks for"),
+        ("module.exports = require('bcrypt')", "asks for"),
+        ("crypto.sign(null, a, b)", "its kind is not told"),
+        ("eval(a)", "puts together"),
+        ("new Function('a', b)", "puts together"),
+        ("eval('(')", "could not be read"),
+        ("a = 'AGFzbQEAAAA'", "WebAssembly"),
+        (
+            "require('tls').connect({ciphers: 'RC4'})",
+            "what TLS may use",
+        ),
+        (
+            "require('jsonwebtoken').verify(a, b)",
+            "chosen when it runs",
+        ),
+        ("require('node-forge').ssh.a(b)", "is not known"),
+    ] {
+        let (_, missed) = script("a.js", code);
+        assert!(missed.contains(reason), "{code}: {missed}");
+    }
+    let page = "<script>a = (</script>";
+    assert!(script("a.html", page).1.contains("could not be read"));
+    let package = r#"{"name": "crypto-js", "scripts": {"a": "openssl rand 8"}}"#;
+    let (_, missed) = script("package.json", package);
+    assert!(missed.contains("is a cryptography library"), "{missed}");
+    assert!(missed.contains("names cryptography"), "{missed}");
+}
+
+#[test]
+fn a_name_that_looks_like_cryptography_is_not_enough() {
+    for code in [
+        "const crypto = {createHash(a) { return a }}; b(crypto.createHash)",
+        "function createHash(a) { return a } createHash('md5')",
+        "function a(crypto) { return crypto.sign(1) }",
+        "math.sign(-1); a.verify('md5'); a.hash('sha1'); a.scrypt(b)",
+        "// crypto.createHash('md5')\n'crypto.createHash(\"md5\")'",
+        "/crypto.createHash('md5')/.test(a)",
+        "if (typeof crypto === 'object' && crypto.randomUUID) a()",
+        "const id = require('crypto').randomBytes(8).toString('hex')",
+    ] {
+        let (found, missed) = script("a.js", code);
+        assert_eq!((found, &*missed), (Vec::new(), "null"), "{code}");
+    }
+}
+
+#[test]
+fn numbers_show_an_algorithm_without_its_name() {
+    let code = "a=[-680876936,-389564586,606105819];b=[99,124,119,123,242,107,111,197,48]";
+    let answer = scan("a.js", code.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = found.iter().map(|finding| &finding["name"]).collect();
+    assert_eq!(names, ["AES", "MD5"]);
+    for finding in found {
+        assert_eq!(finding["occurrences"][0]["evidence"], "library-name");
+    }
+}
+
+#[test]
+fn scripts_that_ask_for_much_work_end_soon() {
+    let twice = |n: usize| {
+        let names = (1..n).map(|i| format!("let a{i}=a{0}+a{0};", i - 1));
+        format!(
+            "let a0='x';{}crypto.createHash(a{})",
+            names.collect::<String>(),
+            n - 1
+        )
+    };
+    let circle: String = (0..2000)
+        .map(|i| {
+            let (next, other) = ((i + 1) % 2000, i * 7 % 2000);
+            format!("function f{i}(a){{f{next}(a);f{other}(a)}}f{i}('md5');")
+        })
+        .collect();
+    let values: String = (0..100_000).map(|i| format!("a='h{i}';")).collect();
+    let uses = "crypto.createHash(a);".repeat(100_000);
+    let long: String = (0..64)
+        .map(|i| format!("a='{i:03}{}';", "z".repeat(287)))
+        .collect();
+    let long = format!("let a;{long}");
+    let names: Vec<_> = (0..500_000).map(|i| format!("a{i}=1")).collect();
+    for (name, code) in [
+        (
+            "brackets.js",
+            "(".repeat(2_000_000) + &")".repeat(2_000_000),
+        ),
+        ("arrows.js", "a=>".repeat(1_000_000) + "1"),
+        (
+            "templates.js",
+            "`${".repeat(500_000) + "1" + &"}`".repeat(500_000),
+        ),
+        (
+            "elements.jsx",
+            "<a>".repeat(500_000) + &"</a>".repeat(500_000),
+        ),
+        ("small.js", "a;".repeat(11_900_000)),
+        ("same.js", "a=".repeat(2_000_000) + "1"),
+        (
+            "choice.js",
+            format!("crypto.createHash({}1)", "a?'md5':".repeat(500_000)),
+        ),
+        (
+            "parts.js",
+            "let ".to_owned() + &"{a:".repeat(100_000) + "b" + &"}".repeat(100_000) + "=c",
+        ),
+        ("twice.js", twice(60)),
+        (
+            "circle.js",
+            circle + "function g(a){crypto.createHash(a)}g(f1)",
+        ),
+        ("values.js", format!("let a;{values}{uses}")),
+        // A few long texts for one name, put together and looked at in many ways.
+        (
+            "padded.js",
+            format!(
+                "/*{}*/{long}crypto.createHash({}a)",
+                " ".repeat(40_000_000),
+                "a+".repeat(700_000)
+            ),
+        ),
+        (
+            "sums.js",
+            format!(
+                "{long}let b=a;{}",
+                "crypto.createHash(a+b);".repeat(150_000)
+            ),
+        ),
+        (
+            "members.js",
+            format!(
+                "{long}{}",
+                format!("crypto.createHash(a{});", ".b".repeat(400)).repeat(3_000)
+            ),
+        ),
+        (
+            "long.js",
+            "{".repeat(50_000)
+                + &format!("{};", "q".repeat(1_000)).repeat(2_000)
+                + &"}".repeat(50_000),
+        ),
+        ("names.js", format!("let {}", names.join(","))),
+        ("typed.ts", "(a):b".repeat(1_000_000)),
+        (
+            "classes.js",
+            "class A{".repeat(500_000) + &"}".repeat(500_000),
+        ),
+        (
+            "uses.js",
+            "let c=crypto;".to_owned() + &"c;".repeat(1_000_000),
+        ),
+    ] {
+        is_cheap(name, code.as_bytes());
     }
 }
 
@@ -1435,6 +2388,27 @@ fn source_that_never_ends_ends_somewhere() {
     }
 }
 
+#[test]
+fn a_choice_that_source_only_tells_in_part_is_reported() {
+    let state_of = |code: &str| {
+        let answer = scan("a.c", code.as_bytes(), Limits::default());
+        assert!(finds(&answer, "SHA-384"), "{answer}");
+        state(&answer).to_owned()
+    };
+    let used = "return EVP_get_digestbyname(name); }";
+    let rest = "const char *name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {rest} {used}")), "covered");
+    let empty = "const char *name = NULL; name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {empty} {used}")), "covered");
+    // Settings can change it, or a caller of another function gives it.
+    let other = format!("int f() {{ {rest} name = setting(\"hash\"); {used}");
+    assert_eq!(state_of(&other), "partial");
+    let given = format!("int f(const char *name) {{ {used} int g() {{ {rest} }}");
+    assert_eq!(state_of(&given), "partial");
+    let many = "name = \"SHA384\"; ".repeat(9);
+    assert_eq!(state_of(&format!("int f() {{ {many} {used}")), "partial");
+}
+
 fn finds(answer: &Value, name: &str) -> bool {
     answer["findings"].to_string().contains(name)
 }
@@ -1635,11 +2609,6 @@ fn a_program_in_the_list_of_a_library_is_read() {
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// An image as OCI has it, for these processors, each with its layers. All have
 /// this history.
 fn layout(images: &[(&str, &[&[u8]])], history: &Value) -> Vec<(String, Vec<u8>)> {
@@ -1685,6 +2654,7 @@ fn told(bytes: &[u8]) -> String {
     let artifact = Artifact {
         name: "image.tar",
         sha256: None,
+        is_source: false,
         answer: &answer,
     };
     let artifacts = [artifact];
@@ -1725,7 +2695,7 @@ fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
     assert!(!unread(&answer).contains(changed), "{answer}");
     assert!(answer["images"].to_string().contains(&layer), "{answer}");
     assert!(
-        answer["images"].to_string().contains("COPY a /etc/a"),
+        answer["images"].to_string().contains("COPY (cut)"),
         "{answer}"
     );
     // The settings, the layer and the list of layers, each with something more.
@@ -1741,7 +2711,7 @@ fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
         is_reported("image.tar", &bytes, changed);
         let images = scan("image.tar", &bytes, Limits::default())["images"].to_string();
         assert_eq!(images.contains(&layer), part != 1, "{images}");
-        assert_eq!(images.contains("COPY a /etc/a"), part != 0, "{images}");
+        assert_eq!(images.contains("COPY (cut)"), part != 0, "{images}");
     }
     // The same part twice, and not the same.
     let mut parts = whole.clone();
@@ -1813,6 +2783,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
     let history: Vec<_> = [
         "RUN echo correcthorse | login admin",
         "RUN login admin hunter2",
+        "COPY /tok_SECRET_IN_PATH /x",
         "RUN |1 KEY=hunter2 /bin/sh -c make",
         "ADD https://host/download/ghp_hunter2/file.tgz /x",
         "COPY [x](https://evil.example/) \u{202e}{0}\u{1b}[2J /x",
@@ -1829,6 +2800,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
     assert!(text.contains("RUN login (cut)"), "{text}");
     for secret in [
         "hunter2",
+        "tok_SECRET",
         "correcthorse",
         "evil.example/",
         "](",
@@ -1864,4 +2836,136 @@ fn many_images_with_many_layers_make_a_short_answer() {
     let start = Instant::now();
     is_cheap("image.tar.gz", &gzip(&bytes));
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// The lists of sections and of segments of a program for Linux, by where the
+/// row of each starts.
+fn linux(bytes: &[u8]) -> [Vec<usize>; 2] {
+    let short = |at: usize| word(bytes, at) & 0xffff;
+    let rows = |start: usize, size: usize, count: usize| -> Vec<usize> {
+        let start = word(bytes, start);
+        (0..short(count))
+            .map(|row| start + row * short(size))
+            .collect()
+    };
+    [rows(0x28, 0x3a, 0x3c), rows(0x20, 0x36, 0x38)]
+}
+
+#[test]
+fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
+    let whole = built("c-linux-names.zst");
+    let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
+    let [sections, segments] = linux(&bytes);
+    // The sections say that there is no code, and nothing about libraries. Who
+    // starts the program doesn't look at them.
+    for row in sections {
+        let kind = match word(&bytes, row + 4) {
+            1 if bytes[row + 8] & 4 != 0 => 8,
+            2 | 6 | 11 => 0,
+            kind => kind as u8,
+        };
+        bytes[row + 4] = kind;
+    }
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    // What a debugger gets has no code to run either.
+    for row in segments {
+        if word(&bytes, row) == 1 && bytes[row + 4] & 1 != 0 {
+            bytes[row + 32..row + 40].fill(0);
+        }
+    }
+    let answer = scan("tool.debug", &bytes, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+/// The program for Windows with this behind it, and the list of libraries that it
+/// loads late there too. `make` gets the address of that.
+fn loads_late(make: impl Fn(u32) -> Vec<u8>) -> Vec<u8> {
+    let mut bytes = built("c-windows-amd64.exe.zst");
+    let (list, _) = windows(&bytes);
+    let start = word(&bytes, 60);
+    let last = list + 40 * ((word(&bytes, start + 6) & 0xffff) - 1);
+    let inside = bytes.len() - word(&bytes, last + 20);
+    let address = (word(&bytes, last + 12) + inside) as u32;
+    let more = make(address);
+    let size = ((inside + more.len()) as u32).to_le_bytes();
+    bytes[last + 8..last + 12].copy_from_slice(&size);
+    bytes[last + 16..last + 20].copy_from_slice(&size);
+    let directory = start + 24 + 112 + 13 * 8;
+    bytes[directory..directory + 4].copy_from_slice(&address.to_le_bytes());
+    bytes[directory + 4..directory + 8].copy_from_slice(&64_u32.to_le_bytes());
+    bytes.extend(more);
+    bytes
+}
+
+fn late_row(name: u32, functions: u32) -> Vec<u8> {
+    let row = [1, name, 0, 0, functions, 0, 0, 0];
+    row.iter()
+        .flat_map(|value: &u32| value.to_le_bytes())
+        .collect()
+}
+
+#[test]
+fn what_a_program_for_windows_loads_late_is_read() {
+    let expected = scan(
+        "a.exe",
+        &built("c-windows-amd64.exe.zst"),
+        Limits::default(),
+    );
+    let count = |answer: &Value| answer["findings"]["cryptography"].as_array().unwrap().len();
+    let loads = |function: u64| {
+        loads_late(|at| {
+            let mut out = late_row(at + 64, at + 80);
+            out.extend([0; 32]);
+            out.extend(b"ncrypt.dll\0\0\0\0\0\0");
+            out.extend((function + u64::from(at) * u64::from(function < 1 << 63)).to_le_bytes());
+            out.extend([0; 8]);
+            out.extend(b"\0\0RSA_generate_key_ex\0");
+            out
+        })
+    };
+    let answer = scan("a.exe", &loads(96), Limits::default());
+    assert!(finds(&answer, "RSA"), "{answer}");
+    assert!(
+        !unread(&answer).contains("takes from libraries"),
+        "{answer}"
+    );
+    is_reported(
+        "a.exe",
+        &loads(1 << 63 | 5),
+        "functions of ncrypt.dll by their numbers",
+    );
+    // A damaged list takes nothing from what the other one says.
+    for damaged in [
+        loads(1 << 30),
+        loads_late(|_| late_row(u32::MAX, u32::MAX)),
+        loads_late(|_| vec![0xff; 32]),
+    ] {
+        let answer = scan("a.exe", &damaged, Limits::default());
+        assert!(unread(&answer).contains("takes from libraries"), "{answer}");
+        assert_eq!(count(&answer), count(&expected), "{answer}");
+    }
+}
+
+#[test]
+fn many_libraries_with_one_long_name_end_somewhere() {
+    let rows = 40_000;
+    let bytes = loads_late(|at| {
+        let mut out = late_row(at + 32 * (rows + 1), 0).repeat(rows as usize);
+        out.extend([0; 32]);
+        out.extend(vec![b'a'; 4 << 20]);
+        out.push(0);
+        out
+    });
+    let start = Instant::now();
+    is_cheap("late.exe", &bytes);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn settings_of_an_image_that_are_not_there_are_reported() {
+    let layer = tar(&[("app/A.class", b'0', &md5())]);
+    let bytes = image(&[("a/layer.tar", &layer)], &["a/layer.tar"]);
+    is_reported("image.tar", &bytes, "none.json: is named as the settings");
 }

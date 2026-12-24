@@ -9,7 +9,7 @@ use crate::Budget;
 use object::{
     read::{
         macho::{MachOFile64, Section},
-        pe::{ImageNtHeaders, ImageThunkData, Import, PeFile},
+        pe::{ImageNtHeaders, ImageThunkData, ImportThunkList, PeFile},
     },
     Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable, RelocationTarget,
     SectionKind, SymbolKind,
@@ -640,7 +640,9 @@ fn windows_slots<Pe: ImageNtHeaders>(
     let Ok(mut descriptors) = table.descriptors() else {
         return Some(());
     };
+    let look = 32 + 2 * file.section_table().len();
     while let Ok(Some(descriptor)) = descriptors.next() {
+        budget.spend(32)?;
         let first = descriptor.first_thunk.get(object::LittleEndian);
         let named = descriptor.original_first_thunk.get(object::LittleEndian);
         let names = if named == 0 { first } else { named };
@@ -649,9 +651,10 @@ fn windows_slots<Pe: ImageNtHeaders>(
         };
         let mut index = 0_u64;
         while let Ok(Some(thunk)) = thunks.next::<Pe>() {
-            budget.spend(32)?;
+            budget.spend(look)?;
             if !thunk.is_ordinal() {
-                if let Ok(Import::Name(_, name)) = table.import::<Pe>(thunk) {
+                let name = thunk.address().checked_add(2);
+                if let Some(name) = name.and_then(|name| text_of_windows(file, name)) {
                     budget.spend(name.len())?;
                     let name = std::str::from_utf8(name).unwrap_or_default();
                     if let Some(wanted) = wanted.get(name) {
@@ -667,40 +670,121 @@ fn windows_slots<Pe: ImageNtHeaders>(
     Some(())
 }
 
-/// A library, and the name of a function of it.
-type Late<'a> = (&'a [u8], Option<&'a [u8]>);
+/// What a program for Windows takes from libraries: each library with the name of
+/// a function of it, or `None` for one that is called by a number.
+#[derive(Default)]
+pub(super) struct Imports<'a> {
+    pub libraries: Vec<&'a [u8]>,
+    pub functions: Vec<(&'a [u8], Option<&'a [u8]>)>,
+    /// Whether something of this could not be read.
+    pub is_unclear: bool,
+}
 
-/// The functions that a program for Windows takes only once it needs them, each
-/// with its library. One without a name has a number. `None` if the list is
-/// damaged or takes too much work.
-pub(super) fn late_imports<'a>(bytes: &'a [u8], budget: &Budget) -> Option<Vec<Late<'a>>> {
-    fn of<'a, Pe: ImageNtHeaders>(file: &PeFile<'a, Pe>, budget: &Budget) -> Option<Vec<Late<'a>>> {
-        let mut found = Vec::new();
-        let Some(table) = file.delay_load_import_table().ok()? else {
-            return Some(found);
-        };
-        let mut descriptors = table.descriptors().ok()?;
-        while let Some(descriptor) = descriptors.next().ok()? {
-            let library = table.name(descriptor.dll_name_rva.get(object::LittleEndian));
-            let library = library.ok()?;
-            let names = descriptor.import_name_table_rva.get(object::LittleEndian);
-            let mut thunks = table.thunks(names).ok()?;
-            while let Some(thunk) = thunks.next::<Pe>().ok()? {
-                budget.spend(library.len() + 32)?;
-                found.push((
-                    library,
-                    match table.import::<Pe>(thunk).ok()? {
-                        Import::Name(_, name) => Some(name),
-                        Import::Ordinal(_) => None,
-                    },
-                ));
+/// Compilers make no longer ones.
+const MAX_NAME: usize = 4_096;
+
+/// A name at this address. Not as the tables here have it, which look for its end
+/// as far as the file goes, each time.
+fn text_of_windows<'a, Pe: ImageNtHeaders>(
+    file: &PeFile<'a, Pe>,
+    address: u32,
+) -> Option<&'a [u8]> {
+    let rest = file.section_table().pe_data_at(file.data(), address)?;
+    let rest = &rest[..rest.len().min(MAX_NAME)];
+    let end = rest.iter().position(|byte| *byte == 0)?;
+    Some(&rest[..end]).filter(|text| !text.is_empty())
+}
+
+/// `None` if that takes too much work.
+pub(super) fn imports<'a>(bytes: &'a [u8], budget: &Budget) -> Option<Imports<'a>> {
+    let mut found = Imports::default();
+    if let Ok(file) = PeFile::<object::pe::ImageNtHeaders64>::parse(bytes) {
+        imports_of(&file, budget, &mut found)?;
+    } else if let Ok(file) = PeFile::<object::pe::ImageNtHeaders32>::parse(bytes) {
+        imports_of(&file, budget, &mut found)?;
+    }
+    Some(found)
+}
+
+fn imports_of<'a, Pe: ImageNtHeaders>(
+    file: &PeFile<'a, Pe>,
+    budget: &Budget,
+    found: &mut Imports<'a>,
+) -> Option<()> {
+    const LE: object::LittleEndian = object::LittleEndian;
+    let sections = file.section_table();
+    let text = |address| text_of_windows(file, address);
+    let look = 32 + 2 * sections.len();
+    let mut tables: Vec<(&[u8], object::read::Result<ImportThunkList<'a>>)> = Vec::new();
+    // The usual ones, and those that are only loaded when they are needed.
+    let usual = file.import_table();
+    found.is_unclear |= usual.is_err();
+    if let Ok(Some(table)) = usual {
+        let mut all = table.descriptors();
+        loop {
+            budget.spend(look + MAX_NAME)?;
+            let Ok(Ok(next)) = all.as_mut().map(|all| all.next()) else {
+                found.is_unclear = true;
+                break;
+            };
+            let Some(one) = next else { break };
+            let names = match one.original_first_thunk.get(LE) {
+                0 => one.first_thunk.get(LE),
+                names => names,
+            };
+            match text(one.name.get(LE)) {
+                Some(library) => tables.push((library, table.thunks(names))),
+                None => found.is_unclear = true,
             }
         }
-        Some(found)
     }
-    if let Ok(file) = PeFile::<object::pe::ImageNtHeaders64>::parse(bytes) {
-        return of(&file, budget);
+    let late = file.delay_load_import_table();
+    found.is_unclear |= late.is_err();
+    if let Ok(Some(table)) = late {
+        let mut all = table.descriptors();
+        loop {
+            budget.spend(look + MAX_NAME)?;
+            let Ok(Ok(next)) = all.as_mut().map(|all| all.next()) else {
+                found.is_unclear = true;
+                break;
+            };
+            let Some(one) = next else { break };
+            // Old compilers wrote other addresses, which nothing here knows.
+            let is_known = one.attributes.get(LE) & 1 != 0;
+            match text(one.dll_name_rva.get(LE)).filter(|_| is_known) {
+                Some(library) => {
+                    let names = one.import_name_table_rva.get(LE);
+                    tables.push((library, table.thunks(names)));
+                }
+                None => found.is_unclear = true,
+            }
+        }
     }
-    let file = PeFile::<object::pe::ImageNtHeaders32>::parse(bytes).ok()?;
-    of(&file, budget)
+    for (library, thunks) in tables {
+        found.libraries.push(library);
+        let Ok(mut thunks) = thunks else {
+            found.is_unclear = true;
+            continue;
+        };
+        loop {
+            budget.spend(look)?;
+            let Ok(next) = thunks.next::<Pe>() else {
+                found.is_unclear = true;
+                break;
+            };
+            let Some(thunk) = next else { break };
+            if thunk.is_ordinal() {
+                found.functions.push((library, None));
+                continue;
+            }
+            // A hint of two bytes comes first.
+            let name = thunk.address().checked_add(2).and_then(text);
+            budget.spend(name.map_or(MAX_NAME, <[u8]>::len))?;
+            match name {
+                Some(name) => found.functions.push((library, Some(name))),
+                None => found.is_unclear = true,
+            }
+        }
+    }
+    Some(())
 }

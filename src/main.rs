@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    printable, sarif,
+    join, printable, sarif,
     walk::{self, Limits},
     TOOL,
 };
@@ -16,6 +16,7 @@ use std::{
 
 struct Options {
     paths: Vec<PathBuf>,
+    source: Option<PathBuf>,
     sarif: bool,
     output: Option<PathBuf>,
 }
@@ -24,10 +25,12 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--format cyclonedx|sarif] [--output FILE] ARTIFACT...
+Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] ARTIFACT...
 
 An artifact is a program, library, package, container image archive or folder.
-It is only read, never run. The answer goes to standard output, and what could
+It is only read, never run. With --source, each find also says whether it is in
+the checkout that the artifact was built from, and what is in the source and
+doesn't ship. The answer goes to standard output, and what could
 not be read is listed in it and on standard error. Having read nothing is an
 answer too and not a failure, so the program ends with 0 then as well."
     )
@@ -37,6 +40,7 @@ answer too and not a failure, so the program ends with 0 then as well."
 fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
         paths: Vec::new(),
+        source: None,
         sarif: false,
         output: None,
     };
@@ -69,6 +73,10 @@ fn options() -> Result<Option<Options>, String> {
                 let file = arguments.next().ok_or("--output takes a file name")?;
                 options.output = Some(file.into());
             }
+            Some("--source") => {
+                let folder = arguments.next().ok_or("--source takes a folder")?;
+                options.source = Some(folder.into());
+            }
             Some(unknown) if unknown.starts_with('-') => {
                 return Err(format!("{unknown} is not an option"));
             }
@@ -99,6 +107,7 @@ fn main() -> ExitCode {
 }
 
 struct Scanned {
+    is_source: bool,
     name: String,
     sha256: Option<String>,
     answer: Value,
@@ -108,7 +117,7 @@ fn run(options: &Options) -> Result<(), String> {
     // A file that breaks a detector is reported as not read, like any other.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let scanned = scan(&options.paths);
+    let scanned = scan(options);
     std::panic::set_hook(usual);
     let scanned = scanned?;
     let artifacts: Vec<_> = scanned
@@ -117,6 +126,7 @@ fn run(options: &Options) -> Result<(), String> {
             name: &scanned.name,
             sha256: scanned.sha256.as_deref(),
             answer: &scanned.answer,
+            is_source: scanned.is_source,
         })
         .collect();
     let out = if options.sarif {
@@ -136,9 +146,11 @@ fn run(options: &Options) -> Result<(), String> {
     }
 }
 
-fn scan(paths: &[PathBuf]) -> Result<Vec<Scanned>, String> {
-    let mut scanned = Vec::new();
-    for path in paths {
+fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
+    let mut scanned: Vec<Scanned> = Vec::new();
+    let paths = options.paths.iter().map(|path| (path, false));
+    let source = options.source.iter().map(|path| (path, true));
+    for (path, is_source) in source.chain(paths) {
         let failed = |error: io::Error| format!("{}: {error}", path.display());
         // A link that is asked for by name means what it leads to.
         let path = path.canonicalize().map_err(failed)?;
@@ -150,7 +162,13 @@ fn scan(paths: &[PathBuf]) -> Result<Vec<Scanned>, String> {
         };
         let before = state(&path).map_err(failed)?;
         let sha256 = digest(&path).map_err(failed)?;
-        let mut detector = Cryptography::new([]);
+        let mut detector = match is_source {
+            true => Cryptography::of_source([]),
+            false => Cryptography::new([]),
+        };
+        if options.source.is_some() {
+            detector = detector.naming_all();
+        }
         let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
@@ -158,10 +176,18 @@ fn scan(paths: &[PathBuf]) -> Result<Vec<Scanned>, String> {
         }
         summary(&name, &answer);
         scanned.push(Scanned {
+            is_source,
             name,
             sha256,
             answer,
         });
+    }
+    if let Some((source, built)) = scanned.split_first_mut().filter(|(one, _)| one.is_source) {
+        let mut artifacts: Vec<_> = built
+            .iter_mut()
+            .map(|one| (one.name.clone(), &mut one.answer))
+            .collect();
+        join::join(&mut source.answer, &mut artifacts);
     }
     Ok(scanned)
 }

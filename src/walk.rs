@@ -7,11 +7,11 @@
 
 use crate::{
     archive, bundle,
+    contents::{self, Content, Contents, Hashed},
     image::{self, Images},
     shortened, Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     io::{self, Cursor, Read},
@@ -116,13 +116,14 @@ fn run(
         files: 0,
         budget: Budget::new(limits.work.min(FIRST_WORK)),
         size: 0,
+        contents: Contents::default(),
         images: Images::default(),
     };
     for detector in walk.detectors.iter_mut() {
         detector.begin();
     }
     walk.guarded(name, "could not be read", read);
-    walk.answer()
+    walk.answer(name)
 }
 
 struct Walk<'a, 'b> {
@@ -135,6 +136,7 @@ struct Walk<'a, 'b> {
     budget: Budget,
     /// Of the artifact, as far as it was opened.
     size: u64,
+    contents: Contents,
     /// What it says about the layers of container images.
     images: Images,
 }
@@ -158,45 +160,6 @@ impl<R: Read> Read for Metered<'_, R> {
     }
 }
 
-/// Keeps the digest of what comes through.
-struct Hashed<R> {
-    input: R,
-    hash: Sha256,
-    start: Vec<u8>,
-}
-
-impl<R: Read> Hashed<R> {
-    fn new(input: R) -> Self {
-        Self {
-            input,
-            hash: Sha256::new(),
-            start: Vec::new(),
-        }
-    }
-
-    fn finish(self) -> image::Blob {
-        image::Blob {
-            digest: self
-                .hash
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-            packed: self.start.starts_with(&[0x1f, 0x8b]) || archive::is_zstandard(&self.start),
-        }
-    }
-}
-
-impl<R: Read> Read for Hashed<R> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let count = self.input.read(into)?;
-        self.hash.update(&into[..count]);
-        let more = 4_usize.saturating_sub(self.start.len()).min(count);
-        self.start.extend(&into[..more]);
-        Ok(count)
-    }
-}
-
 impl Walk<'_, '_> {
     /// More of the artifact is opened, so more may be done, up to the limits.
     fn allow(&mut self, size: u64) {
@@ -212,10 +175,10 @@ impl Walk<'_, '_> {
         self.size = now;
     }
 
-    fn answer(&mut self) -> Value {
+    fn answer(&mut self, artifact: &str) -> Value {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         let mut images = std::mem::take(&mut self.images);
-        for (path, reason) in images.resolve() {
+        for (path, reason) in images.resolve(&self.contents) {
             self.unread(&path, &reason);
         }
         for detector in self.detectors.iter_mut() {
@@ -237,8 +200,10 @@ impl Walk<'_, '_> {
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
         }
+        let containers = self.contents.answer(artifact, &findings);
         let images = images.answer(&findings);
-        let mut answer = json!({"detectors": detectors, "findings": findings});
+        let mut answer =
+            json!({"detectors": detectors, "findings": findings, "containers": containers});
         if !images.is_empty() {
             answer["images"] = json!(images);
         }
@@ -291,7 +256,7 @@ impl Walk<'_, '_> {
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
             self.allow(file.metadata()?.len());
-            self.named(name, &mut file, 0);
+            self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -302,23 +267,43 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Tars and compressed files are read as they come, since an image can be
-    /// larger than memory. Everything else is read whole.
+    /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
         if self.files >= self.limits.files || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
         }
-        let mut input = Metered {
+        let before = self.contents.take(path);
+        let mut input = Hashed::new(Metered {
             input,
             left: self.left,
-        };
+        });
+        let read = self.open(path, &mut input, depth);
+        // What stands behind the end of an archive belongs to its digest too.
+        let digest = if read.is_ok() { input.finish() } else { None };
+        self.contents.read(path, digest, before);
+        read
+    }
+
+    /// Tars and compressed files are read as they come, since an image can be
+    /// larger than memory. Everything else is read whole.
+    fn open<R: Read>(&mut self, path: &str, input: &mut Hashed<R>, depth: usize) -> io::Result<()> {
         let mut head = Vec::new();
-        (&mut input)
+        input
+            .by_ref()
             .take(archive::BLOCK as u64)
             .read_to_end(&mut head)?;
+        let is_gzip = head.starts_with(&[0x1f, 0x8b]);
+        let is_stream = is_gzip
+            || archive::is_zstandard(&head)
+            || archive::is_tar(&head)
+            || head.starts_with(archive::AR);
+        if !is_stream {
+            // Few of them need a digest, and it can still be made of the bytes.
+            input.stop();
+        }
         let mut whole = Cursor::new(head.clone()).chain(input);
-        if head.starts_with(&[0x1f, 0x8b]) {
+        if is_gzip {
             let mut inner = flate2::read::MultiGzDecoder::new(whole);
             return self.stream(path, &mut inner, depth + 1);
         }
@@ -352,12 +337,18 @@ impl Walk<'_, '_> {
         }
         if bytes.len() >= archive::BLOCK && bytes.iter().all(|byte| *byte == 0) {
             // A tar with nothing in it, such as a layer that only has settings.
-            self.images.archive(path);
+            self.images.empty(path, &bytes);
             return Ok(());
         }
         self.images.file(path, &bytes);
         self.held += bytes.len() as u64;
+        let before = self.contents.inside;
         self.whole(path, &bytes, depth);
+        let is_program = contents::is_program(&bytes);
+        if is_program || self.contents.inside > before {
+            let digest = contents::sha256(&bytes);
+            self.contents.add(path, Content::new(digest, is_program));
+        }
         self.held -= bytes.len() as u64;
         Ok(())
     }
@@ -488,6 +479,7 @@ impl Walk<'_, '_> {
         input: &mut dyn Read,
         depth: usize,
     ) {
+        self.contents.inside += 1;
         self.images.entry(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = format!("{archive}!/{}", name.trim_end_matches('/'));
@@ -495,25 +487,10 @@ impl Walk<'_, '_> {
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
         }
-        self.named(&path, input, depth + 1);
-    }
-
-    /// Read something. If it's one of an image, its name says what its digest
-    /// is, or another document does, so the digest of what is there is kept.
-    fn named(&mut self, path: &str, input: &mut dyn Read, depth: usize) {
-        if !image::is_blob(path) {
-            return self.guarded(path, DAMAGED, |walk| walk.stream(path, input, depth));
+        if image::is_blob(&path) {
+            self.images.part(&path);
         }
-        let mut input = Hashed::new(input);
-        self.guarded(path, DAMAGED, |walk| walk.stream(path, &mut input, depth));
-        // Not every reader goes to the end.
-        let mut rest = Metered {
-            input: &mut input,
-            left: self.left,
-        };
-        let read = io::copy(&mut rest, &mut io::sink());
-        let digest = read.is_ok().then(|| input.finish());
-        self.images.blob(path, digest);
+        self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
     }
 }
 

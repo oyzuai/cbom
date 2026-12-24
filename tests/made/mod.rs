@@ -222,9 +222,13 @@ pub struct Assembly<'a> {
     pub methods: usize,
     pub code: &'a [u8],
     pub space: &'a str,
+    pub kind: &'a str,
     pub method: &'a str,
     /// By its namespace and name.
     pub uses: (&'a str, &'a str),
+    /// What the code calls of it, and with what signature.
+    pub member: &'a str,
+    pub signature: &'a [u8],
     /// Where all methods say their code is, if not where it is.
     pub address: Option<u32>,
 }
@@ -238,8 +242,11 @@ impl Default for Assembly<'_> {
             methods: 1,
             code: &CREATE,
             space: "Made",
+            kind: "Kind",
             method: "m",
             uses: ("System.Security.Cryptography", "MD5"),
+            member: "Create",
+            signature: &[],
             address: None,
         }
     }
@@ -255,8 +262,8 @@ impl Assembly<'_> {
             texts.push(0);
             at
         };
-        let (space, kind) = (text(self.space), text("Kind"));
-        let (used_space, used, create) = (text(self.uses.0), text(self.uses.1), text("Create"));
+        let (space, kind) = (text(self.space), text(self.kind));
+        let (used_space, used, create) = (text(self.uses.0), text(self.uses.1), text(self.member));
         let method = text(self.method);
         // The size of every number follows from how many rows there are.
         let to = |tag: u32| if self.methods < 1 << (16 - tag) { 2 } else { 4 };
@@ -265,6 +272,10 @@ impl Assembly<'_> {
         };
         let metadata = |code: u32| {
             let mut out = vec![0, 0, 0, 0, 2, 0, 1, 1];
+            // Blob, and the size of what is in it.
+            let mut blob = vec![0];
+            blob.extend((0xc000_0000 | self.signature.len() as u32).to_be_bytes());
+            blob.extend(self.signature);
             out.extend((1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10).to_le_bytes());
             out.extend([0; 8]);
             for count in [1, 1, self.methods as u32, 1] {
@@ -290,20 +301,24 @@ impl Assembly<'_> {
                 }
             }
             // MemberRef
-            for (value, width) in [(1 << 3 | 1, to(3)), (create, 4), (0, 2)] {
+            for (value, width) in [(1 << 3 | 1, to(3)), (create, 4), (1, 2)] {
                 put(&mut out, value, width);
             }
             out.resize(out.len().next_multiple_of(4), 0);
-            let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x02\0".to_vec();
-            let start = all.len() as u32 + 8 + 4 + 8 + 12;
+            let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
+            let start = all.len() as u32 + 8 + 4 + 8 + 12 + 8 + 8;
             put(&mut all, start, 4);
             put(&mut all, out.len() as u32, 4);
             all.extend(b"#~\0\0");
             put(&mut all, start + out.len() as u32, 4);
             put(&mut all, texts.len() as u32, 4);
             all.extend(b"#Strings\0\0\0\0");
+            put(&mut all, start + (out.len() + texts.len()) as u32, 4);
+            put(&mut all, blob.len() as u32, 4);
+            all.extend(b"#Blob\0\0\0");
             all.extend(out);
             all.extend(&texts);
+            all.extend(&blob);
             all.resize(all.len().next_multiple_of(4), 0);
             all
         };
