@@ -23,7 +23,7 @@
     <rect x="420" y="94" width="180" height="31" rx="4"/><text x="510" y="115" text-anchor="middle">Java classes</text>
     <rect x="420" y="132" width="180" height="31" rx="4"/><text x="510" y="153" text-anchor="middle">.NET assemblies</text>
     <rect x="420" y="170" width="180" height="31" rx="4"/><text x="510" y="191" text-anchor="middle">JavaScript, TypeScript</text>
-    <rect x="420" y="208" width="180" height="31" rx="4"/><text x="510" y="229" text-anchor="middle">Native programs</text>
+    <rect x="420" y="208" width="180" height="31" rx="4"/><text x="510" y="229" text-anchor="middle">Native and Rust programs</text>
     <rect x="420" y="246" width="180" height="31" rx="4"/><text x="510" y="267" text-anchor="middle">Certificates and keys</text>
     <rect x="420" y="284" width="180" height="50" rx="4"/><text x="510" y="305" text-anchor="middle">Settings, scripts</text><text class="small" x="510" y="323" text-anchor="middle">the rest is not read</text>
   </g>

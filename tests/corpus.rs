@@ -96,6 +96,10 @@ struct Case {
     /// It is a checkout, and not something that was built.
     #[serde(default)]
     source: bool,
+    /// Whether the program has no names, so that nothing in it says who uses
+    /// what. Then what is merely there counts too, and is found in part.
+    #[serde(default)]
+    nameless: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -215,8 +219,12 @@ fn text(value: &Value) -> &str {
 }
 
 /// The names of what is said to be in use, each with how and where.
-/// What is only there counts where just that was planted.
-fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
+/// What is only there counts where just that was planted, and with `linked` always.
+fn used<'a>(
+    answer: &'a Value,
+    all: &[Planted],
+    linked: bool,
+) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
     let mut used: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for finding in findings(answer) {
         for place in finding["occurrences"].as_array().unwrap() {
@@ -226,7 +234,7 @@ fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&
                 let mut all = all.iter().filter(|one| one.evidence() == evidence);
                 all.any(|one| one.name == text(&finding["name"]))
             };
-            if !matches!(evidence, "library-name" | "linked") || is_planted() {
+            if linked || !matches!(evidence, "library-name" | "linked") || is_planted() {
                 let places = used.entry(text(&finding["name"])).or_default();
                 places.insert((evidence, text(&place["location"])));
             }
@@ -258,7 +266,7 @@ fn planted(case: &Case) -> Vec<Planted> {
 fn differences(case: &Case, answer: &Value) -> Vec<String> {
     let mut wrong = Vec::new();
     let all = planted(case);
-    let used = used(answer, &all);
+    let used = used(answer, &all, case.nameless);
     let mut expected: BTreeSet<&str> = BTreeSet::new();
     let mut known: BTreeSet<String> = BTreeSet::new();
     let is_found = |name: &str, planted: &Planted, evidence: Option<&str>| {
@@ -592,6 +600,15 @@ fn both_formats_follow_their_official_schemas() {
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", of[0].name);
         assert_eq!(invalid(&sarif, &sarif::log(of)), [""; 0], "{}", of[0].name);
         let components = bill["components"].as_array().unwrap().iter();
+        let covers = |part: &Value| {
+            let properties = part["properties"].as_array().unwrap().iter();
+            properties
+                .filter(|one| one["name"] == "oyzu-cbom:covers")
+                .count()
+        };
+        for part in components.clone().take(of.len()) {
+            assert!(covers(part) > 10, "{}", part["name"]);
+        }
         let references: Vec<_> = components.map(|part| text(&part["bom-ref"])).collect();
         let unique: BTreeSet<_> = references.iter().collect();
         assert_eq!(unique.len(), references.len(), "{}", of[0].name);
@@ -673,13 +690,18 @@ fn planned(out: &mut String) {
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let mut joined = CORPUS.joined.iter();
+            let is_joined = |of: Option<&str>| {
+                CORPUS
+                    .joined
+                    .iter()
+                    .any(|joined| Some(&*joined.stack) == of)
+            };
             let source = match &planned.source {
                 Source::Read(of) => {
                     started.insert(of);
-                    is_read(of)
+                    is_read(of) || is_joined(Some(of))
                 }
-                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+                Source::Meant(_) => is_joined(of),
             };
             let source = match (source, &planned.source) {
                 (true, _) => "**Started**",
@@ -833,6 +855,11 @@ the lists under the table say what is known to go wrong.
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
          \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
          \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
+         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         - C# source is read as a current .NET builds it, with every other choice of an\n\
+         \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\
          \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
          \x20 that moved a library below a name of its own, can hide the library.\n\
@@ -840,8 +867,9 @@ the lists under the table say what is known to go wrong.
          \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
-         - Java that opens a TLS connection without saying so, such as its `HttpClient`\n\
-         \x20 does for an `https` address, is not listed as using TLS.\n\
+         - Java that opens an address is known by a list of what does that in Java\n\
+         \x20 itself and in well known libraries. A library that isn't in it can connect\n\
+         \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

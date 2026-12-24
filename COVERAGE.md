@@ -63,7 +63,7 @@ the lists under the table say what is known to go wrong.
 | Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Rust | Program for Linux on x86-64 | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Rust | Program for Linux on x86-64 | In part, and it says so | 3 of 3 | 4 of 6, 2 in part | 4 of 4 | 2 of 2 | 2 of 3 | – | – | – |
 | C and C++ | Program for Linux on x86-64, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
@@ -103,12 +103,20 @@ the lists under the table say what is known to go wrong.
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Azure templates | Bicep and JSON | In part, and it says so | 2 of 2 | 1 of 1 | 2 of 2 | 2 of 2 | – | 1 of 1 | – | – |
+| Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
+| Rust | Program for macOS on ARM | In part, and it says so | 2 of 3, 1 in part | 5 of 6, 1 in part | 4 of 4 | 2 of 2 | 2 of 3 | – | – | – |
+| Rust | Program for Linux on ARM, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 2 in part | – | – | – |
+| Rust | Program for Windows, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 1 in part | – | – | – |
+| Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – |
+| Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
+| Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | WebAssembly | Module with the names of its functions, linked to OpenSSL | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | WebAssembly | npm package with a module without names, and one packed into a text | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
@@ -122,10 +130,16 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - MD5. Compiled Python is not read without its source.
   In: Python (Wheel with only compiled files).
-- SHA-256. Only that it is there is told, and not who uses it.
-  In: Rust (Program for Linux on x86-64).
+- PBKDF2. It was built into the code that uses it, and its name is gone.
+  In: Rust (Program for Linux on x86-64); Rust (Program for macOS on ARM).
 - RC2-ECB. The call is looked up by its name, which is reported.
   In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
+- HKDF. Nothing that is left tells it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names).
+- X25519. Nothing that is left tells whether Curve25519 is used for this too, and the answer says so.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- PBKDF2. Nothing that is left tells it.
+  In: Rust (Program for Windows, without its names).
 
 ## Found in part
 
@@ -143,6 +157,48 @@ the lists under the table say what is known to go wrong.
   In: Container image (C programs in a base image and in a layer on it); C and C++ (Program for Linux on x86-64, with OpenSSL); C and C++ (The same, not optimized and with its names); C and C++ (Program for Linux on ARM, with OpenSSL).
 - SHA3-256 is reported as SHA3-256. A library's call is taken for the program's own.
   In: Node.js (Bundle made by esbuild, minified); Node.js (Bundle made by webpack, minified).
+- HMAC-SHA-256 is reported as HMAC. Which size of it, or which digest it is used with, was built into its caller.
+  In: Rust (Program for Linux on x86-64).
+- SHA3-256 is reported as SHA-3. Which size of it, or which digest it is used with, was built into its caller.
+  In: Rust (Program for Linux on x86-64); Rust (Program for macOS on ARM).
+- AES-GCM-256 is reported as AES-GCM. Which size of it, or which digest it is used with, was built into its caller.
+  In: Rust (Program for macOS on ARM).
+- 3DES-CBC is reported as DES. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- AES-GCM-256 is reported as AES. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- Argon2 is reported as Argon2. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- BLAKE3 is reported as BLAKE3. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- ChaCha20-Poly1305 is reported as ChaCha. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names).
+- ECDSA-P-256 is reported as ECDSA. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- Ed25519 is reported as Ed25519. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- HMAC-SHA-256 is reported as HMAC. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- MD5 is reported as MD5. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- ML-KEM-768 is reported as ML-KEM. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- PBKDF2 is reported as PBKDF2. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program made as small as it can be, without its names).
+- RSA-2048 is reported as RSASSA-PSS. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- RSASSA-PSS is reported as RSASSA-PSS. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- SHA-1 is reported as SHA-1. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- SHA-256 is reported as SHA-256. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- SHA3-256 is reported as SHA-3. Only that it is there, and not in which size or mode, since no names are left.
+  In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+- HKDF is reported as HKDF. Only that it is there, since no names are left to say who uses it.
+  In: Rust (Program made as small as it can be, without its names).
 
 ## False alarms
 
@@ -164,8 +220,10 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
-| C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
+| C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
+| F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
+| Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
@@ -212,7 +270,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |
-| Pulumi, Bicep | Templates | Not yet | Not yet |
+| Bicep, Azure Resource Manager | Templates and their parameters | **Started** | **Started** |
+| Pulumi | Programs in YAML, settings of stacks | **Started** | **Started** |
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
 | Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
@@ -265,6 +324,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   `Hashing`, is reported as not read, and so is a class that is made to be an
   algorithm. This goes by a list of libraries. One that isn't in it, and
   commands that Java source runs, are not looked for yet, and nothing is said.
+- C# source that uses a library for cryptography, such as `BCrypt.Net`, is
+  reported as not read, by a list of libraries. One that isn't in it, and
+  commands that C# source runs, are not looked for yet, and nothing is said.
+- C# source is read as a current .NET builds it, with every other choice of an
+  `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app
   says, or its classes with their methods. One that was changed by hand, or an app
   that moved a library below a name of its own, can hide the library.
@@ -272,8 +336,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
-- Java that opens a TLS connection without saying so, such as its `HttpClient`
-  does for an `https` address, is not listed as using TLS.
+- Java that opens an address is known by a list of what does that in Java
+  itself and in well known libraries. A library that isn't in it can connect
+  with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
