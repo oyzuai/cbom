@@ -14,7 +14,8 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
+| Lines | `openssl.cnf`, `.env`, `.ini` |
+| Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
@@ -147,6 +148,33 @@ puts in, and `.erb` by the reader for Ruby too. In all of them both sides of an 
   passphrase: AES-256 in GCM, with a key from PBKDF2 with SHA-256. With
   `secretsprovider` another service has the key, and that is reported.
 - Programs for Pulumi in other languages are read as programs in those.
+
+## Java
+
+Java's own settings, those of Spring, Kafka and Quarkus, and what `-D` sets on a command
+or in `JAVA_OPTS` have the same form, so one reader has them all.
+
+- `server.ssl.enabled=false` is for everything that begins with `server.ssl.`, so nothing
+  there is used. The same goes for a group `ssl` or `tls` in YAML with `enabled: false`.
+- What `jdk.tls.disabledAlgorithms` and others like it list is refused, and so never a
+  finding. `SunX509` and `PKIX` are called algorithms there, and only say who looks at
+  certificates.
+- `ssl.endpoint.identification.algorithm=` with nothing after it turns off that the name
+  in a certificate is compared. That, `trust-all` and `trustServerCertificate` are told
+  with the TLS they are for.
+- An address says it too: `rediss://`, `?sslmode=require`, `;encrypt=true`. That of a page,
+  `https://…`, doesn't say who goes there, so it is no finding.
+- `${name:default}`, `#{…}` and `@name@` are chosen when it is built or runs. `ENC(…)` of
+  Jasypt and `{cipher}…` of Spring are reported as encrypted.
+- Programs keep what they say to people in the same kind of file. A text is told by its
+  words, a place such as `{0}`, or letters that settings don't have. In a file that has
+  mostly texts, or whose name says it is one (`messages_en.properties`), they are left
+  out. Elsewhere one that names cryptography is reported.
+
+Tomcat's `Connector` uses TLS only with `SSLEnabled="true"`. `scheme="https"` and `secure`
+tell of a proxy in front. A `CredentialHandler` says how passwords are kept, and an
+`EncryptInterceptor` how servers talk to each other. `web.xml` can ask that a page is only
+given over TLS. The XML of Jetty, WildFly and Liberty is still reported as not read.
 
 ## Scripts of Windows
 
