@@ -205,6 +205,13 @@ taken to be a check, whatever it does. Classes and settings of libraries that do
 (`NoopHostnameVerifier`, `setTrustAll(true)`) are known by name. In a dependency none of
 this is told: many bring such a class for whoever asks for it, and that isn't yet a use.
 
+.NET tells a function of the program what it found wrong with a certificate, and that
+function says whether to go on. `dotnet/checks.rs` finds it by what it takes, wherever it
+is written: a method, a lambda, a `delegate`. One that says yes on every way turns the
+check off. One that says yes without a look at what is wrong, or because of a field, may
+do so. The walk over the words of the source (`crypto/checks/body.rs`) is the same as for
+Java. Settings of libraries such as `TrustServerCertificate` are known by name.
+
 A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs

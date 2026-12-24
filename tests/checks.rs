@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
     let mut detector = match name {
-        "a.go" | "a.java" => Cryptography::of_source([]),
+        "a.go" | "a.java" | "a.cs" => Cryptography::of_source([]),
         _ => Cryptography::new([]),
     };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
@@ -538,6 +538,102 @@ fn java() {
 }
 
 #[test]
+fn csharp() {
+    // The function that is asked, by its body.
+    for (body, expected) in [
+        ("return true;", "off"),
+        ("Log(errors); return true;", "off"),
+        ("foreach (var one in chain.ChainStatus) { Log(one); } return true;", "off"),
+        ("lock (all) { return true; }", "off"),
+        ("try { Log(1); } catch { return true; } finally { Log(2); } return true;", "off"),
+        ("var ok = true; return ok;", "off"),
+        ("return errors == SslPolicyErrors.None;", "none"),
+        ("return errors is SslPolicyErrors.None;", "none"),
+        ("return (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0;", "none"),
+        ("return false;", "none"),
+        ("throw new Exception();", "none"),
+        ("if (errors == SslPolicyErrors.None) return true; return false;", "none"),
+        ("var ok = true; if (errors != 0) { ok = false; } return ok;", "none"),
+        ("var ok = true; ok &= errors == 0; return ok;", "maybe"),
+        ("if (errors == 0) return true; if (certificate == null) return false; return Same(certificate.GetCertHash());", "none"),
+        ("switch (errors) { case SslPolicyErrors.None: return true; default: return false; }", "none"),
+        ("return certificate.Thumbprint == pin;", "none"),
+        ("return chain.Build(certificate);", "none"),
+        ("return all;", "maybe"),
+        ("return all || errors == 0;", "maybe"),
+        ("return errors == 0 || this.all;", "maybe"),
+        ("return errors == 0 && all;", "none"),
+        ("return all ? true : errors == 0;", "maybe"),
+        ("if (all) return true; return errors == 0;", "maybe"),
+        ("if (errors == 0) return true; if (all) return true; return false;", "maybe"),
+        ("if (errors != 0 && !all) return false; return true;", "maybe"),
+        ("if (errors == 0 || all) { return true; } return false;", "maybe"),
+        ("try { Check(certificate); } catch (Exception e) when (all) { return true; } return errors == 0;", "maybe"),
+    ] {
+        let takes = "object sender, X509Certificate2 certificate, X509Chain chain, SslPolicyErrors errors";
+        let method = format!("bool Ask({takes}) {{ {body} }}");
+        let local = format!("void F() {{ bool Ask({takes}) {{ {body} }} a.B(Ask); }}");
+        let lambda = format!(
+            "void F() {{ a.ServerCertificateCustomValidationCallback = (_, certificate, chain, errors) => {{ {body} }}; }}"
+        );
+        let typed = format!("void F() {{ a.B(({takes}) => {{ {body} }}); }}");
+        let delegate = format!(
+            "void F() {{ a.B(new RemoteCertificateValidationCallback(delegate ({takes}) {{ {body} }})); }}"
+        );
+        for code in [method, local, lambda, typed, delegate] {
+            let text = format!("using System.Net.Security;\nclass A {{ bool all; {code} }}\n");
+            check("a.cs", &[(&text, expected)]);
+        }
+    }
+    for (code, expected) in [
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => true;", "off"),
+        ("a.ServerCertificateValidationCallback += static (s, c, h, e) => true;", "off"),
+        ("a.ServerCertificateValidationCallback = null;", "none"),
+        ("a.ServerCertificateValidationCallback = Ask;", "none"),
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => e == 0;", "none"),
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => all;", "maybe"),
+        ("a.ServerCertificateValidationCallback = (RemoteCertificateValidationCallback) delegate { return true; };", "off"),
+        ("a.ServerCertificateValidationCallback = new RemoteCertificateValidationCallback((s, c, h, e) => true);", "off"),
+        ("var a = new Options { CertificateValidation = (s, c, h, e) => { return true; }, B = 1 };", "off"),
+        ("RemoteCertificateValidationCallback a = (s, c, h, e) => true;", "off"),
+        ("Func<object, X509Certificate2, X509Chain, SslPolicyErrors, bool> a = (s, c, h, e) => true;", "off"),
+        ("a.Other = (s, c, h, e) => true;", "none"),
+        // Kestrel asks this about its clients.
+        ("a.ClientCertificateValidation = (c, h, e) => true;", "none"),
+        ("a.B = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;", "off"),
+        ("a.TrustServerCertificate = true;", "off"),
+        ("a.TrustServerCertificate = false;", "none"),
+        ("a.TrustServerCertificate = b;", "maybe"),
+        ("if (a.TrustServerCertificate == true) b();", "none"),
+        ("var a = new C { D = 1, TrustServerCertificate = true };", "off"),
+        ("a.EnableSslCertificateVerification = false;", "off"),
+        ("a.EnableSslCertificateVerification = true;", "none"),
+        ("a.CertificateValidationMode = X509CertificateValidationMode.None;", "off"),
+        ("a.CertificateValidationMode = X509CertificateValidationMode.ChainTrust;", "none"),
+        ("a.AcceptablePolicyErrors = SslPolicyErrors.None;", "none"),
+        ("a.AcceptablePolicyErrors = System.Net.Security.SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("a.AcceptablePolicyErrors = SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors;", "off"),
+        ("// a.TrustServerCertificate = true;", "none"),
+        ("var a = \"a.TrustServerCertificate = true;\";", "none"),
+    ] {
+        let text = format!("using System.Net.Security;\nclass A {{ bool all; void F() {{\n{code}\n}} }}\n");
+        check("a.cs", &[(&text, expected)]);
+    }
+    for (member, expected) in [
+        ("RemoteCertificateValidationCallback All = (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback All => (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback All { get; } = (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback Some = (s, c, h, e) => e == 0;", "none"),
+        ("bool CheckValidationResult(ServicePoint p, X509Certificate c, WebRequest r, int problem) => true;", "off"),
+        ("bool CheckValidationResult(ServicePoint p, X509Certificate c, WebRequest r, int problem) { return problem == 0; }", "none"),
+        ("bool CheckValidationResult(int problem) { return true; }", "none"),
+        ("bool Ask(X509Certificate2 c, X509Chain h, SslPolicyErrors e) => true;", "none"),
+    ] {
+        check("a.cs", &[(&format!("class A {{ {member} }}\n"), expected)]);
+    }
+}
+
+#[test]
 fn both_formats_say_it() {
     let many = "requests.get('https://a.b')\n".repeat(100);
     let text = format!(
@@ -619,6 +715,28 @@ fn many_settings_take_no_long_time() {
             format!(
                 "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
                 "InsecureSkipVerify: x,\n".repeat(100_000)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ void F() {{ {} }} }}",
+                "B.ServerCertificateValidationCallback = (a, b, c, d) => e || d;\n".repeat(20_000)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ void F() {{ {}{} }} }}",
+                "a = new SslStream(".repeat(140),
+                ");".repeat(140)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ bool F(A a, A b, A c, SslPolicyErrors d) {{ {} }} }}",
+                "a = true; if (b) return a;\n".repeat(20_000)
             ),
         ),
         (

@@ -6,7 +6,10 @@ use super::{
     flow::{Call, Flow, Source, Value, Ways},
     is_text,
 };
-use crate::crypto::checks::Checks;
+use crate::crypto::checks::{
+    body::{Body, Check},
+    Checks,
+};
 
 /// What the platform or a library asks whether to go on with a connection.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,6 +45,14 @@ impl Asked {
         }
     }
 
+    /// What counts as a check in its code. For a page it is what goes on.
+    pub(super) fn check(self) -> Check<'static> {
+        match self {
+            Self::Page => Check::Call("proceed"),
+            _ => Check::Calls,
+        }
+    }
+
     /// The same for all readers, by what is known of a method's code. `None` is
     /// for one that isn't seen to turn anything off, and otherwise it is said
     /// whether that is certain.
@@ -59,24 +70,6 @@ impl Asked {
             Self::Page => body.checks.then_some(!body.escapes),
         }
     }
-}
-
-/// What is known of the code of such a method.
-#[derive(Default, Debug)]
-pub(super) struct Body {
-    /// It can end without a call that could be a check. For [`Asked::Page`] it is
-    /// without the call that goes on.
-    pub escapes: bool,
-    /// There is such a call.
-    pub checks: bool,
-    pub throws: bool,
-    /// One of these calls gives nothing back, so it throws if something is wrong.
-    pub refuses: bool,
-    pub says_yes: bool,
-    pub says_no: bool,
-    /// What a call gave back.
-    pub says_other: bool,
-    pub says_unknown: bool,
 }
 
 /// By the types in a class. Functions without a name have the same, behind what

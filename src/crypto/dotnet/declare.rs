@@ -1004,9 +1004,9 @@ impl Parser<'_> {
                 of: of.clone(),
                 constant: None,
             });
-            self.property(kind, &text, from, of, Vec::new());
+            self.property(kind, &text, from, of.clone(), Vec::new());
             if self.is(b'=') {
-                self.value(kind, made, name, Written::default());
+                self.value(kind, made, name, of);
                 self.finish();
             }
             return Ok(());

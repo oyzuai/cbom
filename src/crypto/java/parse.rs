@@ -3,14 +3,18 @@
 //! what every variable is set to. Types are only names here, and what they stand
 //! for is told once all files are known.
 
-mod body;
-
 use super::{
-    checks::{self, Asked, Body},
+    checks::{self, Asked},
     names::choice,
     program::{Name, Program},
 };
-use crate::{crypto::name as short, Budget, SPENT};
+use crate::{
+    crypto::{
+        checks::body::{self, Body, Piece, Pieces},
+        name as short,
+    },
+    Budget, SPENT,
+};
 use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -418,6 +422,28 @@ impl Unit {
             + (size_of::<Method>() + 32) * self.methods.len()
             + size_of_val(self.fields.as_slice())
             + (size_of::<Class>() + 32) * self.classes.len()
+    }
+}
+
+/// The words of a file as they are, for whoever looks at them again.
+struct Written<'a, 'b> {
+    tokens: &'b [Token<'a>],
+    closes: &'b [u32],
+}
+
+impl Pieces for Written<'_, '_> {
+    fn piece(&self, at: usize) -> Piece<'_> {
+        match self.tokens.get(at).map(|token| token.what) {
+            Some(What::Name(name)) => Piece::Word(name),
+            Some(What::Sign(ARROW)) => Piece::Arrow,
+            Some(What::Sign(LOGIC)) => Piece::Or,
+            Some(What::Sign(sign)) => Piece::Sign(sign),
+            _ => Piece::Other,
+        }
+    }
+
+    fn close(&self, at: usize) -> usize {
+        self.closes.get(at).map_or(at, |close| *close as usize)
     }
 }
 
@@ -1223,6 +1249,13 @@ impl<'a> Parser<'a, '_> {
         })
     }
 
+    fn written(&self) -> Written<'a, '_> {
+        Written {
+            tokens: &self.tokens,
+            closes: &self.closes,
+        }
+    }
+
     /// Look again at the code of a method that says whether to go on with a
     /// connection. The bracket that opens it is at this place.
     fn unchecked(&mut self, number: u32, open: usize) -> Result<()> {
@@ -1241,7 +1274,7 @@ impl<'a> Parser<'a, '_> {
             return Ok(());
         };
         let within = (open + 1, self.closes[open] as usize);
-        let body = body::read(asked, &self.tokens, &self.closes, within, self.budget);
+        let body = body::read(asked.check(), &self.written(), within, self.budget);
         self.tells(number, asked, open + 1, &body.ok_or(SPENT)?);
         Ok(())
     }
@@ -1732,13 +1765,13 @@ impl<'a> Parser<'a, '_> {
                 parser.expression()?;
             }
             let Some(asked) = asked else { return Ok(()) };
-            let (tokens, closes) = (&parser.tokens, &parser.closes);
             let first = from + usize::from(is_block);
             let body = if is_block {
-                let within = (first, closes[from] as usize);
-                body::read(asked, tokens, closes, within, parser.budget)
+                let within = (first, parser.closes[from] as usize);
+                body::read(asked.check(), &parser.written(), within, parser.budget)
             } else {
-                body::answer(asked, tokens, closes, (from, parser.at), parser.budget)
+                let within = (from, parser.at);
+                body::answer(asked.check(), &parser.written(), within, parser.budget)
             };
             parser.tells(parser.method, asked, first, &body.ok_or(SPENT)?);
             Ok(())
