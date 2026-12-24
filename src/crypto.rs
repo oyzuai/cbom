@@ -13,6 +13,7 @@
 
 mod address;
 mod algorithms;
+mod android;
 mod dotnet;
 mod go;
 mod java;
@@ -24,7 +25,7 @@ mod python;
 mod scripts;
 mod settings;
 
-use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
+use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 use algorithms::Algorithm;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +97,15 @@ struct Occurrence {
     source: Option<String>,
 }
 
+impl Occurrence {
+    /// What it takes in memory.
+    fn size(&self) -> usize {
+        let more = [&self.caller, &self.source].into_iter().flatten();
+        let texts = self.symbol.len() + more.map(String::len).sum::<usize>();
+        size_of::<Self>() + self.location.len() + texts
+    }
+}
+
 #[derive(Default, Debug)]
 struct Places(BTreeSet<Occurrence>);
 
@@ -109,9 +119,7 @@ impl Places {
         place.source = place
             .source
             .map(|source| shortened(&source, MAX_NAME).into_owned());
-        let more = [&place.caller, &place.source].into_iter().flatten();
-        let texts = place.symbol.len() + more.map(String::len).sum::<usize>();
-        let size = size_of::<Occurrence>() + place.location.len() + texts;
+        let size = place.size();
         // The first few are what a reader needs most.
         let fits = self.0.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
         if fits || self.0.len() < 2 {
@@ -260,6 +268,10 @@ enum Kind {
     Go,
     GoSource,
     Java,
+    /// All classes of an Android app, or a part of them.
+    Android,
+    /// Something else that Android apps are made of.
+    AndroidPart(android::Kind),
     Dotnet,
     /// Compiled, and none of the others.
     Native,
@@ -463,6 +475,7 @@ impl Detector for Cryptography {
         &[
             "go",
             "java",
+            "android",
             "dotnet",
             "node",
             "php",
@@ -529,6 +542,9 @@ impl Detector for Cryptography {
             Kind::Go => go::read(self, file)?,
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
+            Kind::Android => java::read_dex(self, file)?,
+            // An app of which only these are read is not read.
+            Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
             Kind::Script => node::read(self, file)?,
@@ -842,8 +858,8 @@ fn kind(file: &File) -> Kind {
             launcher(file).unwrap_or(Kind::Native)
         };
     }
-    if bytes.starts_with(b"dex\n") {
-        return Kind::Other("Android code is not read yet");
+    if java::dex::is_dex(bytes) {
+        return Kind::Android;
     }
     if bytes.starts_with(b"\0asm") {
         return Kind::Other("WebAssembly is not read yet");
@@ -893,6 +909,9 @@ fn kind(file: &File) -> Kind {
             return Kind::Other(what);
         }
     }
+    if let Some(kind) = android::kind(bytes, name, is_text) {
+        return Kind::AndroidPart(kind);
+    }
     if is_text && python::is_about_package(file.path, bytes) {
         return Kind::PythonPackage;
     }
@@ -904,6 +923,7 @@ fn kind(file: &File) -> Kind {
         is_system_data(bytes, file.path)
             || is_media(bytes, extension)
             || is_about_code(bytes, extension)
+            || android::is_inert(bytes, name)
     };
     if is_inert {
         let is_map = [".js.map", ".mjs.map", ".cjs.map"];

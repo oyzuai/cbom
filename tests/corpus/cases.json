@@ -2236,6 +2236,132 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "android": [
+      {
+        "name": "AES-CCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD2",
+        "kind": "digest"
+      },
+      {
+        "name": "MD4",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest"
+      },
+      {
+        "name": "EC-P-521",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature"
+      }
+    ],
+    "android-signer": [
+      {
+        "name": "CN=app.example",
+        "kind": "certificate"
+      }
+    ],
+    "java-shrunk": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "RC4",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "ML-DSA-65",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "android-hidden": [
+      {
+        "name": "DES",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "looked-up": [
+      {
+        "name": "RC2-ECB",
+        "kind": "cipher"
+      }
     ]
   },
   "cases": [
@@ -3573,6 +3699,109 @@
       "unread": [
         "a variable or template chooses"
       ]
+    },
+    {
+      "artifact": "lookup.jar",
+      "stack": "Java",
+      "shape": "Jar that asks by reflection",
+      "planted": [
+        "looked-up"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
+      ],
+      "misses": {
+        "RC2-ECB": "The call is looked up by its name, which is reported"
+      }
+    },
+    {
+      "artifact": "android-debug.apk",
+      "stack": "Android",
+      "shape": "App (apk)",
+      "planted": [
+        "java",
+        "android",
+        "android-signer"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "EC-P-256": "The key that signs the app"
+      }
+    },
+    {
+      "artifact": "android-release.apk",
+      "stack": "Android",
+      "shape": "App made smaller, with shortened names (R8)",
+      "planted": [
+        "java-shrunk",
+        "android",
+        "android-signer"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "has classes with shortened names"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it",
+        "EC-P-256": "The key that signs the app"
+      }
+    },
+    {
+      "artifact": "android.aab",
+      "stack": "Android",
+      "shape": "App bundle with a mapping file (aab)",
+      "planted": [
+        "java-shrunk",
+        "android"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "android.aar",
+      "stack": "Android",
+      "shape": "Library (aar)",
+      "planted": [
+        "java",
+        "android"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "android-hidden.zip",
+      "stack": "Android",
+      "shape": "App with a cryptography library made smaller into it, beside its mapping file",
+      "planted": [
+        "android-hidden",
+        "looked-up"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is a cryptography library",
+        "an algorithm is chosen when it runs",
+        "looks up a method by a name that is chosen when it runs"
+      ],
+      "misses": {
+        "RC2-ECB": "The call is looked up by its name, which is reported"
+      }
     }
   ],
   "joined": [

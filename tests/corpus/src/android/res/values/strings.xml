@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">Planted</string>
+  <string name="cipher">Blowfish/CBC/PKCS5Padding</string>
+</resources>
