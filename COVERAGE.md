@@ -162,8 +162,10 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
-| C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
+| C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
+| F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
+| Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
@@ -259,6 +261,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   `Hashing`, is reported as not read, and so is a class that is made to be an
   algorithm. This goes by a list of libraries. One that isn't in it, and
   commands that Java source runs, are not looked for yet, and nothing is said.
+- C# source that uses a library for cryptography, such as `BCrypt.Net`, is
+  reported as not read, by a list of libraries. One that isn't in it, and
+  commands that C# source runs, are not looked for yet, and nothing is said.
+- C# source is read as a current .NET builds it, with every other choice of an
+  `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app
   says, or its classes with their methods. One that was changed by hand, or an app
   that moved a library below a name of its own, can hide the library.

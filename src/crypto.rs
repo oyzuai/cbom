@@ -284,6 +284,8 @@ pub struct Cryptography {
     names_all: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// The same for C#.
+    dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
@@ -299,6 +301,7 @@ enum Kind {
     GoSource,
     Java,
     JavaSource,
+    CsharpSource,
     /// All classes of an Android app, or a part of them.
     Android,
     /// Something else that Android apps are made of.
@@ -572,12 +575,19 @@ impl Detector for Cryptography {
                 }
                 // The digests of what `go.mod` names.
                 "go.sum" => return Ok(()),
+                name if [".csproj", ".props", ".targets"]
+                    .iter()
+                    .any(|end| name.ends_with(end)) =>
+                {
+                    dotnet::project(self, file);
+                }
                 _ => {}
             }
         }
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
             kind => kind,
         };
         // They can be written into any file, also into one that is not read.
@@ -591,6 +601,7 @@ impl Detector for Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
+            Kind::CsharpSource => dotnet::source(self, file)?,
             Kind::Android => java::read_dex(self, file)?,
             // An app of which only these are read is not read.
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
@@ -660,6 +671,7 @@ impl Detector for Cryptography {
         java::finish(self);
         native::finish(self);
         go::finish(self);
+        dotnet::finish(self);
         node::finish(self);
         scripts::finish(self);
         python::finish(self);

@@ -1860,6 +1860,309 @@ fn java_names_that_lead_everywhere_end_somewhere() {
 }
 
 /// The answer for one file of Go in a checkout.
+fn csharp_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "A.cs", detectors, Limits::default())
+}
+
+#[test]
+fn csharp_source_is_read_as_csharp_reads_it() {
+    let using = "using System; using System.Collections.Generic;
+        using System.Security.Cryptography; using System.Security.Cryptography.X509Certificates;";
+    let body = |body: &str| format!("{using} class A {{ void F(byte[] d) {{ {body} }} }}");
+    for (text, names) in [
+        ("MD5.Create();", &["MD5"][..]),
+        ("var h = MD5.HashData(d);", &["MD5"]),
+        ("System.Security.Cryptography.MD5.HashData(d);", &["MD5"]),
+        ("global::System.Security.Cryptography.MD5 . HashData ( d ) ;", &["MD5"]),
+        ("// MD5.Create();\n/* MD5.Create(); */ var a = \"MD5.Create()\";", &[]),
+        ("var a = @\"\\\"; SHA1.Create(); var b = \"\"\"\n MD5.Create()\n \"\"\";", &["SHA-1"]),
+        ("var a = $\"{SHA1.HashData(d):x} {{MD5.Create()}}\";", &["SHA-1"]),
+        ("var a = $$\"\"\"{MD5.Create()} {{SHA1.Create()}}\"\"\";", &["SHA-1"]),
+        ("char c = '\"'; MD5.Create(); c = '\\'';", &["MD5"]),
+        ("RSA k = new RSACryptoServiceProvider(1024);", &["RSA-1024"]),
+        ("RSACryptoServiceProvider k = new(1 << 11);", &["RSA-2048"]),
+        ("const int size = 4096; RSA.Create(size);", &["RSA-4096"]),
+        ("int size = 1024; size = d.Length; RSA.Create(size);", &["RSA"]),
+        ("int size = 1024; G(out size); RSA.Create(size);", &["RSA"]),
+        ("ECDsa.Create(ECCurve.NamedCurves.nistP384);", &["ECDSA-P-384"]),
+        ("var a = Aes.Create(); a.Mode = CipherMode.ECB;", &["AES", "AES-ECB"]),
+        ("var a = new AesManaged { Mode = CipherMode.CFB };", &["AES", "AES-CFB"]),
+        ("var (a, b) = (d, d); if (a is byte[] c && c.Length < 3) MD5.Create();", &["MD5"]),
+        ("bool a = G < 1 && 2 > (d.Length); MD5.Create();", &["MD5"]),
+        ("G<int, List<string>>(d); SHA1.Create();", &["SHA-1"]),
+        ("HashAlgorithm h = d == null ? MD5.Create() : SHA1.Create();", &["MD5", "SHA-1"]),
+        ("Func<HashAlgorithm> f = MD5.Create; f();", &["MD5"]),
+        ("Func<byte[], byte[]> f = static x => MD5.HashData(x);", &["MD5"]),
+        ("byte[] G(byte[] x) => MD5.HashData(x);", &["MD5"]),
+        ("foreach (RSA k in new List<RSA>()) k.SignHash(d, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);",
+            &["RSA", "RSASSA-PSS", "SHA-256"]),
+        ("X509Certificate2 c = null; c.GetRSAPrivateKey().Decrypt(d, RSAEncryptionPadding.Pkcs1);",
+            &["RSA", "RSAES-PKCS1"]),
+        ("unchecked { MD5.Create(); } goto end; end: SHA1.Create();", &["MD5", "SHA-1"]),
+        ("HashAlgorithm.Create(\"SHA\" + 256);", &[]),
+        ("HashAlgorithm.Create(\"SHA\" + \"256\");", &["SHA-256"]),
+    ] {
+        let answer = csharp_source(&body(text));
+        assert_eq!(used(&answer), names, "{text}");
+    }
+    // Who is meant by a name.
+    for (text, names) in [
+        ("using X = System.Security.Cryptography.MD5; class A { object a = X.Create(); }", &["MD5"][..]),
+        ("using static System.Security.Cryptography.MD5; class A { object a = Create(); }", &["MD5"]),
+        ("namespace System.Security.Cryptography; class A { object a = MD5.Create(); }", &["MD5"]),
+        ("namespace System.Security { using Cryptography; class A { object a = MD5.Create(); } }", &["MD5"]),
+        ("using System.Security.Cryptography; class MD5 { static object Create() => null; }
+          class A { object a = MD5.Create(); }", &[]),
+        ("class A { object a = MD5.Create(); }", &[]),
+        ("using System.Security.Cryptography; class B : MD5CryptoServiceProvider { }", &["MD5"]),
+        ("using System.Security.Cryptography; class B { protected RSA k; } class A : B {
+          void F() { k.ExportRSAPublicKey(); } }", &["RSA"]),
+        ("using System.Security.Cryptography; class A { RSA K { get; } class B {
+          void F(A a) { a.K.ExportRSAPublicKey(); } } }", &["RSA"]),
+        ("using System.Security.Cryptography; partial class A { void F() { k.ExportRSAPublicKey(); } }
+          partial class A { RSA k; }", &["RSA"]),
+        ("using System.Security.Cryptography; static class A { static Aes G(this string a) => Aes.Create();
+          static void F(string b) { b.G().Mode = CipherMode.CBC; } }", &["AES", "AES-CBC"]),
+        ("using System.Security.Cryptography; MD5.Create(); return 0;", &["MD5"]),
+    ] {
+        let answer = csharp_source(text);
+        assert_eq!(used(&answer), names, "{text}");
+    }
+}
+
+#[test]
+fn csharp_source_says_what_it_does_not_follow() {
+    let using = "using System.Security.Cryptography;";
+    for text in [
+        "class A { object a = MD5.Create(); }",
+        "class A { void F() { G().SignData(null); } }",
+        "class A { void F(Other a) { a.ComputeHash(null); } }",
+        "using System.Security.Cryptography; class A { void F(string a) { HashAlgorithm.Create(a); } }",
+        "using BCrypt.Net; class A { void F(string a) { BCrypt.HashPassword(a); } }",
+        "using System.Runtime.InteropServices; class A { [DllImport(\"libcrypto\")] static extern int MD5(); }",
+        "namespace Org.BouncyCastle.Crypto { class A { } }",
+    ] {
+        let answer = csharp_source(text);
+        assert_ne!(state(&answer), "covered", "{text}");
+    }
+    // Code for other builds is read as well, where it can stand beside the rest.
+    let one = format!("{using} class A {{ void F() {{\n#if A\nMD5.Create();\n#else\nSHA1.Create();\n#endif\n}} }}");
+    let answer = csharp_source(&one);
+    assert_eq!(used(&answer), ["MD5", "SHA-1"]);
+    assert_eq!(state(&answer), "covered");
+    let other = format!("{using} class A {{ object F() {{ return\n#if A\nMD5.Create()\n#elif NET\nSHA1.Create()\n#else\nnull\n#endif\n; }} }}");
+    let answer = csharp_source(&other);
+    assert_eq!(used(&answer), ["SHA-1"]);
+    assert_eq!(state(&answer), "partial");
+    let never = format!(
+        "{using} class A {{\n#if false\nit's {{ nothing\n#endif\nobject a = MD5.Create(); }}"
+    );
+    assert_eq!(used(&csharp_source(&never)), ["MD5"]);
+}
+
+#[test]
+fn csharp_source_is_read_in_other_encodings() {
+    let text = "// é\nusing System.Security.Cryptography; class A { object a = MD5.Create(); }";
+    let read = |bytes: &[u8]| {
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+        walk::bytes(bytes, "A.cs", detectors, Limits::default())
+    };
+    let latin: Vec<u8> = text.chars().map(|c| c as u8).collect();
+    let little = text.encode_utf16().flat_map(u16::to_le_bytes);
+    let little: Vec<u8> = [0xff, 0xfe].into_iter().chain(little).collect();
+    let big = text.encode_utf16().flat_map(u16::to_be_bytes);
+    let big: Vec<u8> = [0xfe, 0xff].into_iter().chain(big).collect();
+    let marked = format!("\u{feff}{text}");
+    for bytes in [text.as_bytes(), marked.as_bytes(), &latin, &little, &big] {
+        assert_eq!(used(&read(bytes)), ["MD5"], "{:?}", &bytes[..8]);
+    }
+}
+
+#[test]
+fn broken_csharp_source_is_not_said_to_be_read() {
+    let using = "using System.Security.Cryptography;\n";
+    for text in [
+        "class A { /*",
+        "class A { string a = \"",
+        "class A { string a = @\"",
+        "class A { string a = \"\"\"",
+        "class A { void F() { a( } }",
+        "class A { } }",
+        "class A {",
+        "#if A\nclass A { }",
+        "class A { }\n#endif",
+    ] {
+        let answer = csharp_source(&format!("{using}{text}"));
+        assert_eq!(state(&answer), "not-covered", "{text}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    for whole in [
+        include_str!("corpus/src/joined/csharp/src/Keys.cs"),
+        include_str!("corpus/src/joined/csharp/src/Flow.cs"),
+    ] {
+        for end in (0..whole.len()).step_by(17) {
+            for text in [&whole[..end], &whole[end..]] {
+                let said = unread(&csharp_source(text));
+                assert!(!said.contains("broke this tool"), "{end}: {said}");
+            }
+        }
+    }
+}
+
+#[test]
+fn csharp_syntax_that_never_ends_does() {
+    let using = "using System.Security.Cryptography;\n";
+    let body = |body: &str| {
+        format!("{using}class A {{ void F(byte[] d) {{\nMD5.HashData(d);\n{body}\n}} }}\n")
+    };
+    let pairs = |open: &str, close: &str| open.repeat(100_000) + &close.repeat(100_000);
+    let value = |text: &str| body(&format!("x = {text};"));
+    for (name, text) in [
+        ("signs.cs", body(&";".repeat(20 << 20))),
+        ("calls.cs", body(&pairs("MD5.HashData(", ")"))),
+        ("blocks.cs", body(&pairs("{", "}"))),
+        ("classes.cs", using.to_owned() + &pairs("class A { ", "}")),
+        ("chain.cs", value(&format!("a{}", ".a()".repeat(500_000)))),
+        ("less.cs", value(&format!("a{}", " < a".repeat(500_000)))),
+        ("types.cs", body(&format!("a{};", "<a".repeat(500_000)))),
+        ("tuples.cs", body(&"(a, b, c) d;".repeat(100_000))),
+        ("choice.cs", value(&("a ? b : ".repeat(200_000) + "a"))),
+        ("lambdas.cs", value(&("b => ".repeat(100_000) + "a"))),
+        (
+            "switches.cs",
+            value(&("a".to_owned() + &pairs(" switch { _ => a", "}"))),
+        ),
+        (
+            "patterns.cs",
+            value(&("a is ".to_owned() + &pairs("{ A: ", "}"))),
+        ),
+        ("casts.cs", value(&("(RSA) ".repeat(200_000) + "a"))),
+        ("made.cs", value(&pairs("new A { a = ", "}"))),
+        (
+            "holes.cs",
+            value(&format!("$\"{}\"", "{a}".repeat(300_000))),
+        ),
+        (
+            "query.cs",
+            value(&("from a in b ".repeat(200_000) + "select a")),
+        ),
+        ("builds.cs", using.to_owned() + &"#if A\n".repeat(200_000)),
+        (
+            "others.cs",
+            body(&format!(
+                "#if A\n{}#endif\n",
+                "#elif B\n{\n".repeat(200_000)
+            )),
+        ),
+        (
+            "each.cs",
+            body(&("foreach (var a in b) ".repeat(100_000) + ";")),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn csharp_names_that_lead_everywhere_end_somewhere() {
+    let using = "using System.Security.Cryptography;\n";
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let class = |members: &str| format!("{using}class A {{\n{members}\n}}\n");
+    let create = "HashAlgorithm.Create(a20000);".repeat(2_000);
+    let sums = many(20_000, &|index| {
+        format!("const string a{} = a{index} + a{index};\n", index + 1)
+    });
+    let circle = many(20_000, &|index| {
+        let (one, other) = ((index + 1) % 20_000, index * 7 % 20_000);
+        format!("const string a{index} = a{one} + a{other};\n")
+    });
+    let same = many(20_000, &|index| {
+        format!("string G(string a, int b) {{ return G(a, {index}); }}\n")
+    });
+    let wide = many(2_000, &|index| {
+        let all: Vec<_> = (index + 1..index + 60)
+            .map(|index| format!("I{index}"))
+            .collect();
+        format!("interface I{index} : {} {{ }}\n", all.join(", "))
+    });
+    let long = "n".repeat(1 << 20);
+    let calls = "MD5.Create(); G();".repeat(20_000);
+    for (name, text) in [
+        (
+            "sums.cs",
+            class(&format!(
+                "const string a0 = \"MD5\"; {sums} void F() {{ {create} }}"
+            )),
+        ),
+        (
+            "circle.cs",
+            class(&format!("{circle} void F() {{ {create} }}")),
+        ),
+        (
+            "same.cs",
+            class(&format!(
+                "{same} void F() {{ MD5.Create(); {} }}",
+                "G(a, 1);".repeat(20_000)
+            )),
+        ),
+        (
+            "above.cs",
+            many(20_000, &|index| {
+                format!(
+                    "class A{index} : A{} {{ void F() {{ G(); }} }}\n",
+                    index + 1
+                )
+            }) + &class(&format!("void F() {{ {calls} }}")),
+        ),
+        (
+            "wide.cs",
+            format!("{using}{wide} class A : I0 {{ void F() {{ {calls} }} }}"),
+        ),
+        (
+            "usings.cs",
+            many(20_000, &|index| format!("using P{index};\n"))
+                + &class(&format!("void F() {{ {calls} }}")),
+        ),
+        (
+            "aliases.cs",
+            many(5_000, &|index| {
+                format!("using P{index} = P{}.A;\n", index + 1)
+            }) + &class(&format!(
+                "void F() {{ MD5.Create(); {} }}",
+                "P0 a;".repeat(20_000)
+            )),
+        ),
+        (
+            "names.cs",
+            format!("{using}class {long} {{ void {long}() {{ {calls} }} }}"),
+        ),
+        (
+            "path.cs",
+            format!(
+                "{using}namespace a{} {{ class A {{ void F() {{ {calls} }} }} }}",
+                ".a".repeat(200_000)
+            ),
+        ),
+        (
+            "made.cs",
+            class(
+                &(many(30_000, &|index| {
+                    format!("Aes G{index}() {{ return G{}(); }}\n", index + 1)
+                }) + &format!(
+                    "void F() {{ {} }}",
+                    "G0().Mode = CipherMode.CBC;".repeat(10_000)
+                )),
+            ),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
 fn go_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
