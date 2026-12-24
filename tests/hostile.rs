@@ -767,6 +767,124 @@ fn a_small_class_cannot_fill_memory() {
     }
 }
 
+/// What waits for the scan when every one of many places can be any of these.
+#[test]
+fn many_names_in_many_variables_cannot_fill_memory() {
+    let mut class = Class::default();
+    let names: Vec<_> = (0..200).map(|n| class.load(&format!("SHA {n}"))).collect();
+    // A switch to each name, which goes into variable 1.
+    let (switch, end): (i32, i32) = (4 + 12 + 4 * 200, 7 * 200);
+    let mut code = vec![0x03, 0xaa, 0, 0];
+    for value in [switch - 1, 0, 199] {
+        code.extend(value.to_be_bytes());
+    }
+    for index in 0..200 {
+        code.extend((switch - 1 + 7 * index).to_be_bytes());
+    }
+    for (index, name) in (0..).zip(&names) {
+        let rest = (end - 7 * index - 4) as i16;
+        code.extend([&name[..], &[0x4c, 0xa7], &rest.to_be_bytes()].concat());
+    }
+    for variable in 2_u16..9_500 {
+        code.extend([&[0x2b, 0xc4, 0x3a][..], &variable.to_be_bytes()].concat());
+    }
+    // Each jump has what is known there of all of them.
+    code.extend([0xa7, 0, 3].repeat(900));
+    code.extend([&names[0][..], &[0x4c, 0xc8]].concat());
+    let back = switch + end + 1 - code.len() as i32;
+    code.extend(back.to_be_bytes());
+    let class = class.build_with("a/A", "()V", 9_501, &[], &[code]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("could not be followed"), "{said}");
+}
+
+#[test]
+fn many_calls_in_a_file_with_a_long_path_cannot_fill_memory() {
+    let mut class = Class::default();
+    let ask = [&[0x2a][..], &class.call(DIGEST, "getInstance", KIND)].concat();
+    let class = class.build_with("a/A", KIND, 4, &[], &vec![ask.repeat(13_000); 60]);
+    let path = format!("{}A.class", "d/".repeat(2_000));
+    let said = is_cheap("a.jar", &zip(&[(&path, &class)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn long_types_and_repeated_interfaces_end_somewhere() {
+    let mut class = Class::default();
+    let long = format!("(Ljava/lang/String;)L{};", "x".repeat(60_000));
+    let call = [&[0x01][..], &class.call("a/B", "f", &long), &[0x57]].concat();
+    let class = class.build("a/A", &vec![call.repeat(12_000); 40]);
+    let said = is_cheap("types.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("too much work"), "{said}");
+
+    let classes: Vec<_> = (0..300)
+        .map(|index| {
+            let above = format!("a/A{}", index + 1);
+            let above = vec![&above[..]; 65_535];
+            let class = Class::default();
+            let class = class.build_with(&format!("a/A{index}"), KIND, 4, &above, &[vec![0xb1]]);
+            (format!("A{index}.class"), class)
+        })
+        .collect();
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    is_cheap("interfaces.jar", &zip(&files));
+}
+
+#[test]
+fn arrays_in_arrays_end_somewhere() {
+    let mut class = Class::default();
+    let array = class.array();
+    let kind = format!("({})V", "[Ljava/lang/String;".repeat(250));
+    let call = class.call("a/B", "f", &kind);
+    // Each new array has the ones before it, and can be in their place.
+    let mut code = vec![0x01, 0x4c];
+    for _ in 0..240 {
+        code.extend([&[0x04][..], &array, &[0x59, 0x03, 0x2b, 0x53]].concat());
+        code.extend([0x03, 0x99, 0, 7, 0x4c, 0xa7, 0, 4, 0x57]);
+    }
+    let back = 2 - code.len() as i16 - 1;
+    code.extend([&[0x03, 0x99][..], &back.to_be_bytes()].concat());
+    while code.len() < 64_000 {
+        code.extend([&[0x2b; 250][..], &call].concat());
+    }
+    code.push(0xb1);
+    let class = class.build("a/A", &vec![code; 10]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn names_that_others_put_into_an_array_are_not_missed() {
+    let bytes = built("arrays.jar");
+    let answer = scan("arrays.jar", &bytes, Limits::default());
+    // A name from outside can get to the calls in two of these.
+    let parts = &answer["detectors"][0]["parts"];
+    assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+    assert!(parts[0].as_str().unwrap().contains("2 times"), "{parts}");
+    let one = |class: &str| {
+        let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
+        let mut class_bytes = Vec::new();
+        let name = format!("arrays/{class}.class");
+        let mut folder = folder.unwrap();
+        folder
+            .by_name(&name)
+            .unwrap()
+            .read_to_end(&mut class_bytes)
+            .unwrap();
+        scan("A.class", &class_bytes, Limits::default())
+    };
+    for class in ["Put", "Copied"] {
+        assert_eq!(state(&one(class)), "covered");
+    }
+    for class in ["Handed", "Called"] {
+        let answer = one(class);
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    }
+}
+
 #[test]
 fn many_names_through_many_fields_end_somewhere() {
     let mut classes = Vec::new();

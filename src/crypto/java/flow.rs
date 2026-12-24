@@ -6,6 +6,7 @@
 use super::class::{Class, Code, Constant, Reader};
 use crate::Budget;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
@@ -36,6 +37,8 @@ pub(super) enum Value<'a> {
 
 /// More than this is as good as anything.
 const MAX_SOURCES: usize = 256;
+/// How many sources and places for values are kept of one method.
+const MAX_KEPT: usize = 4_000_000;
 const UNKNOWN: Value = Value::One(Source::Unknown);
 
 impl<'a> Value<'a> {
@@ -48,26 +51,55 @@ impl<'a> Value<'a> {
             .chain(many.into_iter().flat_map(|many| many.iter().copied()))
     }
 
-    /// Whether this one grew.
-    fn merge(&mut self, other: &Self) -> bool {
-        if self == other {
-            return false;
+    fn count(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Many(sources) => sources.len(),
         }
+    }
+
+    /// Whether this one grew. `None` when there is no room for more.
+    fn merge(&mut self, other: &Self, room: &Room) -> Option<bool> {
+        match (&*self, other) {
+            (Self::Many(mine), Self::Many(others)) if Rc::ptr_eq(mine, others) => {
+                return Some(false);
+            }
+            (Self::One(mine), Self::One(others)) if mine == others => return Some(false),
+            _ => {}
+        }
+        room.budget.spend(self.count() + other.count())?;
         let mut all: BTreeSet<_> = self.sources().collect();
         let before = all.len();
         all.extend(other.sources());
         if all.len() == before {
-            return false;
+            return Some(false);
         }
         if all.len() > MAX_SOURCES {
             if *self == UNKNOWN {
-                return false;
+                return Some(false);
             }
             *self = UNKNOWN;
-            return true;
+        } else if all.len() == other.count() {
+            // They can share it.
+            *self = other.clone();
+        } else {
+            room.take(all.len())?;
+            *self = Self::Many(Rc::new(all));
         }
-        *self = Self::Many(Rc::new(all));
-        true
+        Some(true)
+    }
+}
+
+/// What following one method may still take.
+struct Room<'b> {
+    budget: &'b Budget,
+    left: Cell<usize>,
+}
+
+impl Room<'_> {
+    fn take(&self, count: usize) -> Option<()> {
+        self.left.set(self.left.get().checked_sub(count)?);
+        Some(())
     }
 }
 
@@ -99,14 +131,14 @@ impl<'a> State<'a> {
     }
 
     /// `None` when the two can't be at the same place, else whether it grew.
-    fn merge(&mut self, other: &Self) -> Option<bool> {
+    fn merge(&mut self, other: &Self, room: &Room) -> Option<bool> {
         if self.stack.len() != other.stack.len() {
             return None;
         }
         let mut grew = false;
         let mine = self.stack.iter_mut().chain(&mut self.locals);
         for (mine, other) in mine.zip(other.stack.iter().chain(&other.locals)) {
-            grew |= mine.merge(other);
+            grew |= mine.merge(other, room)?;
         }
         Some(grew)
     }
@@ -128,20 +160,41 @@ pub(super) struct Flow<'a> {
     pub calls: BTreeMap<u32, Call<'a>>,
     /// What is put into fields, by class, name and type.
     pub fields: BTreeMap<(&'a str, &'a str, &'a str), Value<'a>>,
-    /// What is put into the array that is made at a place.
+    /// What is put into the array that is made at a place, or that a call gave
+    /// back there.
     pub items: BTreeMap<u32, Value<'a>>,
+    /// What is put into the array that a parameter or a field has.
+    pub puts: BTreeMap<Source<'a>, Value<'a>>,
+    /// What is put into an array that can't be told.
+    pub lost: Option<Value<'a>>,
     pub returned: Option<Value<'a>>,
 }
 
-fn merge<'a, K: Ord>(into: &mut BTreeMap<K, Value<'a>>, key: K, value: &Value<'a>) {
+fn merge<'a, K: Ord>(
+    into: &mut BTreeMap<K, Value<'a>>,
+    key: K,
+    value: &Value<'a>,
+    room: &Room,
+) -> Option<()> {
     match into.get_mut(&key) {
         Some(known) => {
-            known.merge(value);
+            known.merge(value, room)?;
         }
         None => {
             into.insert(key, value.clone());
         }
     }
+    Some(())
+}
+
+fn merge_one<'a>(into: &mut Option<Value<'a>>, value: &Value<'a>, room: &Room) -> Option<()> {
+    match into {
+        Some(known) => {
+            known.merge(value, room)?;
+        }
+        none => *none = Some(value.clone()),
+    }
+    Some(())
 }
 
 /// How many places on the stack a type takes: two for the long numbers.
@@ -172,7 +225,7 @@ pub(super) fn types(kind: &str) -> Option<(Vec<&str>, &str)> {
 }
 
 struct Run<'a, 'b> {
-    budget: &'b Budget,
+    room: Room<'b>,
     class: &'b Class<'a>,
     code: &'b Code<'a>,
     /// What is known on arrival at each place that code jumps to.
@@ -204,7 +257,10 @@ pub(super) fn follow<'a>(
         at += slots(kind);
     }
     let mut run = Run {
-        budget,
+        room: Room {
+            budget,
+            left: Cell::new(MAX_KEPT),
+        },
         class,
         code,
         arrivals: BTreeMap::new(),
@@ -314,10 +370,12 @@ fn instruction(reader: &mut Reader, at: usize) -> Option<(u8, Vec<usize>)> {
 
 impl<'a> Run<'a, '_> {
     fn arrive(&mut self, at: usize, state: &State<'a>) -> Option<()> {
-        self.budget.spend(state.stack.len() + state.locals.len())?;
+        let slots = state.stack.len() + state.locals.len();
+        self.room.budget.spend(slots)?;
         let grew = match self.arrivals.get_mut(&at) {
-            Some(known) => known.merge(state)?,
+            Some(known) => known.merge(state, &self.room)?,
             None => {
+                self.room.take(slots)?;
                 self.arrivals.insert(at, state.clone());
                 true
             }
@@ -330,10 +388,10 @@ impl<'a> Run<'a, '_> {
 
     /// More that the locals can be at a place that was reached before.
     fn adds(&mut self, at: usize, locals: &[Value<'a>]) -> Option<()> {
-        self.budget.spend(1 + locals.len())?;
+        self.room.budget.spend(1 + locals.len())?;
         let mut grew = false;
         for (mine, other) in self.arrivals.get_mut(&at)?.locals.iter_mut().zip(locals) {
-            grew |= mine.merge(other);
+            grew |= mine.merge(other, &self.room)?;
         }
         if grew {
             self.waiting.insert(at);
@@ -343,11 +401,11 @@ impl<'a> Run<'a, '_> {
 
     /// A subroutine ends, and can go back to each place behind a call of one.
     fn ends(&mut self, state: &State<'a>) -> Option<()> {
-        self.budget.spend(state.locals.len())?;
+        self.room.budget.spend(state.locals.len())?;
         match &mut self.after {
             Some(known) => {
                 for (mine, other) in known.iter_mut().zip(&state.locals) {
-                    mine.merge(other);
+                    mine.merge(other, &self.room)?;
                 }
             }
             none => *none = Some(state.locals.clone()),
@@ -421,11 +479,8 @@ impl<'a> Run<'a, '_> {
             0x53 => {
                 let value = state.stack.pop()?;
                 state.pops(1)?;
-                for array in state.stack.pop()?.sources() {
-                    if let Source::Made(place) = array {
-                        merge(&mut self.flow.items, place, &value);
-                    }
-                }
+                let array = state.stack.pop()?;
+                self.put(&array, &value)?;
             }
             0x4f..=0x56 => state.pops(if matches!(opcode, 0x50 | 0x52) { 4 } else { 3 })?,
             0x57 => state.pops(1)?,
@@ -479,12 +534,7 @@ impl<'a> Run<'a, '_> {
             0xa8 | 0xc9 => state.pushes(1),
             0xb0 => {
                 let value = state.stack.pop()?;
-                match &mut self.flow.returned {
-                    Some(known) => {
-                        known.merge(&value);
-                    }
-                    none => *none = Some(value),
-                }
+                merge_one(&mut self.flow.returned, &value, &self.room)?;
             }
             0xa9 => self.ends(state)?,
             0xac..=0xaf | 0xb1 | 0xbf => {}
@@ -506,7 +556,12 @@ impl<'a> Run<'a, '_> {
                     state.pops(1)?;
                 }
                 if slots(kind) == 1 {
-                    merge(&mut self.flow.fields, (owner, name, kind), &value);
+                    merge(
+                        &mut self.flow.fields,
+                        (owner, name, kind),
+                        &value,
+                        &self.room,
+                    )?;
                 }
             }
             0xb6..=0xba => self.call(at, opcode, short()?, state)?,
@@ -574,6 +629,40 @@ impl<'a> Run<'a, '_> {
         }
     }
 
+    /// A value is put into an array.
+    fn put(&mut self, array: &Value<'a>, value: &Value<'a>) -> Option<()> {
+        self.room.budget.spend(array.count())?;
+        for array in array.sources() {
+            match array {
+                Source::Made(place) => {
+                    merge(&mut self.flow.items, place, value, &self.room)?;
+                }
+                Source::Parameter(_) | Source::Field(..) => {
+                    merge(&mut self.flow.puts, array, value, &self.room)?;
+                }
+                Source::Unknown => merge_one(&mut self.flow.lost, value, &self.room)?,
+                Source::Nothing | Source::Text(_) | Source::Number(_) => {}
+            }
+        }
+        Some(())
+    }
+
+    /// The platform's methods that write into an array they are given.
+    fn puts_into(&mut self, owner: &str, name: &str, arguments: &[Value<'a>]) -> Option<()> {
+        match (owner, name, arguments) {
+            ("java/lang/System", "arraycopy", [from, _, to, ..]) => self.put(to, from),
+            ("java/util/Arrays", "fill", [array, .., value]) => self.put(array, value),
+            ("java/lang/reflect/Array", "set", [array, .., value]) => self.put(array, value),
+            ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
+                self.put(array, &UNKNOWN)
+            }
+            (_, "toArray" | "copyInto", [_, array]) if owner.starts_with("java/") => {
+                self.put(array, &UNKNOWN)
+            }
+            _ => Some(()),
+        }
+    }
+
     fn call(&mut self, at: usize, opcode: u8, index: u16, state: &mut State<'a>) -> Option<()> {
         let dynamic = opcode == 0xba;
         let (owner, name, kind) = if dynamic {
@@ -592,6 +681,15 @@ impl<'a> Run<'a, '_> {
             arguments.push(state.stack.pop()?);
         }
         arguments.reverse();
+        self.puts_into(owner, name, &arguments)?;
+        if dynamic {
+            // The code that is made has them, and does with them what it wants.
+            for (kind, array) in parameters.iter().zip(&arguments) {
+                if kind.starts_with('[') {
+                    self.put(array, &UNKNOWN)?;
+                }
+            }
+        }
         let place = u32::try_from(at).ok()?;
         match slots(back) {
             1 => state.push(Source::Made(place)),
@@ -600,7 +698,7 @@ impl<'a> Run<'a, '_> {
         match self.flow.calls.get_mut(&place) {
             Some(known) => {
                 for (mine, other) in known.arguments.iter_mut().zip(&arguments) {
-                    mine.merge(other);
+                    mine.merge(other, &self.room)?;
                 }
             }
             None => {

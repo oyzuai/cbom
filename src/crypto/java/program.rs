@@ -5,7 +5,7 @@
 //! It is about texts only, and never says less than there is: what can't be
 //! followed is open, and so is whatever it reaches.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A text by its number. Most names turn up many times.
 pub(super) type Name = u32;
@@ -25,6 +25,35 @@ pub(super) enum Part {
     /// Counted from zero, with the object itself as the first if there is one.
     Parameter(u16),
     Returned,
+    /// What others put into the array that is there. Whoever gave it away has the
+    /// same array, and gets this but not what else the place can be.
+    PutInField,
+    PutInParameter(u16),
+    PutInReturned,
+}
+
+impl Part {
+    pub(super) fn put(self) -> Self {
+        match self {
+            Self::Field | Self::PutInField => Self::PutInField,
+            Self::Parameter(index) | Self::PutInParameter(index) => Self::PutInParameter(index),
+            Self::Returned | Self::PutInReturned => Self::PutInReturned,
+        }
+    }
+
+    fn is_put(self) -> bool {
+        self == self.put()
+    }
+}
+
+impl Place {
+    /// What is put into the array here.
+    pub(super) fn put(self) -> Self {
+        Self {
+            part: self.part.put(),
+            ..self
+        }
+    }
 }
 
 /// A text, and the number of where it is written.
@@ -35,27 +64,47 @@ const MAX_TEXTS: usize = 256;
 /// What is kept of one program, in bytes.
 const MAX_KEPT: usize = 512 << 20;
 /// How much is done to put it all together.
-const MAX_WORK: usize = 500_000_000;
+const MAX_WORK: usize = 200_000_000;
+
+/// What a class can be without anyone calling its methods with a text.
+const WITHOUT_TEXTS: &[&str] = &[
+    "java/io/Closeable",
+    "java/io/Serializable",
+    "java/lang/AutoCloseable",
+    "java/lang/Cloneable",
+    "java/lang/Enum",
+    "java/lang/Exception",
+    "java/lang/Iterable",
+    "java/lang/Object",
+    "java/lang/Record",
+    "java/lang/Runnable",
+    "java/lang/RuntimeException",
+    "java/lang/Thread",
+    "java/lang/Throwable",
+    "java/util/Iterator",
+    "java/util/concurrent/Callable",
+];
 
 #[derive(Default)]
 struct Class {
     above: Vec<Name>,
     /// Its fields and methods by name and type, and whether a class below can
     /// have its own.
-    declares: HashMap<(Name, Name), bool>,
+    declares: BTreeMap<(Name, Name), bool>,
 }
 
 #[derive(Default)]
 pub(super) struct Program {
     numbers: HashMap<Box<str>, Name>,
     names: Vec<Box<str>>,
-    classes: HashMap<Name, Class>,
-    flows: HashSet<(Place, Place)>,
-    written: HashSet<(Place, Written)>,
+    // These are gone through, in the same order each time.
+    classes: BTreeMap<Name, Class>,
+    flows: BTreeSet<(Place, Place)>,
+    written: BTreeSet<(Place, Written)>,
     /// What gets something that can't be told.
-    open: HashSet<Place>,
+    open: BTreeSet<Place>,
     /// Interfaces and their methods for which code is made when it runs.
-    made_later: HashSet<(Name, Name)>,
+    made_later: BTreeSet<(Name, Name)>,
     kept: usize,
 }
 
@@ -88,7 +137,10 @@ impl Program {
         self.kept > MAX_KEPT
     }
 
-    pub(super) fn class(&mut self, name: Name, above: Vec<Name>) {
+    pub(super) fn class(&mut self, name: Name, mut above: Vec<Name>) {
+        // A class can say the same one many times.
+        let mut seen = HashSet::new();
+        above.retain(|above| seen.insert(*above));
         self.kept += 64 + 4 * above.len();
         self.classes.entry(name).or_default().above.extend(above);
     }
@@ -123,11 +175,10 @@ impl Program {
             same: HashMap::new(),
             nodes: HashMap::new(),
             texts: Vec::new(),
+            is_known: false,
         };
-        if self.is_full() || followed.run().is_none() {
-            // Nothing is known then, which is what an empty answer says.
-            followed.nodes.clear();
-        }
+        followed.is_known = !self.is_full() && followed.run().is_some();
+        followed.work = MAX_WORK;
         followed
     }
 }
@@ -140,10 +191,12 @@ pub(super) struct Followed<'a> {
     same: HashMap<(Name, Name, Name), (Name, Name, Name)>,
     nodes: HashMap<Place, usize>,
     texts: Vec<Texts>,
+    /// Otherwise everything can be anything.
+    is_known: bool,
 }
 
 impl Followed<'_> {
-    fn spend(&mut self, work: usize) -> Option<()> {
+    pub(super) fn spend(&mut self, work: usize) -> Option<()> {
         self.work = self.work.checked_sub(work + 1)?;
         Some(())
     }
@@ -155,6 +208,7 @@ impl Followed<'_> {
         let mut at = 0;
         while let Some(class) = line.get(at) {
             if let Some(class) = self.program.classes.get(class) {
+                self.spend(class.above.len())?;
                 line.extend(class.above.iter().filter(|above| seen.insert(**above)));
             }
             at += 1;
@@ -163,11 +217,16 @@ impl Followed<'_> {
         Some(line)
     }
 
-    fn first(&self, mut member: (Name, Name, Name)) -> (Name, Name, Name) {
-        while let Some(next) = self.same.get(&member).filter(|next| **next != member) {
-            member = *next;
+    fn first(&mut self, mut member: (Name, Name, Name)) -> Option<(Name, Name, Name)> {
+        while let Some(next) = self.same.get(&member).copied() {
+            self.spend(1)?;
+            // The way gets shorter each time.
+            if let Some(after) = self.same.get(&next).copied() {
+                self.same.insert(member, after);
+            }
+            member = next;
         }
-        member
+        Some(member)
     }
 
     /// Where a place is declared. `None` if that isn't in the artifact.
@@ -185,14 +244,15 @@ impl Followed<'_> {
         } else {
             self.line(class)?.into_iter().find(has)
         };
-        Some(on.map(|class| {
-            let (class, name, kind) = self.first((class, name, kind));
-            Place {
-                class,
-                name,
-                kind,
-                ..place
-            }
+        let Some(class) = on else {
+            return Some(None);
+        };
+        let (class, name, kind) = self.first((class, name, kind))?;
+        Some(Some(Place {
+            class,
+            name,
+            kind,
+            ..place
         }))
     }
 
@@ -205,21 +265,30 @@ impl Followed<'_> {
 
     fn run(&mut self) -> Option<()> {
         let program = self.program;
+        let mut from_outside = BTreeSet::new();
         // A call to a method can end in any class below that has its own.
         for class in program.classes.keys() {
             let mut found: HashMap<(Name, Name), Name> = HashMap::new();
-            for above in self.line(*class)? {
+            let line = self.line(*class)?;
+            // Whoever knows the class as something that isn't in the artifact can
+            // call its methods with anything.
+            let is_outside = line.iter().any(|above| {
+                !program.classes.contains_key(above)
+                    && !WITHOUT_TEXTS.contains(&program.name(*above))
+            });
+            for above in line {
                 let Some(declares) = program.classes.get(&above).map(|above| &above.declares)
                 else {
                     continue;
                 };
                 self.spend(declares.len())?;
                 for ((name, kind), _) in declares.iter().filter(|(_, is_open)| **is_open) {
+                    if is_outside {
+                        from_outside.insert((above, *name, *kind));
+                    }
                     let first = *found.entry((*name, *kind)).or_insert(above);
-                    let (one, other) = (
-                        self.first((first, *name, *kind)),
-                        self.first((above, *name, *kind)),
-                    );
+                    let one = self.first((first, *name, *kind))?;
+                    let other = self.first((above, *name, *kind))?;
                     if one != other {
                         self.same.insert(one.max(other), one.min(other));
                     }
@@ -253,6 +322,15 @@ impl Followed<'_> {
                 self.texts[to].open = true;
             }
         }
+        for (class, name, kind) in from_outside {
+            let text = program.name(kind);
+            self.spend(text.len())?;
+            for (index, _) in super::texts_of(text) {
+                // The first is the object itself.
+                let part = Part::Parameter(index + 1);
+                self.is_open(class, name, kind, part)?;
+            }
+        }
         for (class, name) in &program.made_later {
             for above in self.line(*class)? {
                 let Some(class) = program.classes.get(&above) else {
@@ -260,22 +338,23 @@ impl Followed<'_> {
                 };
                 self.spend(class.declares.len())?;
                 for (_, kind) in class.declares.keys().filter(|(own, _)| own == name) {
-                    let place = Place {
-                        class: above,
-                        name: *name,
-                        kind: *kind,
-                        part: Part::Returned,
-                    };
-                    if let Some(place) = self.declared(place)? {
-                        let node = self.node(place);
-                        self.texts[node].open = true;
+                    self.is_open(above, *name, *kind, Part::Returned)?;
+                    let text = program.name(*kind);
+                    self.spend(text.len())?;
+                    for (index, _) in super::texts_of(text) {
+                        let part = Part::PutInParameter(index + 1);
+                        self.is_open(above, *name, *kind, part)?;
                     }
                 }
             }
         }
         leads.resize(self.texts.len(), Vec::new());
-        // What nothing is known to get into is filled from outside.
+        // What nothing is known to get into is filled from outside. An array that
+        // nobody is known to put something into stays as it is.
         let mut is_filled = vec![false; self.texts.len()];
+        for (place, node) in &self.nodes {
+            is_filled[*node] = place.part.is_put();
+        }
         for to in leads.iter().flatten() {
             is_filled[*to] = true;
         }
@@ -301,17 +380,44 @@ impl Followed<'_> {
         Some(())
     }
 
+    fn is_open(&mut self, class: Name, name: Name, kind: Name, part: Part) -> Option<()> {
+        let place = Place {
+            class,
+            name,
+            kind,
+            part,
+        };
+        if let Some(place) = self.declared(place)? {
+            let node = self.node(place);
+            self.texts[node].open = true;
+        }
+        Some(())
+    }
+
     /// What can be in this place.
     pub(super) fn texts(&mut self, place: Place) -> Texts {
-        let declared = self.declared(place).flatten();
-        let node = declared.and_then(|place| self.nodes.get(&place));
-        let known = node.map(|node| self.texts[*node].clone());
-        known
-            .filter(|texts| texts.open || !texts.written.is_empty())
-            .unwrap_or(Texts {
-                written: BTreeSet::new(),
-                open: true,
-            })
+        let open = Texts {
+            written: BTreeSet::new(),
+            open: true,
+        };
+        if !self.is_known {
+            return open;
+        }
+        let Some(place) = self.declared(place).flatten() else {
+            return open;
+        };
+        match self.nodes.get(&place) {
+            Some(node) => {
+                let texts = &self.texts[*node];
+                if texts.open || !texts.written.is_empty() || place.part.is_put() {
+                    texts.clone()
+                } else {
+                    open
+                }
+            }
+            None if place.part.is_put() => Texts::default(),
+            None => open,
+        }
     }
 }
 

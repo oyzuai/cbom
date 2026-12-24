@@ -12,6 +12,7 @@ use super::{
     algorithms::{bouncy_castle, curve, named, size, Algorithm},
     archives, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
+use crate::SPENT;
 use class::{Class, Code, Constant, Member};
 use flow::{follow, types, Call, Flow, Source, Value};
 use names::{choice, meaning, padding};
@@ -36,6 +37,8 @@ pub(super) struct Later {
     program: Program,
     /// Calls that take a name from somewhere else.
     asks: Vec<Ask>,
+    /// The classes that these are in.
+    files: Vec<String>,
     /// Where names of algorithms are written.
     origins: Vec<Occurrence>,
     /// Names of algorithms that each archive's code has, for whatever is asked
@@ -49,15 +52,21 @@ struct Ask {
     /// The last part of the class that is asked.
     on: &'static str,
     from: Vec<Place>,
-    parameters: Vec<&'static str>,
+    parameters: BTreeSet<&'static str>,
     symbol: &'static str,
-    location: String,
+    /// The number of the class's path.
+    file: usize,
 }
 
 const MAX_CHOICES: usize = 10_000;
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    let class = Class::read(file.bytes).ok_or(DAMAGED)?;
+    let class = Class::read(file.bytes, file.budget);
+    let class = class.ok_or(if file.budget.is_spent() {
+        SPENT
+    } else {
+        DAMAGED
+    })?;
     if LIBRARIES
         .iter()
         .any(|library| class.name.starts_with(library))
@@ -81,7 +90,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let Some(code) = &method.code else { continue };
         reader.method = method.name;
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
-            Some(flow) => reader.method(into, method, code, &flow),
+            Some(flow) => reader.method(into, method, code, &flow).ok_or(SPENT)?,
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
@@ -225,7 +234,7 @@ fn uses(
     into: &mut Cryptography,
     on: &str,
     name: &str,
-    parameters: &[&'static str],
+    parameters: &BTreeSet<&'static str>,
     at: &Occurrence,
 ) {
     let mut sizes: Vec<_> = parameters.iter().copied().map(Some).collect();
@@ -300,8 +309,22 @@ struct Reading<'a, 'b> {
 #[derive(Default)]
 struct From<'a> {
     texts: BTreeSet<&'a str>,
-    places: BTreeSet<Place>,
+    /// And whether each is an array.
+    places: BTreeSet<(Place, bool)>,
     open: bool,
+}
+
+/// A method, and what is known of its arrays.
+struct Followed<'a, 'b> {
+    of: &'b Member<'a>,
+    flow: &'b Flow<'a>,
+    /// The types of its parameters, with the object itself as the first.
+    parameters: Vec<&'a str>,
+    /// Where arrays that were made here are given to, by where they were made.
+    /// Others can put something into them there.
+    given: BTreeMap<u32, BTreeSet<Place>>,
+    /// Arrays that something unknown can write into.
+    loose: BTreeSet<u32>,
 }
 
 impl<'a> Reading<'a, '_> {
@@ -320,7 +343,30 @@ impl<'a> Reading<'a, '_> {
         }
     }
 
+    /// `None` when nothing more is kept.
+    fn place(
+        &self,
+        program: &mut Program,
+        (class, name, kind): (&str, &str, &str),
+        part: Part,
+    ) -> Option<Place> {
+        let budget = self.file.budget;
+        budget.spend(1 + (class.len() + name.len() + kind.len()) / 4)?;
+        if program.is_full() {
+            return None;
+        }
+        Some(Place {
+            class: program.number(class),
+            name: program.number(name),
+            kind: program.number(kind),
+            part,
+        })
+    }
+
     fn declare(&self, program: &mut Program) {
+        if program.is_full() {
+            return;
+        }
         let class = program.number(self.class.name);
         let above = self.class.above.iter().map(|name| program.number(name));
         let above = above.collect();
@@ -331,6 +377,15 @@ impl<'a> Reading<'a, '_> {
                 let (name, kind) = (program.number(member.name), program.number(member.kind));
                 let is_field = !member.kind.starts_with('(');
                 program.declare(class, name, kind, !is_field && member.is_open());
+                // Whoever starts the program calls this one.
+                if member.name == "main" && member.kind == "([Ljava/lang/String;)V" {
+                    program.opens(Place {
+                        class,
+                        name,
+                        kind,
+                        part: Part::Parameter(0),
+                    });
+                }
             }
         }
         // A method that is passed on is called with who knows what.
@@ -345,7 +400,9 @@ impl<'a> Reading<'a, '_> {
                 // It isn't known here whether there is an object before them.
                 for index in [index, index + 1] {
                     let part = Part::Parameter(index);
-                    let place = place(program, owner, name, kind, part);
+                    let Some(place) = self.place(program, (owner, name, kind), part) else {
+                        return;
+                    };
                     program.opens(place);
                 }
             }
@@ -356,13 +413,27 @@ impl<'a> Reading<'a, '_> {
     fn from(
         &self,
         program: &mut Program,
-        method: &Member<'a>,
-        flow: &Flow<'a>,
+        method: &Followed<'a, '_>,
         value: &Value<'a>,
     ) -> From<'a> {
         let mut from = From::default();
+        let whole = self.sources(program, method, value, &mut from);
+        from.open |= whole.is_none();
+        from
+    }
+
+    /// `None` when that is too much work.
+    fn sources(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        from: &mut From<'a>,
+    ) -> Option<()> {
+        let budget = self.file.budget;
         let mut waiting: Vec<Source> = value.sources().collect();
         let mut seen = BTreeSet::new();
+        budget.spend(waiting.len())?;
         while let Some(source) = waiting.pop() {
             if !seen.insert(source) {
                 continue;
@@ -373,43 +444,110 @@ impl<'a> Reading<'a, '_> {
                 Source::Text(text) => {
                     from.texts.insert(text);
                 }
-                Source::Parameter(index) => {
-                    let part = Part::Parameter(index);
-                    let (class, name, kind) = (self.class.name, method.name, method.kind);
-                    from.places.insert(place(program, class, name, kind, part));
-                }
-                Source::Field(class, name, kind) => {
-                    let place = place(program, class, name, kind, Part::Field);
-                    from.places.insert(place);
+                Source::Parameter(_) | Source::Field(..) => {
+                    from.places.insert(self.held(program, method, source)?);
                 }
                 Source::Made(at) => {
-                    if let Some(items) = flow.items.get(&at) {
+                    let given = method.given.get(&at).into_iter().flatten();
+                    from.places.extend(given.map(|place| (*place, false)));
+                    from.open |= method.loose.contains(&at);
+                    let items = method.flow.items.get(&at);
+                    if let Some(items) = items {
+                        let before = waiting.len();
                         waiting.extend(items.sources());
-                        continue;
+                        budget.spend(waiting.len() - before)?;
                     }
-                    let Some(call) = flow.calls.get(&at).filter(|call| !call.owner.is_empty())
-                    else {
-                        from.open = true;
+                    let call = method.flow.calls.get(&at);
+                    let Some(call) = call.filter(|call| !call.owner.is_empty()) else {
+                        from.open |= items.is_none();
                         continue;
                     };
                     if let Some((index, open)) = passes(call) {
                         from.open |= open;
+                        let before = waiting.len();
                         waiting.extend(call.arguments[index].sources());
+                        budget.spend(waiting.len() - before)?;
                         continue;
                     }
-                    let (class, name, kind) = (call.owner, call.name, call.kind);
-                    let part = Part::Returned;
-                    from.places.insert(place(program, class, name, kind, part));
+                    from.places.insert(self.returned(program, call)?);
                 }
             }
         }
-        from
+        Some(())
     }
 
-    fn method(&self, into: &mut Cryptography, method: &Member<'a>, code: &Code, flow: &Flow<'a>) {
-        let parameters = parameters(flow);
+    /// The place of a parameter or a field, and whether it is an array.
+    fn held(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        source: Source<'a>,
+    ) -> Option<(Place, bool)> {
+        match source {
+            Source::Parameter(index) => {
+                let own = (self.class.name, method.of.name, method.of.kind);
+                let place = self.place(program, own, Part::Parameter(index))?;
+                let kind = method.parameters.get(usize::from(index));
+                Some((place, kind == Some(&TEXTS)))
+            }
+            Source::Field(class, name, kind) => {
+                let place = self.place(program, (class, name, kind), Part::Field)?;
+                Some((place, kind == TEXTS))
+            }
+            _ => None,
+        }
+    }
+
+    /// The place of what a call gives back, and whether it is an array.
+    fn returned(&self, program: &mut Program, call: &Call) -> Option<(Place, bool)> {
+        let of = (call.owner, call.name, call.kind);
+        let place = self.place(program, of, Part::Returned)?;
+        Some((place, call.kind.ends_with(")[Ljava/lang/String;")))
+    }
+
+    /// The parameters of a call that get texts, or arrays of them.
+    fn given(&self, program: &mut Program, call: &Call<'a>) -> Option<Vec<(usize, Place, bool)>> {
+        self.file.budget.spend(1 + call.kind.len() / 4)?;
+        // The types leave out the object itself.
+        let offset = call.arguments.len() - types(call.kind).map_or(0, |(all, _)| all.len());
+        let mut given = Vec::new();
+        for (index, kind) in texts_of(call.kind) {
+            let index = index + u16::try_from(offset).ok()?;
+            let of = (call.owner, call.name, call.kind);
+            let place = self.place(program, of, Part::Parameter(index))?;
+            given.push((usize::from(index), place, kind == TEXTS));
+        }
+        Some(given)
+    }
+
+    /// `None` when it is too much work.
+    fn method(
+        &self,
+        into: &mut Cryptography,
+        of: &Member<'a>,
+        code: &Code,
+        flow: &Flow<'a>,
+    ) -> Option<()> {
+        let budget = self.file.budget;
+        budget.spend(of.kind.len())?;
+        let (parameters, back) = types(of.kind)?;
+        let own = (!of.is_static()).then_some("L;");
+        let mut method = Followed {
+            of,
+            flow,
+            parameters: own.into_iter().chain(parameters).collect(),
+            given: BTreeMap::new(),
+            loose: BTreeSet::new(),
+        };
+        self.arrays(into, &mut method)?;
+        let method = method;
+        let parameters = parameters_of(flow);
         let line = |at: u32| line(code, at);
         for (at, call) in &flow.calls {
+            if into.java.program.is_full() {
+                break;
+            }
+            budget.spend(1 + self.file.path.len() / 16)?;
             if call.owner.is_empty() {
                 // It makes an object for an interface, with one method.
                 let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
@@ -422,70 +560,161 @@ impl<'a> Reading<'a, '_> {
             }
             if let Some(asked) = asks(call) {
                 let value = &call.arguments[asked.argument];
-                let from = self.from(&mut into.java.program, method, flow, value);
+                let from = self.from(&mut into.java.program, &method, value);
                 let parameters = parameters.get(at).cloned().unwrap_or_default();
                 self.ask(into, &asked, from, parameters, line(*at));
                 continue;
             }
-            // Nothing of the platform keeps a name and gives it back later.
-            if ["java/", "javax/", "kotlin/", "scala/"]
-                .iter()
-                .any(|platform| call.owner.starts_with(platform))
-            {
+            if is_platform(call.owner) {
                 continue;
             }
-            // The types leave out the object itself.
-            let offset = call.arguments.len() - types(call.kind).map_or(0, |(all, _)| all.len());
-            for (index, _) in texts_of(call.kind) {
-                let index = index + offset as u16;
-                let part = Part::Parameter(index);
-                let to = place(
-                    &mut into.java.program,
-                    call.owner,
-                    call.name,
-                    call.kind,
-                    part,
-                );
-                let value = &call.arguments[usize::from(index)];
-                self.flows(into, method, flow, value, to, line(*at));
+            for (index, to, is_array) in self.given(&mut into.java.program, call)? {
+                let value = &call.arguments[index];
+                self.flows(into, &method, value, (to, is_array), line(*at));
             }
         }
         for ((class, name, kind), value) in &flow.fields {
+            budget.spend(1 + self.file.path.len() / 16)?;
             if is_text(kind) {
-                let to = place(&mut into.java.program, class, name, kind, Part::Field);
-                self.flows(into, method, flow, value, to, None);
+                let program = &mut into.java.program;
+                let Some(to) = self.place(program, (class, name, kind), Part::Field) else {
+                    break;
+                };
+                self.flows(into, &method, value, (to, *kind == TEXTS), None);
             }
         }
-        let gives_text = types(method.kind).is_some_and(|(_, back)| is_text(back));
-        if let Some(value) = flow.returned.as_ref().filter(|_| gives_text) {
-            let (class, part) = (self.class.name, Part::Returned);
-            let to = place(
-                &mut into.java.program,
-                class,
-                method.name,
-                method.kind,
-                part,
-            );
-            self.flows(into, method, flow, value, to, None);
+        self.puts(into, &method);
+        if let Some(value) = flow.returned.as_ref().filter(|_| is_text(back)) {
+            let own = (self.class.name, of.name, of.kind);
+            if let Some(to) = self.place(&mut into.java.program, own, Part::Returned) {
+                self.flows(into, &method, value, (to, back == TEXTS), None);
+            }
+        }
+        (!budget.is_spent()).then_some(())
+    }
+
+    /// See who else has the arrays of a method, and can put something into them.
+    fn arrays(&self, into: &mut Cryptography, method: &mut Followed<'a, '_>) -> Option<()> {
+        let program = &mut into.java.program;
+        let flow = method.flow;
+        let mut give = |value: &Value, place: Place| {
+            self.file.budget.spend(value.sources().count())?;
+            for source in value.sources() {
+                if let Source::Made(at) = source {
+                    method.given.entry(at).or_default().insert(place.put());
+                }
+            }
+            Some(())
+        };
+        let mut loose = Vec::new();
+        for call in flow.calls.values() {
+            if call.owner.is_empty() || is_platform(call.owner) || program.is_full() {
+                continue;
+            }
+            for (index, place, is_array) in self.given(program, call)? {
+                if is_array {
+                    give(&call.arguments[index], place)?;
+                }
+            }
+            // What gets it as something else can still know it for an array.
+            let kinds = types(call.kind).map_or(Vec::new(), |(kinds, _)| kinds);
+            let own = call.arguments.len() - kinds.len();
+            for (kind, value) in kinds.iter().zip(&call.arguments[own..]) {
+                if matches!(*kind, "Ljava/lang/Object;" | "[Ljava/lang/Object;") {
+                    loose.push(value);
+                }
+            }
+        }
+        for ((class, name, kind), value) in &flow.fields {
+            if program.is_full() {
+                break;
+            }
+            if *kind == TEXTS {
+                give(
+                    value,
+                    self.place(program, (class, name, kind), Part::Field)?,
+                )?;
+            }
+        }
+        for value in loose {
+            self.file.budget.spend(value.sources().count())?;
+            for source in value.sources() {
+                match source {
+                    Source::Made(at) => {
+                        method.loose.insert(at);
+                    }
+                    Source::Parameter(_) | Source::Field(..) if !program.is_full() => {
+                        let (place, is_array) = self.held(program, method, source)?;
+                        if is_array {
+                            program.opens(place);
+                            program.opens(place.put());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// What the method puts into arrays that others have too.
+    fn puts(&self, into: &mut Cryptography, method: &Followed<'a, '_>) {
+        let mut puts = Vec::new();
+        for (array, value) in &method.flow.puts {
+            let to = self.held(&mut into.java.program, method, *array);
+            puts.extend(to.map(|to| (to, value)));
+        }
+        for (at, value) in &method.flow.items {
+            let Some(call) = method.flow.calls.get(at) else {
+                continue;
+            };
+            let program = &mut into.java.program;
+            match passes(call) {
+                // It has the array that it gives back from somewhere else.
+                Some((index, _)) if call.name != "clone" => {
+                    let from = self.from(program, method, &call.arguments[index]);
+                    puts.extend(from.places.into_iter().map(|to| (to, value)));
+                }
+                Some(_) => {}
+                None if is_platform(call.owner) => {}
+                None => puts.extend(self.returned(program, call).map(|to| (to, value))),
+            }
+        }
+        for ((place, is_array), value) in puts {
+            if is_array {
+                self.flows(into, method, value, (place, false), None);
+                self.flows(into, method, value, (place.put(), false), None);
+            }
+        }
+        if let Some(value) = &method.flow.lost {
+            let from = self.from(&mut into.java.program, method, value);
+            if from.texts.iter().any(|text| is_name(text)) {
+                self.chosen(into);
+            }
         }
     }
 
-    /// A value gets to a place outside of its method.
+    /// A value gets to a place outside of its method, which can be an array.
     fn flows(
         &self,
         into: &mut Cryptography,
-        method: &Member<'a>,
-        flow: &Flow<'a>,
+        method: &Followed<'a, '_>,
         value: &Value<'a>,
-        to: Place,
+        (to, is_array): (Place, bool),
         line: Option<u32>,
     ) {
         if into.java.program.is_full() {
             return;
         }
-        let from = self.from(&mut into.java.program, method, flow, value);
-        for place in from.places {
-            into.java.program.flows(place, to);
+        let from = self.from(&mut into.java.program, method, value);
+        for (place, was_array) in from.places {
+            let program = &mut into.java.program;
+            program.flows(place, to);
+            if is_array && was_array {
+                // Both have the same array.
+                program.flows(to.put(), place);
+                program.flows(to.put(), place.put());
+            }
         }
         let mut open = from.open;
         for text in from.texts {
@@ -522,7 +751,7 @@ impl<'a> Reading<'a, '_> {
         into: &mut Cryptography,
         asked: &Asked,
         from: From,
-        parameters: Vec<&'static str>,
+        parameters: BTreeSet<&'static str>,
         line: Option<u32>,
     ) {
         for text in &from.texts {
@@ -539,22 +768,35 @@ impl<'a> Reading<'a, '_> {
         if from.places.is_empty() && !from.open && !from.texts.is_empty() {
             return;
         }
-        let size = from.places.len() * size_of::<Place>() + self.file.path.len() + 128;
-        if from.open || from.places.is_empty() || !into.keep(size) {
-            into.missed(self.file.path, CHOSEN);
-            let archive = archive(self.file.path);
-            if !into.java.open.contains(archive) && into.keep(archive.len()) {
-                into.java.open.insert(archive.to_owned());
-            }
+        let mut size = from.places.len() * size_of::<Place>() + size_of::<Ask>();
+        let is_new = into.java.files.last().map(String::as_str) != Some(self.file.path);
+        if is_new {
+            size += self.file.path.len();
         }
-        if !from.places.is_empty() {
-            into.java.asks.push(Ask {
-                on: asked.on,
-                from: from.places.into_iter().collect(),
-                parameters,
-                symbol: asked.symbol,
-                location: self.file.path.to_owned(),
-            });
+        let is_kept = !from.places.is_empty() && into.keep(size);
+        if from.open || !is_kept {
+            self.chosen(into);
+        }
+        if !is_kept {
+            return;
+        }
+        if is_new {
+            into.java.files.push(self.file.path.to_owned());
+        }
+        into.java.asks.push(Ask {
+            on: asked.on,
+            from: from.places.into_iter().map(|(place, _)| place).collect(),
+            parameters,
+            symbol: asked.symbol,
+            file: into.java.files.len() - 1,
+        });
+    }
+
+    fn chosen(&self, into: &mut Cryptography) {
+        into.missed(self.file.path, CHOSEN);
+        let archive = archive(self.file.path);
+        if !into.java.open.contains(archive) && into.keep(archive.len()) {
+            into.java.open.insert(archive.to_owned());
         }
     }
 
@@ -621,31 +863,27 @@ fn texts_of(kind: &str) -> Vec<(u16, &str)> {
     all.filter(|(_, kind)| is_text(kind)).collect()
 }
 
-fn place(program: &mut Program, class: &str, name: &str, kind: &str, part: Part) -> Place {
-    let mut number = |name: &str| -> Name { program.number(name) };
-    Place {
-        class: number(class),
-        name: number(name),
-        kind: number(kind),
-        part,
-    }
+/// Nothing of the platform keeps a name and gives it back later.
+fn is_platform(class: &str) -> bool {
+    ["java/", "javax/", "kotlin/", "scala/"]
+        .iter()
+        .any(|platform| class.starts_with(platform))
 }
 
 /// The line of the source that a place in the code is from.
 fn line(code: &Code, at: u32) -> Option<u32> {
-    let before = code
+    let after = code
         .lines
-        .iter()
-        .filter(|(start, _)| u32::from(*start) <= at);
-    let (_, line) = before.max_by_key(|(start, _)| *start)?;
+        .partition_point(|(start, _)| u32::from(*start) <= at);
+    let (_, line) = code.lines.get(after.checked_sub(1)?)?;
     Some((*line).into())
 }
 
 /// The sizes and curves that are set on what each call made.
-fn parameters(flow: &Flow) -> BTreeMap<u32, Vec<&'static str>> {
-    let mut found: BTreeMap<u32, Vec<&'static str>> = BTreeMap::new();
+fn parameters_of(flow: &Flow) -> BTreeMap<u32, BTreeSet<&'static str>> {
+    let mut found: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
     // Curves and sizes that are objects of their own.
-    let mut objects: BTreeMap<u32, Vec<&'static str>> = BTreeMap::new();
+    let mut objects: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
     let made = |value: &Value| -> Vec<u32> {
         let places = value.sources().filter_map(|source| match source {
             Source::Made(at) => Some(at),
@@ -653,7 +891,7 @@ fn parameters(flow: &Flow) -> BTreeMap<u32, Vec<&'static str>> {
         });
         places.collect()
     };
-    let sizes = |value: &Value| -> Vec<&'static str> {
+    let sizes = |value: &Value| -> BTreeSet<&'static str> {
         let known = value.sources().filter_map(|source| match source {
             Source::Number(number) => size(number),
             Source::Text(text) => curve(text),
@@ -692,10 +930,6 @@ fn parameters(flow: &Flow) -> BTreeMap<u32, Vec<&'static str>> {
             found.entry(at).or_default().extend(&all);
         }
     }
-    for all in found.values_mut() {
-        all.sort_unstable();
-        all.dedup();
-    }
     found
 }
 
@@ -705,21 +939,28 @@ pub(super) fn finish(into: &mut Cryptography) {
     let mut followed = later.program.follow();
     let mut open = later.open;
     for ask in &later.asks {
+        let file = &later.files[ask.file];
         let mut is_open = false;
         for place in &ask.from {
             let texts = followed.texts(*place);
             is_open |= texts.open;
             for (text, origin) in texts.written {
+                // Each is written down with its whole path.
+                let origin = &later.origins[origin as usize];
+                if followed.spend(64 + origin.location.len()).is_none() {
+                    is_open = true;
+                    break;
+                }
                 let at = Occurrence {
                     symbol: ask.symbol.to_owned(),
-                    ..later.origins[origin as usize].clone()
+                    ..origin.clone()
                 };
                 uses(into, ask.on, later.program.name(text), &ask.parameters, &at);
             }
         }
         if is_open {
-            into.missed(&ask.location, CHOSEN);
-            open.insert(archive(&ask.location).to_owned());
+            into.missed(file, CHOSEN);
+            open.insert(archive(file).to_owned());
         }
     }
     // The names in the same archive are what such a call can be given. They are

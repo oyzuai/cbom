@@ -51,6 +51,9 @@ arrives. A name that reaches a call is used there. What can't be told is open, a
 is all that it reaches: the names that are known are still listed, and the class is
 reported as one where an algorithm is chosen when it runs. A call on an object can
 mean the method of any class below it, so more names can be listed than one run uses.
+An array can be changed by whoever has it, so what a method puts into one goes back
+to where the array came from, but not to others who only gave theirs to the same
+method. A method that the platform can call has open parameters.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
