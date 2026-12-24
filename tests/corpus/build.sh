@@ -5,7 +5,7 @@
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
 # gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
-# terraform and bcprov.jar
+# terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -103,6 +103,7 @@ cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
 packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
+"$here/scripts.sh" "$out"
 # `src/python/run.py` runs what is planted against the real libraries.
 python3 -I "$here/python.py" "$here/src/python" "$out"
 
@@ -119,6 +120,7 @@ helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
 cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .

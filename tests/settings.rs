@@ -48,7 +48,7 @@ fn written(name: &str, text: &str) -> String {
 }
 
 /// Every language, by a name that it goes by.
-const FILES: [(&str, &str); 14] = [
+const FILES: &[(&str, &str)] = &[
     (
         "values.yaml",
         include_str!("corpus/src/settings/chart/values.yaml"),
@@ -76,6 +76,14 @@ const FILES: [(&str, &str); 14] = [
     (
         "nginx.conf",
         include_str!("corpus/src/settings/nginx/nginx.conf"),
+    ),
+    (
+        "httpd.conf",
+        include_str!("corpus/src/settings/apache/httpd.conf"),
+    ),
+    (
+        "haproxy.cfg",
+        include_str!("corpus/src/settings/haproxy/haproxy.cfg"),
     ),
     (
         "openssl.cnf",
@@ -130,6 +138,12 @@ fn a_secret_is_never_repeated() {
         ("Dockerfile", "FROM a\nRUN echo SECRET | sha256sum && SECRET\nSECRET tls\n"),
         ("nginx.conf", "server {\n ssl_password SECRET;\n ssl_ciphers SECRET;\n ssl_protocols SECRET;\n}\n"),
         ("nginx.conf", "server {\n ssl_ecdh_curve SECRET;\n set $tls \"SECRET\";\n ssl_x SECRET"),
+        ("httpd.conf", "SSLEngine on\nSSLCipherSuite SECRET\nSSLProtocol SECRET\nSSLX SECRET\nSSLOpenSSLConfCmd Ciphers SECRET\n"),
+        ("httpd.conf", "SSLEngine on\nSessionCryptoPassphrase SECRET\nSessionCryptoCipher SECRET\nOIDCCryptoPassphrase SECRET\nOIDCClientSecret SECRET\n"),
+        ("httpd.conf", "SSLEngine on\nSSLSRPUnknownUserSeed SECRET\nSetEnv TLS_KEY SECRET\nDefine cipher SECRET\nMDPrivateKeys SECRET\nAuthLDAPURL ldap://a SECRET\n"),
+        ("haproxy.cfg", "userlist a\n user b password SECRET\n user c insecure-password SECRET\n user d password $6$SECRET\n"),
+        ("haproxy.cfg", "global\n ssl-default-bind-ciphers SECRET\n setenv TLS_KEY SECRET\n tune.ssl.default-dh-param SECRET\n ssl-x SECRET\n"),
+        ("haproxy.cfg", "frontend a\n bind :1 ssl ca-sign-pass SECRET ciphers SECRET\n http-request deny if { x,hmac(sha256,SECRET) }\n http-request deny if { x,hmac(SECRET,SECRET),sha2(SECRET) \"SECRET\n"),
         ("a.cnf", "default_md = SECRET\ninput_password = SECRET\nCipherString = SECRET\nSECRET\nSECRET md5 aes\n"),
         (".env", "TLS_KEY=SECRET\nTLS_TEXT=\"one\nSECRET\"\nCIPHER=SECRET\n"),
         ("sshd_config", "Ciphers SECRET\nMACs SECRET\nKexAlgorithms SECRET,SECRET\nFingerprintHash SECRET\n"),
@@ -875,4 +889,156 @@ fn a_long_name_in_net_settings_is_not_used_again_and_again() {
     }
     let took = started.elapsed();
     assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+#[test]
+fn what_apache_and_haproxy_have_of_their_own() {
+    const KEYED: &str = "its own default decides which";
+    for (name, text, expected, reason) in [
+        (
+            "httpd.conf",
+            "SSLEngine off\nSSLProxyEngine off\n",
+            vec![],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "<VirtualHost a>\nSSLRequireSSL\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nMDPrivateKeys secp256r1 rsa3072\n",
+            vec!["EC-P-256", "RSA-3072", "TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nMDPrivateKeys RSA 4096\n",
+            vec!["RSA-4096", "TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "LoadModule a b\nMDomain a.example\n",
+            vec![],
+            KEYED,
+        ),
+        (
+            "httpd.conf",
+            "LoadModule a b\nSessionCryptoPassphrase a\n",
+            vec![],
+            KEYED,
+        ),
+        (
+            "httpd.conf",
+            "AuthType Basic\nAuthLDAPURL \"ldap://a/b?c\" STARTTLS\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "AuthType Digest\nAuthDigestAlgorithm MD5-sess\n",
+            vec!["MD5"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "Define kind x\nSSLEngine on\nSSLCipherSuite ${kind}\n",
+            vec!["TLS"],
+            "a variable or template",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nTLSCiphersSuppress TLS_AES_128_GCM_SHA256\n",
+            vec!["TLS"],
+            "only as a group",
+        ),
+        (
+            "httpd.conf",
+            "<IfModule a>\nSecRule ARGS \"@rx a\" \"id:1,t:sha1,deny\"\n",
+            vec!["SHA-1"],
+            "",
+        ),
+        (".htaccess", "AuthType Digest\n", vec!["MD5"], ""),
+        (
+            "haproxy.cfg",
+            "listen a\n server ssl 10.0.0.1:80 # ssl\n server b c name ssl\n",
+            vec![],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind quic4@:443 crt ssl\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request set-var(txn.a) str(sha1),sha2,digest(md5)\n",
+            vec!["MD5", "SHA-256"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request set-var(txn.a) b,aes_gcm_dec(256,txn.n,txn.k,txn.t)\n",
+            vec!["AES-GCM-256"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request deny if { b,jwt_verify(txn.alg,\"/a.pem\") }\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind :443 ssl ciphers \"${KINDS}\"\n",
+            vec!["TLS"],
+            "a variable or template",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind :443 ssl 'crt\n",
+            vec![],
+            "not written correctly",
+        ),
+        (
+            "haproxy.cfg",
+            "userlist a\n user b password rl0Yp3SLVwNzE\n",
+            vec![],
+            "not known",
+        ),
+        ("setup.cfg", "[metadata]\nname = a\n", vec![], ""),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(
+            state(&answer) == "covered",
+            reason.is_empty(),
+            "{text}: {said}"
+        );
+    }
+}
+
+/// A version that is taken away again is off, and the order counts.
+#[test]
+fn versions_that_apache_takes_away_are_off() {
+    for (value, expected) in [
+        ("-all +TLSv1.1 +TLSv1.2 -TLSv1.1", "[\"1.2\"]"),
+        ("all -SSLv3 -TLSv1", "null"),
+        ("-TLSv1.2 +TLSv1.2 TLSv1.3", "[\"1.2\",\"1.3\"]"),
+    ] {
+        let answer = scan(
+            "httpd.conf",
+            &format!("SSLEngine on\nSSLProtocol {value}\n"),
+        );
+        let versions = &answer["findings"]["cryptography"][0]["versions"];
+        assert_eq!(versions.to_string(), expected, "{value}");
+    }
 }
