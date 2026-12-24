@@ -51,7 +51,10 @@ impl Scanner<'_> {
     pub fn page_of_ruby(&mut self) {
         self.end();
         loop {
-            let Some(at) = self.find(b"<%") else {
+            let start = self.at;
+            let found = self.find(b"<%");
+            self.page.push((start, found.unwrap_or(self.bytes.len())));
+            let Some(at) = found else {
                 self.at = self.bytes.len();
                 return;
             };

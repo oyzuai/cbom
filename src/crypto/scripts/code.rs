@@ -55,6 +55,8 @@ pub(super) struct Code {
     pub tokens: Vec<Token>,
     pub texts: Vec<String>,
     pub missed: BTreeSet<&'static str>,
+    /// Where the page around the code is.
+    pub page: Vec<(usize, usize)>,
 }
 
 /// Where a text with values in it ends.
@@ -81,6 +83,7 @@ pub(super) struct Scanner<'a> {
     pub language: Language,
     /// The code is in a page or template.
     pub is_page: bool,
+    pub page: Vec<(usize, usize)>,
     pub bytes: &'a [u8],
     pub budget: &'a Budget,
     pub at: usize,
@@ -111,6 +114,7 @@ pub(super) fn read<'a>(
     let mut scanner = Scanner {
         language,
         is_page,
+        page: Vec::new(),
         bytes,
         budget,
         at: 0,
@@ -175,6 +179,7 @@ pub(super) fn read<'a>(
         tokens: scanner.tokens,
         texts: scanner.texts,
         missed: scanner.missed,
+        page: scanner.page,
     })
 }
 

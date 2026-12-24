@@ -1,15 +1,12 @@
 //! How PHP is written.
 
 use super::code::{is_name, starts_name, Frame, Kind, Scanner, Stop};
-use crate::crypto::has_script;
 
 const SIGNS: &[&[u8]] = &[
     b"<<<=", b"...", b"===", b"!==", b"<=>", b"**=", b"<<=", b">>=", b"??=", b"?->", b"->", b"=>",
     b"::", b"==", b"!=", b"<>", b"<=", b">=", b"&&", b"||", b"??", b"++", b"--", b"+=", b"-=",
     b"*=", b"/=", b".=", b"%=", b"&=", b"|=", b"^=", b"<<", b">>", b"**", b"|>",
 ];
-
-const PAGE: &str = "has JavaScript in it, which is not read yet";
 
 impl Scanner<'_> {
     /// The text around the code, up to where that begins.
@@ -38,9 +35,7 @@ impl Scanner<'_> {
                 break at;
             }
         };
-        if has_script(&self.bytes[start..end]) {
-            self.missed.insert(PAGE);
-        }
+        self.page.push((start, end));
         self.after_value = false;
     }
 

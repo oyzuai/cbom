@@ -37,6 +37,10 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
+  with every name made short. Each file is taken apart into its words, and names are
+  followed to the module or text they stand for, also through what bundlers put
+  around a module (see below).
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
@@ -60,6 +64,17 @@ An array can be changed by whoever has it, so what a method puts into one goes b
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.
 
+![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
+
+JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
+texts, patterns and markup, and `crypto/node/program.rs` finds what each name was
+given. A name that can be something else too is open. An open name for the algorithm
+is reported as chosen when the program runs, and code that can't be taken apart is
+reported as not read. There is no full parser: only calls, names and values matter,
+so new syntax seldom gets in the way. A library bundled into an app loses its name
+when it is made small, and then only its fixed numbers show it, such as the first
+ones of SHA-256. That is listed as weaker evidence than a call.
+
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
@@ -72,6 +87,7 @@ and then the answer lists what is known and says that an algorithm is chosen whe
 runs. A constant can be in another file, so those wait until all are read. A class or
 function of the file's own is not the library's, also when it has the same name. What
 is in `vendor/`, `gems/` and the like is a dependency's.
+The JavaScript in a page goes to its own reader, with a value where the PHP or Ruby was.
 
 A phar is a PHP program with an archive behind it. The walk opens it like any other
 (`src/phar.rs`).

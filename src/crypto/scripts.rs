@@ -17,9 +17,9 @@ mod table;
 
 use super::{
     algorithms::{size, ssh, tls, Algorithm},
-    settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
-use crate::{contains, phar, Budget, Look, SPENT};
+use crate::{contains, phar, Look, SPENT};
 use code::{Kind, HOLE};
 use names::Meaning;
 use program::{Program, Use, Value, Values};
@@ -354,19 +354,64 @@ pub(super) fn read(into: &mut Cryptography, file: &File, language: Language, for
     if language == Language::Php && is_encoded(file.bytes) {
         return Err(HIDDEN.into());
     }
+    if form == Form::Blade {
+        file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+        page(into, file, &around_blade(file.bytes));
+    }
     let bytes = match form {
         Form::Blade => Cow::Owned(blade(file.bytes)),
         _ if language == Language::Php => Cow::Borrowed(phar::program(file.bytes)),
         _ => Cow::Borrowed(file.bytes),
     };
-    code(
-        into,
-        file.path,
-        &bytes,
-        language,
-        form == Form::Page,
-        file.budget,
-    )
+    code(into, file, &bytes, language, form == Form::Page)
+}
+
+/// Reads the JavaScript of a page that has other code in it, for which there is
+/// a value in its place: `var a = <?= b() ?>;`
+fn page(into: &mut Cryptography, file: &File, around: &[(usize, usize)]) {
+    let mut bytes = Vec::with_capacity(file.bytes.len());
+    for (start, end) in around {
+        let code = &file.bytes[bytes.len().min(*start)..*start];
+        let blank = code.iter().enumerate().map(|(at, byte)| match (at, byte) {
+            (_, b'\n') => b'\n',
+            (0, _) => b'0',
+            _ => b' ',
+        });
+        bytes.extend(blank);
+        bytes.extend(&file.bytes[*start..*end]);
+    }
+    let around = File {
+        bytes: &bytes,
+        ..*file
+    };
+    if let Err(reason) = node::page(into, &around) {
+        into.missed(file.path, reason);
+    }
+}
+
+/// What is outside of `{{ a }}`, `{!! a !!}`, `@php … @endphp` and `<?php … ?>`.
+fn around_blade(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut around = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let pairs: [(&[u8], &[u8]); 4] = [
+            (b"{{", b"}}"),
+            (b"{!!", b"!!}"),
+            (b"@php", b"@endphp"),
+            (b"<?php", b"?>"),
+        ];
+        let begins = |at: usize| pairs.iter().find(|(open, _)| bytes[at..].starts_with(open));
+        let found = (at..bytes.len()).find_map(|at| Some((at, begins(at)?)));
+        let Some((open, (_, close))) = found else {
+            around.push((at, bytes.len()));
+            break;
+        };
+        around.push((at, open));
+        let inside = bytes[open..].windows(close.len());
+        let end = inside.into_iter().position(|part| part == *close);
+        at = end.map_or(bytes.len(), |end| open + end + close.len());
+    }
+    around
 }
 
 /// Whether something is kept behind the code. The files of a phar are shown by
@@ -474,15 +519,18 @@ fn blade(bytes: &[u8]) -> Vec<u8> {
 
 fn code(
     into: &mut Cryptography,
-    path: &str,
+    file: &File,
     bytes: &[u8],
     language: Language,
     is_page: bool,
-    budget: &Budget,
 ) -> Look {
+    let (path, budget) = (file.path, file.budget);
     let code = code::read(bytes, language, is_page, budget)?;
     for reason in &code.missed {
         into.missed(path, reason);
+    }
+    if is_page {
+        page(into, file, &code.page);
     }
     if language == Language::Php && has_data(bytes, &code) {
         into.missed(path, "has data behind its code that was not read");

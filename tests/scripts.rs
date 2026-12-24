@@ -171,6 +171,30 @@ fn lua_is_read_as_lua_reads_it() {
     }
 }
 
+/// The JavaScript of a page is read too, with a value where other code is.
+#[test]
+fn a_page_with_scripts_has_two_languages() {
+    let digest = "crypto.subtle.digest('SHA-1', n);";
+    for (name, text) in [
+        (
+            "a.php",
+            format!("<script>var n = <?= md5($a) ?>; {digest}</script>"),
+        ),
+        (
+            "a.html.erb",
+            format!("<script>var n = '<%= Digest::MD5.new(a) %>'; {digest}</script>"),
+        ),
+        (
+            "a.blade.php",
+            format!("<script>var n = {{{{ md5($a) }}}}; {digest}</script>"),
+        ),
+    ] {
+        has(name, &text, &["MD5", "SHA-1"]);
+    }
+    let text = "<?php $a = '<script>crypto.subtle.digest(\"SHA-1\", n)</script>';";
+    has("a.php", text, &[]);
+}
+
 #[test]
 fn what_is_not_known_is_said() {
     for (name, text) in [
