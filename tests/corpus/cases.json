@@ -864,6 +864,9 @@
       ],
       "coverage": "partial",
       "unread": [
+        "has code of its own, of which only",
+        "calls the code of AES, and whether only for",
+        "calls the code of DES, and whether only for",
         "has no names for functions that were built into others"
       ],
       "partly": {
@@ -889,6 +892,8 @@
       ],
       "coverage": "partial",
       "unread": [
+        "has code of its own, of which only",
+        "calls the code of DES, and whether only for",
         "has no names for functions that were built into others"
       ],
       "partly": {
@@ -915,6 +920,7 @@
       "coverage": "partial",
       "nameless": true,
       "unread": [
+        "has code of its own, of which only",
         "has no names of its functions",
         "whether once or as 3DES",
         "whether for a key exchange (X25519)"
@@ -1005,6 +1011,7 @@
       "coverage": "partial",
       "nameless": true,
       "unread": [
+        "has code of its own, of which only",
         "has no names of its functions",
         "whether once or as 3DES",
         "whether for a key exchange (X25519)"
@@ -1092,6 +1099,7 @@
       "coverage": "partial",
       "nameless": true,
       "unread": [
+        "has code of its own, of which only",
         "has no names of its functions",
         "whether once or as 3DES",
         "whether for a key exchange (X25519)"
@@ -1183,6 +1191,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "has code of its own, of which only",
         "has no names for functions that were built into others"
       ],
       "also": {
@@ -1201,6 +1210,7 @@
       "planted": [],
       "coverage": "partial",
       "unread": [
+        "has code of its own, of which only",
         "has no names for functions that were built into others"
       ]
     },

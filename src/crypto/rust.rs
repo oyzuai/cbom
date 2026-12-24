@@ -10,9 +10,9 @@ mod table;
 
 use super::{
     algorithms::{curve, named, ssh, tls, Algorithm},
-    marks, Cryptography, Evidence, File, Occurrence, MAX_NAME, MORE_PLACES,
+    marks, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
-use crate::{shortened, Budget};
+use crate::Budget;
 use aho_corasick::{AhoCorasick, MatchKind};
 use program::{plain, Program};
 use std::{
@@ -84,7 +84,9 @@ fn says(name: &str) -> BTreeSet<Says> {
     let mut out = BTreeSet::new();
     // What looks for the abilities of the processor is the same code for all
     // algorithms, and has the name of any of them.
-    if name.contains("cpuid") || name.contains("init_get") || name.contains("_detected") {
+    let function = without_types(name);
+    let asks = ["cpuid", "init_get", "_detected"];
+    if asks.iter().any(|word| function.contains(word)) {
         return out;
     }
     for found in NAMES.search.find_iter(name) {
@@ -102,6 +104,23 @@ fn says(name: &str) -> BTreeSet<Says> {
         if whole || OPEN.iter().any(|open| path.ends_with(open)) {
             out.insert(NAMES.says[found.pattern().as_usize()]);
         }
+    }
+    out
+}
+
+/// A name without the types it was made for.
+fn without_types(name: &str) -> String {
+    let mut depth = 0_usize;
+    let mut last = ' ';
+    let mut out = String::new();
+    for letter in name.chars() {
+        match letter {
+            '<' => depth += 1,
+            '>' if last != '-' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(letter),
+            _ => {}
+        }
+        last = letter;
     }
     out
 }
@@ -324,6 +343,11 @@ impl Whole {
                 Says::Ssh => out.push((ssh(), None)),
             }
         }
+        // A cipher in the name of a mode or of what it is part of.
+        let all: Vec<_> = out.iter().map(|(algorithm, _)| *algorithm).collect();
+        out.retain(|(algorithm, _)| {
+            !PIECES.contains(&algorithm.name) || !all.iter().any(|a| says_more(a, algorithm))
+        });
         out
     }
 
@@ -354,12 +378,20 @@ struct Thing {
 const STRIPPED: &str =
     "has no names of its functions, so cryptography that leaves no other trace is not found";
 const BUILT_IN: &str = "has no names for functions that were built into others, so cryptography that leaves no other trace is not found";
+const OWN_CODE: &str =
+    "has code of its own, of which only what known names and fixed numbers show is told";
+const MORE_SLICES: &str = "has parts for more processors that are not read";
+const LONG_NAMES: &str = "has names that are too long to be read";
 const C_CODE: &str = "the C code linked into it is not read yet";
 const C_LIBRARY: &str = "the cryptography library in C that it uses is not read yet";
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let mut any = false;
-    for part in program::slices(file.bytes) {
+    let (parts, is_more) = program::slices(file.bytes);
+    if is_more {
+        into.missed(file.path, MORE_SLICES);
+    }
+    for part in parts {
         let bytes = &file.bytes[part];
         if !is_program(bytes) {
             into.missed(
@@ -405,11 +437,12 @@ impl<'a> Reader<'a> {
         // Those of a workspace are in its own folders, without a version.
         let folders = sources.iter().filter(|(_, version, _)| !version);
         own.extend(folders.map(|(name, ..)| plain(name)));
-        for package in listed.iter().flatten() {
-            let to = if package.local { &mut own } else { &mut others };
-            to.insert(plain(&package.name));
-        }
-        own.retain(|name| !others.contains(name) && !is_known(name));
+        let all = || listed.iter().flatten();
+        others.extend(all().filter(|p| !p.local).map(|p| plain(&p.name)));
+        own.retain(|name| !is_known(name));
+        // The list knows better than a name that others have too.
+        own.extend(all().filter(|p| p.local).map(|p| plain(&p.name)));
+        own.retain(|name| !others.contains(name));
         Self {
             file,
             bytes,
@@ -435,7 +468,7 @@ impl<'a> Reader<'a> {
             evidence,
             location: self.file.path.to_owned(),
             line: None,
-            symbol: shortened(symbol, MAX_NAME).into_owned(),
+            symbol: super::name(symbol),
             caller,
             source: None,
         }
@@ -449,9 +482,13 @@ impl<'a> Reader<'a> {
             marks: marks.iter().map(|mark| mark.name).collect(),
             ..Whole::default()
         };
-        let mut has_names = false;
+        // What couldn't be read isn't missing.
+        let mut has_names = None;
         let mut things: BTreeMap<u64, Thing> = BTreeMap::new();
         if let Some(program) = &program {
+            if program.long_names {
+                into.missed(self.file.path, LONG_NAMES);
+            }
             has_names = self.names(program, &mut whole, &mut things, into);
             for mark in &marks {
                 let Some(address) = program.address(mark.at) else {
@@ -486,25 +523,28 @@ impl<'a> Reader<'a> {
             let place = self.place(Evidence::Linked, &symbol, None);
             self.found((algorithm, None), place);
         }
-        // Both can hide what nothing else shows, unless the list has it.
-        if !self.listed {
+        into.missed(self.file.path, OWN_CODE);
+        // Both can hide crates that nothing else shows, unless the list has them.
+        if let (false, Some(has_names)) = (self.listed, has_names) {
             into.missed(self.file.path, if has_names { BUILT_IN } else { STRIPPED });
         }
         self.files();
         self.only_there();
-        self.unknown(into, &whole, has_names);
+        self.unknown(into, &whole, has_names == Some(true));
         self.write(into);
     }
 
-    /// Reads every name once. `false` if there are none of Rust's.
+    /// Reads every name once. `false` if there are none of Rust's, and `None` if
+    /// not all could be read.
     fn names(
         &mut self,
         program: &Program,
         whole: &mut Whole,
         things: &mut BTreeMap<u64, Thing>,
         into: &mut Cryptography,
-    ) -> bool {
+    ) -> Option<bool> {
         let mut any = false;
+        let mut all = !program.long_names;
         let mut telling: Vec<(u64, String, BTreeSet<Says>)> = Vec::new();
         let mut name = String::new();
         let mut last = "";
@@ -515,6 +555,12 @@ impl<'a> Reader<'a> {
                 continue;
             }
             last = raw;
+            // Most of the work is to read the name, however short it becomes.
+            if self.file.budget.spend(raw.len() * 4).is_none() {
+                into.missed(self.file.path, crate::SPENT);
+                all = false;
+                break;
+            }
             if !plain(raw, &mut name) {
                 c_code |= is_c_library(raw);
                 continue;
@@ -522,6 +568,7 @@ impl<'a> Reader<'a> {
             any = true;
             if self.file.budget.spend(name.len() * 4).is_none() {
                 into.missed(self.file.path, crate::SPENT);
+                all = false;
                 break;
             }
             let first = crate_of(&name);
@@ -536,6 +583,7 @@ impl<'a> Reader<'a> {
                 kept += name.len();
                 if kept > MAX_NAMES {
                     into.missed(self.file.path, MORE_NAMES);
+                    all = false;
                     break;
                 }
                 whole.says.extend(&says);
@@ -556,7 +604,7 @@ impl<'a> Reader<'a> {
                 whose,
             });
         }
-        any
+        (any || all).then_some(any)
     }
 
     fn uses(&mut self, program: &Program, things: &BTreeMap<u64, Thing>, uses: &[program::Use]) {
@@ -579,7 +627,7 @@ impl<'a> Reader<'a> {
                 let name = program.name(used.function);
                 let whose = self.crates.whose(&name);
                 let _ = self.file.budget.spend(name.len() * 32);
-                (shortened(&name, MAX_NAME).into_owned(), whose)
+                (super::name(&name), whose)
             });
             let evidence = match whose {
                 Whose::Own => Evidence::OwnCall,
@@ -654,9 +702,17 @@ impl<'a> Reader<'a> {
     /// Names what sounds like cryptography and isn't known.
     fn unknown(&self, into: &mut Cryptography, whole: &Whole, has_names: bool) {
         let has = |name: &str| self.crates.others.contains(name);
-        if IN_C.iter().any(|name| has(name)) || is_c_text(self.bytes) {
+        let libraries = c_libraries(self.bytes);
+        for name in &libraries {
+            into.missed(
+                self.file.path,
+                format!("uses {name}, whose cryptography is not read yet"),
+            );
+        }
+        if libraries.is_empty() && IN_C.iter().any(|name| has(name)) {
             into.missed(self.file.path, C_LIBRARY);
-        } else if whole
+        }
+        if whole
             .says
             .iter()
             .any(|says| matches!(says, Says::Is("ECDSA-secp256k1", _)))
@@ -723,47 +779,38 @@ impl<'a> Reader<'a> {
                 self.out.insert(aead, places.unwrap_or_default());
             }
         }
-        let all: Vec<_> = self
-            .out
-            .iter()
-            .map(|(algorithm, places)| (*algorithm, best(Some(places))))
-            .collect();
-        self.out.retain(|algorithm, places| {
+        let mut less = Vec::new();
+        for (algorithm, places) in &self.out {
             let sure = best(Some(places));
-            let says_more = |(other, other_sure): &(Algorithm, Option<Evidence>)| {
-                let in_mode = algorithm.mode.is_none() && other.mode.is_some();
-                other != algorithm
-                    && *other_sure <= sure
-                    && (in_mode && other.name == algorithm.name
-                        || match algorithm.name {
-                            "AES" => other.family == Some("AES") && other.name != "AES",
-                            "AES-GCM" => algorithm.parameter.is_none() && other.name == "AES-GCM",
-                            "Blowfish" => other.name == "bcrypt",
-                            "ChaCha" => other.name.starts_with("ChaCha20"),
-                            "ChaCha20" => other.name == "ChaCha20-Poly1305",
-                            "DES" => other.name == "3DES",
-                            "EC" => {
-                                matches!(other.name, "ECDSA" | "ECDH" | "ECDSA-secp256k1")
-                                    && other.parameter == algorithm.parameter
-                            }
-                            "ECDSA" | "ECDH" => {
-                                algorithm.parameter.is_none()
-                                    && other.name.starts_with(algorithm.name)
-                            }
-                            "HMAC" => other.name.starts_with("HMAC-"),
-                            "ML-DSA" | "ML-KEM" => other.name.starts_with(algorithm.name),
-                            "Poly1305" => other.name.ends_with("-Poly1305"),
-                            "RSA" => {
-                                algorithm.parameter.is_none()
-                                    && (other.name == "RSA" || other.name.starts_with("RSA"))
-                            }
-                            "BLAKE2" => other.family == Some("BLAKE2"),
-                            "SHA-3" => other.family == Some("SHA-3"),
-                            _ => false,
-                        })
+            let calls = || places.iter().filter(|(_, p)| p.evidence < Evidence::Linked);
+            let is_inner = |symbol: &str| {
+                let symbol = symbol.trim_start_matches('<');
+                INNER.iter().any(|start| symbol.starts_with(start))
             };
-            !all.iter().any(says_more)
-        });
+            // Code can use a cipher by itself, and also as part of another.
+            let by_itself = PIECES.contains(&algorithm.name)
+                && algorithm.mode.is_none()
+                && calls().any(|(_, place)| !is_inner(&place.symbol));
+            if by_itself {
+                continue;
+            }
+            let mut others = self.out.iter();
+            let more = others
+                .find(|(other, places)| best(Some(places)) <= sure && says_more(other, algorithm));
+            if let Some((other, _)) = more {
+                less.push(*algorithm);
+                if PIECES.contains(&algorithm.name) && calls().next().is_some() {
+                    into.missed(
+                        self.file.path,
+                        format!(
+                            "calls the code of {}, and whether only for {} could not be told",
+                            algorithm.name, other.name
+                        ),
+                    );
+                }
+            }
+        }
+        self.out.retain(|algorithm, _| !less.contains(algorithm));
         let (versions, groups) = (versions(&self.sources), self.crates.groups());
         for (algorithm, places) in self.out {
             let calls = places
@@ -784,6 +831,49 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+}
+
+/// Ciphers that others are made of.
+const PIECES: &[&str] = &["AES", "Blowfish", "ChaCha", "ChaCha20", "DES"];
+
+/// Functions of a cipher that only its own crate calls. They are also called
+/// from elsewhere when the ones around them were built into their caller.
+const INNER: &[&str] = &[
+    "aes::armv8::",
+    "aes::ni::",
+    "aes::soft::fixslice::",
+    "des::des::Des::",
+    "des::des::Des>::",
+    "des::des::gen_keys",
+];
+
+/// Whether this one is the other, said more exactly, or made of it.
+fn says_more(this: &Algorithm, other: &Algorithm) -> bool {
+    if this == other {
+        return false;
+    }
+    if other.mode.is_none() && this.mode.is_some() && this.name == other.name {
+        return true;
+    }
+    let same = this.parameter == other.parameter;
+    let open = other.parameter.is_none();
+    match other.name {
+        "AES" => this.family == Some("AES") && this.name != "AES",
+        "AES-GCM" => open && this.name == "AES-GCM",
+        "Blowfish" => this.name == "bcrypt",
+        "ChaCha" => this.name.starts_with("ChaCha20"),
+        "ChaCha20" => this.name == "ChaCha20-Poly1305",
+        "DES" => this.name == "3DES",
+        "EC" => matches!(this.name, "ECDSA" | "ECDH" | "ECDSA-secp256k1") && same,
+        "ECDSA" | "ECDH" => open && this.name.starts_with(other.name),
+        "HMAC" => this.name.starts_with("HMAC-"),
+        "ML-DSA" | "ML-KEM" => this.name.starts_with(other.name),
+        "Poly1305" => this.name.ends_with("-Poly1305"),
+        "RSA" => open && this.name.starts_with("RSA"),
+        "BLAKE2" => this.family == Some("BLAKE2"),
+        "SHA-3" => this.family == Some("SHA-3"),
+        _ => false,
     }
 }
 
@@ -836,22 +926,54 @@ fn is_c_library(name: &str) -> bool {
     .any(|start| name.starts_with(start))
 }
 
-fn is_c_text(bytes: &[u8]) -> bool {
+/// The libraries that a text of the program shows it uses.
+fn c_libraries(bytes: &[u8]) -> BTreeSet<&'static str> {
     static TEXTS: LazyLock<AhoCorasick> = LazyLock::new(|| {
-        AhoCorasick::new([
-            "\0EVP_",
-            "\0SSL_CTX_",
-            "aws-lc-sys",
-            "aws-lc-fips-sys",
-            "OpenSSL 1.",
-            "OpenSSL 3.",
-            "OpenSSL 4.",
-            "\0sodium_init",
-        ])
-        .expect("they are fixed and few")
+        AhoCorasick::new(C_LIBRARIES.iter().map(|(text, _)| text)).expect("they are fixed and few")
     });
-    TEXTS.is_match(bytes)
+    let all = TEXTS.find_iter(bytes);
+    all.map(|found| C_LIBRARIES[found.pattern().as_usize()].1)
+        .collect()
 }
+
+/// Names of functions and files, and the library they belong to. A program for
+/// Windows has a number in front of a function's name, so any byte can be there.
+const C_LIBRARIES: &[(&str, &str)] = &[
+    ("\0EVP_", "OpenSSL"),
+    ("\0SSL_CTX_", "OpenSSL"),
+    ("OpenSSL 1.", "OpenSSL"),
+    ("OpenSSL 3.", "OpenSSL"),
+    ("OpenSSL 4.", "OpenSSL"),
+    ("aws-lc-sys", "AWS-LC"),
+    ("aws-lc-fips-sys", "AWS-LC"),
+    ("\0sodium_init", "libsodium"),
+    ("\0gcry_", "Libgcrypt"),
+    ("libgcrypt.so", "Libgcrypt"),
+    ("\0gnutls_", "GnuTLS"),
+    ("libgnutls.so", "GnuTLS"),
+    ("libnettle.so", "Nettle"),
+    ("\0nettle_", "Nettle"),
+    ("libnss3.so", "NSS"),
+    ("libfreebl", "NSS"),
+    ("\0botan_", "Botan"),
+    ("libbotan-", "Botan"),
+    ("\0mbedtls_", "Mbed TLS"),
+    ("libmbedcrypto", "Mbed TLS"),
+    ("\0wolfSSL_", "wolfSSL"),
+    ("\0_CCCrypt", "CommonCrypto"),
+    ("\0_CCHmac", "CommonCrypto"),
+    ("\0_CCKeyDerivationPBKDF", "CommonCrypto"),
+    ("\0_CC_SHA", "CommonCrypto"),
+    ("\0_CC_MD5", "CommonCrypto"),
+    ("\0_SecKeyCreate", "Apple's Security framework"),
+    ("\0_SSLHandshake", "Apple's Security framework"),
+    ("BCryptOpenAlgorithmProvider", "Windows CNG"),
+    ("BCryptHash", "Windows CNG"),
+    ("BCryptEncrypt", "Windows CNG"),
+    ("NCryptOpenStorageProvider", "Windows CNG"),
+    ("CryptAcquireContext", "Windows CryptoAPI"),
+    ("AcquireCredentialsHandle", "Windows SChannel"),
+];
 
 /// Crates that bring a library in C.
 const IN_C: &[&str] = &[
@@ -885,10 +1007,12 @@ const TELLING: &[&str] = &[
     "age",
     "bls12",
     "blst",
+    "botan",
     "bn254",
     "chacha20",
     "crypto",
     "cryptography",
+    "cryptoxide",
     "curve25519",
     "dilithium",
     "dryoc",
@@ -896,11 +1020,13 @@ const TELLING: &[&str] = &[
     "ed25519",
     "falcon",
     "frost",
+    "gcrypt",
     "graviola",
     "kyber",
     "md5",
     "mldsa",
     "mlkem",
+    "nettle",
     "noise",
     "openpgp",
     "openssl",
@@ -967,6 +1093,9 @@ mod tests {
         assert!(says("my::sha2::Sha256").is_empty());
         assert!(says("my_sha2::Sha256").is_empty());
         assert!(says("hkdf").is_empty());
+        // What asks for the abilities of the processor, and what works on it.
+        assert!(says("aes::autodetect::aes_intrinsics::init_get::init_inner").is_empty());
+        assert!(!says("<sha2::Sha256 as planted::Seal<planted::cpuid::Id>>::seal").is_empty());
     }
 
     #[test]

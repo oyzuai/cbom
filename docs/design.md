@@ -83,8 +83,8 @@ Most programs that are given to others are stripped of their names. Then two thi
 are left: the tables and constants an algorithm can't do without (`crypto/marks.rs`),
 and the names of source files in the messages of a panic. Both only show that it is
 there. Code that was built into its caller, or that can't panic, can leave nothing,
-so a Rust program is always reported as read in part. The one exception is a
-program made with `cargo auditable`, which lists every package that it was built from.
+so a Rust program is always reported as read in part. The list of packages that
+`cargo auditable` writes names the crates, and says nothing of the project's own code.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

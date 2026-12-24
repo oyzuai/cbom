@@ -145,7 +145,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
-| Rust | Programs, libraries, crates | Not yet | Not yet |
+| Rust | Programs, libraries, crates | **Started** | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |

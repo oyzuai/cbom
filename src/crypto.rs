@@ -350,7 +350,16 @@ impl Detector for Cryptography {
         let is_text = matches!(kind, Kind::Text | Kind::Package);
         let marks = material::embedded(self, file, is_text);
         match kind {
-            Kind::Go => go::read(self, file)?,
+            Kind::Go => {
+                if let Err(why) = go::read(self, file) {
+                    // A Rust program can have one of Go packed into it.
+                    if !rust::is_program(file.bytes) {
+                        return Err(why.into());
+                    }
+                    rust::read(self, file)?;
+                    self.missed(file.path, format!("has a Go program in it: {why}"));
+                }
+            }
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,

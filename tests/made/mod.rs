@@ -383,6 +383,11 @@ pub const MARK: [u8; 32] = [
 /// A Rust program for Linux on x86-64: its code, and for each of its symbols
 /// the address in that and the name.
 pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
+    rust_with(code, symbols, &[])
+}
+
+/// The same with the list that `cargo auditable` writes, packed with zlib.
+pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
     const SIGN: &[u8] = b"/library/core/src/\0";
     const BASE: u64 = 0x1000;
     let mut names = vec![0];
@@ -401,12 +406,13 @@ pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
         table.extend((BASE + address).to_le_bytes());
         table.extend([0; 8]);
     }
-    let titles = b"\0.text\0.symtab\0.strtab\0";
+    let titles = b"\0.text\0.symtab\0.strtab\0.dep-v0\0";
     // What each section is called, is and allows, and which one it goes with.
-    let parts: [(u32, u32, u64, u32, &[u8]); 3] = [
+    let parts: [(u32, u32, u64, u32, &[u8]); 4] = [
         (1, 1, 6, 0, code),
         (7, 2, 0, 3, &table),
         (15, 3, 0, 0, &names),
+        (23, 1, 0, 0, list),
     ];
     let mut out = elf(&[], &[]);
     out.extend(SIGN);
@@ -430,6 +436,6 @@ pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
     let start = out.len() as u64;
     out.extend(headers);
     out[40..48].copy_from_slice(&start.to_le_bytes());
-    out[58..64].copy_from_slice(&[64, 0, 5, 0, 4, 0]);
+    out[58..64].copy_from_slice(&[64, 0, 6, 0, 5, 0]);
     out
 }

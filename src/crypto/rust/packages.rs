@@ -30,7 +30,7 @@ pub(super) fn listed(bytes: &[u8]) -> Option<Vec<Package>> {
         .filter(|package| package["kind"] != "build")
         .map(|package| {
             Some(Package {
-                name: package["name"].as_str()?.to_owned(),
+                name: crate::crypto::name(&crate::printable(package["name"].as_str()?)),
                 local: package["source"] == "local",
             })
         })

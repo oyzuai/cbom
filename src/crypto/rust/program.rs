@@ -16,6 +16,10 @@ use std::{
 const MAX_SYMBOLS: usize = 8_000_000;
 /// Types can be in a name over and over. Its start says what is needed.
 const MAX_NAME: usize = 16 << 10;
+/// The same for one as the compiler wrote it. No real one is near this.
+const MAX_RAW: usize = 4 * MAX_NAME;
+/// How many parts of a file are read, each for another processor.
+const MAX_SLICES: usize = 16;
 const MAX_PARTS: usize = 256;
 /// More uses than anyone reads. The first ones are kept.
 const MAX_USES: usize = 200_000;
@@ -46,6 +50,8 @@ pub(super) struct Program<'a> {
     code: Vec<Part<'a>>,
     /// By address. Several can have the same one.
     symbols: Vec<Symbol<'a>>,
+    /// Whether some names were too long to be read.
+    pub(super) long_names: bool,
     /// Addresses that the code reads from a table before it goes there: where
     /// in the table, and which.
     table: Vec<(u64, u64)>,
@@ -60,12 +66,13 @@ pub(super) struct Use {
     pub numbers: Vec<u32>,
 }
 
-/// The programs in one file: a Mach-O file can have one for each processor.
-pub(super) fn slices(bytes: &[u8]) -> Vec<Range<usize>> {
+/// The programs in one file, since a Mach-O file can have one for each
+/// processor, and whether there are more.
+pub(super) fn slices(bytes: &[u8]) -> (Vec<Range<usize>>, bool) {
     let fat = MachOFatFile32::parse(bytes).ok();
     let mut parts: Vec<_> = fat
         .iter()
-        .flat_map(|fat| fat.arches().iter().take(16))
+        .flat_map(|fat| fat.arches().iter().take(MAX_SLICES))
         .filter_map(|arch| {
             let (start, size) = arch.file_range();
             let start = usize::try_from(start).ok()?;
@@ -73,12 +80,14 @@ pub(super) fn slices(bytes: &[u8]) -> Vec<Range<usize>> {
             (end <= bytes.len()).then_some(start..end)
         })
         .collect();
+    let all = fat.map_or(0, |fat| fat.arches().len());
+    let is_more = parts.len() < all;
     // Those of a real one are apart, so nothing is read twice.
     parts.sort_unstable_by_key(|part| part.start);
     if parts.is_empty() || parts.windows(2).any(|pair| pair[0].end > pair[1].start) {
         parts = std::iter::once(0..bytes.len()).collect();
     }
-    parts
+    (parts, is_more)
 }
 
 impl<'a> Program<'a> {
@@ -116,6 +125,7 @@ impl<'a> Program<'a> {
             loaded: apart(loaded.collect()),
             code: apart(code.collect()),
             symbols: Vec::new(),
+            long_names: false,
             table: Vec::new(),
         };
         program.table = table(&object, budget)?;
@@ -128,11 +138,18 @@ impl<'a> Program<'a> {
                     SymbolKind::File | SymbolKind::Section | SymbolKind::Tls
                 );
             if let (true, Ok(name)) = (kept, symbol.name()) {
+                // Many symbols can share one long name.
+                budget.spend(name.len())?;
+                if name.len() > MAX_RAW {
+                    program.long_names = true;
+                    continue;
+                }
                 let address = symbol.address();
                 symbols.push(Symbol { address, name });
             }
         }
-        symbols.sort_unstable_by_key(|symbol| (symbol.address, symbol.name));
+        // By where the name is, since comparing what they say can take long.
+        symbols.sort_unstable_by_key(|symbol| (symbol.address, symbol.name.as_ptr()));
         program.symbols = symbols;
         Some(program)
     }
@@ -366,11 +383,20 @@ pub(super) fn plain(name: &str, into: &mut String) -> bool {
             // Without the digests that only tell versions apart. What didn't
             // fit is left out.
             let _ = write!(Limited(into), "{name:#}");
+            make_printable(into);
             true
         }
         Err(_) => {
             into.push_str(crate::shortened(name, MAX_NAME).as_ref());
+            make_printable(into);
             false
         }
+    }
+}
+
+/// A name can hold any character, also those that change how a text is shown.
+fn make_printable(name: &mut String) {
+    if !name.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        *name = crate::printable(name);
     }
 }
