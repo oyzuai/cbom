@@ -6,13 +6,13 @@ mod program;
 mod table;
 
 use super::{
-    algorithms::{curve, named, size, ssh, tls, Algorithm},
-    Cryptography, Evidence, File, Occurrence,
+    algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+    name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
 use program::{Program, Use};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{hash_map::Entry, BTreeSet, HashMap},
     sync::LazyLock,
 };
 use table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, REGISTERED, SSH, TLS};
@@ -233,6 +233,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         callers: &callers,
         in_data: &in_data,
         traced: program.is_some(),
+        curves: Near::new(&callers, CURVES),
+        ciphers: Near::new(&callers, CIPHERS),
+        digests: digests(&callers),
     };
     seen.functions(into);
     seen.modes(into);
@@ -248,23 +251,94 @@ struct Seen<'a, 'b> {
     callers: &'a HashMap<usize, Vec<Use<'b>>>,
     in_data: &'a [bool],
     traced: bool,
+    curves: Near<'b>,
+    ciphers: Near<'b>,
+    digests: HashMap<Line<'b>, Option<&'static str>>,
+}
+
+/// A line of the source, and the function it is in.
+type Line<'b> = (&'b str, (&'b str, u32));
+
+/// The digest that each line uses, or `None` where it uses several.
+fn digests<'b>(callers: &HashMap<usize, Vec<Use<'b>>>) -> HashMap<Line<'b>, Option<&'static str>> {
+    let mut digests = HashMap::new();
+    for (index, (_, name, _)) in FUNCTIONS.iter().enumerate() {
+        if hash(name).is_none() {
+            continue;
+        }
+        for used in callers.get(&index).into_iter().flatten() {
+            let Some(source) = used.source else { continue };
+            match digests.entry((used.caller, source)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Some(*name));
+                }
+                Entry::Occupied(mut entry) if *entry.get() != Some(*name) => {
+                    entry.insert(None);
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    digests
+}
+
+/// What each function uses of a few things, in order.
+struct Near<'b>(HashMap<&'b str, Vec<(u64, &'static str)>>);
+
+impl<'b> Near<'b> {
+    fn new(callers: &HashMap<usize, Vec<Use<'b>>>, of: &[(&str, &'static str)]) -> Self {
+        let mut near: HashMap<_, Vec<_>> = HashMap::new();
+        for (function, name) in of {
+            let index = WANTED.iter().position(|wanted| wanted == function);
+            let uses = index.and_then(|index| callers.get(&index));
+            for used in uses.into_iter().flatten() {
+                near.entry(used.caller).or_default().push((used.at, *name));
+            }
+        }
+        for near in near.values_mut() {
+            near.sort_unstable();
+            // Where all are the same, the first says it for any place.
+            if near.iter().all(|(_, name)| *name == near[0].1) {
+                near.truncate(1);
+            }
+        }
+        Self(near)
+    }
+
+    /// The one that belongs to a use of something else: the only one in the
+    /// same function, or the last one before it.
+    fn belonging(&self, to: &Use) -> Option<&'static str> {
+        let near = self.0.get(to.caller)?;
+        let before = match near[..] {
+            [_] => 0,
+            _ => near
+                .partition_point(|(at, _)| *at <= to.at)
+                .checked_sub(1)?,
+        };
+        Some(near[before].1)
+    }
 }
 
 impl<'b> Seen<'_, 'b> {
     /// The places a function is used from, best evidence only for each caller.
-    fn places(&self, index: usize) -> Vec<(Occurrence, Option<&Use<'b>>)> {
+    /// One at a time, since there can be very many.
+    fn places(&self, index: usize) -> impl Iterator<Item = (Occurrence, Option<&Use<'b>>)> {
         let symbol = WANTED[index];
-        let mut out = Vec::new();
-        for used in self.callers.get(&index).into_iter().flatten() {
-            let evidence = match self.build.whose(used.caller) {
-                Whose::Own => Evidence::OwnCall,
-                Whose::Dependency => Evidence::DependencyCall,
-                Whose::Standard => continue,
-            };
-            let place = self.place(evidence, symbol, Some(used.caller.to_owned()));
-            out.push((place, Some(used)));
-        }
-        if out.is_empty() {
+        let uses = self.callers.get(&index).into_iter().flatten();
+        let mut outside = uses
+            .filter_map(move |used| {
+                let evidence = match self.build.whose(used.caller) {
+                    Whose::Own => Evidence::OwnCall,
+                    Whose::Dependency => Evidence::DependencyCall,
+                    Whose::Standard => return None,
+                };
+                let mut place = self.place(evidence, symbol, Some(used.caller));
+                let source = used.source;
+                place.source = source.map(|(file, line)| format!("{}:{line}", name(file)));
+                Some((place, Some(used)))
+            })
+            .peekable();
+        let otherwise = outside.peek().is_none().then(|| {
             let used = self.callers.contains_key(&index) || self.in_data[index];
             let only_registered = REGISTERED.contains(&symbol) && !(self.traced && used);
             let evidence = if only_registered {
@@ -274,42 +348,21 @@ impl<'b> Seen<'_, 'b> {
             };
             // One of the standard library's own functions, to show the way.
             let callers = self.callers.get(&index).into_iter().flatten();
-            let caller = callers.map(|used| used.caller.to_owned()).min();
-            out.push((self.place(evidence, symbol, caller), None));
-        }
-        out
+            let caller = callers.map(|used| used.caller).min();
+            (self.place(evidence, symbol, caller), None)
+        });
+        outside.chain(otherwise)
     }
 
-    fn place(&self, evidence: Evidence, symbol: &str, caller: Option<String>) -> Occurrence {
+    fn place(&self, evidence: Evidence, symbol: &str, caller: Option<&str>) -> Occurrence {
         Occurrence {
             evidence,
             location: self.file.path.to_owned(),
             line: None,
             symbol: symbol.to_owned(),
-            caller,
+            caller: caller.map(name),
+            source: None,
         }
-    }
-
-    /// The one thing of these that belongs to a use of something else: the only
-    /// one in the same function, or the last one before it.
-    fn belonging(&self, to: &Use, of: &[(&str, &'static str)]) -> Option<&'static str> {
-        let mut near: Vec<_> = of
-            .iter()
-            .filter_map(|(function, name)| {
-                let index = WANTED.iter().position(|wanted| wanted == function)?;
-                Some((self.callers.get(&index)?, *name))
-            })
-            .flat_map(|(uses, name)| uses.iter().map(move |used| (used, name)))
-            .filter(|(used, _)| used.caller == to.caller)
-            .map(|(used, name)| (used.at, name))
-            .collect();
-        near.sort_unstable();
-        let (_, first) = near.first()?;
-        if near.iter().all(|(_, name)| name == first) {
-            return Some(first);
-        }
-        let before = near.iter().rev().find(|(at, _)| *at <= to.at);
-        before.map(|(_, name)| *name)
     }
 
     fn functions(&self, into: &mut Cryptography) {
@@ -328,10 +381,16 @@ impl<'b> Seen<'_, 'b> {
                             .find(|(argument, _)| *argument == 2)?;
                         size(bits.1).filter(|_| bits.1 >= 512)
                     }
-                    "crypto/ecdsa.GenerateKey" => self.belonging(used, CURVES),
+                    "crypto/ecdsa.GenerateKey" => self.curves.belonging(used),
+                    _ if matches!(*name, "HMAC" | "HKDF" | "PBKDF2") => {
+                        let digest = self.digests.get(&(used.caller, used.source?));
+                        digest.copied().flatten()
+                    }
                     _ => None,
                 });
-                into.found(algorithm.with(parameter), *function, place);
+                let own = parameter.filter(|_| *name == "HMAC").and_then(hmac);
+                let algorithm = own.unwrap_or_else(|| algorithm.with(parameter));
+                into.found(algorithm, *function, place);
             }
         }
         // A curve by itself is a key exchange when it comes from crypto/ecdh.
@@ -365,7 +424,7 @@ impl<'b> Seen<'_, 'b> {
             }
             for (place, used) in self.places(index) {
                 let cipher =
-                    used.and_then(|used| self.belonging(used, CIPHERS))
+                    used.and_then(|used| self.ciphers.belonging(used))
                         .or(match linked[..] {
                             [(_, only)] => Some(*only),
                             _ => None,
@@ -506,16 +565,17 @@ fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Bui
             unknown.insert(package);
         }
     }
-    for (package, name) in found {
+    for (package, algorithm) in found {
         let place = Occurrence {
             evidence: Evidence::Linked,
             location: file.path.to_owned(),
             line: None,
-            symbol: package.to_owned(),
+            symbol: name(package),
             caller: None,
+            source: None,
         };
         into.found(
-            named(name).expect("the table names known algorithms"),
+            named(algorithm).expect("the table names known algorithms"),
             None,
             place,
         );
@@ -557,6 +617,48 @@ mod tests {
         for (_, name) in CIPHERS.iter().chain(PACKAGES) {
             assert!(named(name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn many_uses_in_one_function_are_told_apart() {
+        const LAST: usize = 4_000;
+        let index = |wanted: &str| WANTED.iter().position(|name| *name == wanted).unwrap();
+        let (long, file) = ("main.f", "f.go");
+        let used = |function: &str, line: usize| Use {
+            wanted: index(function),
+            caller: long,
+            at: line as u64,
+            source: Some((file, line as u32)),
+            numbers: Vec::new(),
+        };
+        // Each line has one of them, and the last one has both.
+        let every = |function: &'static str, odd: usize| {
+            let lines = (0..1_000).map(move |line| line * 2 + odd).chain([LAST]);
+            (
+                index(function),
+                lines.map(|line| used(function, line)).collect(),
+            )
+        };
+        let callers: HashMap<usize, Vec<Use>> = HashMap::from([
+            every("crypto/sha256.New", 0),
+            every("crypto/sha512.New", 1),
+            every("crypto/elliptic.P256", 0),
+            every("crypto/elliptic.P384", 1),
+        ]);
+        let digests = digests(&callers);
+        let digest = |line: usize| digests[&(long, (file, line as u32))];
+        assert_eq!(digest(10), Some("SHA-256"));
+        assert_eq!(digest(11), Some("SHA-512"));
+        assert_eq!(digest(LAST), None);
+        let near = Near::new(&callers, CURVES);
+        assert_eq!(
+            near.belonging(&used("crypto/sha256.New", 10)),
+            Some("P-256")
+        );
+        assert_eq!(
+            near.belonging(&used("crypto/sha256.New", 11)),
+            Some("P-384")
+        );
     }
 
     #[test]

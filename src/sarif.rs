@@ -21,10 +21,13 @@ pub fn log(artifacts: &[Artifact]) -> Value {
             for place in finding["occurrences"].as_array().into_iter().flatten() {
                 let symbol = place["symbol"].as_str().unwrap_or_default();
                 let evidence = place["evidence"].as_str().unwrap_or_default();
-                let by = match place["caller"].as_str() {
+                let mut by = match place["caller"].as_str() {
                     Some(caller) => format!(", from {caller}"),
                     None => String::new(),
                 };
+                if let Some(source) = place["source"].as_str() {
+                    by = format!("{by} at {source}");
+                }
                 let mut at = location(place["location"].as_str().unwrap_or_default());
                 // SARIF counts lines from one, and compilers write zero for none.
                 if let Some(line) = place["line"].as_u64().filter(|line| *line > 0) {

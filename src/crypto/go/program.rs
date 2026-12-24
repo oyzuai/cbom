@@ -6,7 +6,7 @@
 //! read here is checked before it is believed; without it a program is still
 //! searched by name.
 
-use crate::Budget;
+use crate::{text_at, Budget};
 use object::{Object, ObjectSection, ObjectSegment, RelocationTarget, SectionKind};
 use std::collections::HashMap;
 
@@ -46,6 +46,9 @@ pub(super) struct Program<'a> {
     /// Tables of positions, and the descriptions of functions.
     positions: &'a [u8],
     descriptions: &'a [u8],
+    /// For each package, where the names of its files begin in the next.
+    packages: &'a [u8],
+    files: &'a [u8],
     functions: Vec<Function>,
     end: u64,
     /// The smallest step between instructions.
@@ -62,6 +65,8 @@ pub(super) struct Use<'a> {
     pub caller: &'a str,
     /// Where in the program it is.
     pub at: u64,
+    /// The name of the source's file and the line in it.
+    pub source: Option<(&'a str, u32)>,
     /// The numbers the code sets up shortly before the call.
     pub numbers: Vec<(u8, i32)>,
 }
@@ -163,6 +168,7 @@ impl<'a> Program<'a> {
         let count = size_at(table, 8).filter(|count| *count <= MAX_FUNCTIONS)?;
         let part = |field: usize| table.get(size_at(table, field)?..);
         let (names, positions, descriptions) = (part(32)?, part(56)?, part(64)?);
+        let (packages, files) = (part(40).unwrap_or_default(), part(48).unwrap_or_default());
         let address = segments[index].address.checked_add(at as u64)?;
         let module = module(segments, loaded, address);
         let mut starts: Vec<u64> = vec![u64_at(table, 24)?];
@@ -210,6 +216,8 @@ impl<'a> Program<'a> {
                 names,
                 positions,
                 descriptions,
+                packages,
+                files,
                 functions,
                 end: start + u64::from(last),
                 step: step.into(),
@@ -265,15 +273,54 @@ impl<'a> Program<'a> {
     }
 
     fn name(&self, at: u32) -> Option<&'a str> {
+        self.text(self.names, at)
+    }
+
+    /// A text of a table in which each one ends with a zero.
+    fn text(&self, table: &'a [u8], at: u32) -> Option<&'a str> {
         let at = at as usize;
-        // Each one ends with a zero, so the one before does too.
-        if at > 0 && self.names.get(at - 1) != Some(&0) {
+        // So the one before does too.
+        if at > 0 && table.get(at - 1) != Some(&0) {
             return None;
         }
-        let rest = self.names.get(at..)?;
-        let rest = &rest[..rest.len().min(16 << 10)];
-        let end = rest.iter().position(|byte| *byte == 0)?;
-        std::str::from_utf8(&rest[..end]).ok()
+        text_at(table, at, 16 << 10, self.budget)
+    }
+
+    /// The file and line of a place in a function. For code that was taken into
+    /// it from another one, these are the other one's.
+    fn source(&self, lines: &Lines, place: u64) -> Option<(&'a str, u32)> {
+        let at = |table: &Stretches| {
+            let after = table.partition_point(|(end, _)| *end <= place);
+            table.get(after).map(|(_, value)| *value)
+        };
+        let file = u32::try_from(at(&lines.files)?).ok()?;
+        let file = usize::try_from(lines.package.checked_add(file)?).ok()?;
+        let path = self.text(self.files, u32_at(self.packages, file.checked_mul(4)?)?)?;
+        let line = u32::try_from(at(&lines.lines)?).ok()?;
+        // Where it was built is nobody's business, and the package is known.
+        Some((path.rsplit(['/', '\\']).next()?, line))
+    }
+
+    fn lines(&self, index: usize) -> Option<Lines> {
+        let about = self.descriptions.get(self.functions[index].about..)?;
+        let table = |field: usize| -> Option<Stretches> {
+            let at = u32_at(about, field)? as usize;
+            self.stretches(self.positions.get(at..).filter(|_| at > 0)?)
+        };
+        Some(Lines {
+            files: table(20)?,
+            lines: table(24)?,
+            package: u32_at(about, 32)?,
+        })
+    }
+
+    fn stretches(&self, table: &[u8]) -> Option<Stretches> {
+        let mut stretches = Vec::new();
+        for stretch in steps(table, self.step) {
+            self.budget.spend(16)?;
+            stretches.push(stretch);
+        }
+        Some(stretches)
     }
 
     /// Direct calls, as the place after the call begins and where it leads.
@@ -422,29 +469,32 @@ impl<'a> Program<'a> {
             });
             let outer = self.name(self.functions[index].name).unwrap_or("?");
             let inlined = self.inlined(index);
+            let inside = inlined.calls.iter().filter_map(|(name, parent)| {
+                let wanted = known(*name)?;
+                Some((usize::try_from(*parent).ok()?, wanted, false))
+            });
+            let at = at.into_iter().map(|(place, wanted)| (place, wanted, true));
+            let at: Vec<_> = at.chain(inside).collect();
+            if at.is_empty() {
+                continue;
+            }
             // What each of them keeps is larger than what it stands for.
             if self.budget.spend(at.len() * 256).is_none() {
                 break;
             }
-            for (place, wanted) in at {
+            let lines = self.lines(index);
+            for (place, wanted, is_call) in at {
                 let caller = inlined.at(place as u64);
+                let numbers = is_call.then(|| self.numbers(code, place));
                 uses.push(Use {
                     wanted,
                     caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
                     at: start + place as u64,
-                    numbers: self.numbers(code, place),
+                    source: lines
+                        .as_ref()
+                        .and_then(|lines| self.source(lines, place as u64)),
+                    numbers: numbers.unwrap_or_default(),
                 });
-            }
-            for (name, parent) in &inlined.calls {
-                if let Some(wanted) = known(*name) {
-                    let caller = inlined.at(u64::from(*parent));
-                    uses.push(Use {
-                        wanted,
-                        caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
-                        at: start + u64::from(*parent),
-                        numbers: Vec::new(),
-                    });
-                }
             }
         }
         Uses { uses, in_data }
@@ -541,11 +591,7 @@ impl<'a> Program<'a> {
         }
         let positions = self.positions.get(positions..)?;
         let tree = self.data(base.checked_add(tree.into())?)?;
-        let mut stretches = Vec::new();
-        for (end, value) in steps(positions, self.step) {
-            self.budget.spend(16)?;
-            stretches.push((end, value));
-        }
+        let stretches = self.stretches(positions)?;
         let count = stretches.iter().map(|(_, value)| *value).max()? + 1;
         // Many functions can lead to the same list.
         self.budget.spend(usize::try_from(count).ok()? * 64)?;
@@ -559,11 +605,22 @@ impl<'a> Program<'a> {
     }
 }
 
+/// Where each stretch of a function's code ends, and a value for it.
+type Stretches = Vec<(u64, i64)>;
+
+/// Where the code of a function comes from.
+struct Lines {
+    /// Counted from the first one of the package.
+    files: Stretches,
+    lines: Stretches,
+    package: u32,
+}
+
 /// The functions whose code is inside another one.
 #[derive(Default)]
 struct Inlined {
     /// Where each stretch of the code ends, and which function it is from.
-    stretches: Vec<(u64, i64)>,
+    stretches: Stretches,
     /// The name of each, and from where in the outer function it was called.
     calls: Vec<(u32, u32)>,
 }

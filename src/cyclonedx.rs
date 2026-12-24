@@ -199,6 +199,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
             }
+            if let Some(source) = place["source"].as_str() {
+                context = format!("{context} at {source}");
+            }
             let mut occurrence = json!({"location": place["location"],
                 "symbol": place["symbol"], "additionalContext": context});
             if let Some(line) = place["line"].as_u64() {

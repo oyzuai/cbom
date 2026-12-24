@@ -5,11 +5,13 @@ use super::super::algorithms::{hash, hmac, named, size, tls, Algorithm};
 
 /// A name that can only be meant for Java's cryptography.
 pub(super) fn choice(name: &str) -> Vec<Algorithm> {
+    asked_of(name).map_or_else(Vec::new, |on| meaning(on, name))
+}
+
+/// The class that a name is most likely for, by the name alone.
+pub(super) fn asked_of(name: &str) -> Option<&'static str> {
     let upper = name.to_ascii_uppercase();
-    let on = if upper == "HMACSHA" {
-        // Code puts the size behind it.
-        return Vec::new();
-    } else if upper.starts_with("HMACSHA") || upper == "HMACMD5" {
+    Some(if upper.starts_with("HMACSHA") || upper == "HMACMD5" {
         "Mac"
     } else if upper.starts_with("PBKDF2WITH") {
         "SecretKeyFactory"
@@ -26,11 +28,15 @@ pub(super) fn choice(name: &str) -> Vec<Algorithm> {
         // Short names are those of keys, and each is written in one way.
         const NAMES: &[&str] = &[
             "AES",
+            "AESWrap",
+            "ARCFOUR",
+            "Blowfish",
             "ChaCha20",
             "ChaCha20-Poly1305",
             "DES",
             "DESede",
             "DSA",
+            "DiffieHellman",
             "EC",
             "ECDH",
             "Ed25519",
@@ -49,15 +55,25 @@ pub(super) fn choice(name: &str) -> Vec<Algorithm> {
             "XDH",
         ];
         if !NAMES.contains(&name) && hash(name).is_none() {
-            return Vec::new();
+            return None;
         }
         if hash(name).is_some() {
             "MessageDigest"
+        } else if name == "AESWrap" {
+            "Cipher"
         } else {
             "KeyFactory"
         }
-    };
-    meaning(on, name)
+    })
+}
+
+/// Whether the part of a name says what it is without the rest, as in
+/// `"HmacSHA" + size` and `"SHA" + size + "withRSA"`.
+pub(super) fn says_enough(part: &str) -> bool {
+    part == "HmacSHA"
+        || part.len() < 64
+            && (part.starts_with("PBKDF2With") || part.starts_with("with"))
+            && !choice(part).is_empty()
 }
 
 /// What a name means to the class that is asked for it. A signature names two.
@@ -69,11 +85,14 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
         "Signature" => signature(&upper),
         "Cipher" => cipher(&upper),
+        // Code puts the size behind it.
+        "Mac" | "KeyGenerator" if upper == "HMACSHA" => one("HMAC"),
         "Mac" | "KeyGenerator" if upper.starts_with("HMAC") => {
             hmac(&upper[4..]).into_iter().collect()
         }
         "SecretKeyFactory" if upper.starts_with("PBKDF2") => {
-            let prf = upper.strip_prefix("PBKDF2WITHHMAC").and_then(hmac);
+            let prf = upper.strip_prefix("PBKDF2WITH");
+            let prf = prf.and_then(|prf| meaning("Mac", prf).into_iter().next());
             named("PBKDF2").into_iter().chain(prf).collect()
         }
         "KEM" if upper == "DHKEM" => one("HPKE"),
@@ -145,7 +164,14 @@ fn cipher(upper: &str) -> Vec<Algorithm> {
                 .collect();
         }
         ("AESWRAP" | "AESWRAPPAD", _) => "AES-KW",
-        ("RSA", _) if padding.starts_with("OAEP") => "RSAES-OAEP",
+        ("RSA", _) if padding.starts_with("OAEP") => {
+            let digest = padding
+                .strip_prefix("OAEPWITH")
+                .and_then(|rest| rest.split_once("AND"))
+                // Without one every provider takes this.
+                .map_or(hash("SHA-1"), |(digest, _)| hash(digest));
+            return named("RSAES-OAEP").into_iter().chain(digest).collect();
+        }
         // Without a padding every provider takes this one.
         ("RSA", None) => "RSAES-PKCS1",
         ("RSA", _) if padding == "PKCS1PADDING" => "RSAES-PKCS1",
@@ -212,12 +238,17 @@ mod tests {
     #[test]
     fn names_are_known_without_the_class_that_is_asked() {
         for (name, expected) in [
-            ("RSA/ECB/OAEPWithSHA-256AndMGF1Padding", &["RSAES-OAEP"][..]),
+            (
+                "RSA/ECB/OAEPWithSHA-256AndMGF1Padding",
+                &["RSAES-OAEP", "SHA-256"][..],
+            ),
             ("SHA256withRSA/PSS", &["RSASSA-PSS", "SHA-256"]),
             ("HmacSHA384", &["HMAC-SHA-384"]),
             ("SHA3-256", &["SHA3-256"]),
             ("ML-KEM-768", &["ML-KEM-768"]),
-            ("HmacSHA", &[]),
+            ("HmacSHA", &["HMAC"]),
+            ("AESWrap", &["AES-KW"]),
+            ("withRSA", &["RSASSA-PKCS1"]),
             ("text/html", &[]),
             ("done with it", &[]),
         ] {
@@ -235,7 +266,7 @@ mod tests {
             (
                 "Cipher",
                 "RSA/ECB/OAEPWithSHA-256AndMGF1Padding",
-                &["RSAES-OAEP"],
+                &["RSAES-OAEP", "SHA-256"],
             ),
             ("Cipher", "RSA", &["RSAES-PKCS1"]),
             ("Cipher", "DESede/CBC/PKCS5Padding", &["3DES-CBC"]),
@@ -249,6 +280,7 @@ mod tests {
                 "PBKDF2WithHmacSHA512",
                 &["PBKDF2", "HMAC-SHA-512"],
             ),
+            ("SecretKeyFactory", "PBKDF2WithHmacSHA", &["PBKDF2", "HMAC"]),
             ("KeyPairGenerator", "ML-KEM-768", &["ML-KEM-768"]),
             ("SSLContext", "TLSv1.3", &["TLS"]),
             ("Cipher", "SunJCE", &[]),

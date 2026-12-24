@@ -280,6 +280,19 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    let source = include_str!("corpus/src/go/planted/main.go");
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("hmac.New(sha256.New"))
+        .unwrap();
+    for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
+        let answer = scan(program);
+        let at = format!("main.go:{line}\"");
+        let found = findings(&answer).iter().any(|finding| {
+            text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
+        });
+        assert!(found, "{program}, {at}: {answer}");
+    }
 }
 
 #[test]
@@ -453,6 +466,8 @@ the lists under the table say what is known to go wrong.
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
          \x20 artifact, are not looked for.\n\
+         - An algorithm that a program has its own code for, instead of asking a known\n\
+         \x20 library for it, is not recognised.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
