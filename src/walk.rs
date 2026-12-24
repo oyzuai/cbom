@@ -724,6 +724,10 @@ impl Walk<'_, '_> {
                 }
             }
         }
+        if let Some(signature) = archive::signature(bytes, list) {
+            known.push((signature.start, signature.end));
+            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+        }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
         }

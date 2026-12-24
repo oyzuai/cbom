@@ -109,6 +109,12 @@ the lists under the table say what is known to go wrong.
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -120,6 +126,8 @@ the lists under the table say what is known to go wrong.
   In: Python (Wheel with only compiled files).
 - SHA-256. Only that it is there is told, and not who uses it.
   In: Rust (Program for Linux on x86-64).
+- RC2-ECB. The call is looked up by its name, which is reported.
+  In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 
 ## Found in part
 
@@ -191,7 +199,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
-| Android apps | apk, aab, aar | Not yet | – |
+| Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
@@ -243,6 +251,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
+- A Java method that is looked up by its name is reported if it can be one that
+  gives an algorithm. That is said for each file, and not which algorithm it is.
+- A list of shortened names is believed if it has the number that the Android app
+  says, or its classes with their methods. One that was changed by hand, or an app
+  that moved a library below a name of its own, can hide the library.
+- Android code in the assets of an app, which the app may load by itself, is
+  taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
 - A compiled Python file that was made by the date of its source is taken for that
