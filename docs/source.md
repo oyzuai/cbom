@@ -28,6 +28,8 @@ each result has `ships`, `matched_by` and `counterpart`.
 `not-found` is a claim, so it is only made when the artifact was read completely and
 has no use of the same algorithm that nothing explains. Otherwise the answer is
 `unknown`, and so it is for a place in the artifact that nothing in the source explains.
+A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
+because the program only has the number.
 With several artifacts, what is in any of them ships.
 
 ## What is matched
