@@ -2704,6 +2704,12 @@
         "evidence": "config"
       }
     ],
+    "rust-off": [
+      {
+        "name": "MD4",
+        "kind": "digest"
+      }
+    ],
     "swift": [
       {
         "name": "AES-GCM",
@@ -4847,6 +4853,17 @@
       ]
     },
     {
+      "artifact": "planted-1.0.0.crate",
+      "stack": "Rust",
+      "shape": "Crate, which is source",
+      "planted": [
+        "rust",
+        "rust-off"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
       "artifact": "Vault.ipa",
       "stack": "iOS",
       "shape": "App in Swift with a framework in Objective-C (ipa)",
@@ -4945,6 +4962,11 @@
       "stack": "Ruby",
       "source": "ruby",
       "artifact": "ruby-joined.gem"
+    },
+    {
+      "stack": "Rust",
+      "source": "rust",
+      "artifact": "rust-joined.zst"
     }
   ]
 }

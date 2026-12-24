@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+legacy = ["dep:md4"]
+
 [dependencies]
 aes = "0.8"
 aes-gcm = "0.10"
@@ -16,6 +19,7 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 hkdf = "0.12"
 hmac = "0.12"
 md-5 = "0.10"
+md4 = { version = "0.10", optional = true }
 ml-kem = "0.2"
 p256 = { version = "0.13", features = ["ecdsa","ecdh"] }
 pbkdf2 = "0.12"
