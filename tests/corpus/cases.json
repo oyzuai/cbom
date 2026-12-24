@@ -2533,6 +2533,46 @@
         "name": "TLS",
         "kind": "protocol"
       }
+    ],
+    "wasm": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "wasm-package": [
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-3",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "wasm-component": [
+      {
+        "name": "SHA-3",
+        "kind": "digest",
+        "evidence": "linked"
+      }
     ]
   },
   "cases": [
@@ -4340,6 +4380,52 @@
       "unread": [
         "has code of its own, and of the",
         "has no names for functions that were built into others"
+      ]
+    },
+    {
+      "artifact": "wasm-named.wasm",
+      "stack": "WebAssembly",
+      "shape": "Module with the names of its functions, linked to OpenSSL",
+      "planted": [
+        "wasm"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "planted-wasm-1.0.0.tgz",
+      "stack": "WebAssembly",
+      "shape": "npm package with a module without names, and one packed into a text",
+      "planted": [
+        "wasm-package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "wasm-component.wasm",
+      "stack": "WebAssembly",
+      "shape": "Component without names",
+      "planted": [
+        "wasm-component"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "wasm-clean.wasm",
+      "stack": "WebAssembly",
+      "shape": "Module without cryptography",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
       ]
     }
   ],
