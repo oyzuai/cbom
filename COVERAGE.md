@@ -49,7 +49,13 @@ the lists under the table say what is known to go wrong.
 | Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
@@ -72,8 +78,8 @@ the lists under the table say what is known to go wrong.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. Python is not read yet.
-  In: Python (Wheel).
+- MD5. Compiled Python is not read without its source.
+  In: Python (Wheel with only compiled files).
 - SHA-256. Native code is not read yet.
   In: Rust (Program for Linux on x86-64).
 - MD5. Native code is not read yet.
@@ -116,7 +122,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
@@ -184,8 +190,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   library for it, is not recognised.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
-- A name that others give to a public method of a Java library is not known, and
-  only the names that are given inside the artifact are listed.
+- A name that others give to a public method of a Java or Python library is not
+  known, and only the names that are given inside the artifact are listed.
+- Python that opens a TLS connection without saying so, such as `requests` does
+  for an `https` address, is not listed as using TLS.
+- What Python asks other programs for, as with `subprocess`, is reported and not read.
+- A compiled Python file that was made by the date of its source is taken for that
+  source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

@@ -17,6 +17,7 @@ mod go;
 mod java;
 mod material;
 mod node;
+mod python;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State};
@@ -221,6 +222,8 @@ pub struct Cryptography {
     java: java::Later,
     /// The same for JavaScript.
     node: node::Later,
+    /// The same for Python files.
+    python: python::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -256,6 +259,11 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    Python,
+    PythonCompiled,
+    Notebook,
+    /// What a Python package says about itself.
+    PythonPackage,
     /// Where each place of a bundle came from.
     Map,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -436,7 +444,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "14"
+        "15"
     }
 
     fn covers(&self) -> &'static [&'static str] {
@@ -445,6 +453,7 @@ impl Detector for Cryptography {
             "java",
             "dotnet",
             "node",
+            "python",
             "settings",
             "shell",
             "sql",
@@ -506,6 +515,13 @@ impl Detector for Cryptography {
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
+            Kind::Python => python::read(self, file)?,
+            Kind::PythonCompiled => python::compiled(self, file)?,
+            Kind::Notebook => python::notebook(self, file)?,
+            Kind::PythonPackage => {
+                python::needs(self, file);
+                return Ok(());
+            }
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -550,6 +566,7 @@ impl Detector for Cryptography {
         java::finish(self);
         go::finish(self);
         node::finish(self);
+        python::finish(self);
         self.look_for_needed();
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
@@ -701,6 +718,8 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         || [".d.ts", ".d.mts", ".d.cts"]
             .iter()
             .any(|end| name.ends_with(end))
+        // Types for Python, whose code is in another file.
+        || extension == "pyi"
         || name.ends_with(".deps.json")
         || extension == "xml" && is_documentation(bytes)
         || matches!(extension, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") && is_manual(bytes)
@@ -716,7 +735,7 @@ fn is_manual(bytes: &[u8]) -> bool {
 /// Code in text, by its first line or the end of its name.
 fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
-        "py" | "pyw" | "pyc" => "Python is not read yet",
+        "pyx" | "pxd" | "pxi" => "Cython is not read yet",
         "rs" => "Rust source is not read yet",
         "rb" => "Ruby is not read yet",
         "php" | "phtml" => "PHP is not read yet",
@@ -770,10 +789,17 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    if bytes.is_empty() {
+    if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }
     let is_text = settings::is_text(bytes);
+    // Some of it says that it is for a shell, which then starts Python.
+    match extension {
+        "pyc" | "pyo" => return Kind::PythonCompiled,
+        "ipynb" => return Kind::Notebook,
+        _ if python::is_source(bytes, extension) => return Kind::Python,
+        _ => {}
+    }
     // Lists of packages set nothing, whatever is in their names, and what npm
     // is told about one has a reader of its own.
     let is_package = name == "package.json" || PACKAGES.contains(&name);
@@ -792,6 +818,9 @@ fn kind(file: &File) -> Kind {
         if let Some(what) = script(bytes, extension) {
             return Kind::Other(what);
         }
+    }
+    if is_text && python::is_about_package(file.path, bytes) {
+        return Kind::PythonPackage;
     }
     let is_inert = if is_text {
         is_prose(bytes, name, extension)

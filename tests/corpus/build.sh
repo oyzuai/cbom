@@ -126,14 +126,10 @@ python3 -I "$here/cut.py" bun "$work/bun" "$out/node-bun"
 python3 -I "$here/cut.py" deno "$work/deno" "$out/node-deno"
 python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
 
+# `src/python/run.py` runs what is planted against the real libraries.
+python3 -I "$here/python.py" "$here/src/python" "$out"
+
 # What is not read yet.
-(cd "$here/src/python" && python3 -I -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w") as wheel:
-    for name in ("planted.py", "planted-1.0.0.dist-info/METADATA"):
-        text = open(name).read() if name.endswith(".py") else "Metadata-Version: 2.1\nName: planted\nVersion: 1.0.0\n"
-        wheel.writestr(zipfile.ZipInfo(name), text)
-' "$out/planted-1.0.0-py3-none-any.whl")
 gcc -s -O2 "$here/src/c/main.c" -lcrypto -o "$work/native"
 pack "$work/native" native-openssl
 cp -r "$here/src/rust" "$work/rust"
