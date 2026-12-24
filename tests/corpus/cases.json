@@ -1988,6 +1988,63 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "ansible": [
+      {
+        "name": "AES-CTR-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-3072",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SSH",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -3144,6 +3201,19 @@
       ],
       "coverage": "partial",
       "unread": [
+        "a variable or template chooses"
+      ]
+    },
+    {
+      "artifact": "ansible.tar.gz",
+      "stack": "Ansible",
+      "shape": "Playbook and templates",
+      "planted": [
+        "ansible"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is encrypted",
         "a variable or template chooses"
       ]
     },
