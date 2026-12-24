@@ -33,6 +33,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | object v0.41.1 | Apache-2.0 OR MIT |
 | proc-macro2 v1.0.107 | MIT OR Apache-2.0 |
 | quote v1.0.47 | MIT OR Apache-2.0 |
+| rustc-demangle v0.1.28 | MIT/Apache-2.0 |
 | ruzstd v0.9.1 | MIT |
 | serde_core v1.0.230 | MIT OR Apache-2.0 |
 | serde_json v1.0.157 | MIT OR Apache-2.0 |

@@ -396,6 +396,7 @@ impl<'n> Builder<'n> {
                 }
             }
             Expr::Attr(object, name, line) => {
+                self.line = line;
                 let of = match *object {
                     Expr::Name(of, _) => self.own_class(of),
                     _ => None,

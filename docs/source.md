@@ -28,6 +28,8 @@ each result has `ships`, `matched_by` and `counterpart`.
 `not-found` is a claim, so it is only made when the artifact was read completely and
 has no use of the same algorithm that nothing explains. Otherwise the answer is
 `unknown`, and so it is for a place in the artifact that nothing in the source explains.
+An address that is only known when the program runs can hide a use of TLS and nothing
+else, so it only makes the answer `unknown` for TLS.
 A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
 because the program only has the number.
 With several artifacts, what is in any of them ships.
@@ -111,3 +113,35 @@ parameters, fields and what methods give back work alike in both.
 
 Other languages for the Java machine can have a parser of their own that gives the same
 `Unit`, and share the rest.
+
+## How C# source is read
+
+![Each C# file is parsed by itself. When all are known, names are told apart, and calls are handed to the same reader that reads assemblies](csharp-source.svg)
+
+A file is split into words and signs (`src/crypto/dotnet/tokens.rs`), and then into types
+and their members (`declare.rs`). It has to be whole: one that isn't is reported as not
+read. When all files are known, `source.rs` tells what each name stands for: a local, a
+member of the class or of what it is made from, a `using`, a `global using` or one that the
+project file has. It goes through each method in the order in which it runs, and hands what
+is called to the same `Reader::member` that reads assemblies. So a mode that is set after
+the cipher is made, or a key size that is a constant, is told alike in both.
+
+- `api.txt` has the types and members of .NET's own cryptography, with what they give back.
+  Nothing is asked from the machine that the tool runs on.
+- Of an `#if`, all choices are read when each is whole by itself. Otherwise it is the one
+  that a current .NET is built with, and the file is reported as read in part if another one
+  may use cryptography.
+- Lambdas, local functions, iterators and `async` methods are named after the method around
+  them, in the source and in the assembly. The compiler makes types of their own from them.
+- What another library gives back isn't known. A call on it with a telling name, such as
+  `SignData`, is reported. So is a file that uses one of a list of libraries for
+  cryptography, and one that calls native code for it.
+- Names are followed through locals, constants, fields and what methods give back. What a
+  method is given by those who call it is open, and is reported where an algorithm depends
+  on it.
+- Two projects of a checkout that both have the same method can't be told apart yet, and
+  the answer for these is `unknown`.
+- Commands that C# code runs are not looked for yet. Nothing is said about these.
+
+F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
+not read. Their assemblies are read.

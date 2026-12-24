@@ -388,6 +388,9 @@ impl Lexer<'_> {
                         self.at -= 1;
                         break;
                     }
+                    let next = self.peek().unwrap_or_default();
+                    text.push(next);
+                    self.skip(next.len_utf8());
                 }
                 '$' => {
                     let end = rest[1..]
@@ -1958,6 +1961,32 @@ impl Call {
             }
             self.options(reader);
         }
+    }
+}
+
+/// The language of a script that nothing else tells: a shell's, unless it is
+/// written as only those of Windows are.
+pub(super) fn guess(text: &str) -> Format {
+    let near = &text[..text.floor_char_boundary(1 << 12)];
+    let mut rows = near.lines().map(str::trim_start);
+    let first = rows.next().unwrap_or_default().to_ascii_lowercase();
+    if first.starts_with("powershell") || first.starts_with("cmd ") || first.starts_with("cmd.exe")
+    {
+        return Format::Batch;
+    }
+    if first.starts_with("#!") {
+        return Format::Shell;
+    }
+    let is_own = |row: &str| {
+        let word = row.split([' ', ';']).next().unwrap_or_default();
+        let is_named = word.starts_with(|c: char| c.is_ascii_uppercase()) && word.contains('-');
+        // `$name = value`
+        let is_set = word.starts_with('$') && row[word.len()..].trim_start().starts_with('=');
+        is_named && is_command(&word.to_ascii_lowercase()) || is_set
+    };
+    match near.contains("$env:") || rows.chain([&*first]).any(is_own) || is_own(near) {
+        true => Format::Powershell,
+        false => Format::Shell,
     }
 }
 

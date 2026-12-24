@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "name": { "type": "string" }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[parameters('name')]",
+      "properties": {
+        "httpsOnly": true,
+        "siteConfig": { "minTlsVersion": "1.2" }
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/keys",
+      "apiVersion": "2023-07-01",
+      "name": "[concat(parameters('name'), '/wrapping')]",
+      "properties": { "kty": "RSA", "keySize": 3072, "keyOps": ["wrapKey", "unwrapKey"] }
+    }
+  ]
+}
