@@ -45,7 +45,8 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 - **Said**: the program says that it doesn't know what this does.
 - **Open**: the program says nothing, says something wrong, or it couldn't be tried. Most of
   these are no mistakes: reading the date of a certificate has no algorithm. They stay
-  open until someone writes that down in `watch/decided.toml`.
+  open until someone writes that down in `watch/decided.toml`, or for Go in
+  `knowledge/go.json`.
 
 | Library | Release | Names | Named | Said | Open | Checked |
 | --- | --- | --- | --- | --- | --- | --- |

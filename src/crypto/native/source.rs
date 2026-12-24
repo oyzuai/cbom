@@ -14,6 +14,7 @@ use super::{
 };
 use crate::shortened;
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap},
     rc::Rc,
 };
@@ -24,6 +25,7 @@ const BOTAN: &str = "uses Botan, whose algorithms are not listed yet";
 /// How many values one name is followed to.
 const MAX_VALUES: usize = 8;
 const MAX_DEPTH: usize = 4;
+const RSA_GEN: &str = "EVP_RSA_gen";
 /// What can follow the parameters of a function.
 const BEHIND: &[&str] = &[
     "const", "final", "noexcept", "override", "requires", "throw", "volatile",
@@ -31,7 +33,6 @@ const BEHIND: &[&str] = &[
 const MAX_SCOPES: usize = 10_000;
 /// More than any real file has, and what fits into memory.
 const MAX_TOKENS: usize = 1 << 23;
-const SPLIT: &str = "breaks words across lines, which are not put together";
 const TRIGRAPHS: &str = "has `??/`, which only some compilers take for a backslash";
 const RAW: &str = "has a raw text, which only some compilers of C know";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
@@ -44,20 +45,41 @@ const PASTES: &[&str] = &[
 ];
 /// Words in front of a call, where a declaration has its type.
 const STATEMENTS: &[&str] = &[
+    "__extension__",
     "and",
     "case",
     "co_await",
     "co_return",
     "co_yield",
+    "delete",
     "do",
     "else",
+    "for",
     "goto",
+    "if",
+    "new",
     "not",
     "or",
     "return",
     "sizeof",
+    "switch",
     "throw",
+    "while",
 ];
+/// What can stand in front of a macro that makes a type.
+const STORAGE: &[&str] = &[
+    "const",
+    "constexpr",
+    "explicit",
+    "extern",
+    "friend",
+    "inline",
+    "static",
+    "typedef",
+    "virtual",
+];
+/// How far back a declaration is followed.
+const MAX_HEAD: usize = 256;
 const MAX_SCOPE_NAME: usize = 1_000;
 
 /// Whether a file is in one of these languages, by the end of its name. `m` is
@@ -118,9 +140,36 @@ fn digraph(rest: &[u8]) -> Option<(u8, usize)> {
     })
 }
 
+/// The source with every line put together that a backslash breaks, which is what
+/// compilers do before anything else, and where each one was.
+fn joined(source: Cow<str>) -> (Cow<str>, Vec<usize>) {
+    let mut breaks = Vec::new();
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, _) in source.match_indices('\\') {
+        // Compilers warn of space here, and go on.
+        let rest = source[at + 1..].bytes();
+        let space = rest
+            .take_while(|byte| b" \t\r\x0b\x0c".contains(byte))
+            .count();
+        let end = at + 1 + space;
+        if source.as_bytes().get(end) == Some(&b'\n') {
+            out.push_str(&source[from..at]);
+            breaks.push(out.len());
+            from = end + 1;
+        }
+    }
+    if breaks.is_empty() {
+        return (source, breaks);
+    }
+    out.push_str(&source[from..]);
+    (Cow::Owned(out), breaks)
+}
+
 /// `None` if a comment or text doesn't end. No more than [`MAX_TOKENS`].
 fn tokens<'a>(
     source: &'a str,
+    breaks: &[usize],
     is_c: bool,
     reasons: &mut BTreeSet<&'static str>,
 ) -> Option<Vec<Token<'a>>> {
@@ -130,7 +179,11 @@ fn tokens<'a>(
     // Whether only space was on this line so far, and whether the preprocessor
     // has it.
     let (mut starts, mut directive) = (true, false);
+    let mut breaks = breaks.iter().peekable();
     while at < bytes.len() && out.len() < MAX_TOKENS {
+        while breaks.next_if(|one| **one <= at).is_some() {
+            line += 1;
+        }
         let rest = &bytes[at..];
         let begin = line;
         let other = digraph(rest);
@@ -145,32 +198,13 @@ fn tokens<'a>(
                 at += 1;
                 continue;
             }
-            // A line that goes on in the next.
-            [b'\\', b'\n', ..] | [b'\\', b'\r', b'\n', ..] => {
-                line += 1;
-                let length = if rest[1] == b'\r' { 3 } else { 2 };
-                let is_inside = |byte: Option<&u8>| byte.is_some_and(|byte| is_letter(*byte));
-                if is_inside(at.checked_sub(1).map(|at| &bytes[at])) && is_inside(rest.get(length))
-                {
-                    reasons.insert(SPLIT);
-                }
-                at += length;
-                continue;
-            }
             [byte, ..] if byte.is_ascii_whitespace() => {
                 at += 1;
                 continue;
             }
             [b'/', b'/', ..] => {
-                let mut end = 0;
-                while end < rest.len() && rest[end] != b'\n' {
-                    if rest[end..].starts_with(b"\\\n") {
-                        line += 1;
-                        end += 1;
-                    }
-                    end += 1;
-                }
-                at += end;
+                let end = rest.iter().position(|byte| *byte == b'\n');
+                at += end.unwrap_or(rest.len());
                 continue;
             }
             [b'/', b'*', ..] => {
@@ -201,7 +235,6 @@ fn tokens<'a>(
                     match rest.get(end) {
                         Some(b'\\') => {
                             match rest.get(end + 1)? {
-                                b'\n' => line += 1,
                                 b'0' => text.push(0),
                                 other => text.push(*other),
                             }
@@ -306,6 +339,8 @@ enum Scope {
     /// A namespace or class, by its name.
     Named(Rc<str>),
     Function(Rc<str>),
+    /// The names of an `enum`, which are no functions.
+    Names,
     /// Whatever else is in these braces belongs to what is around them.
     Other,
     /// `extern "C"`, which changes nothing.
@@ -353,14 +388,14 @@ impl Sides {
 type Values<'a> = HashMap<&'a str, Vec<&'a [Token<'a>]>>;
 
 pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
-    let source = String::from_utf8_lossy(file.bytes);
+    let (source, breaks) = joined(String::from_utf8_lossy(file.bytes));
     let name = file.name().to_ascii_lowercase();
     let is_c = name.ends_with(".c") || name.ends_with(".m");
     let mut reasons = BTreeSet::new();
     if source.contains("??/") {
         reasons.insert(TRIGRAPHS);
     }
-    let all = tokens(&source, is_c, &mut reasons).ok_or(DAMAGED)?;
+    let all = tokens(&source, &breaks, is_c, &mut reasons).ok_or(DAMAGED)?;
     let mut reader = Reader {
         into,
         file,
@@ -370,6 +405,7 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         reasons,
         chooses: false,
         is_unclear: false,
+        in_names: false,
     };
     let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
@@ -478,6 +514,7 @@ struct Reader<'a, 'b> {
     chooses: bool,
     /// Whether a function that is known was taken for a declaration.
     is_unclear: bool,
+    in_names: bool,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -539,6 +576,13 @@ impl<'a> Reader<'a, '_> {
                     // What a macro does is done where it is used, which can be
                     // in any file.
                     if is_macro {
+                        // One that has only one side of the braces changes where
+                        // everything behind it is.
+                        let count = |sign| {
+                            let all = self.all[start..end].iter();
+                            all.filter(|token| token.kind == Sign(sign)).count()
+                        };
+                        matches &= count(b'{') == count(b'}');
                         for inside in start + 1..end {
                             self.pasted(inside);
                             self.word(inside, None, true)?;
@@ -595,14 +639,16 @@ impl<'a> Reader<'a, '_> {
                     let caller = innermost.and_then(|inside| inside.function.clone());
                     // Outside of functions, what has a type in front of it is a
                     // declaration.
-                    let in_list =
-                        innermost.is_some_and(|inside| matches!(inside.scope, Scope::Other));
+                    let in_list = innermost
+                        .is_some_and(|inside| matches!(inside.scope, Scope::Other | Scope::Names));
+                    self.in_names =
+                        innermost.is_some_and(|inside| matches!(inside.scope, Scope::Names));
                     let runs = caller.is_some()
                         || in_list
                         || is_value
-                        || !self.is_declaration(at, innermost);
+                        || !self.is_declaration(head, at, innermost);
                     if !runs {
-                        self.is_unclear |= function(word).is_some();
+                        self.is_unclear |= function(word).is_some() || is_macro_of_openssl(word);
                     }
                     self.word(at, caller.as_deref(), runs)?;
                 }
@@ -617,52 +663,87 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
-    /// Whether a word outside of functions declares what it names.
-    fn is_declaration(&self, at: usize, inside: Option<&Inside>) -> bool {
+    /// Whether a word outside of functions declares what it names: from the start
+    /// of the statement on, there is a type and nothing else.
+    fn is_declaration(&self, head: usize, at: usize, inside: Option<&Inside>) -> bool {
         let Word(word) = self.all[at].kind else {
             return false;
         };
-        let kind = |at: Option<usize>| at.and_then(|at| self.all.get(at)).map(|token| &token.kind);
-        // What makes an object is named like its class.
-        if let Some(Scope::Named(name)) = inside.map(|inside| &inside.scope) {
-            if name.rsplit("::").next() == Some(word) {
-                return true;
-            }
-        }
-        // `Type Class::name(`
-        let mut start = at;
-        while kind(start.checked_sub(1)) == Some(&Sign(b':'))
-            && kind(start.checked_sub(2)) == Some(&Sign(b':'))
-            && at - start < 32
-        {
-            start -= 2;
-            if let (Some(Word(before)), true) = (kind(start.checked_sub(1)), start > 0) {
-                if !STATEMENTS.contains(before) {
-                    start -= 1;
-                }
-            }
-        }
-        if is_declared(self.all, start) {
+        let kind = |at: usize| self.all.get(at).map(|token| &token.kind);
+        let is_scope =
+            |at: usize| kind(at) == Some(&Sign(b':')) && kind(at + 1) == Some(&Sign(b':'));
+        // Only the names of functions matter, and most words are none.
+        if kind(at + 1) != Some(&Sign(b'(')) && function(word).is_none() {
             return true;
         }
-        match kind(start.checked_sub(1)) {
-            // `const EVP_MD *(*EVP_md5)(void);`
-            Some(Sign(b'*')) => {
-                kind(start.checked_sub(2)) == Some(&Sign(b'('))
-                    && kind(Some(at + 1)) == Some(&Sign(b')'))
-                    && kind(Some(at + 2)) == Some(&Sign(b'('))
-            }
-            // `API(int) name(`
-            Some(Sign(b')')) => {
-                let from = start.saturating_sub(32);
-                let open = (from..start - 1)
-                    .rev()
-                    .find(|at| self.all[*at].kind == Sign(b'('));
-                let before = kind(open.and_then(|open| open.checked_sub(1)));
-                matches!(before, Some(Word(name)) if is_in_capitals(name))
-            }
-            _ => false,
+        if at - head > MAX_HEAD || self.file.budget.spend(at - head + 1).is_none() {
+            return false;
         }
+        // `const EVP_MD *(*EVP_md5)(void);`
+        let is_pointer = at >= head + 2
+            && kind(at - 1) == Some(&Sign(b'*'))
+            && kind(at - 2) == Some(&Sign(b'('))
+            && kind(at + 1) == Some(&Sign(b')'))
+            && kind(at + 2) == Some(&Sign(b'('));
+        let end = if is_pointer { at - 2 } else { at };
+        let (mut types, mut only_storage, mut angles) = (0, true, 0_usize);
+        // The last name in front of `::`.
+        let mut class = None;
+        let mut from = head;
+        while from < end {
+            match &self.all[from].kind {
+                Directive(_) => {
+                    let rest = self.all[from..end].iter();
+                    from += rest.take_while(|token| token.kind != End).count();
+                }
+                Word("public" | "private" | "protected") if kind(from + 1) == Some(&Sign(b':')) => {
+                    from += 1;
+                }
+                Word("extern") if matches!(kind(from + 1), Some(Text(_))) => from += 1,
+                Word(name) if STATEMENTS.contains(name) => return false,
+                Word(name) if is_scope(from + 1) => {
+                    class = Some(*name);
+                    from += 2;
+                }
+                Word(name) if from + 1 < end && kind(from + 1) == Some(&Sign(b'(')) => {
+                    // `API(int) name(`, `__attribute__((cold)) int name(`
+                    let is_type = name.starts_with("__")
+                        || matches!(*name, "alignas" | "decltype" | "explicit" | "typeof")
+                        || is_in_capitals(name) && only_storage;
+                    from = behind(&self.all[..end], from + 1);
+                    if !is_type || self.all[from - 1].kind != Sign(b')') {
+                        return false;
+                    }
+                    types += 1;
+                    continue;
+                }
+                Word(name) => {
+                    types += 1;
+                    only_storage &= STORAGE.contains(name) || is_in_capitals(name);
+                    class = None;
+                }
+                // `[[nodiscard]]`
+                Sign(b'[') if kind(from + 1) == Some(&Sign(b'[')) => {
+                    let rest = self.all[from..end].iter();
+                    from += rest.take_while(|token| token.kind != Sign(b']')).count() + 1;
+                }
+                Sign(b'<') => angles += 1,
+                Sign(b'>') => angles = angles.saturating_sub(1),
+                Sign(b',') | Number(_) if angles > 0 => {}
+                Sign(b'*' | b'&') if types > 0 => {}
+                Sign(b':') if is_scope(from) => from += 1,
+                // What destroys an object.
+                Sign(b'~') if from + 1 == end => return true,
+                _ => return false,
+            }
+            from += 1;
+        }
+        // What makes an object is named like its class.
+        let around = match inside.map(|inside| &inside.scope) {
+            Some(Scope::Named(name)) => name.rsplit("::").next(),
+            _ => None,
+        };
+        types > 0 || class.or(around) == Some(word)
     }
 
     /// `EVP_##name`, of which only the start is known.
@@ -718,6 +799,11 @@ impl<'a> Reader<'a, '_> {
                 _ => None,
             })
         };
+        // `typedef enum hash : int {`
+        let is_plain = |token: &Token| matches!(token.kind, Word(_) | Sign(b':'));
+        if words().find(|word| *word != "typedef") == Some("enum") && head.iter().all(is_plain) {
+            return Some(Scope::Names);
+        }
         let mut first = words().skip_while(|word| *word == "inline");
         match first.next() {
             Some("namespace") => {
@@ -846,11 +932,20 @@ impl<'a> Reader<'a, '_> {
         // Without a call it can be a function that is handed on, or a type, a
         // size, or anything.
         if !is_call && !is_handed_on(word, next) {
-            return Some(());
+            // `run(SHA256)`, and `{ SHA1, SHA256 }`, which are functions of OpenSSL.
+            // `SHA256_DIGEST_LENGTH` isn't.
+            let ends = matches!(next, Some(Sign(b',' | b';' | b')' | b'}' | b']' | b':')));
+            let is_case = at.checked_sub(1).map(|at| &self.all[at].kind) == Some(&Word("case"));
+            let is_scope = self.all.get(at + 2).map(|token| &token.kind) == Some(&Sign(b':'))
+                && next == Some(&Sign(b':'));
+            let is_name = ends && !word.contains('_') && !is_case && !is_scope && !self.in_names;
+            if !is_name || !matches!(function(word), Some(Meaning::Uses(_))) {
+                return Some(());
+            }
         }
         let line = self.all[at].line;
         let place = |symbol: &str| place(self.file, Evidence::Source, line, symbol, caller);
-        if word.ends_with("_proto_version") && word.starts_with("SSL_") && word.contains("_set_") {
+        if sets_version(word) {
             for value in self.argument(at + 1, 1)? {
                 let version = match value {
                     Value::Name(name) => version(name),
@@ -867,7 +962,7 @@ impl<'a> Reader<'a, '_> {
         let meaning = match (function(word), self.nettle) {
             (None, true) => function(&format!("nettle_{word}")),
             // A macro in the headers of OpenSSL.
-            (None, _) if word == "EVP_RSA_gen" => Some(Meaning::Chooses(0, By::Bits("RSA"))),
+            (None, _) if word == RSA_GEN => Some(Meaning::Chooses(0, By::Bits("RSA"))),
             (known, _) => known,
         };
         match meaning {
@@ -1004,6 +1099,16 @@ fn is_handed_on(word: &str, next: Option<&Kind>) -> bool {
         && word.bytes().any(|byte| byte.is_ascii_lowercase())
         && !TYPES.iter().any(|end| lower.ends_with(end))
         && !matches!(next, Some(Word(_) | Sign(b'*')))
+}
+
+/// `SSL_CTX_set_min_proto_version` and the like.
+fn sets_version(word: &str) -> bool {
+    word.starts_with("SSL_") && word.contains("_set_") && word.ends_with("_proto_version")
+}
+
+/// What only its headers have, and no program calls.
+fn is_macro_of_openssl(word: &str) -> bool {
+    word == RSA_GEN || sets_version(word)
 }
 
 fn is_in_capitals(name: &str) -> bool {

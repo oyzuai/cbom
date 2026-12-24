@@ -2170,6 +2170,9 @@ fn csharp_source_is_read_as_csharp_reads_it() {
             &["RSA", "RSASSA-PSS", "SHA-256"]),
         ("X509Certificate2 c = null; c.GetRSAPrivateKey().Decrypt(d, RSAEncryptionPadding.Pkcs1);",
             &["RSA", "RSAES-PKCS1"]),
+        ("ECDsa.Create(ECCurve.CreateFromFriendlyName(\"nistP384\"));", &["ECDSA-P-384"]),
+        ("ECDsa.Create(ECCurve.CreateFromValue(\"1.2.840.10045.3.1.7\"));", &["ECDSA-P-256"]),
+        ("X25519DiffieHellman.GenerateKey();", &["X25519"]),
         ("unchecked { MD5.Create(); } goto end; end: SHA1.Create();", &["MD5", "SHA-1"]),
         ("HashAlgorithm.Create(\"SHA\" + 256);", &[]),
         ("HashAlgorithm.Create(\"SHA\" + \"256\");", &["SHA-256"]),
@@ -2210,6 +2213,7 @@ fn csharp_source_says_what_it_does_not_follow() {
         "class A { void F() { G().SignData(null); } }",
         "class A { void F(Other a) { a.ComputeHash(null); } }",
         "using System.Security.Cryptography; class A { void F(string a) { HashAlgorithm.Create(a); } }",
+        "using System.Security.Cryptography; class A { void F(string a) { ECCurve.CreateFromFriendlyName(a); } }",
         "using BCrypt.Net; class A { void F(string a) { BCrypt.HashPassword(a); } }",
         "using System.Runtime.InteropServices; class A { [DllImport(\"libcrypto\")] static extern int MD5(); }",
         "namespace Org.BouncyCastle.Crypto { class A { } }",
@@ -2230,6 +2234,29 @@ fn csharp_source_says_what_it_does_not_follow() {
         "{using} class A {{\n#if false\nit's {{ nothing\n#endif\nobject a = MD5.Create(); }}"
     );
     assert_eq!(used(&csharp_source(&never)), ["MD5"]);
+}
+
+#[test]
+fn projects_say_what_they_set_and_not_what_they_refer_to() {
+    let read = |line: &str| {
+        let text = format!("<Project>\n  <ItemGroup>\n    {line}\n  </ItemGroup>\n</Project>\n");
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+        let limits = Limits::default();
+        state(&walk::bytes(text.as_bytes(), "A.csproj", detectors, limits)).to_owned()
+    };
+    for line in [
+        r#"<Using Include="System.Security.Cryptography" />"#,
+        r#"<PackageReference Include="System.Security.Cryptography.Xml" Version="1.0.0" />"#,
+    ] {
+        assert_eq!(read(line), "covered", "{line}");
+    }
+    for line in [
+        r#"<Exec Command="openssl enc -aes-256-cbc" />"#,
+        r#"<Using Include="A" /><Exec Command="openssl enc -aes-256-cbc" />"#,
+    ] {
+        assert_ne!(read(line), "covered", "{line}");
+    }
 }
 
 #[test]
@@ -4286,6 +4313,7 @@ fn source_that_never_ends_ends_somewhere() {
 #[test]
 fn no_way_to_write_a_function_hides_what_it_calls() {
     let call = "g(EVP_md5());";
+    let begin = |body| format!("#define BEGIN {{\n#define END }}\nint f(int n) BEGIN {body} END");
     for (name, text) in [
         (
             "a.c",
@@ -4313,6 +4341,36 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
             "a.c",
             "int f() {\n#ifdef NEVER\n}\n#endif\nif (x) g(1); else EVP_md5(); }".into(),
         ),
+        ("a.c", begin("EVP_md5(); return 0;")),
+        ("a.c", begin("(void)EVP_md5();")),
+        ("a.c", begin("if (UNLIKELY(n)) EVP_md5();")),
+        ("a.c", begin("return CAST(const EVP_MD *) EVP_md5();")),
+        ("a.c", begin("__extension__ EVP_md5();")),
+        // Functions that are handed on, and have no `_`.
+        (
+            "a.c",
+            "int f() { hash *h = MD5; return h(d, n, o); }".into(),
+        ),
+        ("a.c", "static hash *table[] = { SHA1, MD5 };".into()),
+        ("a.c", "int f() { return run(MD5); }".into()),
+        ("a.c", "static void *p = (void *)&MD5;".into()),
+        (
+            "a.cpp",
+            "namespace a { static H h(k * MD5_Init(&c)); }".into(),
+        ),
+        (
+            "a.cpp",
+            "namespace a { static H h(AS(const void *) EVP_md5()); }".into(),
+        ),
+        // Compilers put lines together before they look at anything.
+        ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
+        ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
+        ("a.c", format!("int f() {{ /* a *\\\n/ {call} /* b */ }}")),
+        ("a.c", format!("int f() {{ /* a *\\\r\n/ {call} /* b */ }}")),
+        (
+            "a.c",
+            "int f(int n) <\\\n% if (UNLIKELY(n)) EVP_md5(); %\\\n>".into(),
+        ),
         ("a.cpp", "static H h(EVP_md5());".into()),
         ("a.cpp", "static H h(EVP_md5);".into()),
         (
@@ -4336,6 +4394,11 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
         "struct Table { const EVP_MD *(*EVP_md5)(void); };",
         "extern \"C\" { int MD5_Init(MD5_CTX *c); }",
         "namespace a { class MD5 { MD5(); ~MD5(); }; }",
+        "class MD5 { public: MD5(); }; inline MD5::MD5(); MD5::~MD5();",
+        "typedef enum hash { MD5, SHA1 } hash;",
+        "typedef int (*MD5_Init)(void *c);",
+        "__attribute__((cold)) extern int MD5_Init(MD5_CTX *c);",
+        "[[nodiscard]] static inline std::vector<int> a::MD5(const Text &text);",
     ] {
         let answer = scan("a.h", text.as_bytes(), Limits::default());
         assert!(!finds(&answer, "MD5"), "{text}: {answer}");
@@ -4349,7 +4412,7 @@ fn source_that_compilers_read_in_two_ways_says_so() {
         "#define H(x) EVP_##x()\nint f() { g(H(md5)); }",
         "#define H(x) x##_sha256()\nint f() { g(H(EVP)); }",
         "#define R\nint f() { const char *s = R\"x(\";\ng(EVP_md5()); //)x\";\n}",
-        "int f() { g(EVP_\\\nmd5()); }",
+        "#define BEGIN {\n#define END }\nint f() BEGIN int a = 1; a * MD5_Init(&c); END",
         "int f() { h(\"a??/\"); g(EVP_md5()); h(\"\"); }",
         "#ifdef NEVER\n}\n#endif\nLIKELY MD5_Init(&c);",
     ] {
@@ -5654,6 +5717,29 @@ fn webassembly_that_leaves_cryptography_to_its_host_is_reported() {
     let bytes = [WASM_MODULE, &wasm_section(2, import)].concat();
     let missed = unread(&scan("a.wasm", &bytes, Limits::default()));
     assert!(missed.contains("asks what runs it"), "{missed}");
+}
+
+#[test]
+fn webassembly_made_from_rust_names_its_crates() {
+    let data = b"\x01\x01\x60/a/argon2-0.5.3/src/block.rs /a/aes-gcm-0.10.3/src/lib.rs \
+        /a/snow-0.9.6/src/lib.rs /a/bcrypt-rust-1.0.2/src/lib.rs";
+    let bytes = [WASM_MODULE, &wasm_section(11, data)].concat();
+    let answer = scan("a.wasm", &bytes, Limits::default());
+    let expected = ["AES-GCM", "Argon2", "bcrypt"];
+    assert_eq!(wasm_names(&answer), expected);
+    let missed = unread(&answer);
+    assert!(
+        missed.contains("cryptography of their own: snow"),
+        "{missed}"
+    );
+    // In a script each of them is at its line.
+    let code = format!("a\nb = '{}'", base64(&bytes));
+    let answer = scan("a.js", code.as_bytes(), Limits::default());
+    assert_eq!(wasm_names(&answer), expected);
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    for one in found {
+        assert_eq!(one["occurrences"][0]["line"], 2, "{one}");
+    }
 }
 
 #[test]

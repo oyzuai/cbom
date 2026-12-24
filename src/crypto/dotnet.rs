@@ -718,6 +718,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 }
 
 const OWN: &str = "has cryptography of its own, which is only told by the names of its types";
+const CURVE_BY_NAME: &str = "a curve is chosen by its name when it runs";
+const BY_PASSWORD: &str = "protects a key by a password, and with what isn't told";
 const BY_NAME: &str = "an algorithm is chosen by its name when it runs";
 
 /// These take the name of an algorithm, or make whichever is the default.
@@ -818,6 +820,14 @@ impl Reader<'_> {
                 self.curve = super::algorithms::curve(tail);
                 return;
             }
+            // `ECCurve.CreateFromFriendlyName("nistP256")`
+            (CRYPTOGRAPHY, "ECCurve") if name.starts_with("CreateFrom") => {
+                self.curve = text.and_then(super::algorithms::curve);
+                if self.curve.is_none() {
+                    self.into.missed(&self.place.location, CURVE_BY_NAME);
+                }
+                return;
+            }
             (CRYPTOGRAPHY, "HashAlgorithmName") => {
                 let digest = hash(tail);
                 self.digest = digest.map(|digest| digest.name);
@@ -836,10 +846,23 @@ impl Reader<'_> {
             }
             (CRYPTOGRAPHY, _) if CHOOSES.contains(&(kind, name)) => chosen(member, text),
             (CRYPTOGRAPHY, "CngAlgorithm") => {
-                let (known, curve) = cng(tail);
+                // `new CngAlgorithm("ECDSA_P256")`
+                let is_new = name == ".ctor";
+                let (known, curve) = cng(if is_new { text.unwrap_or("") } else { tail });
+                if is_new && known.is_none() {
+                    self.into.missed(&self.place.location, BY_NAME);
+                }
                 self.curve = curve.or(self.curve);
                 known
             }
+            // With SHA-1 it can be the older scheme of PKCS #12, with 3DES.
+            (CRYPTOGRAPHY, "PbeParameters") if name == ".ctor" => match self.digest.take() {
+                Some("SHA-1") | None => {
+                    self.into.missed(&self.place.location, BY_PASSWORD);
+                    None
+                }
+                Some(_) => named("PBES2"),
+            },
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
                 if let Some(digest) = text.and_then(hash) {
                     let mut place = self.place.clone();
@@ -960,8 +983,15 @@ fn chosen(member: &Member, text: Option<&str>) -> Option<Algorithm> {
 fn cng(name: &str) -> (Option<Algorithm>, Option<&'static str>) {
     let curve = super::algorithms::curve;
     match name {
-        "Rsa" => (named("RSA"), None),
+        "Rsa" | "RSA" => (named("RSA"), None),
+        "AES" => (named("AES"), None),
         "ECDsa" | "ECDiffieHellman" => (algorithm(name, ""), None),
+        // As the system calls them: `ECDH_P256`.
+        _ if name.starts_with("ECDSA") || name.starts_with("ECDH") => {
+            let (kind, on) = name.split_once('_').unwrap_or((name, ""));
+            let on = curve(on);
+            (named(kind).map(|known| known.with(on)), on)
+        }
         _ if name.starts_with("ECD") => {
             let kind = name.trim_end_matches(|c: char| c == 'P' || c.is_ascii_digit());
             let on = curve(&name[kind.len()..]);
@@ -969,6 +999,9 @@ fn cng(name: &str) -> (Option<Algorithm>, Option<&'static str>) {
         }
         _ if name.starts_with("MLDsa") => (named("ML-DSA"), None),
         _ if name.starts_with("MLKem") => (named("ML-KEM"), None),
+        "CompositeMLDsa" | "ML-DSA" => (named("ML-DSA"), None),
+        "CompositeMLKem" | "ML-KEM" => (named("ML-KEM"), None),
+        "SlhDsa" => (named("SLH-DSA"), None),
         _ => (hash(name), None),
     }
 }
@@ -1076,6 +1109,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "Aes" | "Rijndael" if mode("Cbc") => "AES-CBC",
         "Aes" | "Rijndael" if mode("Cfb") => "AES-CFB",
         "Aes" | "Rijndael" if mode("Ecb") => "AES-ECB",
+        "Aes" if mode("KeyWrap") && !mode("Length") => "AES-KW",
         "Aes" | "Rijndael" => "AES",
         "AesCcm" => "AES-CCM",
         "AesGcm" => "AES-GCM",
@@ -1085,6 +1119,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "ECDiffieHellman" => "ECDH",
         "ECDsa" => "ECDSA",
         "HKDF" => "HKDF",
+        "Hpke" | "HpkeRecipient" | "HpkeSender" | "HpkeSuite" => "HPKE",
         "Kmac128" | "KmacXof128" => "KMAC128",
         "Kmac256" | "KmacXof256" => "KMAC256",
         // `CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pss` has an older one too.
@@ -1112,6 +1147,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "SP800108HmacCounterKdf" => "SP800-108",
         "SlhDsa" | "SlhDsaAlgorithm" => "SLH-DSA",
         "TripleDES" => "3DES",
+        "X25519DiffieHellman" => "X25519",
         other => return hash(other),
     })
 }

@@ -134,19 +134,24 @@ def check(name, one, library):
         raise ValueError(f"{name} has something else than text")
 
 
+# The page for people, and which releases the program may take as checked.
+WRITTEN = ("WATCHED.md", "knowledge/checked.json")
+
+
 def page(copy):
-    """Writes WATCHED.md, only with programs from main: this user has the keys, and a
+    """Writes what follows from the results, only with programs from main: this user has the keys, and a
     branch can be changed without a review."""
     with tempfile.TemporaryDirectory() as folder:
         packed = f"{folder}/watch.tar"
-        git("archive", f"--output={packed}", "origin/main", "watch", at=copy)
+        git("archive", f"--output={packed}", "origin/main", "watch", "knowledge", at=copy)
         with tarfile.open(packed) as archive:
             archive.extractall(folder, filter="data")
         shutil.rmtree(f"{folder}/watch/measured")
         shutil.copytree(copy / "watch/measured", f"{folder}/watch/measured")
         call = [sys.executable, f"{folder}/watch/watch.py", "report"]
         subprocess.run(call, cwd=folder, env={"PATH": os.environ["PATH"]}, check=True)
-        shutil.copy(f"{folder}/WATCHED.md", copy / "WATCHED.md")
+        for name in WRITTEN:
+            shutil.copy(f"{folder}/{name}", copy / name)
 
 
 def publish(state, folder):
@@ -167,7 +172,7 @@ def publish(state, folder):
         return
     page(copy)
     title = "Results of the release watch"
-    git("add", "watch/measured", "WATCHED.md", at=copy)
+    git("add", "watch/measured", *WRITTEN, at=copy)
     git("commit", "--quiet", "-m", title + "\n\n" + "\n".join(lines), at=copy)
     name = branch or f"{START}{datetime.now(timezone.utc):%Y%m%d-%H%M}"
     git("push", "--quiet", "origin", f"HEAD:refs/heads/{name}", at=copy)
