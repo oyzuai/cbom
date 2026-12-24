@@ -462,7 +462,7 @@ impl Detector for Cryptography {
     }
 
     fn version(&self) -> &'static str {
-        "37"
+        crate::WALKER
     }
 
     fn covers(&self) -> &'static [&'static str] {
