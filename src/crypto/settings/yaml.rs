@@ -49,7 +49,7 @@ struct Yaml<'t> {
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let is_template = text.contains("{{") || text.contains("{%");
     let filled;
-    let text = match is_template.then(|| template::fill(reader, text)) {
+    let text = match is_template.then(|| template::fill(reader, text, false)) {
         Some(Some(text)) => {
             filled = text;
             &filled
@@ -75,6 +75,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
+    yaml.tree.ansible(&yaml.documents);
     yaml.tree.plan();
     yaml.tree.tell(reader);
 }
@@ -247,7 +248,14 @@ impl<'t> Yaml<'t> {
                 self.next_line();
                 Ok(())
             }
-            _ => self.broken(),
+            // So is a text.
+            _ => {
+                let above = self.open.last().filter(|top| top.own.is_none());
+                match above.filter(|top| top.indent < column) {
+                    Some(&Entry { level, indent, .. }) => self.value(level, None, indent, made),
+                    None => self.broken(),
+                }
+            }
         }
     }
 

@@ -75,6 +75,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | CloudFormation | Template | In part, and it says so | 2 of 2 | 1 of 1 | 3 of 3 | – | – | 1 of 1 | – | – |
+| Ansible | Playbook and templates | In part, and it says so | 1 of 1 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | 2 of 2 | – | – |
 | PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
@@ -183,7 +184,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |
 | Pulumi, Bicep | Templates | Not yet | Not yet |
-| Ansible, Chef, Puppet | – | – | Not yet |
+| Ansible | Playbooks, roles, vaults | **Started** | **Started** |
+| Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |

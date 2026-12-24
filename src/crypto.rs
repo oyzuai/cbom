@@ -524,7 +524,13 @@ impl Detector for Cryptography {
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
-            Kind::Shared(language, form) => scripts::read(self, file, &marks, language, form)?,
+            Kind::Shared(language, form) => {
+                scripts::read(self, file, &marks, language, form)?;
+                // `sshd_config.erb` is Ruby in the settings of SSH.
+                if let Some(format) = settings::around(file.path, file.bytes) {
+                    settings::known(self, file, format, &marks);
+                }
+            }
             Kind::Python => python::read(self, file)?,
             Kind::PythonCompiled => python::compiled(self, file)?,
             Kind::Notebook => python::notebook(self, file)?,
