@@ -32,9 +32,10 @@ use std::{borrow::Cow, cell::Cell};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
-/// Changes when the walk reaches more files. Together with each detector's
-/// version and context it decides whether an earlier answer still holds.
-pub const WALKER: &str = "9";
+/// Changes with every line of this library, because `build.rs` makes it of them.
+/// Together with each detector's version and context it decides whether an
+/// earlier answer still holds.
+pub const WALKER: &str = env!("READER");
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
