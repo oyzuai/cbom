@@ -5,7 +5,7 @@
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
 # gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
-# terraform and bcprov.jar
+# terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
 set -euo pipefail
@@ -106,6 +106,7 @@ cp -r "$node_src/library" "$work/shipped/node_modules/planted-library"
   --bundle --minify --sourcemap --platform=node --outfile=dist/main.js)
 packed --transform 's,^\.,shipped,' -czf "$out/node-shipped.tar.gz" -C "$work/shipped/dist" .
 
+"$here/scripts.sh" "$out"
 # `src/python/run.py` runs what is planted against the real libraries.
 python3 -I "$here/python.py" "$here/src/python" "$out"
 

@@ -46,6 +46,8 @@ it is, and has a reader for each:
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
+- *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
+  the code itself is read, in packages, phar files and finished apps (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
@@ -126,6 +128,32 @@ A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find
 the file, line and function it was written in, and tells the program's own calls from
 those of a library in the bundle. Only the places of finds are looked up. A map is
 taken at its word, so it changes what is said about a find and never removes one.
+
+![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
+
+PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
+and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
+and functions, `scripts/program.rs` follows what a name stands for, and
+`scripts/table.rs` lists the calls that use cryptography and which argument decides
+what they do. A name has every value that the file gives it anywhere. It is open when
+it can have another one, such as the parameter of a method that other files can call,
+and then the answer lists what is known and says that an algorithm is chosen when it
+runs. A constant can be in another file, so those wait until all are read. A class or
+function of the file's own is not the library's, also when it has the same name. What
+is in `vendor/`, `gems/` and the like is a dependency's.
+The JavaScript in a page goes to its own reader, with a value where the PHP or Ruby was.
+A command that the program runs, as in `exec("openssl …")` or between backticks, goes to
+the reader for shell scripts. Commands, files and code that the program only puts together
+when it runs are reported as not known, and so are calls into compiled C code.
+
+A phar is a PHP program with an archive behind it. The walk opens it like any other
+(`src/phar.rs`).
+
+What this doesn't do: names other than constants are not followed from one file to
+another, so a helper in another file that is given the algorithm is reported as one
+that chooses it when it runs. A library that isn't in the table is only seen when its
+own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
+packed with bzip2 are reported as not read.
 
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 

@@ -66,7 +66,8 @@ them were made for these tests and are used nowhere else.
 [docs/settings.md](docs/settings.md) how settings and scripts are read, and
 [docs/source.md](docs/source.md) how source is joined to what ships.
 [docs/staying-current.md](docs/staying-current.md) proposes how it keeps up with new
-releases of libraries. That isn't built yet.
+releases of libraries. The part that measures them is in [watch/](watch/README.md), and
+[WATCHED.md](WATCHED.md) has what it found.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.

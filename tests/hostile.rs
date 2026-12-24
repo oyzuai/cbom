@@ -414,10 +414,13 @@ fn the_number_of_files_has_an_end() {
 fn a_name_that_leads_out_of_the_archive_is_only_a_name() {
     let answer = scan(
         "odd.zip",
-        &zip(&[("../../etc/evil.rb", b"require 'openssl'")]),
+        &zip(&[("../../etc/evil.swift", b"import CryptoKit")]),
         Limits::default(),
     );
-    assert!(unread(&answer).contains("Ruby is not read yet"), "{answer}");
+    assert!(
+        unread(&answer).contains("source code is not read yet"),
+        "{answer}"
+    );
 }
 
 #[test]
@@ -830,7 +833,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("tool", "#!/usr/bin/env ruby\nrequire 'openssl'\n"),
+        ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
             "a.ps1",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
@@ -1613,7 +1616,7 @@ fn many_reasons_make_a_short_answer() {
 
 #[test]
 fn a_name_cannot_act_on_the_terminal() {
-    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.rb";
+    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.swift";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
@@ -1621,7 +1624,7 @@ fn a_name_cannot_act_on_the_terminal() {
 
 #[test]
 fn names_stay_plain_text_in_sarif() {
-    let name = "../../../a [b](https://example.com) {0}.rb";
+    let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
     let class = asks("a/A[b](https://example.com){0}", DIGEST, "MD5");
     let found = scan(
