@@ -714,9 +714,9 @@ fn many_names_through_many_fields_end_somewhere() {
             let to = &fields[(index + 4999) % 5000][1];
             code.extend([&fields[index][0][..], to].concat());
         }
-        for index in 0..200 {
+        for (index, field) in fields.iter().enumerate().take(200) {
             let name = class.load(&format!("AES/{file}/{index}"));
-            code.extend([&name[..], &fields[index][1]].concat());
+            code.extend([&name[..], &field[1]].concat());
         }
         let ask = class.call(DIGEST, "getInstance", KIND);
         code.extend([&fields[4000][0][..], &ask].concat());
