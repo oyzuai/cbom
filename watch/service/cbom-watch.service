@@ -1,0 +1,30 @@
+[Unit]
+Description=Measures new releases for oyzu-cbom
+Requires=cbom-watch-source.service
+After=cbom-watch-source.service
+# A release that can't be measured must not hold back the others.
+OnSuccess=cbom-watch-publish.service
+OnFailure=cbom-watch-publish.service
+
+[Service]
+Type=oneshot
+User=cbom-watch
+StateDirectory=cbom-watch cbom-watch/results cbom-watch/tmp
+Environment=HOME=/var/lib/cbom-watch
+Environment=TMPDIR=/var/lib/cbom-watch/tmp
+Environment=PATH=/opt/cbom-watch/gvisor:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/cbom-watch/measure.sh /var/lib/cbom-source /var/lib/cbom-watch /var/lib/cbom-watch/results
+UMask=0022
+TimeoutStartSec=1h
+# A release may use all of this and no more, and gives way to everything else.
+MemoryMax=8G
+MemorySwapMax=0
+CPUQuota=400%
+TasksMax=2000
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/etc/cbom-watch -/var/lib/cbom-publish -/run/docker.sock

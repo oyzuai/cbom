@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Tests of what doesn't need a release: python3 watch/test_watch.py"""
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +17,9 @@ import reader
 import releases
 import report
 import watch
+
+sys.path.insert(0, str(Path(__file__).parent / "service"))
+import publish  # noqa: E402
 
 
 def found(name, *places, **properties):
@@ -46,6 +54,12 @@ class Releases(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "checksum"):
                         releases.unpacked("go", "1.27.5", cache)
             self.assertEqual(list(Path(cache).iterdir()), [])
+
+
+    def test_a_redirect_away_from_https(self):
+        request = releases.urllib.request.Request("https://x/y")
+        with self.assertRaisesRegex(ValueError, "away from https"):
+            releases.OnlyHttps().redirect_request(request, None, 302, "", {}, "http://x/y")
 
 
 class Hello(unittest.TestCase):
@@ -117,6 +131,19 @@ class Gaps(unittest.TestCase):
         self.assertEqual(watch.gaps(self.result(), before, {"gone": {"c": "removed"}}), [])
 
 
+class Run(unittest.TestCase):
+    def test_a_publisher_that_can_not_be_reached(self):
+        with tempfile.TemporaryDirectory() as folder:
+            measured = Path(folder) / "measured"
+            listed = mock.Mock(side_effect=lambda library, settings: ["1.27.5"] if library == "go" else 1 / 0)
+            result = {"library": "go", "names": {}, "new": [], "gaps": []}
+            arguments = mock.Mock(library=["java", "go"], version=None, again=False)
+            with (mock.patch.object(watch, "MEASURED", measured), mock.patch.object(releases, "listed", listed),
+                  mock.patch.object(watch, "measure", return_value=result), mock.patch.object(watch, "write")):
+                self.assertEqual(watch.work(arguments), 1)
+            self.assertEqual([path.name for path in measured.iterdir()], ["go-1.27.json"])
+
+
 class Report(unittest.TestCase):
     def test_a_name_can_not_change_the_page(self):
         lines = "".join(report.together(["silent about a.`</details>\n# Checked | yes", "couldn't try x: [a](http://b)"]))
@@ -125,6 +152,117 @@ class Report(unittest.TestCase):
             self.assertNotIn(sign, lines)
 
 
+class Publish(unittest.TestCase):
+    """What comes from the user that runs releases isn't trusted."""
+
+    good = {"library": "go", "version": "1.27.6", "platform": "x", "offers": {}, "defaults": None, "settings": [],
+            "names": {"a": "AES"}, "untried": {}, "new": [], "since": None, "gaps": []}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def put(self, name, value):
+        (self.folder / name).write_text(value if isinstance(value, str) else json.dumps(value))
+
+    def test_a_result(self):
+        self.put("go-1.27.json", self.good)
+        self.assertEqual(list(publish.results(self.folder)), ["go-1.27.json"])
+
+    def test_the_results_that_we_have(self):
+        self.assertGreater(len(publish.results(watch.MEASURED)), 10)
+
+    def test_what_is_no_result(self):
+        wrong = [{"library": "rust"}, {"version": "1.27.6\n# x"}, {"more": 1}, {"names": {"a": 1}}, {"offers": {"a": []}}]
+        for name, value in [("run.sh", "id"), ("go-1.27.json", "[]"), *(("go-1.27.json", {**self.good, **one}) for one in wrong)]:
+            self.put(name, value)
+            with self.subTest(value), self.assertRaises(ValueError):
+                publish.results(self.folder)
+            (self.folder / name).unlink()
+
+    def test_a_link(self):
+        with tempfile.NamedTemporaryFile("w") as other:
+            json.dump(self.good, other)
+            other.flush()
+            (self.folder / "go-1.27.json").symlink_to(other.name)
+            with self.assertRaises(OSError):
+                publish.results(self.folder)
+
+
+class PullRequest(unittest.TestCase):
+    """The whole way, with a repository in a folder in the place of GitHub."""
+
+    def git(self, *arguments, at):
+        return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *arguments],
+                              cwd=at, check=True, capture_output=True, text=True).stdout.strip()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.state, self.source, self.results = (self.folder / name for name in ("state", "source", "results"))
+        for path in (self.state, self.source, self.results):
+            path.mkdir()
+        (self.folder / "github").write_text("a-key")
+        ours = self.folder / "ours"
+        shutil.copytree(watch.HERE, ours / "watch", ignore=shutil.ignore_patterns("__pycache__"))
+        self.git("init", "--quiet", "-b", "main", at=ours)
+        self.git("add", ".", at=ours)
+        self.git("commit", "--quiet", "-m", "a", at=ours)
+        self.origin = self.folder / "origin.git"
+        self.git("clone", "--quiet", "--bare", str(ours), str(self.origin), at=self.folder)
+        self.opened = []
+        for patch in (mock.patch.object(publish, "ADDRESS", str(self.origin)), mock.patch.object(publish, "github", self.github),
+                      mock.patch.dict("os.environ", {"CREDENTIALS_DIRECTORY": str(self.folder)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def github(self, path, body=None):
+        if body:
+            self.opened.append(body)
+            return {"html_url": "x"}
+        return [{"head": {"ref": one["head"], "repo": {"full_name": publish.REPOSITORY}}} for one in self.opened]
+
+    def measured(self, version):
+        """What the watch does with the source that it got."""
+        publish.source(self.state, self.source)
+        for path in (self.source / "watch/measured").iterdir():
+            shutil.copy(path, self.results)
+        path = self.results / "go-1.27.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "version": version}))
+        publish.publish(self.state, self.results)
+
+    def test_from_a_release_to_a_pull_request(self):
+        before = self.git("rev-parse", "main", at=self.origin)
+        self.measured("1.27.5")
+        self.assertEqual(self.opened, [], "nothing was new")
+        self.measured("1.27.6")
+        self.measured("1.27.7")
+        self.assertEqual(len(self.opened), 1, "the second one goes with the first")
+        branch = self.opened[0]["head"]
+        self.assertEqual(self.git("rev-list", "--count", f"main..{branch}", at=self.origin), "2")
+        changed = self.git("diff", "--name-only", "main", branch, at=self.origin).split()
+        self.assertEqual(changed, ["WATCHED.md", "watch/measured/go-1.27.json"])
+        self.assertIn("| Go | 1.27.7 |", self.git("show", f"{branch}:WATCHED.md", at=self.origin))
+        self.assertEqual(self.git("rev-parse", "main", at=self.origin), before)
+        publish.source(self.state, self.source)
+        self.assertEqual(json.loads((self.source / "watch/measured/go-1.27.json").read_text())["version"], "1.27.7")
+
+    def test_programs_only_come_from_main(self):
+        self.measured("1.27.6")
+        other = self.folder / "other"
+        self.git("clone", "--quiet", "-b", self.opened[0]["head"], str(self.origin), str(other), at=self.folder)
+        (other / "watch/watch.py").write_text("raise SystemExit('bad')")
+        self.git("commit", "--quiet", "-am", "b", at=other)
+        self.git("push", "--quiet", at=other)
+        publish.source(self.state, self.source)
+        self.assertNotIn("bad", (self.source / "watch/watch.py").read_text())
+        self.measured("1.27.7")
+        self.assertIn("| Go | 1.27.7 |", self.git("show", f"{self.opened[0]['head']}:WATCHED.md", at=self.origin))
+
+
+@unittest.skipIf(os.getuid() == 0, "the box is only made by an ordinary user")
 class Box(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -133,10 +271,14 @@ class Box(unittest.TestCase):
 
     def test_it_has_no_network_and_none_of_our_settings(self):
         with mock.patch.dict("os.environ", {"A_SECRET": "x"}):
-            text = box.run(["sh", "-c", "env; ls /sys/class/net /home /root 2>&1; cat /proc/net/dev"], self.work)
+            text = box.run(["sh", "-c", "env; ls /home /root /etc 2>&1; cat /proc/net/dev; echo a > /dev/null"], self.work)
         self.assertNotIn("A_SECRET", text)
         self.assertNotIn("eth0", text)
+        self.assertNotIn("passwd", text)
         self.assertIn("cannot access '/home'", text)
+
+    def test_its_kernel_is_not_ours(self):
+        self.assertNotEqual(box.run(["cat", "/proc/version"], self.work), Path("/proc/version").read_text())
 
     def test_it_writes_nowhere_else(self):
         given = self.work / "given"
@@ -148,9 +290,16 @@ class Box(unittest.TestCase):
         self.assertEqual(list(given.iterdir()), [])
         self.assertFalse(Path("/usr/c").exists())
 
-    def test_it_ends(self):
-        with self.assertRaisesRegex(box.Failed, "more than 1 seconds"):
-            box.run(["sleep", "30"], self.work, seconds=1)
+    def test_it_ends_and_leaves_nothing_running(self):
+        with mock.patch.object(tempfile, "tempdir", self.folder.name):
+            with self.assertRaisesRegex(box.Failed, "more than 2 seconds"):
+                box.run(["sleep", "30"], self.work, seconds=2)
+        for path in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                program, _, rest = path.read_bytes().partition(b"\0")
+                self.assertFalse(b"runsc" in program and self.folder.name.encode() in rest, rest)
+            except OSError:
+                pass  # It ended while we looked.
         with self.assertRaisesRegex(box.Failed, "ended with 3"):
             box.run(["sh", "-c", "exit 3"], self.work)
 
