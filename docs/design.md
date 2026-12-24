@@ -10,6 +10,27 @@ that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
 Reaching one is reported as something that wasn't read.
 
+**What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
+reader for each format. It gives the files in a package back to the walk, so every
+limit holds for them too, and pays for each step it takes, so that millions of empty
+entries have an end. Scripts that run when a package is installed, and its signature,
+are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files are
+opened by libraries, which get no more memory than the header asks for, and nothing
+at all if that is too much.
+
+Whatever stands behind the end of something is a file too, called `(behind the end)`.
+No decoder decides that the rest doesn't matter: each reads one stream, and the walk
+goes on with what is left. A member of an `ar` archive that calls itself a table of
+names is only passed over if it is one.
+
+**Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
+link to something that is in it says nothing new. One that leads out of it is reported,
+since nobody has seen what is there. The layers of an image count as one here, and so
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
+because the system makes what is in those.
+
+![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
 reports the file. So a picture has to begin like one, text has to be text to its end,
@@ -206,7 +227,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, .NET metadata, DER and Go tables are written here.
+- The parsers for class files, .NET metadata, DER, Go tables and packages are
+  written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.

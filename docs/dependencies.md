@@ -8,6 +8,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | adler2 v2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | aho-corasick v1.1.5 | Unlicense OR MIT |
 | block-buffer v0.12.3 | MIT OR Apache-2.0 |
+| bzip2 v0.6.1 | MIT OR Apache-2.0 |
 | cfg-if v1.0.5 | MIT OR Apache-2.0 |
 | const-oid v0.10.3 | Apache-2.0 OR MIT |
 | constant_time_eq v0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
@@ -22,7 +23,10 @@ Everything that is compiled into the tool, with its licence. Made with
 | hybrid-array v0.4.16 | MIT OR Apache-2.0 |
 | indexmap v2.15.0 | Apache-2.0 OR MIT |
 | itoa v1.0.19 | MIT OR Apache-2.0 |
+| libbz2-rs-sys v0.2.8 | bzip2-1.0.6 |
 | libc v0.2.192 | MIT OR Apache-2.0 |
+| lz4_flex v0.14.2 | MIT |
+| lzma-rust2 v0.27.0 | Apache-2.0 |
 | memchr v2.8.4 | Unlicense OR MIT |
 | miniz_oxide v0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | object v0.41.1 | Apache-2.0 OR MIT |
