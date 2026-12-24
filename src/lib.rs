@@ -20,6 +20,7 @@ pub mod crypto;
 pub mod cyclonedx;
 pub mod join;
 mod links;
+mod phar;
 pub mod sarif;
 mod unpack;
 pub mod walk;

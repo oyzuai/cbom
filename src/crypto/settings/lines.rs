@@ -91,7 +91,7 @@ fn uncommented(value: &str) -> &str {
 }
 
 /// Lines with those that a `\` at their end continues, and the number of the first.
-fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
+pub(super) fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
     let mut rows: Vec<(u32, Cow<str>)> = Vec::new();
     let mut goes_on = false;
     for (number, row) in (1..).zip(text.lines()) {
@@ -109,7 +109,7 @@ fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
 }
 
 /// `$dir`, `${dir}` and `$ENV::HOME`.
-fn variables(value: &str) -> String {
+pub(super) fn variables(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(at) = rest.find('$') {

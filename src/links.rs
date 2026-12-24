@@ -12,10 +12,18 @@ use std::{
 /// apart any more count as leading out.
 const MAX_PATHS: usize = 4 << 20;
 const MAX_TEXT: usize = 32 << 20;
+/// Longer paths than Linux opens, and deeper ones than anybody has, are not kept
+/// either. Each step of a path takes time, and an archive can have a million paths.
+const MAX_NAME: usize = 4096;
+const MAX_DEEP: usize = 256;
+/// What a byte of a path costs: every second one can be a step.
+const BYTE: usize = 8;
 /// As many as Linux follows.
 const MAX_STEPS: usize = 40;
 /// What is in these is made while the system runs, so there is no file to read.
 const MADE: [&str; 4] = ["dev", "proc", "run", "sys"];
+/// But not in these: for each program that runs they are the disk of the machine.
+const OUTSIDE: [&str; 2] = ["root", "cwd"];
 
 /// The paths of all archives, as sums that begin with what the archive is in: the
 /// layers of an image have their files at the same place, and so do the two parts of
@@ -42,6 +50,15 @@ fn steps(path: &str) -> impl DoubleEndedIterator<Item = &str> {
     path.split('/').filter(|step| !matches!(*step, "" | "."))
 }
 
+fn is_kept(path: &str) -> bool {
+    path.len() <= MAX_NAME && steps(path).nth(MAX_DEEP).is_none()
+}
+
+/// What it takes to keep a path.
+pub fn work(archive: &str, name: &str) -> usize {
+    archive.len() + BYTE * name.len().min(MAX_NAME)
+}
+
 impl Links {
     fn top(&self, archive: &str) -> u64 {
         let around = archive.rsplit_once("!/").map_or("", |(around, _)| around);
@@ -54,6 +71,9 @@ impl Links {
 
     /// A file or a folder is here, and so is every folder that it is in.
     pub fn there(&mut self, archive: &str, name: &str) {
+        if !is_kept(name) {
+            return;
+        }
         let mut path = vec![self.top(archive)];
         for step in steps(name) {
             if step == ".." {
@@ -74,7 +94,7 @@ impl Links {
             _ => self.archive.insert(archive.into()).clone(),
         };
         let size = name.len() + to.len() + size_of::<(u64, Link)>();
-        if self.text + size > MAX_TEXT {
+        if self.text + size > MAX_TEXT || !is_kept(name) || !is_kept(to) {
             *self.lost.entry(archive).or_default() += 1;
             return;
         }
@@ -115,7 +135,7 @@ impl Links {
             left.extend(steps(&link.name).rev().skip(1));
         }
         let mut followed = 0;
-        if !pay(link.to.len() + link.name.len() + 64) {
+        if !pay(BYTE * (link.to.len() + link.name.len()) + 64) {
             return false;
         }
         while let Some(step) = left.pop() {
@@ -130,7 +150,7 @@ impl Links {
                 continue;
             };
             followed += 1;
-            if followed > MAX_STEPS || !pay(link.to.len() + 64) {
+            if followed > MAX_STEPS || !pay(BYTE * link.to.len() + 64) {
                 return false;
             }
             if link.to.starts_with('/') {
@@ -141,9 +161,17 @@ impl Links {
         let is_made = |first: &u64| MADE.iter().any(|name| self.below(path[0], name) == *first);
         // A disk image for a Mac has this link, to drop the app on.
         let is_apps = path.len() == 2 && path[1] == self.below(path[0], "Applications");
+        let is_outside = || {
+            let mut steps = path[1..].windows(2);
+            steps.any(|two| {
+                OUTSIDE
+                    .iter()
+                    .any(|name| self.below(two[0], name) == two[1])
+            })
+        };
         path.len() == 1
             || is_apps
             || self.there.contains(&path[path.len() - 1])
-            || path.get(1).is_some_and(is_made)
+            || path.get(1).is_some_and(is_made) && !is_outside()
     }
 }
