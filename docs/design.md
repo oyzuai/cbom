@@ -159,6 +159,8 @@ at nothing in the artifact is open, as in Java.
 - A program that Python starts (`subprocess`, `os.system`) is put together word by
   word (`commands.rs`), with a mark for what can't be told, and read by the reader
   for shell scripts.
+- A connection to an `https` address is TLS, also when a library such as `requests`
+  opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
 - A checkout and a wheel give the same finds: callers are spelled by the name a

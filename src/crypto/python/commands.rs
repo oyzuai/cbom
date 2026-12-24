@@ -22,7 +22,7 @@ pub(super) enum Takes {
     /// One text or list.
     Whole,
     /// A mode, the path, and then the arguments from the program's own name on,
-    /// either in a list or each by itself. The last can be the environment.
+    /// either in a list or each by itself. The environment can follow.
     Path {
         mode: bool,
         list: bool,
@@ -56,7 +56,7 @@ pub(super) fn starts(path: &str) -> Option<Takes> {
                     mode: name.starts_with("spawn"),
                     list: how.starts_with('v'),
                     own_name: true,
-                    environment: how.ends_with('e') && how.starts_with('l'),
+                    environment: how.ends_with('e'),
                 });
             }
             if name.starts_with("posix_spawn") {
@@ -64,7 +64,7 @@ pub(super) fn starts(path: &str) -> Option<Takes> {
                     mode: false,
                     list: true,
                     own_name: true,
-                    environment: false,
+                    environment: true,
                 });
             }
             matches!(name, "system" | "startfile") || name.starts_with("popen")
@@ -84,6 +84,22 @@ pub(super) fn starts(path: &str) -> Option<Takes> {
         _ => false,
     };
     is_whole.then_some(Takes::Whole)
+}
+
+/// Whether this has the settings that a program gives to the ones it starts, or
+/// a dictionary that can have them.
+pub(super) fn is_environment(path: &str) -> bool {
+    matches!(
+        path,
+        "os.environ" | "os.environ.copy()" | "builtins.dict()" | "copy.copy()" | "copy.deepcopy()"
+    )
+}
+
+/// Settings by their names, and whether these are all.
+#[derive(Default)]
+pub(super) struct Settings {
+    pub all: Vec<(String, String)>,
+    pub is_open: bool,
 }
 
 /// The words of a command, and whether these are all.
@@ -174,7 +190,7 @@ impl Program<'_> {
                 environment,
             } => {
                 let mut places = &places[usize::from(mode).min(places.len())..];
-                if environment && !is_spread {
+                if environment && !list && !is_spread {
                     places = &places[..places.len().saturating_sub(1)];
                 }
                 let path = places.first().copied();
@@ -207,6 +223,128 @@ impl Program<'_> {
             }
         }
         out
+    }
+
+    /// The settings that a call gives to the program that it starts.
+    pub(super) fn environment(&mut self, call: (u32, u32), takes: Takes) -> Settings {
+        let (module, number) = call;
+        let args = &self.modules[module as usize].calls[number as usize].args;
+        let is_env =
+            |pass: &Pass| matches!(pass, Pass::Name(name) if self.names.text(*name) == "env");
+        let named = args.iter().find(|(pass, _)| is_env(pass));
+        let mut places = args.iter().filter(|(pass, _)| *pass == Pass::Place);
+        let place = match takes {
+            Takes::Path {
+                mode,
+                list: true,
+                environment: true,
+                ..
+            } => places.nth(2 + usize::from(mode)),
+            Takes::Path {
+                environment: true, ..
+            } => places.next_back(),
+            _ => None,
+        };
+        let mut out = Settings::default();
+        if let Some((_, at)) = named.or(place) {
+            self.settings(module, *at, 0, &mut out);
+        }
+        out
+    }
+
+    /// The names and values in a dictionary. What is taken from the program's own
+    /// environment is there without it too.
+    pub(super) fn settings(&mut self, module: u32, at: At, deep: u32, out: &mut Settings) {
+        if deep > MAX_DEEP || out.all.len() > MAX_LENGTH || self.steps == 0 {
+            out.is_open = true;
+            return;
+        }
+        let terms = self.terms(module, at);
+        out.is_open |= terms.is_empty();
+        for term in terms.iter() {
+            match *term {
+                Term::Many(module, at) => {
+                    let whole = self.whole(module, at);
+                    out.is_open |= !whole.is_all;
+                    for (module, at) in whole.parts.iter().copied() {
+                        self.pairs(module, at, deep, out);
+                    }
+                }
+                Term::Library { path, from } if is_environment(self.names.text(path)) => {
+                    let of = self.names.text(path).to_owned();
+                    let more = self.added.get(&(path, from)).cloned().unwrap_or_default();
+                    // What the program sets for itself is told there.
+                    if of != "os.environ" {
+                        for (module, at) in more {
+                            self.settings(module, at, deep + 1, out);
+                        }
+                    }
+                    let (Some((module, call)), false) = (from, of.starts_with("os.")) else {
+                        continue;
+                    };
+                    let args = &self.modules[module as usize].calls[call as usize].args;
+                    for (pass, at) in args {
+                        match *pass {
+                            Pass::Name(name) => {
+                                let name = self.names.text(name).to_owned();
+                                self.setting(name, module, *at, out);
+                            }
+                            _ => self.settings(module, *at, deep + 1, out),
+                        }
+                    }
+                }
+                Term::Nothing => {}
+                _ => out.is_open = true,
+            }
+        }
+    }
+
+    fn pairs(&mut self, module: u32, at: At, deep: u32, out: &mut Settings) {
+        let here = &self.modules[module as usize];
+        let Node::Dict(from, count) = here.nodes[at as usize] else {
+            out.is_open = true;
+            return;
+        };
+        for pair in here.part(from, count).as_chunks::<2>().0 {
+            self.steps = self.steps.saturating_sub(4);
+            if out.all.len() > MAX_LENGTH || self.steps == 0 {
+                out.is_open = true;
+                return;
+            }
+            // `{**others}`
+            if let Node::Each(others) = here.nodes[pair[1] as usize] {
+                self.settings(module, others, deep + 1, out);
+                continue;
+            }
+            for name in self.word(module, pair[0]) {
+                match name.contains([OPEN, OPEN_NAMED]) {
+                    true => out.is_open = true,
+                    false => self.setting(name, module, pair[1], out),
+                }
+            }
+        }
+    }
+
+    /// `os.putenv(name, value)`
+    pub(super) fn put(&mut self, call: (u32, u32), out: &mut Settings) {
+        let (module, number) = call;
+        let args = &self.modules[module as usize].calls[number as usize].args;
+        let [(Pass::Place, name), (Pass::Place, value)] = args[..] else {
+            out.is_open = true;
+            return;
+        };
+        for name in self.word(module, name) {
+            match name.contains([OPEN, OPEN_NAMED]) {
+                true => out.is_open = true,
+                false => self.setting(name, module, value, out),
+            }
+        }
+    }
+
+    fn setting(&mut self, name: String, module: u32, at: At, out: &mut Settings) {
+        for value in self.word(module, at) {
+            out.all.push((name.clone(), value));
+        }
     }
 
     /// What the value is as a command.
@@ -253,8 +391,8 @@ impl Program<'_> {
                         // `"openssl md5 x".split()`, `"openssl {}".format(x)`
                         ("split", []) => return self.follow(module, object, deep + 1, out),
                         ("format", _) => {
-                            if let [text] = &self.word(module, object)[..] {
-                                return out.push(Some(Start::Line(filled(text))));
+                            if let [text] = &self.word(module, at)[..] {
+                                return out.push(Some(Start::Line(text.clone())));
                             }
                         }
                         // `" ".join(command)`
@@ -399,7 +537,7 @@ impl Program<'_> {
     }
 
     /// Everything that a word can be, with a mark for what can't be told.
-    fn word(&mut self, module: u32, at: At) -> Vec<String> {
+    pub(super) fn word(&mut self, module: u32, at: At) -> Vec<String> {
         let terms = self.terms(module, at);
         let texts = terms.iter().map_while(|term| match term {
             Term::Text(text) => Some(self.names.text(*text).to_owned()),
@@ -419,6 +557,20 @@ impl Program<'_> {
         if let Node::Join(from, count) = here.nodes[value as usize] {
             if let Some(line) = self.joined(module, here.part(from, count), 0) {
                 return vec![line];
+            }
+        }
+        // `"https://{}".format(name)`
+        if let Node::Call(number) = here.nodes[value as usize] {
+            let function = here.calls[number as usize].function;
+            if let Node::Attr(object, method) = here.nodes[function as usize] {
+                let is_format = self.names.text(method) == "format";
+                if let (true, Node::Text(text)) = (is_format, here.nodes[object as usize]) {
+                    let text = self.names.text(text);
+                    self.steps = self.steps.saturating_sub(1 + text.len() as u64 / 64);
+                    if text.len() <= MAX_LENGTH {
+                        return vec![filled(text)];
+                    }
+                }
             }
         }
         vec![self.mark(module, at, &texts).to_string()]

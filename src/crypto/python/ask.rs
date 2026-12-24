@@ -3,10 +3,11 @@
 use super::{
     super::{
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
-        settings::{self, Place},
+        settings::{self, Place, Start},
         shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
-    commands::{self, Takes},
+    commands::{self, Settings, Takes},
+    connections::{self, Address},
     flow::{is_table, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node},
@@ -20,6 +21,9 @@ const RUNS: &str = "runs code that it puts together when it runs";
 const COMMANDS: &str = "runs other programs, and which ones can't be told";
 /// How much work the commands of all files may be.
 const MAX_COMMANDS: usize = 64 << 20;
+const ENVIRONMENT: &str = "gives settings to other programs that are only known when it runs";
+const HANDED: &str = "gives an https address to something that isn't known, maybe to use TLS";
+const ADDRESS: &str = "connects to an address that is only known when it runs, maybe with TLS";
 const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
 struct Asker<'a, 'p> {
@@ -125,6 +129,20 @@ impl Asker<'_, '_> {
                 self.found(algorithm, None, "its constants", Evidence::LibraryName);
             }
         }
+        for put in &module.puts {
+            let into = self.program.terms(self.module, put.into);
+            let is_own = |term: &Term| {
+                matches!(term, Term::Library { path, from: None }
+                    if self.program.names.text(*path) == "os.environ")
+            };
+            if into.iter().any(is_own) {
+                (self.line, self.scope) = (put.line, 0);
+                let mut settings = Settings::default();
+                let more = put.more;
+                self.program.settings(self.module, more, 0, &mut settings);
+                self.set(&settings);
+            }
+        }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
             (self.line, self.scope) = (call.line, call.scope);
@@ -138,7 +156,7 @@ impl Asker<'_, '_> {
                         }
                         self.called(&path, from.unwrap_or(here), number as u32, call);
                     }
-                    Term::Open => self.on_unknown(call),
+                    Term::Open => self.on_unknown(number as u32, call),
                     _ => {}
                 }
             }
@@ -278,15 +296,40 @@ impl Asker<'_, '_> {
 
     /// A method of something that can't be told. A few say enough by themselves,
     /// or by what they are given.
-    fn on_unknown(&mut self, call: &Asks) {
+    fn on_unknown(&mut self, number: u32, call: &Asks) {
         if self.is_unnamed(call.function) {
             self.missed(NAMES);
         }
-        let Node::Attr(_, name) = self.here().nodes[call.function as usize] else {
+        let Node::Attr(object, name) = self.here().nodes[call.function as usize] else {
             return;
         };
         let name = self.program.names.text(name).to_owned();
         self.method(&name, call);
+        // A dictionary isn't meant, nor a library that was looked at already.
+        let object = self.program.terms(self.module, object);
+        let is_open = object.is_empty() || object.contains(&Term::Open);
+        if is_open
+            && !object
+                .iter()
+                .any(|term| matches!(term, Term::Library { .. }))
+        {
+            self.handed(&name, number);
+        }
+    }
+
+    /// An https address that is given to something that isn't known.
+    fn handed(&mut self, method: &str, number: u32) {
+        let Some((last, names)) = connections::is_method(method) else {
+            return;
+        };
+        // The way to ask can come before the address, as in `requests`.
+        let is_tls = |at| {
+            let addresses = self.program.address((self.module, number), (at, names));
+            addresses.contains(&Address::Tls)
+        };
+        if (0..=last).any(is_tls) {
+            self.missed(HANDED);
+        }
     }
 
     /// Whether it is something of `globals()[name]`, and the name can't be told.
@@ -380,6 +423,23 @@ impl Asker<'_, '_> {
             "builtins.exec" | "builtins.eval" => return self.runs(call),
             _ => {}
         }
+        if let Some(place) = connections::opens(path) {
+            for address in self.program.address((self.module, number), place) {
+                match address {
+                    Address::Plain => {}
+                    Address::Tls => self.place(tls(), None, path, Evidence::OwnCall, None),
+                    Address::Open => self.missed(ADDRESS),
+                }
+            }
+        }
+        if !libraries::is_basic(path) && !libraries::is_known(path) {
+            self.handed(libraries::last_name(path), number);
+        }
+        if path == "os.putenv" {
+            let mut settings = Settings::default();
+            self.program.put((self.module, number), &mut settings);
+            return self.set(&settings);
+        }
         if let Some(takes) = commands::starts(path) {
             return self.starts(takes, number, call);
         }
@@ -445,23 +505,39 @@ impl Asker<'_, '_> {
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
         let commands = self.program.commands((self.module, number), takes);
-        let caller = self.caller();
+        let settings = self.program.environment((self.module, number), takes);
+        self.set(&settings);
         for command in commands {
-            let Some(command) = command else {
-                self.missed(COMMANDS);
-                continue;
-            };
-            let modules = self.program.modules;
-            let here = &modules[self.module as usize];
-            let place = Place {
-                path: &here.path,
-                line: self.line,
-                caller: &caller,
-                installed: here.installed,
-                is_fed,
-            };
-            settings::started(self.into, &self.budget, &place, command);
+            match command {
+                Some(command) => self.started(Some(command), is_fed, &[]),
+                None => self.missed(COMMANDS),
+            }
         }
+    }
+
+    /// Settings for the programs that this one starts, or for itself.
+    fn set(&mut self, settings: &Settings) {
+        if settings.is_open {
+            self.missed(ENVIRONMENT);
+        }
+        if !settings.all.is_empty() {
+            self.started(None, false, &settings.all);
+        }
+    }
+
+    fn started(&mut self, start: Option<Start>, is_fed: bool, settings: &[(String, String)]) {
+        let caller = self.caller();
+        let modules = self.program.modules;
+        let here = &modules[self.module as usize];
+        let place = Place {
+            path: &here.path,
+            line: self.line,
+            caller: &caller,
+            installed: here.installed,
+            is_fed,
+            settings,
+        };
+        settings::started(self.into, &self.budget, &place, start);
     }
 
     /// The text that is run would have to be read as a program too.
@@ -496,6 +572,9 @@ impl Asker<'_, '_> {
     fn mentioned(&mut self, path: &str, renamed: bool) {
         if matches!(path, "builtins.exec" | "builtins.eval") && !renamed {
             return self.missed(RUNS);
+        }
+        if connections::opens(path).is_some_and(|(at, _)| at != usize::MAX) && !renamed {
+            return self.missed(ADDRESS);
         }
         if commands::starts(path).is_some() && !renamed {
             return self.missed(COMMANDS);
