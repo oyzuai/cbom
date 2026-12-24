@@ -1,0 +1,80 @@
+# Settings and scripts
+
+Much cryptography is chosen outside any program: the versions of TLS a server takes,
+the ciphers it offers, the kind of key a certificate gets, whether a disk is
+encrypted. This is how those files are read. The code is in `src/crypto/settings.rs`
+and the folder beside it.
+
+![A file goes to the reader for its language, which gives settings and commands to a table of what they mean](settings.svg)
+
+| Language | Files |
+| --- | --- |
+| YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, any other |
+| Terraform | `.tf`, `.tfvars`, `.hcl` |
+| Dockerfile | Its commands, variables and the scripts in it |
+| nginx | By what is in the file, since its settings have no name of their own |
+| Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
+| SSH | `sshd_config`, `ssh_config` |
+| Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
+| SQL | Functions that hash and encrypt, how passwords are kept, TLS |
+
+A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
+in Terraform, SQL in a command. It goes to its own reader, and what is found has the
+line in the file it was written in.
+
+## One table for all
+
+Each reader only takes its language apart. What a setting means is in one place,
+`settings/meaning.rs`, because `ssl_ciphers`, `sslCiphers` and
+`nginx.ingress.kubernetes.io/ssl-ciphers` are the same thing. Names of algorithms,
+suites and groups are in `settings/names.rs`.
+
+A list of cipher suites is taken apart: each finding of TLS has the suites, and the
+algorithms in them are findings of their own at the same place. Such a finding has the
+evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
+is the script's `own-call`.
+
+## What isn't known
+
+- **A variable or a template chooses it.** `algorithm = var.kind` and
+  `{{ .Values.cipher }}` are reported as chosen when it is used. A default that is
+  written beside the choice isn't taken for the answer.
+- **It is a group.** What `HIGH`, `DEFAULT` or a cloud's ready-made policy has in it
+  depends on the program that reads it, so it is reported as left to that. Versions of
+  TLS that a policy's own documentation gives are listed.
+- **It isn't understood.** A setting that names cryptography in a way that no rule
+  fits is reported with its name and line.
+- **It is not written correctly.** The file is reported from the line on where reading
+  it ended.
+- **A script runs what isn't written in it.** `eval "$X"`, `curl … | sh` and
+  `"$TOOL" x` are reported as running a command that is only known when it runs, and
+  `. ./other.sh` as running a script that is not there, unless a file with that name
+  was read, wherever it is.
+
+`!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
+of a list is.
+
+A few settings only say *on*. Where a provider's documentation names the algorithm, as
+Amazon's does for its disks and databases, it is listed. In China some of Amazon's
+services use others, which can't be told from the file. Everywhere else it is reported
+as encryption without an algorithm.
+
+## Secrets
+
+These files are full of passwords. The value of a setting is never written into the
+answer, neither in a finding nor in what wasn't read: only the name of the setting, the
+line and, when it is one, the name of an algorithm from this tool's own tables.
+Names are shown: of settings, of the resources they belong to, and of the programs a
+script starts. A password that someone uses as such a name would be seen. A
+Secret of Kubernetes is only looked through for certificates and keys. The tests put a
+password into every place where one can be, and look for it in all that is written.
+
+## Choices
+
+- The parsers are written here. A general one stops at the first template, has no lines
+  for its values, or can be made to take minutes. These read what settings are written
+  in, and report the rest.
+- Names are cut to 256 letters where they are read, and what calls itself has a limit
+  to its depth, so that a small file can't take minutes or all memory.
+- Reading settings alone never makes a file of a program count as read. A script and a
+  file of SQL do count, since they are the program.

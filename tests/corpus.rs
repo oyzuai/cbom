@@ -74,7 +74,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Signature, "Signatures and their keys"),
     (Kind::KeyExchange, "Key exchange"),
     (Kind::Password, "Password and key derivation"),
-    (Kind::Protocol, "TLS"),
+    (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
     (Kind::PrivateKey, "Private keys"),
 ];
@@ -115,8 +115,16 @@ struct Planned {
     forms: String,
     /// The stack of the cases above that show that the artifact is read.
     artifact: Option<String>,
+    source: Source,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Source {
     /// Whether it has source that is worth reading.
-    source: bool,
+    Meant(bool),
+    /// The stack of the cases that show that it is read.
+    Read(String),
 }
 
 /// By group.
@@ -532,24 +540,30 @@ fn planned(out: &mut String) {
         .unwrap();
         out.push_str("| --- | --- | --- | --- |\n");
         for planned in all {
-            let mut cases = CORPUS.cases.iter();
+            let is_read = |of: &str| {
+                CORPUS.cases.iter().any(|case| {
+                    case.stack == of && case.coverage != "not-covered" && !case.planted.is_empty()
+                })
+            };
             let of = planned.artifact.as_deref();
-            let is_read = cases.any(|case| {
-                Some(&*case.stack) == of
-                    && case.coverage != "not-covered"
-                    && !case.planted.is_empty()
-            });
             started.extend(of);
-            let artifact = match (is_read, &*planned.forms) {
+            let artifact = match (of.is_some_and(is_read), &*planned.forms) {
                 (_, "-") => "–",
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
             let mut joined = CORPUS.joined.iter();
-            let source = match joined.any(|joined| Some(&*joined.stack) == of) {
-                true => "**Started**",
-                false if planned.source => "Not yet",
-                false => "–",
+            let source = match &planned.source {
+                Source::Read(of) => {
+                    started.insert(of);
+                    is_read(of)
+                }
+                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+            };
+            let source = match (source, &planned.source) {
+                (true, _) => "**Started**",
+                (false, Source::Meant(false)) => "–",
+                (false, _) => "Not yet",
             };
             let (name, forms) = (
                 &planned.name,

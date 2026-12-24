@@ -454,11 +454,13 @@ fn an_archive_behind_something_else_is_opened() {
         "two.jar",
         &[zip(&[("c.txt", b"hello")]), jar.clone()].concat(),
     );
-    is_reported(
+    // The script that starts it is read by itself.
+    let answer = is_not_overlooked(
         "run.jar",
-        &[b"#!/bin/sh\n", &jar[..]].concat(),
-        "scripts are not read",
+        &[b"#!/bin/sh\nsha1sum x\nexit 0\n", &jar[..]].concat(),
     );
+    let found = answer["findings"].to_string();
+    assert!(found.contains("MD5") && found.contains("SHA-1"), "{answer}");
     let inside = [b"GIF89a", &jar[..], &[0; 70_000]].concat();
     is_reported("picture.gif", &inside, "an archive in it");
 }
@@ -588,7 +590,6 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("run", "#!/bin/sh\nsha256sum x\n"),
         ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
         (
             "a.ps1",
@@ -601,11 +602,16 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         ),
         // They begin like a picture or a sound, or are called documentation.
         ("id3.py", "ID3 = 1\nimport hashlib\n"),
-        ("LICENSE", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("x.css", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
-        ("tool.map", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
+    }
+    // A script is one, whatever it is called.
+    for name in ["run", "LICENSE", "x.css", "tool.map", "values.yaml"] {
+        let answer = scan(name, b"#!/bin/sh\nmd5sum x\n", Limits::default());
+        assert!(
+            answer["findings"].to_string().contains("MD5"),
+            "{name}: {answer}"
+        );
     }
 }
 

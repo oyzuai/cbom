@@ -1,0 +1,75 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-ciphers: "ECDHE-RSA-CHACHA20-POLY1305:!aNULL"
+spec:
+  tls:
+    - hosts: [web.example]
+      secretName: web-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: web
+spec:
+  secretName: web-tls
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: internal
+spec:
+  secretName: internal-tls
+  signatureAlgorithm: SHA512WithRSA
+  privateKey:
+    algorithm: RSA
+    size: 4096
+---
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources: [secrets]
+    providers:
+      - secretbox:
+          keys:
+            - name: key1
+              secret: cGxhbnRlZC1wbGFudGVkLXBsYW50ZWQtcGxhbnRlZA==
+      - aescbc:
+          keys:
+            - name: key2
+              secret: cGxhbnRlZC1wbGFudGVkLXBsYW50ZWQtcGxhbnRlZA==
+      - identity: {}
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  servers:
+    - port: {number: 443, name: https, protocol: HTTPS}
+      tls: {mode: SIMPLE, minProtocolVersion: TLSV1_2, credentialName: edge}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: job
+spec:
+  containers:
+    - name: job
+      image: example/job
+      command: ["/bin/sh", "-c", "openssl dgst -sha3-512 /data/in"]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: web-tls
+type: kubernetes.io/tls
+data:
+  tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJpVENDQVMrZ0F3SUJBZ0lVTnR0M2ZHV2I5dkgrVWJQektsazFPRWUvMEJJd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T2MyVmpjbVYwTG1WNFlXMXdiR1V3SUJjTk1qWXhNakkwTURFME9ETTNXaGdQTWpFeQpOakV4TXpBd01UUTRNemRhTUJreEZ6QVZCZ05WQkFNTURuTmxZM0psZEM1bGVHRnRjR3hsTUZrd0V3WUhLb1pJCnpqMENBUVlJS29aSXpqMERBUWNEUWdBRXd5WGtaYkZnUzc0cGZHdVdPc3FETzMzVW1IQ1NsSHZGNWVINUgzazMKVXpad0ZZeG9ITFhYWDNkUzltR0VNM1o3dTBpeUhCc2dDUm5MakE1bzhETjdSS05UTUZFd0hRWURWUjBPQkJZRQpGRmZXNXhOYUptRVZvdHVPclRVWTBzeGhqdnBxTUI4R0ExVWRJd1FZTUJhQUZGZlc1eE5hSm1FVm90dU9yVFVZCjBzeGhqdnBxTUE4R0ExVWRFd0VCL3dRRk1BTUJBZjh3Q2dZSUtvWkl6ajBFQXdJRFNBQXdSUUloQUpJYVM2YWsKcTR4SFJjakFya3FuL3pKb2dGRnNpa2R4TnVLR0hEOFR0Skw1QWlBTzlDUXRYM3FtNHFueGR3RmRoaEs5aWVRVwp2eTJzdlhsYkx5dEpKVi9qRVE9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+  tls.key: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZ0h4VXBPa09qSXMwamw3blEKa3dKclBnUlVtVmY1aVRoQ0ZuTFhaa1dyQkN5aFJBTkNBQVRESmVSbHNXQkx2aWw4YTVZNnlvTTdmZFNZY0pLVQplOFhsNGZrZmVUZFRObkFWakdnY3RkZGZkMUwyWVlRemRudTdTTEljR3lBSkdjdU1EbWp3TTN0RQotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg==
+  password: aHVudGVyMi1odW50ZXIyCg==

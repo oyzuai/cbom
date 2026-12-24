@@ -95,6 +95,8 @@ const ALGORITHMS: &[Row] = &[
     ("AES-GCM", "ae", Some("AES"), None),
     ("AES-KW", "key-wrap", Some("AES"), None),
     ("AES-OFB", "block-cipher", Some("AES"), None),
+    ("AES-SIV", "ae", Some("AES"), None),
+    ("AES-XTS", "block-cipher", Some("AES"), None),
     ("ARIA", "block-cipher", Some("ARIA"), None),
     ("Argon2", "kdf", Some("Argon2"), None),
     ("BLAKE2b", "hash", Some("BLAKE2"), None),
@@ -190,6 +192,7 @@ const ALGORITHMS: &[Row] = &[
     ("Whirlpool", "hash", Some("Whirlpool"), None),
     ("Salsa20", "stream-cipher", Some("Salsa20"), None),
     ("Twofish", "block-cipher", Some("Twofish"), None),
+    ("UMAC", "mac", Some("UMAC"), None),
     // A mode was seen, and the cipher in it couldn't be told.
     ("Unknown cipher", "block-cipher", None, None),
     ("X-Wing", "kem", None, None),
@@ -198,6 +201,8 @@ const ALGORITHMS: &[Row] = &[
     ("XChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
+    // One half of the usual key exchange of SSH.
+    ("sntrup761", "kem", None, None),
 ];
 
 const MODES: &[(&str, &str)] = &[
