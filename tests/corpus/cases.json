@@ -1833,6 +1833,11 @@
       "stack": "Go",
       "source": "go",
       "artifact": "go-joined.zst"
+    },
+    {
+      "stack": "Node.js",
+      "source": "node",
+      "artifact": "node-shipped.tar.gz"
     }
   ]
 }
