@@ -28,13 +28,17 @@ pub(super) fn text(into: &mut Cryptography, file: &File) {
 
 /// Whether the names in a text can be others than they look like.
 fn is_unclear(text: &str) -> bool {
-    // The older form is no XML, and `\U0053` is a letter in it.
-    if !text.contains("<plist") {
+    // The older form is no XML, and `\U0053` is a letter in it. Apple tells the two
+    // apart by how they start.
+    let start = text.trim_start_matches('\u{feff}').trim_start();
+    if !start.starts_with('<') {
         return text.contains('\\');
     }
     let head = text.split("<plist").next().unwrap_or(text);
-    let encoding = head.split_once("encoding=").map(|(_, name)| name);
-    let encoding = encoding.map(|name| name.trim_start_matches(['"', '\'']));
+    let encoding = head.split_once("encoding").map(|(_, name)| {
+        let name = name.trim_start().trim_start_matches('=').trim_start();
+        name.trim_start_matches(['"', '\''])
+    });
     let is_known = encoding.is_none_or(|name| {
         ["utf-8", "us-ascii", "iso-8859-1"].iter().any(|one| {
             let start = name.get(..one.len());

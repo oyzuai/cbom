@@ -373,6 +373,7 @@ fn found(
         true => Evidence::DependencyCall,
         false => Evidence::OwnCall,
     };
+    let shown = |name: &str| crate::printable(&super::name(name));
     let place = |evidence, symbol: &str, caller: Option<&str>| {
         let swift = caller.and_then(|name| {
             let name = name.strip_prefix('_').unwrap_or(name);
@@ -390,10 +391,11 @@ fn found(
             evidence,
             location: file.path.to_owned(),
             line: None,
-            symbol: symbol.to_owned(),
-            caller: swift
-                .or(told.map(|(name, _)| name))
-                .or_else(|| caller.map(swift::plain)),
+            symbol: shown(symbol),
+            caller: match told {
+                Some((name, _)) => Some(name),
+                None => swift.or(caller.map(swift::plain)).map(|name| shown(&name)),
+            },
             source: None,
         }
     };

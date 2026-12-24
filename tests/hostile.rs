@@ -5457,6 +5457,77 @@ fn a_use_of_cryptokit_that_is_not_known_is_said_not_to_be_read() {
     }
 }
 
+/// What a hash or an HMAC gave back says which it was.
+#[test]
+fn a_digest_of_cryptokit_names_its_algorithm() {
+    for (name, algorithm) in [
+        ("$s9CryptoKit12SHA256DigestV11descriptionSSvg", "SHA-256"),
+        ("$s9CryptoKit12SHA384DigestV11descriptionSSvg", "SHA-384"),
+        ("$s9CryptoKit12SHA512DigestV11descriptionSSvg", "SHA-512"),
+        ("$s9CryptoKit14SHA3_256DigestV11descriptionSSvg", "SHA3-256"),
+        ("$s9CryptoKit8InsecureO9MD5DigestV11descriptionSSvg", "MD5"),
+        (
+            "$s9CryptoKit8InsecureO10SHA1DigestV11descriptionSSvg",
+            "SHA-1",
+        ),
+        (
+            "$s9CryptoKit24HashedAuthenticationCodeV11descriptionSSvg",
+            "HMAC",
+        ),
+    ] {
+        let answer = scan("app", &with_names(&[name], &[], b""), Limits::default());
+        assert_eq!(used(&answer), [algorithm], "{name}: {answer}");
+    }
+}
+
+/// The name of who calls comes from the program, in one of Rust as well.
+#[test]
+fn a_caller_cant_change_how_a_text_is_shown() {
+    let program = built("c-linux-names.zst");
+    let number = |at: usize, size: usize| {
+        let bytes = program[at..at + size].iter().rev();
+        bytes.fold(0, |all, byte| all << 8 | usize::from(*byte))
+    };
+    let (headers, count) = (number(40, 8), number(60, 2));
+    let mut headers = (0..count).map(|index| headers + 64 * index);
+    let symbols = headers.find(|at| number(at + 4, 4) == 2).unwrap();
+    let texts = number(40, 8) + 64 * number(symbols + 40, 4);
+    let start = number(texts + 24, 8);
+    let rows = number(symbols + 24, 8);
+    let mut rows = (rows..rows + number(symbols + 32, 8)).step_by(24);
+    let main = rows
+        .find(|row| program[start + number(*row, 4)..].starts_with(b"main\0"))
+        .unwrap();
+    for name in [
+        "$s5Vault12\u{202e}Keys\x1b[2JV4sealyyF",
+        "_ZN5Vault12\u{202e}Keys\x1b[2J4seal17h0123456789abcdefE",
+        "seal\u{202e}\x1b[2J",
+    ] {
+        for rest in ["", "/library/core/src/panicking.rs /library/std/src/rt.rs"] {
+            // Its texts go on to the end of the file, where the name is.
+            let mut program = program.clone();
+            let at = (program.len() - start) as u32;
+            program[main..main + 4].copy_from_slice(&at.to_le_bytes());
+            program.extend(name.as_bytes());
+            program.push(0);
+            let size = (program.len() - start) as u64;
+            program[texts + 32..texts + 40].copy_from_slice(&size.to_le_bytes());
+            program.extend(rest.as_bytes());
+            let answer = scan("app", &program, Limits::default());
+            let found = answer["findings"]["cryptography"].as_array().unwrap();
+            let places = found
+                .iter()
+                .flat_map(|one| one["occurrences"].as_array().unwrap());
+            let callers: Vec<_> = places
+                .filter_map(|place| place["caller"].as_str())
+                .collect();
+            let said = callers.concat();
+            assert!(said.contains("\\u{202e}"), "{name:?}: {callers:?}");
+            assert!(!said.contains(['\u{202e}', '\x1b']), "{callers:?}");
+        }
+    }
+}
+
 /// All of Apple's libraries are in one place, but on Linux that place is for all.
 #[test]
 fn a_library_by_its_place_on_linux_is_said_to_be_missing() {
@@ -5545,6 +5616,13 @@ fn settings_of_an_app_are_read_or_said_not_to_be() {
         ),
         "{ NSAppTransportSecurity = { NSAllowsArbitraryLoads = YES; }; }".into(),
         r#"{ "NSAppTransport\U0053ecurity" = { NSAllowsArbitraryLoads = YES; }; }"#.into(),
+        // What it says of XML is in a comment.
+        "// <plist>\n{ \"NSAppTransport\\123ecurity\" = { A = YES; }; }".into(),
+        "/* <plist version=\"1.0\"> */ { \"NSAppTransport\\U0053ecurity\" = { }; }".into(),
+        list(
+            "<?xml version = \"1.0\" encoding = \"UTF-7\"?>",
+            "NSAppTransport+AFM-ecurity",
+        ),
     ] {
         for name in ["Info.plist", "Info.PLIST"] {
             let answer = scan(name, secure.as_bytes(), Limits::default());
@@ -5555,6 +5633,7 @@ fn settings_of_an_app_are_read_or_said_not_to_be() {
         list(head, "CFBundleIdentifier"),
         list(head, "Terms &amp; conditions"),
         "{ CFBundleIdentifier = \"com.example.app\"; }".into(),
+        list("\u{feff}<?xml version='1.0' encoding = 'utf-8'?>\n", "A"),
     ] {
         let answer = scan("Info.plist", plain.as_bytes(), Limits::default());
         assert_eq!(state(&answer), "covered", "{plain}: {answer}");
