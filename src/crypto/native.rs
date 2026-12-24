@@ -14,7 +14,7 @@ pub(super) mod source;
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
-    marks, Cryptography, Evidence, File, Occurrence,
+    marks, rust, Cryptography, Evidence, File, Occurrence,
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
@@ -84,36 +84,23 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
-    let names = Names::read(&object, file)?;
-    into.needs_libraries(&object, file, &names);
-    found(into, file, &object, &names);
+    // One that has Rust in it can have code of others, too.
+    let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
+    match Names::read(&object, file) {
+        Ok(names) => {
+            into.needs_libraries(&object, file, &names);
+            found(into, file, &object, &names, rust.as_ref());
+        }
+        // What is Rust was read.
+        Err(why) if rust.is_some() => into.missed(file.path, why),
+        Err(why) => return Err(why),
+    }
     match code {
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
     }
     Ok(())
-}
-
-/// The libraries of C and C++ in a program, or used by it, for the readers of
-/// other languages: what they can't tell is reported.
-// The reader of Rust programs comes with a change of its own.
-#[allow(dead_code)]
-pub(super) fn libraries(into: &mut Cryptography, file: &File) {
-    if is_fat(file.bytes) {
-        let _ = each_processor(file, |part| {
-            libraries(into, part);
-            Ok(())
-        });
-        return;
-    }
-    let Ok(object) = object::File::parse(file.bytes) else {
-        return into.missed(file.path, BROKEN);
-    };
-    match Names::read(&object, file) {
-        Ok(names) => found(into, file, &object, &names),
-        Err(why) => into.missed(file.path, why),
-    }
 }
 
 fn is_fat(bytes: &[u8]) -> bool {
@@ -362,8 +349,15 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
     is_library || of_system
 }
 
-/// Everything that the names tell, and the fixed tables of what has no name.
-fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
+/// Everything that the names tell, and the fixed tables of what has no name. Those
+/// in Rust programs were looked at before.
+fn found(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    rust: Option<&rust::Callers>,
+) {
     let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
         true => Evidence::DependencyCall,
@@ -372,13 +366,25 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
     // Who asks, and where that is in the source.
     type Site = (Option<String>, Option<String>);
     let nobody: Site = (None, None);
-    let place = |evidence, symbol: &str, (caller, source): &Site| Occurrence {
-        evidence,
-        location: file.path.to_owned(),
-        line: None,
-        symbol: symbol.to_owned(),
-        caller: caller.clone(),
-        source: source.clone(),
+    let place = |evidence, symbol: &str, (caller, source): &Site| {
+        let told = caller
+            .as_ref()
+            .zip(rust)
+            .map(|(caller, rust)| rust.told(caller, file.budget));
+        let evidence = match (evidence, &told) {
+            (Evidence::OwnCall, Some((_, true))) => Evidence::DependencyCall,
+            _ => evidence,
+        };
+        Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: symbol.to_owned(),
+            caller: told
+                .map(|(name, _)| name)
+                .or_else(|| caller.as_deref().map(names::readable)),
+            source: source.clone(),
+        }
     };
     let mut reasons = BTreeSet::new();
     let mut any = false;
@@ -421,7 +427,7 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
             let function = code.as_ref().and_then(|code| code.function(call.at));
-            (function.map(names::readable), lines.get(&call.at).cloned())
+            (function.map(str::to_owned), lines.get(&call.at).cloned())
         };
         let mut callers: BTreeSet<Site> = calls.iter().map(caller).collect();
         if callers.is_empty() || callers.len() > 1 {
@@ -527,7 +533,13 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
         }
     }
     let any_named = any || !own.is_empty();
-    match unnamed(object, file, &own) {
+    own.extend(rust.into_iter().flat_map(|rust| &rust.found));
+    let mut unnamed = unnamed(object, file, &own);
+    if let (Some((all, _)), Some(_)) = (&mut unnamed, rust) {
+        // The tables were looked at before, and the instructions weren't.
+        all.retain(|one| one.name == "AES");
+    }
+    match unnamed {
         Some((all, by_processor)) => {
             for algorithm in all {
                 into.found(
@@ -1000,6 +1012,7 @@ fn is_plain(name: &str) -> bool {
         "libbz2",
         "libcap-ng",
         "libcap",
+        "libcharset",
         "libedit",
         "libexpat",
         "libffi",
@@ -1038,6 +1051,8 @@ fn is_plain(name: &str) -> bool {
         "libzstd",
         // What every Windows has.
         "api-ms-win-",
+        // Gives random numbers to every program made with Rust.
+        "bcryptprimitives",
         "comctl32",
         "comdlg32",
         "dbghelp",

@@ -29,6 +29,35 @@ const BEHIND: &[&str] = &[
     "const", "final", "noexcept", "override", "requires", "throw", "volatile",
 ];
 const MAX_SCOPES: usize = 10_000;
+/// More than any real file has, and what fits into memory.
+const MAX_TOKENS: usize = 1 << 23;
+const SPLIT: &str = "breaks words across lines, which are not put together";
+const TRIGRAPHS: &str = "has `??/`, which only some compilers take for a backslash";
+const RAW: &str = "has a raw text, which only some compilers of C know";
+const PASTED: &str = "puts names of cryptographic functions together with a macro";
+const BRACES: &str = "has braces that don't match, so not every call is clear";
+/// How the names of cryptographic functions start, for those that are only
+/// complete once a macro was used.
+const PASTES: &[&str] = &[
+    "AES_", "BCrypt", "CC_", "CCHmac", "CRYPTO_", "DES_", "EVP_", "HMAC_", "MD5", "RSA_", "SHA",
+    "crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "psa_", "wc_",
+];
+/// Words in front of a call, where a declaration has its type.
+const STATEMENTS: &[&str] = &[
+    "and",
+    "case",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "do",
+    "else",
+    "goto",
+    "not",
+    "or",
+    "return",
+    "sizeof",
+    "throw",
+];
 const MAX_SCOPE_NAME: usize = 1_000;
 
 /// Whether a file is in one of these languages, by the end of its name. `m` is
@@ -70,17 +99,41 @@ fn is_letter(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
 }
 
-/// `None` if a comment or text doesn't end.
-fn tokens(source: &str) -> Option<Vec<Token<'_>>> {
+/// The other ways to write a character, and how long they are.
+fn digraph(rest: &[u8]) -> Option<(u8, usize)> {
+    Some(match rest {
+        // `<::` is `<` and `::`, as in `vector<::app::Key>`.
+        [b'<', b':', b':', after, ..] if !matches!(after, b':' | b'>') => return None,
+        [b'<', b'%', ..] => (b'{', 2),
+        [b'%', b'>', ..] => (b'}', 2),
+        [b'<', b':', ..] => (b'[', 2),
+        [b':', b'>', ..] => (b']', 2),
+        [b'%', b':', ..] => (b'#', 2),
+        [b'?', b'?', b'<', ..] => (b'{', 3),
+        [b'?', b'?', b'>', ..] => (b'}', 3),
+        [b'?', b'?', b'(', ..] => (b'[', 3),
+        [b'?', b'?', b')', ..] => (b']', 3),
+        [b'?', b'?', b'=', ..] => (b'#', 3),
+        _ => return None,
+    })
+}
+
+/// `None` if a comment or text doesn't end. No more than [`MAX_TOKENS`].
+fn tokens<'a>(
+    source: &'a str,
+    is_c: bool,
+    reasons: &mut BTreeSet<&'static str>,
+) -> Option<Vec<Token<'a>>> {
     let bytes = source.as_bytes();
     let mut out: Vec<Token> = Vec::new();
     let (mut at, mut line) = (0, 1_u32);
     // Whether only space was on this line so far, and whether the preprocessor
     // has it.
     let (mut starts, mut directive) = (true, false);
-    while at < bytes.len() {
+    while at < bytes.len() && out.len() < MAX_TOKENS {
         let rest = &bytes[at..];
         let begin = line;
+        let other = digraph(rest);
         let mut push = |kind| out.push(Token { kind, line: begin });
         match rest {
             [b'\n', ..] => {
@@ -95,7 +148,13 @@ fn tokens(source: &str) -> Option<Vec<Token<'_>>> {
             // A line that goes on in the next.
             [b'\\', b'\n', ..] | [b'\\', b'\r', b'\n', ..] => {
                 line += 1;
-                at += if rest[1] == b'\r' { 3 } else { 2 };
+                let length = if rest[1] == b'\r' { 3 } else { 2 };
+                let is_inside = |byte: Option<&u8>| byte.is_some_and(|byte| is_letter(*byte));
+                if is_inside(at.checked_sub(1).map(|at| &bytes[at])) && is_inside(rest.get(length))
+                {
+                    reasons.insert(SPLIT);
+                }
+                at += length;
                 continue;
             }
             [byte, ..] if byte.is_ascii_whitespace() => {
@@ -121,8 +180,8 @@ fn tokens(source: &str) -> Option<Vec<Token<'_>>> {
                 at += inside.len();
                 continue;
             }
-            [b'#', ..] if starts => {
-                let mut end = 1;
+            _ if starts && (rest[0] == b'#' || matches!(other, Some((b'#', _)))) => {
+                let mut end = other.map_or(1, |(_, length)| length);
                 while matches!(rest.get(end), Some(b' ' | b'\t')) {
                     end += 1;
                 }
@@ -200,6 +259,9 @@ fn tokens(source: &str) -> Option<Vec<Token<'_>>> {
                 at += end;
                 if word.ends_with('R') && word.len() < 4 && bytes.get(at) == Some(&b'"') {
                     // R"mark(text)mark"
+                    if is_c {
+                        reasons.insert(RAW);
+                    }
                     let open = source[at..].find('(').filter(|open| *open < 20)?;
                     let end = format!("){}\"", &source[at + 1..at + open]);
                     let inside = &source[at + open + 1..];
@@ -212,8 +274,9 @@ fn tokens(source: &str) -> Option<Vec<Token<'_>>> {
                 }
             }
             [byte, ..] => {
-                push(Sign(*byte));
-                at += 1;
+                let (sign, length) = other.unwrap_or((*byte, 1));
+                push(Sign(sign));
+                at += length;
             }
             [] => break,
         }
@@ -239,7 +302,6 @@ fn number(text: &[u8]) -> Option<u64> {
 }
 
 /// What a brace opens.
-#[derive(Clone, PartialEq, Debug)]
 enum Scope {
     /// A namespace or class, by its name.
     Named(Rc<str>),
@@ -250,22 +312,66 @@ enum Scope {
     Nothing,
 }
 
+/// The braces that are open somewhere, from the innermost out.
+struct Inside {
+    scope: Scope,
+    outer: Around,
+    depth: usize,
+    /// The same without those that change nothing.
+    braces: usize,
+    function: Option<Rc<str>>,
+}
+type Around = Option<Rc<Inside>>;
+
+fn braces(around: &Around) -> usize {
+    around.as_ref().map_or(0, |inside| inside.braces)
+}
+
+/// An `#if` that is open.
+struct Sides {
+    /// What was around it: its other side starts anew.
+    before: Around,
+    /// How many braces were open at the end of a side of it.
+    ended: Option<usize>,
+    /// Whether a side is read now, and not one that is never built.
+    is_read: bool,
+    has_else: bool,
+}
+
+impl Sides {
+    /// The end of one side. `false` if it has other braces open than one before.
+    fn ends(&mut self, around: &Around) -> bool {
+        if !self.is_read {
+            return true;
+        }
+        let open = braces(around);
+        *self.ended.get_or_insert(open) == open
+    }
+}
+
 /// Every value that a name is given in the file.
 type Values<'a> = HashMap<&'a str, Vec<&'a [Token<'a>]>>;
 
 pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let source = String::from_utf8_lossy(file.bytes);
-    let all = tokens(&source).ok_or(DAMAGED)?;
+    let name = file.name().to_ascii_lowercase();
+    let is_c = name.ends_with(".c") || name.ends_with(".m");
+    let mut reasons = BTreeSet::new();
+    if source.contains("??/") {
+        reasons.insert(TRIGRAPHS);
+    }
+    let all = tokens(&source, is_c, &mut reasons).ok_or(DAMAGED)?;
     let mut reader = Reader {
         into,
         file,
         values: values(&all),
         all: &all,
         nettle: source.contains("<nettle/"),
-        reasons: BTreeSet::new(),
+        reasons,
         chooses: false,
+        is_unclear: false,
     };
-    let whole = reader.go();
+    let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {
@@ -352,8 +458,11 @@ fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
 fn is_declared(all: &[Token], at: usize) -> bool {
     let mut before = all[..at].iter().rev().map(|token| &token.kind);
     match before.next() {
-        Some(Word(word)) => *word != "return",
-        Some(Sign(b'*')) => matches!(before.next(), Some(Word(_) | Sign(b'*'))),
+        Some(Word(word)) => !STATEMENTS.contains(word),
+        Some(Sign(b'*' | b'&')) => match before.next() {
+            Some(Word(word)) => !STATEMENTS.contains(word),
+            next => matches!(next, Some(Sign(b'*'))),
+        },
         _ => false,
     }
 }
@@ -367,38 +476,57 @@ struct Reader<'a, 'b> {
     nettle: bool,
     reasons: BTreeSet<&'static str>,
     chooses: bool,
+    /// Whether a function that is known was taken for a declaration.
+    is_unclear: bool,
 }
 
 impl<'a> Reader<'a, '_> {
     /// Through the whole file once. `None` if it takes too much work.
     fn go(&mut self) -> Option<()> {
-        let mut scopes: Vec<Scope> = Vec::new();
-        // The scopes at each `#if` that is open: its other side starts anew.
-        let mut sides: Vec<Vec<Scope>> = Vec::new();
+        let mut around: Around = None;
+        let mut sides: Vec<Sides> = Vec::new();
+        let mut matches = true;
         let mut head = 0;
+        // Whether there was a `=` since then.
+        let mut is_value = false;
         let mut at = 0;
         while at < self.all.len() {
             let token = &self.all[at];
             match &token.kind {
                 Directive(word) => {
+                    self.file.budget.spend(32)?;
                     match *word {
                         "if" | "ifdef" | "ifndef" => {
-                            if self.is_never(at) {
+                            let is_never = self.is_never(at);
+                            sides.push(Sides {
+                                before: around.clone(),
+                                ended: None,
+                                is_read: !is_never,
+                                has_else: false,
+                            });
+                            if is_never {
                                 at = self.other_side(at);
-                                sides.push(scopes.clone());
                                 continue;
                             }
-                            self.file.budget.spend(scopes.len() * 32 + 32)?;
-                            sides.push(scopes.clone());
                         }
                         "else" | "elif" | "elifdef" | "elifndef" => {
-                            self.file.budget.spend(scopes.len() * 32 + 32)?;
-                            if let Some(before) = sides.last() {
-                                scopes.clone_from(before);
+                            if let Some(side) = sides.last_mut() {
+                                matches &= side.ends(&around);
+                                around.clone_from(&side.before);
+                                side.is_read = true;
+                                side.has_else |= *word == "else";
                             }
                         }
                         "endif" => {
-                            sides.pop();
+                            if let Some(mut side) = sides.pop() {
+                                matches &= side.ends(&around);
+                                if !side.has_else {
+                                    // None of its sides can be built too.
+                                    let before = side.before.clone();
+                                    side.is_read = true;
+                                    matches &= side.ends(&before);
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -412,6 +540,7 @@ impl<'a> Reader<'a, '_> {
                     // in any file.
                     if is_macro {
                         for inside in start + 1..end {
+                            self.pasted(inside);
                             self.word(inside, None, true)?;
                         }
                     }
@@ -422,56 +551,138 @@ impl<'a> Reader<'a, '_> {
                     continue;
                 }
                 Sign(b'{') => {
-                    if scopes.len() >= MAX_SCOPES {
+                    let depth = around.as_ref().map_or(0, |inside| inside.depth);
+                    if depth >= MAX_SCOPES {
                         return None;
                     }
-                    let inside = scopes
-                        .iter()
-                        .any(|scope| matches!(scope, Scope::Function(_)));
-                    let scope = match inside {
-                        true => Scope::Other,
-                        false => self.opens(&self.all[head..at], &scopes)?,
+                    let function = around.as_ref().and_then(|inside| inside.function.clone());
+                    let scope = match function {
+                        Some(_) => Scope::Other,
+                        None => self.opens(&self.all[head..at], &around)?,
                     };
                     // Each use inside of it gets a copy.
                     let short = |name: Rc<str>| match name.len() {
                         0..=MAX_SCOPE_NAME => name,
                         _ => shortened(&name, MAX_SCOPE_NAME).into(),
                     };
-                    scopes.push(match scope {
+                    let scope = match scope {
                         Scope::Named(name) => Scope::Named(short(name)),
                         Scope::Function(name) => Scope::Function(short(name)),
                         scope => scope,
-                    });
-                    head = at + 1;
+                    };
+                    around = Some(Rc::new(Inside {
+                        depth: depth + 1,
+                        braces: braces(&around) + usize::from(!matches!(scope, Scope::Nothing)),
+                        function: match &scope {
+                            Scope::Function(name) => Some(name.clone()),
+                            _ => function,
+                        },
+                        scope,
+                        outer: around,
+                    }));
+                    (head, is_value) = (at + 1, false);
                 }
                 Sign(b'}') => {
-                    scopes.pop();
-                    head = at + 1;
+                    matches &= around.is_some();
+                    around = around.and_then(|inside| inside.outer.clone());
+                    (head, is_value) = (at + 1, false);
                 }
-                Sign(b';') => head = at + 1,
-                Word(_) => {
-                    let innermost = scopes.iter().rev();
-                    let mut functions = innermost.filter_map(|scope| match scope {
-                        Scope::Function(name) => Some(name.clone()),
-                        _ => None,
-                    });
-                    let caller = functions.next();
-                    // Outside of functions, what isn't a value is a declaration.
-                    let is_value = || {
-                        let in_list = scopes.last() == Some(&Scope::Other);
-                        let start = head.max(at.saturating_sub(32));
-                        let equals = |token: &Token| token.kind == Sign(b'=');
-                        in_list || self.all[start..at].iter().any(equals)
-                    };
-                    let runs = caller.is_some() || is_value();
-                    self.file.budget.spend(scopes.len() + 32)?;
+                Sign(b';') => (head, is_value) = (at + 1, false),
+                Sign(b'=') => is_value = true,
+                Word(word) => {
+                    self.file.budget.spend(32)?;
+                    let innermost = around.as_deref();
+                    let caller = innermost.and_then(|inside| inside.function.clone());
+                    // Outside of functions, what has a type in front of it is a
+                    // declaration.
+                    let in_list =
+                        innermost.is_some_and(|inside| matches!(inside.scope, Scope::Other));
+                    let runs = caller.is_some()
+                        || in_list
+                        || is_value
+                        || !self.is_declaration(at, innermost);
+                    if !runs {
+                        self.is_unclear |= function(word).is_some();
+                    }
                     self.word(at, caller.as_deref(), runs)?;
                 }
                 _ => {}
             }
             at += 1;
         }
+        matches &= braces(&around) == 0;
+        if self.is_unclear && !matches {
+            self.reasons.insert(BRACES);
+        }
         Some(())
+    }
+
+    /// Whether a word outside of functions declares what it names.
+    fn is_declaration(&self, at: usize, inside: Option<&Inside>) -> bool {
+        let Word(word) = self.all[at].kind else {
+            return false;
+        };
+        let kind = |at: Option<usize>| at.and_then(|at| self.all.get(at)).map(|token| &token.kind);
+        // What makes an object is named like its class.
+        if let Some(Scope::Named(name)) = inside.map(|inside| &inside.scope) {
+            if name.rsplit("::").next() == Some(word) {
+                return true;
+            }
+        }
+        // `Type Class::name(`
+        let mut start = at;
+        while kind(start.checked_sub(1)) == Some(&Sign(b':'))
+            && kind(start.checked_sub(2)) == Some(&Sign(b':'))
+            && at - start < 32
+        {
+            start -= 2;
+            if let (Some(Word(before)), true) = (kind(start.checked_sub(1)), start > 0) {
+                if !STATEMENTS.contains(before) {
+                    start -= 1;
+                }
+            }
+        }
+        if is_declared(self.all, start) {
+            return true;
+        }
+        match kind(start.checked_sub(1)) {
+            // `const EVP_MD *(*EVP_md5)(void);`
+            Some(Sign(b'*')) => {
+                kind(start.checked_sub(2)) == Some(&Sign(b'('))
+                    && kind(Some(at + 1)) == Some(&Sign(b')'))
+                    && kind(Some(at + 2)) == Some(&Sign(b'('))
+            }
+            // `API(int) name(`
+            Some(Sign(b')')) => {
+                let from = start.saturating_sub(32);
+                let open = (from..start - 1)
+                    .rev()
+                    .find(|at| self.all[*at].kind == Sign(b'('));
+                let before = kind(open.and_then(|open| open.checked_sub(1)));
+                matches!(before, Some(Word(name)) if is_in_capitals(name))
+            }
+            _ => false,
+        }
+    }
+
+    /// `EVP_##name`, of which only the start is known.
+    fn pasted(&mut self, at: usize) {
+        let is_paste = |at: Option<usize>| {
+            let sign = |at: usize| self.all.get(at).map(|token| &token.kind) == Some(&Sign(b'#'));
+            at.is_some_and(|at| sign(at) && sign(at + 1))
+        };
+        let Word(word) = self.all[at].kind else {
+            return;
+        };
+        let is_start = is_paste(Some(at + 1)) && PASTES.iter().any(|start| word.starts_with(start));
+        // `name##_sha256`
+        let is_end = || {
+            is_paste(at.checked_sub(2))
+                && !spelled(&word.trim_start_matches('_').replace('_', "-")).is_empty()
+        };
+        if is_start || is_end() {
+            self.reasons.insert(PASTED);
+        }
     }
 
     /// `#if 0`
@@ -489,7 +700,9 @@ impl<'a> Reader<'a, '_> {
             match token.kind {
                 Directive("if" | "ifdef" | "ifndef") => depth += 1,
                 Directive("endif") if depth > 0 => depth -= 1,
-                Directive("else" | "elif" | "endif") if depth == 0 => return index,
+                Directive("else" | "elif" | "elifdef" | "elifndef" | "endif") if depth == 0 => {
+                    return index
+                }
                 _ => {}
             }
         }
@@ -497,8 +710,8 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// What a brace opens, by what stands before it.
-    fn opens(&mut self, head: &[Token], scopes: &[Scope]) -> Option<Scope> {
-        self.file.budget.spend(head.len() + scopes.len())?;
+    fn opens(&mut self, head: &[Token], around: &Around) -> Option<Scope> {
+        self.file.budget.spend(head.len() + 1)?;
         let words = || {
             head.iter().filter_map(|token| match token.kind {
                 Word(word) => Some(word),
@@ -532,8 +745,7 @@ impl<'a> Reader<'a, '_> {
                     // A macro that is a part of the declaration: `API(int) name(`.
                     let mut before = head[..at].iter().rev().map(|token| &token.kind);
                     let name = before.next();
-                    let capitals = |name: &str| !name.bytes().any(|b| b.is_ascii_lowercase());
-                    let is_macro = matches!(name, Some(Word(name)) if capitals(name))
+                    let is_macro = matches!(name, Some(Word(name)) if is_in_capitals(name))
                         && !matches!(before.next(), Some(Sign(b':' | b'~')));
                     let after = behind(head, at);
                     let mut rest = head[after..].iter().map(|token| &token.kind);
@@ -569,11 +781,16 @@ impl<'a> Reader<'a, '_> {
                 // Such as an operator, or a method of Objective-C.
                 return Some(Scope::Function("operator".into()));
             };
-            let around = scopes.iter().filter_map(|scope| match scope {
-                Scope::Named(name) => Some(&**name),
-                _ => None,
-            });
-            let whole: Vec<_> = around.chain(parts.iter().map(String::as_str)).collect();
+            let all = std::iter::successors(around.as_deref(), |inside| inside.outer.as_deref());
+            let mut whole: Vec<&str> = Vec::new();
+            for inside in all {
+                self.file.budget.spend(1)?;
+                if let Scope::Named(name) = &inside.scope {
+                    whole.push(name);
+                }
+            }
+            whole.reverse();
+            whole.extend(parts.iter().map(String::as_str));
             let length = whole.iter().map(|part| part.len()).sum();
             self.file.budget.spend(length)?;
             let whole = whole.join("::");
@@ -787,6 +1004,10 @@ fn is_handed_on(word: &str, next: Option<&Kind>) -> bool {
         && word.bytes().any(|byte| byte.is_ascii_lowercase())
         && !TYPES.iter().any(|end| lower.ends_with(end))
         && !matches!(next, Some(Word(_) | Sign(b'*')))
+}
+
+fn is_in_capitals(name: &str) -> bool {
+    !name.bytes().any(|byte| byte.is_ascii_lowercase())
 }
 
 /// Behind the brackets that open here.

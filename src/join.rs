@@ -6,9 +6,10 @@
 //!
 //! Both answers should name every place, see [`crate::crypto::Cryptography::naming_all`].
 
-use crate::cyclonedx::record;
+use crate::{crypto::ADDRESS, cyclonedx::record};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
@@ -25,16 +26,23 @@ const SPENT: &str = "has more places than can be compared with what ships";
 const CODE: &[&str] = &[
     "class", "cjs", "js", "jsx", "lua", "mjs", "php", "pl", "pm", "py", "pyc", "rb", "ts", "tsx",
 ];
+/// Those of C, C++ and Objective-C, where the end of the name tells files apart.
+const C: &[&str] = &[
+    "c", "c++", "cc", "cpp", "cxx", "h", "h++", "hh", "hpp", "hxx", "inl", "ipp", "m", "mm", "tcc",
+];
 
 /// One use, as far as the join has to know it.
 struct Place {
     finding: usize,
     index: usize,
     evidence: Evidence,
-    /// The path of its file without the extension. Empty when it isn't known.
+    /// The path of its file, without the extension where that is the same for all
+    /// files of a language. Empty when it isn't known.
     file: Rc<str>,
     line: Option<u64>,
     caller: Option<Rc<str>>,
+    /// It is a type that is an algorithm itself, with its name as `caller`.
+    is_type: bool,
     /// A Go program has `crypto.SHA1` as a bare number, which no reader sees.
     is_number: bool,
 }
@@ -124,9 +132,17 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
             && !place.package().is_some_and(|package| own.contains(package))
     };
     let mut unexplained = Unexplained::default();
-    let mut complete = true;
+    let (mut complete, mut any_tls) = (true, false);
     for (name, artifact) in artifacts.iter_mut() {
-        complete &= record(artifact)["state"] == "covered";
+        let record = record(artifact);
+        if record["state"] != "covered" {
+            let parts = record["parts"].as_array().map_or(&[][..], Vec::as_slice);
+            let is_address =
+                |part: &Value| part.as_str().is_some_and(|part| part.ends_with(ADDRESS));
+            // An address that isn't known can only hide a use of TLS.
+            any_tls = true;
+            complete &= !parts.is_empty() && parts.iter().all(is_address);
+        }
         let built = places(artifact, false, &mut texts);
         let matching = Matching {
             source,
@@ -142,7 +158,9 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
         // the source is about.
         let open = built.iter().zip(&explained).filter(|(place, found)| {
             let calls = matches!(place.evidence, Evidence::OwnCall | Evidence::DependencyCall);
-            found.is_none() && !is_foreign(place) && (place.caller.is_none() || calls)
+            found.is_none()
+                && !is_foreign(place)
+                && (place.caller.is_none() || place.is_type || calls)
         });
         let open: BTreeSet<usize> = open.map(|(place, _)| place.finding).collect();
         for finding in open {
@@ -158,7 +176,7 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
     // Some use in what ships that nothing explains could be this one.
     let could_be: Vec<bool> = findings(source)
         .iter()
-        .map(|finding| unexplained.could_be(finding, &work))
+        .map(|finding| unexplained.could_be(finding, &work) || any_tls && finding["name"] == "TLS")
         .collect();
     let complete = complete && !work.is_spent();
     write(source, &written, &found, |finding, place| {
@@ -292,6 +310,16 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
         let all = about["occurrences"].as_array().into_iter().flatten();
         for (index, place) in all.enumerate() {
             let (path, line) = position(place, is_source);
+            // `Shop.Keys.Blowfish`, which a .NET program has by the same name.
+            let location = place["location"].as_str().unwrap_or_default();
+            let is_net = [".cs", ".dll", ".exe"]
+                .iter()
+                .any(|end| location.ends_with(end));
+            let is_type = is_net && place["evidence"] == "library-name";
+            let caller = match is_type {
+                true => place["symbol"].as_str().map(|name| format!("{name}.")),
+                false => place["caller"].as_str().map(plain),
+            };
             out.push(Place {
                 finding,
                 index,
@@ -303,9 +331,8 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                 },
                 file: texts.one(&stem(path)),
                 line,
-                caller: place["caller"]
-                    .as_str()
-                    .map(|caller| texts.one(&plain(caller))),
+                caller: caller.map(|caller| texts.one(&caller)),
+                is_type,
                 is_number: place["symbol"]
                     .as_str()
                     .is_some_and(|symbol| symbol.starts_with("crypto.") && path.ends_with(".go")),
@@ -343,6 +370,11 @@ fn stem(path: &str) -> String {
     let start = out.rfind('/').map_or(0, |at| at + 1);
     let name = &out[start..];
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    // `seal.h` is beside `seal.c`, and has code of its own.
+    let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
+    if C.iter().any(|one| extension.eq_ignore_ascii_case(one)) {
+        return out;
+    }
     let class = stem.split('$').next().filter(|class| !class.is_empty());
     let end = start + class.unwrap_or(stem).len();
     out.truncate(end);
@@ -413,7 +445,67 @@ fn plain(caller: &str) -> String {
             out = format!("{class}.{method}");
         }
     }
+    if let Some((class, method)) = around(&out) {
+        out = format!("{class}.{}", within(method));
+    }
     out
+}
+
+/// A method of .NET that a type has for an interface has the interface's whole
+/// name in an assembly, `Shop.Keys.IBox<System.String>.Open`, and what was
+/// written in the source: `IBox<string>.Open`. The end of it is the same.
+pub(crate) fn within(method: &str) -> Cow<'_, str> {
+    if method.starts_with(['<', '.']) || !method.contains('.') {
+        return method.into();
+    }
+    let mut depth = 0_usize;
+    let mut out = String::new();
+    for c in method.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let start = out.rmatch_indices('.').nth(1).map_or(0, |(at, _)| at + 1);
+    out.split_off(start).into()
+}
+
+/// The type and method that a .NET compiler took code out of:
+/// `Shop.Login+<Check>d__3.MoveNext`, `Shop.Login+<>c.<Check>b__0_0`,
+/// `Shop.Login.<Check>g__Sign|0_0`.
+fn around(caller: &str) -> Option<(&str, &str)> {
+    if caller.contains("::") {
+        return None;
+    }
+    let next = |rest: &str| {
+        let at = [rest.find("+<"), rest.find(".<")];
+        at.into_iter().flatten().min()
+    };
+    let at = next(caller)?;
+    let mut rest = &caller[at + 1..];
+    let mut found = None;
+    while rest.starts_with('<') {
+        let mut depth = 0_usize;
+        let close = rest.find(|c| {
+            depth += usize::from(c == '<');
+            depth -= usize::from(c == '>');
+            depth == 0
+        })?;
+        let (inner, behind) = (&rest[1..close], &rest[close + 1..]);
+        if inner.is_empty() {
+            // It holds what the code in it shares.
+            rest = &behind[next(behind)? + 1..];
+        } else if behind.starts_with(['b', 'd', 'g']) {
+            found = Some(inner);
+            rest = inner;
+        } else {
+            // `<Main>$`
+            break;
+        }
+    }
+    Some((&caller[..at], found?))
 }
 
 /// `example.com/shop/auth` of `example.com/shop/auth.(*Box).Seal`, and
@@ -520,6 +612,7 @@ impl Matching<'_> {
                     "caller" => place.caller.as_deref().and_then(|key| callers.get(key)),
                     "file" if own => place.name().and_then(|key| files.get(key)),
                     // Code of a small function ends up in the one that calls it.
+                    "package" if place.is_type => None,
                     "package" if own && place.file.is_empty() => {
                         place.package().and_then(|key| packages.get(key))
                     }
@@ -680,6 +773,25 @@ mod tests {
             ("main.run-fm", "main.run"),
             ("a.b/c.Map[go.shape.int].func3", "a.b/c.Map"),
             ("a.b/c.(*List[...]).Get", "a.b/c.(*List).Get"),
+            ("Shop.Login+<Check>d__3.MoveNext", "Shop.Login.Check"),
+            ("Shop.Login+<>c.<Check>b__0_0", "Shop.Login.Check"),
+            ("Shop.Login+<>c.<.ctor>b__0_0", "Shop.Login..ctor"),
+            (
+                "Shop.Login+<>c__DisplayClass1_0+<<Check>b__0>d.MoveNext",
+                "Shop.Login.Check",
+            ),
+            (
+                "Shop.Login+Box`1.<Open>g__Read|0_0",
+                "Shop.Login+Box`1.Open",
+            ),
+            (
+                "Shop.Login+<Shop.IBox<System.String>.Open>d__0.MoveNext",
+                "Shop.Login.IBox.Open",
+            ),
+            ("Program.<Main>$", "Program.<Main>$"),
+            ("Program+<<Main>$>d__0.MoveNext", "Program.<Main>$"),
+            ("Program.<<Main>$>g__Read|0_0", "Program.<Main>$"),
+            ("com.example.Login.<init>", "com.example.Login.<init>"),
             (
                 "com.example.Login.lambda$check$0",
                 "com.example.Login.check",
@@ -737,6 +849,15 @@ mod tests {
         assert_eq!(joined(source(), built(bundled("o"))).0, ["unknown"]);
     }
 
+    /// The linker left `old` out, and the header isn't in the checkout.
+    #[test]
+    fn a_header_is_not_the_file_beside_it() {
+        let source = answer("partial", json!([written("seal.c", 6, "old")]));
+        let built = answer("partial", json!([own("inc/seal.h:6", "use_md5")]));
+        let (written, found) = joined(source, built);
+        assert_eq!((&*written[0], &*found[0]), ("unknown", "unknown"));
+    }
+
     /// The compiler put `seal` into `main`, and the program has no lines.
     #[test]
     fn code_that_was_moved_into_its_caller_is_found_by_its_package() {
@@ -749,6 +870,7 @@ mod tests {
     #[test]
     fn paths_are_compared_from_their_ends() {
         assert_eq!(stem("./a//b\\Login$Session.class"), "a/b/Login");
+        assert_eq!(stem("./inc/seal.h"), "inc/seal.h");
         assert!(same_file("auth/Login", "src/auth/Login"));
         assert!(!same_file("auth/Login", "src/oauth/Login"));
         assert!(!same_file("", "auth/Login"));
@@ -802,6 +924,19 @@ mod tests {
         };
         assert_eq!(joined(source(), built("covered")).0, ["not-found"]);
         assert_eq!(joined(source(), built("partial")).0, ["unknown"]);
+        // What an address hides can only be TLS.
+        let with = |mut built: Value, parts: &[&str]| {
+            let parts = parts.iter().map(|part| format!("app: {part}"));
+            built["detectors"][0]["parts"] = parts.collect();
+            built
+        };
+        let address = with(built("partial"), &[ADDRESS]);
+        assert_eq!(joined(source(), address.clone()).0, ["not-found"]);
+        let mut tls = source();
+        tls["findings"]["cryptography"][0]["name"] = json!("TLS");
+        assert_eq!(joined(tls, address).0, ["unknown"]);
+        let others = with(built("partial"), &[ADDRESS, "is encrypted"]);
+        assert_eq!(joined(source(), others).0, ["unknown"]);
         let mut number = source();
         number["findings"]["cryptography"][0]["occurrences"][0]["symbol"] = json!("crypto.SHA1");
         assert_eq!(joined(number, built("covered")).0, ["unknown"]);

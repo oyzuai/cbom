@@ -33,6 +33,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | object v0.41.1 | Apache-2.0 OR MIT |
 | proc-macro2 v1.0.107 | MIT OR Apache-2.0 |
 | quote v1.0.47 | MIT OR Apache-2.0 |
+| rustc-demangle v0.1.28 | MIT/Apache-2.0 |
 | ruzstd v0.9.1 | MIT |
 | serde_core v1.0.230 | MIT OR Apache-2.0 |
 | serde_json v1.0.157 | MIT OR Apache-2.0 |
@@ -40,6 +41,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | simd-adler32 v0.3.10 | MIT |
 | syn v2.0.119 | MIT OR Apache-2.0 |
 | tinyvec v1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| twox-hash v2.1.5 | MIT |
 | typed-path v0.13.0 | MIT OR Apache-2.0 |
 | typenum v1.20.1 | MIT OR Apache-2.0 |
 | unicode-ident v1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |

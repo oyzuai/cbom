@@ -1,10 +1,10 @@
 # oyzu-cbom
 
-Finds the cryptography inside built software and its settings: which algorithms a program, jar,
-.NET assembly, Android app, Python package or container image asks for, with their
-modes, key sizes and curves, who asks for them, and which certificates and keys lie
-among the files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
-SARIF 2.1.0.
+Finds the cryptography inside built software and its settings: which algorithms a
+program, jar, .NET assembly, Rust program, Android app, Python package or container
+image asks for, with their modes, key sizes and curves, who asks for them, and which
+certificates and keys lie among the files. It writes a cryptography bill of materials
+(CBOM) in CycloneDX 1.7, or SARIF 2.1.0.
 
 ```
 oyzu-cbom scan app.jar > cbom.json
@@ -24,7 +24,8 @@ What can't be read is said each time, on standard error and in the document:
 finding nothing in a file that wasn't read must never look like finding nothing.
 In CycloneDX the artifact is then in a `compositions` entry with the aggregate
 `incomplete` or `unknown`, and each part that wasn't read is a property
-`oyzu-cbom:not-read`.
+`oyzu-cbom:not-read`. What it looks for at all is one property `oyzu-cbom:covers` for each
+kind, such as `java` or `certificates`.
 
 ## How sure a finding is
 
@@ -50,6 +51,11 @@ the files and addresses of a copy, since passwords end up there.
 A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
 its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
 offer it. The entry of the protocol lists what it offers.
+
+A find of TLS has the property `oyzu-cbom:certificate-check` where the code or a setting
+turns the check of certificates `off`, so that anyone in between can read along, or only
+that of the host name (`hostname-off`). The occurrence with that place says it too. It
+isn't there where nothing of the kind was seen, which doesn't say that the check is on.
 
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.

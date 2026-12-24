@@ -69,6 +69,7 @@ impl Algorithm {
             "hash" => Some("digest"),
             "mac" => Some("tag"),
             "kdf" => Some("keyderive"),
+            "drbg" => Some("generate"),
             _ => None,
         }
     }
@@ -120,6 +121,7 @@ const ALGORITHMS: &[Row] = &[
     ("DH", "key-agree", Some("FFDH"), None),
     // Of Windows, which chooses the algorithms.
     ("DPAPI", "other", None, None),
+    ("DRBG", "drbg", None, None),
     ("DSA", "signature", Some("DSA"), None),
     ("EC", "other", None, None),
     ("ECDH", "key-agree", Some("ECDH"), None),
@@ -148,6 +150,8 @@ const ALGORITHMS: &[Row] = &[
     ("HMAC-SHA3-512", "mac", Some("HMAC"), Some("SHA3-512")),
     ("HPKE", "combiner", Some("HPKE"), None),
     ("IDEA", "block-cipher", Some("IDEA"), None),
+    ("KMAC128", "mac", None, Some("128")),
+    ("KMAC256", "mac", None, Some("256")),
     ("MD2", "hash", Some("MD2"), None),
     ("MD4", "hash", Some("MD4"), None),
     ("MD5", "hash", Some("MD5"), None),
@@ -182,6 +186,7 @@ const ALGORITHMS: &[Row] = &[
     ("SHA-512", "hash", Some("SHA-2"), Some("512")),
     ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
     ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    ("SHA1PRNG", "drbg", None, None),
     // Which of them can't always be told.
     ("SHA-3", "hash", Some("SHA-3"), None),
     ("SHA3-224", "hash", Some("SHA-3"), Some("224")),
@@ -190,6 +195,7 @@ const ALGORITHMS: &[Row] = &[
     ("SHA3-512", "hash", Some("SHA-3"), Some("512")),
     ("SHAKE128", "xof", Some("SHA-3"), Some("128")),
     ("SHAKE256", "xof", Some("SHA-3"), Some("256")),
+    ("SP800-108", "kdf", Some("SP800-108"), None),
     ("cSHAKE128", "xof", Some("SHA-3"), Some("128")),
     ("cSHAKE256", "xof", Some("SHA-3"), Some("256")),
     ("SipHash", "mac", Some("SipHash"), None),
