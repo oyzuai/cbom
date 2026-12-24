@@ -11,18 +11,22 @@
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
 //! Nothing of a private key is ever written but what kind it is.
 
+mod address;
 mod algorithms;
 mod android;
 mod dotnet;
 mod go;
 mod java;
+mod marks;
 mod material;
+mod native;
 mod node;
 mod python;
 mod scripts;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,6 +233,8 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    /// The libraries that programs need, until all files are known.
+    native: native::Later,
     /// The same for JavaScript.
     node: node::Later,
     /// The same for Python files.
@@ -269,6 +275,8 @@ enum Kind {
     /// Something else that Android apps are made of.
     AndroidPart(android::Kind),
     Dotnet,
+    /// Compiled, and none of the others.
+    Native,
     /// JavaScript or TypeScript.
     Script,
     /// A page or drawing with scripts in it.
@@ -477,6 +485,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "native",
             "settings",
             "shell",
             "sql",
@@ -541,6 +550,7 @@ impl Detector for Cryptography {
             // An app of which only these are read is not read.
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
+            Kind::Native => native::read(self, file)?,
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
@@ -603,6 +613,7 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        native::finish(self);
         go::finish(self);
         node::finish(self);
         scripts::finish(self);
@@ -719,6 +730,47 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+/// What a system knows about time zones, terminals, languages and libraries, by
+/// how each begins, and where that is short also by the folder it is for.
+fn is_system_data(bytes: &[u8], path: &str) -> bool {
+    let has = |mark: &[u8]| bytes.starts_with(mark);
+    has(b"TZif")
+        || has(b"glibc-ld.so.cache")
+        || has(b"ld.so-1.7.0\0")
+        // Translations.
+        || has(&[0xde, 0x12, 0x04, 0x95])
+        || (has(&[0x1a, 0x01]) || has(&[0x1e, 0x02])) && path.contains("/terminfo/")
+        || path.contains("/locale/") && is_locale(bytes)
+}
+
+/// What a language and country has for dates, money and letters, as glibc has it:
+/// a mark, a count, where each part starts, and the parts, one behind the other.
+fn is_locale(bytes: &[u8]) -> bool {
+    let number = |bytes: &[u8]| bytes.first_chunk().map(|word| u32::from_le_bytes(*word));
+    let Some(count) = bytes.get(4..).and_then(number) else {
+        return false;
+    };
+    let count = count as usize;
+    let is_known = matches!(
+        bytes,
+        [_, 0x11, 0x03, 0x20, ..] | [_, 0x07, 0x09, 0x20, ..] | [_, 0x10, 0x05, 0x20, ..]
+    );
+    let Some(starts) = bytes
+        .get(8..)
+        .and_then(|rest| rest.get(..count.checked_mul(4)?))
+    else {
+        return false;
+    };
+    let starts: Vec<_> = starts.chunks(4).filter_map(number).collect();
+    let first = 8 + 4 * count;
+    is_known
+        && starts.first().is_some_and(|start| *start as usize == first)
+        && starts.is_sorted()
+        && starts
+            .last()
+            .is_some_and(|last| *last as usize <= bytes.len())
+}
+
 /// Lists of packages with a digest for each.
 const PACKAGES: &[&str] = &[
     "package-lock.json",
@@ -801,17 +853,13 @@ fn kind(file: &File) -> Kind {
     if class && word(6).is_some_and(|major| major >= 45) {
         return Kind::Java;
     }
-    let native = class
-        || bytes.starts_with(b"\x7fELF")
-        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-        || bytes.starts_with(&[0xce, 0xfa, 0xed, 0xfe]);
-    if native || bytes.starts_with(b"MZ") {
+    if native::is_program(bytes) {
         return if dotnet::is_assembly(bytes) {
             Kind::Dotnet
         } else if go::is_program(bytes) {
             Kind::Go
         } else {
-            launcher(file).unwrap_or(Kind::Other("native code is not read yet"))
+            launcher(file).unwrap_or(Kind::Native)
         };
     }
     if java::dex::is_dex(bytes) {
@@ -849,6 +897,7 @@ fn kind(file: &File) -> Kind {
     let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
+    let is_text = is_text || settings::is_wide(file.path, bytes);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
     }
@@ -871,9 +920,12 @@ fn kind(file: &File) -> Kind {
         return Kind::PythonPackage;
     }
     let is_inert = if is_text {
-        is_prose(bytes, name, extension)
+        // The linker of GNU takes these for a library.
+        let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
+        is_script || is_prose(bytes, name, extension)
     } else {
-        is_media(bytes, extension)
+        is_system_data(bytes, file.path)
+            || is_media(bytes, extension)
             || is_about_code(bytes, extension)
             || android::is_inert(bytes, name)
     };

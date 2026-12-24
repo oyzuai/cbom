@@ -6,7 +6,7 @@
 //!
 //! Both answers should name every place, see [`crate::crypto::Cryptography::naming_all`].
 
-use crate::cyclonedx::record;
+use crate::{crypto::ADDRESS, cyclonedx::record};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -166,9 +166,7 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
     // Some use in what ships that nothing explains could be this one.
     let could_be: Vec<bool> = findings(source)
         .iter()
-        .map(|finding| {
-            unexplained.could_be(finding, &work) || any_tls && finding["name"] == "TLS"
-        })
+        .map(|finding| unexplained.could_be(finding, &work) || any_tls && finding["name"] == "TLS")
         .collect();
     let complete = complete && !work.is_spent();
     write(source, &written, &found, |finding, place| {

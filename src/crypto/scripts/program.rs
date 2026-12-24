@@ -2263,6 +2263,8 @@ impl<'a> Program<'a> {
             "tostring",
             "string",
             "array_keys",
+            // `URI("https://…")`
+            "uri",
         ];
         const SAME_METHODS: &[&str] = &[
             "downcase", "upcase", "to_s", "to_sym", "to_str", "freeze", "dup", "strip", "lower",
@@ -2304,6 +2306,12 @@ impl<'a> Program<'a> {
         };
         // `string.lower(a)`
         if let ("string", [(from, to)], true) = (class, arguments, SAME_METHODS.contains(&&*small))
+        {
+            return self.value(*from, *to, depth);
+        }
+        // `URI.parse("https://…")`
+        if let ("URI" | "Addressable::URI", [(from, to), ..], "parse" | "join") =
+            (class, arguments, &*small)
         {
             return self.value(*from, *to, depth);
         }

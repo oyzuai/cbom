@@ -562,7 +562,7 @@ fn suite(name: &str) -> Option<Algorithms> {
 
 /// The names of `SslProtocols` and `SecurityProtocolType`, where `Tls` is the
 /// first version and `None` leaves it to Windows.
-fn protocols(reader: &mut Reader, shown: &str, value: &str, line: u32) {
+pub(super) fn protocols(reader: &mut Reader, shown: &str, value: &str, line: u32) {
     for word in value
         .split([',', '|', ' ', ';'])
         .filter(|word| !word.is_empty())

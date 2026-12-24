@@ -2,7 +2,10 @@
 //! `SHA256withECDSA`.
 
 use super::{
-    super::algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    super::{
+        address::is_tls,
+        algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    },
     CONNECTION,
 };
 
@@ -104,8 +107,7 @@ fn is_by_tls(address: &str) -> bool {
     let Some(start) = scheme(address) else {
         return address == "https";
     };
-    let start = start.to_ascii_lowercase();
-    matches!(&*start, "https://" | "wss://" | "jar:https://")
+    is_tls(start.strip_prefix("jar:").unwrap_or(start).as_bytes())
 }
 
 /// Whether the part of a name says what it is without the rest, as in

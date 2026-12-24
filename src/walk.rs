@@ -9,6 +9,7 @@ use crate::{
     archive::{self, Entry},
     bundle,
     contents::{self, Content, Contents, Hashed},
+    image::{self, Images},
     links::{self, Links},
     packed, phar, shortened,
     unpack::{self, compress, cpio, rpm, Meter},
@@ -121,6 +122,7 @@ fn run(
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
         contents: Contents::default(),
+        images: Images::default(),
         links: Links::default(),
     };
     for detector in walk.detectors.iter_mut() {
@@ -142,6 +144,8 @@ struct Walk<'a, 'b> {
     /// Of the artifact, as far as it was opened.
     size: u64,
     contents: Contents,
+    /// What it says about the layers of container images.
+    images: Images,
     links: Links,
 }
 
@@ -299,6 +303,10 @@ impl Walk<'_, '_> {
 
     fn answer(&mut self, artifact: &str) -> Value {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
+        let mut images = std::mem::take(&mut self.images);
+        for (path, reason) in images.resolve(&self.contents) {
+            self.unread(&path, &reason);
+        }
         for detector in self.detectors.iter_mut() {
             let outcome = detector.finish();
             let mut state = outcome.state;
@@ -319,7 +327,13 @@ impl Walk<'_, '_> {
             findings[detector.name()] = json!(outcome.findings);
         }
         let containers = self.contents.answer(artifact, &findings);
-        json!({"detectors": detectors, "findings": findings, "containers": containers})
+        let images = images.answer(&findings);
+        let mut answer =
+            json!({"detectors": detectors, "findings": findings, "containers": containers});
+        if !images.is_empty() {
+            answer["images"] = json!(images);
+        }
+        answer
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
@@ -445,13 +459,17 @@ impl Walk<'_, '_> {
         }
         if archive::is_tar(&head) {
             self.files += 1;
+            self.images.archive(path);
             return archive::tar(&mut whole, &mut |name, entry| match entry {
                 Entry::File(content) => self.inner(path, name, None, content, depth),
                 Entry::Missed(reason) => {
                     self.inner(path, name, Some(reason), &mut io::empty(), depth);
                 }
                 Entry::Empty => self.there(path, name),
-                Entry::Link(to) => self.link(path, name, to),
+                Entry::Link(to) => {
+                    self.images.entry(path, name);
+                    self.link(path, name, to);
+                }
             });
         }
         if head.starts_with(archive::AR) {
@@ -470,6 +488,12 @@ impl Walk<'_, '_> {
             self.unread(path, "is too large to be read whole");
             return Ok(());
         }
+        if bytes.len() >= archive::BLOCK && bytes.iter().all(|byte| *byte == 0) {
+            // A tar with nothing in it, such as a layer that only has settings.
+            self.images.empty(path, &bytes);
+            return Ok(());
+        }
+        self.images.file(path, &bytes);
         self.held += bytes.len() as u64;
         let before = self.contents.inside;
         self.whole(path, &bytes, depth);
@@ -644,12 +668,16 @@ impl Walk<'_, '_> {
         depth: usize,
     ) {
         self.contents.inside += 1;
+        self.images.entry(archive, name);
         self.there(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = format!("{archive}!/{}", name.trim_end_matches('/'));
         let path = shortened(&path, MAX_PATH);
         if let Some(reason) = skipped {
             return self.unread(&path, reason);
+        }
+        if image::is_blob(&path) {
+            self.images.part(&path);
         }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
     }

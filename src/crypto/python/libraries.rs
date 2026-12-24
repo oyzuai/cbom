@@ -114,6 +114,9 @@ const ROWS: &[(&str, Means)] = &[
     ("ssl.TLSVersion.TLSv1_2", Tls(Some("1.2"))),
     ("ssl.TLSVersion.TLSv1_3", Tls(Some("1.3"))),
     ("http.client.HTTPSConnection", Tls(None)),
+    ("urllib3.HTTPSConnectionPool", Tls(None)),
+    ("urllib3.connectionpool.HTTPSConnectionPool", Tls(None)),
+    ("urllib3.connection.HTTPSConnection", Tls(None)),
     ("urllib3.util.ssl_", Quiet),
     ("urllib3.util.ssl_.create_urllib3_context", Tls(None)),
     ("urllib3.util.ssl_.ssl_wrap_socket", Tls(None)),
@@ -670,17 +673,30 @@ pub(super) fn is_basic(path: &str) -> bool {
     let root = path.split(['.', '(']).next().unwrap_or(path);
     matches!(
         root,
-        "asyncio"
+        "aiohttp"
+            | "asyncio"
             | "builtins"
+            | "ftplib"
             | "functools"
+            | "http"
+            | "httpx"
+            | "imaplib"
             | "importlib"
             | "nt"
             | "os"
+            | "poplib"
             | "posix"
             | "pty"
+            | "requests"
             | "shlex"
+            | "smtplib"
             | "subprocess"
             | "sys"
+            | "urllib"
+            | "urllib3"
+            | "websocket"
+            | "websockets"
+            | "xmlrpc"
     )
 }
 

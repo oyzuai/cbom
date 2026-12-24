@@ -4,12 +4,14 @@
 //! `jwt.sign(…, {algorithm: "RS256"})`. Tools that make the code short change the
 //! names of its variables, and never those of functions in other modules.
 
+mod connections;
 mod map;
 mod program;
 mod table;
 mod tokens;
 
 use super::{
+    address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
     material::{self, Marks as Marked},
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
@@ -30,7 +32,8 @@ use table::{
 use tokens::{Dialect, Kind};
 
 const MARKS: Marks = Marks {
-    is_module: |name| is_known(&canonical(name).0),
+    is_module: |name| is_known(&canonical(name).0) || connections::is_library(name),
+    is_connecting: connections::is_method,
     is_member: |name| {
         matches!(name, b"subtle" | b"webcrypto" | b"getBuiltinModule")
             || CRYPTO
@@ -879,6 +882,9 @@ impl Reader<'_> {
             let is_alone = index > 2
                 && matches!(self.program.text(index + 2), b";" | b"}")
                 && matches!(self.program.before(index - 2), b";" | b"{" | b"}");
+            if connections::is_tls(name) {
+                self.add(tls(), None, "import".to_owned(), index);
+            }
             if is_known(&module) && !is_alone {
                 self.asked.entry(module).or_insert(index);
             }
@@ -1060,6 +1066,7 @@ impl Reader<'_> {
         for (module, path) in callee.modules() {
             self.module(module, path, &mut asked);
         }
+        self.connects(found, &mut asked);
         // A function that is there without being declared.
         if !is_free || arguments.is_none_or(<[_]>::is_empty) {
             return;
@@ -1074,6 +1081,99 @@ impl Reader<'_> {
         }
     }
 
+    /// Something that can open a connection without a module, or that isn't known.
+    fn connects(&mut self, found: &Use, asked: &mut Asked) {
+        let (callee, name) = (&found.callee, found.name);
+        let mut of = callee.modules().peekable();
+        let is_unknown = match of.peek() {
+            Some(_) => of.all(|(module, _)| !(MARKS.is_module)(module) && !module.starts_with('.')),
+            None => callee.open && callee.known.is_empty(),
+        };
+        if !is_unknown {
+            return;
+        }
+        let is_free = found.token == found.last;
+        // What `name` is taken from, if that is only one word.
+        let object = match found.token + 2 == found.last {
+            true => self.program.text(found.token),
+            false => b"",
+        };
+        let is_global = callee.known.is_empty() && (is_free || is_window(object));
+        let Some(arguments) = asked.arguments else {
+            if is_global && connections::is_global(name) && self.is_handed(found) {
+                self.missed.insert(ADDRESS.to_owned());
+            }
+            return;
+        };
+        asked.symbol = shortened(&String::from_utf8_lossy(name), 200).into_owned();
+        // `window.fetch.bind(window)` and `fetch.call(window, address)`
+        let is_bound = matches!(name, b"bind" | b"call" | b"apply");
+        let bound = self.program.text(found.last.saturating_sub(2));
+        if is_bound && !is_free && connections::is_global(bound) {
+            asked.symbol = String::from_utf8_lossy(bound).into_owned();
+            return match name {
+                b"call" => self.address(arguments.get(1..).unwrap_or_default(), asked),
+                _ => {
+                    self.missed.insert(ADDRESS.to_owned());
+                }
+            };
+        }
+        let is_known = is_global && connections::is_global(name)
+            || !is_free && name == b"sendBeacon"
+            || connections::is_jquery(object, name);
+        if is_known {
+            return self.address(arguments, asked);
+        }
+        // `request.open("GET", address)`
+        if name == b"open" && !is_free && arguments.len() > 1 {
+            let (start, end) = arguments[0];
+            let method = self.program.value_of(start, end);
+            let is_verb = texts(&method).any(connections::is_verb);
+            if is_verb || method.open && self.program.has_word(b"XMLHttpRequest") {
+                self.address(&arguments[1..2], asked);
+            }
+            return;
+        }
+        let is_method = !is_free && connections::is_method(name);
+        let is_library = callee.modules().next().is_some();
+        if is_method && name != b"open" || is_library {
+            let addresses = self.program.addresses(arguments);
+            if addresses.contains(&Address::Tls) {
+                self.missed.insert(HANDED.to_owned());
+            }
+        }
+    }
+
+    /// Whether something that is not called here goes to where it can be.
+    fn is_handed(&self, found: &Use) -> bool {
+        let program = &self.program;
+        let (before, next) = (program.before(found.token), program.text(found.last + 1));
+        let is_test = matches!(
+            before,
+            b"typeof" | b"!" | b"instanceof" | b"extends" | b"in" | b"delete" | b"void" | b"new"
+        ) || matches!(
+            next,
+            b"=" | b"?" | b"&&" | b"." | b"?." | b"===" | b"!==" | b"==" | b"!=" | b"in"
+        );
+        let is_condition = before == b"("
+            && next == b")"
+            && found.token > 1
+            && program.text(found.token - 2) == b"if";
+        !is_test && !is_condition
+    }
+
+    fn address(&mut self, arguments: &[(u32, u32)], asked: &Asked) {
+        for address in self.program.addresses(arguments) {
+            match address {
+                Address::Plain => {}
+                Address::Tls => self.hit(tls(), asked),
+                Address::Open => {
+                    self.missed.insert(ADDRESS.to_owned());
+                }
+            }
+        }
+    }
+
     /// `eval("code")`, `window.eval("code")`, `setTimeout("code")` and those of the
     /// module `vm`.
     fn code(&mut self, index: u32) {
@@ -1085,10 +1185,7 @@ impl Reader<'_> {
             true => program.text(index.saturating_sub(2)),
             false => b"",
         };
-        let is_global = matches!(
-            of,
-            b"" | b"window" | b"self" | b"globalThis" | b"global" | b"top" | b"parent"
-        );
+        let is_global = of.is_empty() || is_window(of);
         let Some(first) = arguments.first().copied() else {
             return;
         };
@@ -1151,6 +1248,17 @@ impl Reader<'_> {
             _ => shortened(&known, 200).into_owned(),
         };
         asked.function = None;
+        if connections::opens(&module, &path) {
+            self.used.insert(module);
+            match asked.arguments {
+                Some(arguments) => self.address(arguments, asked),
+                None if path.is_empty() || self.program.is_followed(asked.token, asked.last) => {}
+                None => {
+                    self.missed.insert(ADDRESS.to_owned());
+                }
+            }
+            return;
+        }
         if let Some((_, members)) = TLS.iter().find(|(name, _)| *name == module) {
             let Some(name) = path.first() else { return };
             if members.contains(name) {
@@ -1673,6 +1781,14 @@ fn texts(values: &Values) -> impl Iterator<Item = &str> {
         Value::Text(text) => Some(&**text),
         _ => None,
     })
+}
+
+/// The names of the object that has everything that is there without a module.
+fn is_window(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"window" | b"self" | b"globalThis" | b"global" | b"top" | b"parent"
+    )
 }
 
 fn number(values: &Values) -> Option<i32> {

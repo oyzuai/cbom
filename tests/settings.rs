@@ -95,6 +95,18 @@ const FILES: &[(&str, &str)] = &[
     ),
     ("keys.sh", include_str!("corpus/src/settings/shell/keys.sh")),
     (
+        "server.ps1",
+        include_str!("corpus/src/settings/windows/server.ps1"),
+    ),
+    (
+        "install.cmd",
+        include_str!("corpus/src/settings/windows/install.cmd"),
+    ),
+    (
+        "schannel.reg",
+        include_str!("corpus/src/settings/windows/schannel.reg"),
+    ),
+    (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
     ),
@@ -171,6 +183,19 @@ fn a_secret_is_never_repeated() {
         ("a.sh", "keytool -genkeypair -keyalg SECRET -storepass SECRET\ncurl -u a:SECRET --ciphers SECRET https://a\n"),
         ("a.sh", "cat <<EOF > a.conf\ntls SECRET\nEOF\nx <<< SECRET\n$(echo SECRET) tls\n'a SECRET b' x\n"),
         ("a.sh", "openssl enc -aes-256-cbc -k 'SECRET"),
+        ("a.ps1", "$key = 'SECRET'\nConvertTo-SecureString 'SECRET' -AsPlainText -Force\nConvertTo-SecureString SECRET -Key SECRET\n"),
+        ("a.ps1", "$aes = [Security.Cryptography.Aes]::Create()\n$aes.Key = 'SECRET'\n$aes.KeySize = SECRET\n$aes.Mode = 'SECRET'\n"),
+        ("a.ps1", "$TlsPassword = 'SECRET'\n$h = @{ Cipher = 'SECRET'; TlsKey = \"SECRET\"; 'SECRET' = 'SECRET' }\n"),
+        ("a.ps1", "New-Thing -Cipher SECRET -Algorithm 'SECRET' -TlsKey SECRET SECRET\n& 'C:\\SECRET x\\SECRET y' SECRET\n"),
+        ("a.ps1", "[SECRET]::Create('SECRET')\n[Security.Cryptography.SECRET]::Create()\nNew-Object Security.Cryptography.SECRET 'SECRET'\n"),
+        ("a.ps1", "[Net.ServicePointManager]::SecurityProtocol = 'SECRET'\nGet-FileHash a -Algorithm SECRET\n\"SECRET $(md5 SECRET)\"\n"),
+        ("a.ps1", "$t = @'\nssl_password SECRET\n'@\niex 'openssl enc -k SECRET'\nStart-Process openssl -ArgumentList 'passwd','SECRET'\n"),
+        ("a.ps1", "$x = 'SECRET\n"),
+        ("a.cmd", "set TLS_KEY=SECRET\nset \"CIPHER=SECRET\"\nsetx MD5 SECRET\ncertutil -p SECRET -hashfile a SECRET\n"),
+        ("a.cmd", "signtool sign /p SECRET /fd SECRET a\nmakecert -a SECRET -len SECRET a\nif \"%x%\"==\"SECRET\" tool SECRET\n"),
+        ("a.cmd", "echo SECRET > tls.conf\nfor %%a in (SECRET) do tool --tls-password SECRET SECRET\n\"a SECRET\\tool.exe\" SECRET\n"),
+        ("a.cmd", "reg add HKLM\\SCHANNEL\\SECRET /v Enabled /d SECRET\nreg add HKLM\\a /v TlsKey /d SECRET\nfor /f %%a in ('SECRET\n"),
+        ("a.reg", "[HKLM\\SCHANNEL\\Ciphers\\SECRET]\n\"Enabled\"=dword:00000001\n[HKLM\\a]\n\"TlsKey\"=\"SECRET\"\n\"Cipher\"=\"SECRET\"\n"),
         ("a.sql", "CREATE USER a IDENTIFIED WITH SECRET BY 'SECRET';\nCREATE USER b PASSWORD 'SECRET';\n"),
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
@@ -557,6 +582,73 @@ fn a_text_cannot_take_long() {
         "a.yaml",
         format!("Resources:\n A:\n  Type: A::B\n  Tls: {}a\n", many("!Sub ")),
     ));
+    // Scripts of Windows.
+    for part in [
+        "(",
+        "[",
+        "@{a=",
+        "\"$(",
+        "\"",
+        "'",
+        "@'\n",
+        "${",
+        "$a.b",
+        "$a::b",
+        "[a]",
+        "`",
+        "a -b c ",
+        "[Security.Cryptography.MD5]::Create(",
+        "$a = [Security.Cryptography.Aes]::Create()\n",
+        "$a.Mode = 'CBC'\n",
+        "iex 'iex \"",
+        "Get-FileHash a\n",
+        "function a { md5 }\n",
+        "SCHANNEL\\a ",
+        "'SCHANNEL\\a'\n",
+        "@{ Algorithm = 'SHA1' }\n",
+        "-bor [Net.SecurityProtocolType]::Tls12 ",
+        "a, ",
+        "a | ",
+        "\u{2019}",
+    ] {
+        texts.push(("a.ps1", many(part)));
+    }
+    for part in [
+        "(",
+        "%",
+        "%a",
+        "%a:",
+        "!a",
+        "^",
+        "\"",
+        "for /f %%a in ('",
+        "for /f %%a in ('a') do ",
+        "if a==b ",
+        "if ",
+        "for ",
+        "(echo a) > b\n",
+        "(echo a\n",
+        ") > a\n",
+        "echo md5 > a\n",
+        "certutil -hashfile a MD5\n",
+        "a & ",
+        "${{ ",
+        "cmd /c ",
+        "call ",
+        "start ",
+        "set a=b\n",
+    ] {
+        texts.push((
+            "a.cmd",
+            format!("setlocal EnableDelayedExpansion\n{}", many(part)),
+        ));
+    }
+    for part in ["[a]\n\"Tls\"=\"1.2\"\n", "[", "\"a\"=\n"] {
+        texts.push(("a.reg", many(part)));
+    }
+    let far = "a\\".repeat(1 << 19);
+    let values = many("\"Enabled\"=dword:1\n");
+    texts.push(("a.reg", format!("[{far}SCHANNEL\\Ciphers\\RC4]\n{values}")));
     // Tasks of Ansible, and what is filled in.
     let task = "- hosts: a\n  tasks:\n";
     for part in [
@@ -612,7 +704,7 @@ fn a_text_cannot_take_long() {
                 for (name, text) in part {
                     let start = Instant::now();
                     if std::env::var_os("SHOW").is_some() {
-                        eprintln!("begin {name} {}", &text[..40.min(text.len())]);
+                        eprintln!("begin {name} {}", &text[..text.floor_char_boundary(40)]);
                     }
                     let answer = scan(name, &text);
                     let took = start.elapsed();
@@ -1380,5 +1472,112 @@ fn what_ansible_does_is_read_as_its_modules_have_it() {
             reason.is_empty(),
             "{text}: {said}"
         );
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn what_scripts_of_windows_do_is_read() {
+    let tls = r"HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL";
+    for (name, text, expected, reason) in [
+        ("a.ps1", "Get-FileHash a", vec!["SHA-256"], ""),
+        ("a.ps1", "Get-FileHash a -Alg MD5", vec!["MD5"], ""),
+        ("a.ps1", "Get-FileHash a -Algorithm $kind", vec![], "a variable or template"),
+        ("a.ps1", "Get-FileHash a `\n  -Algorithm `\n  SHA1", vec!["SHA-1"], ""),
+        ("a.ps1", "# Get-FileHash a\n<# [Security.Cryptography.MD5]::Create()\n#>\n", vec![], ""),
+        ("a.ps1", "[Security.Cryptography.MD5]::Create()", vec!["MD5"], ""),
+        ("a.ps1", "using namespace System.Security.Cryptography\n[SHA512]::HashData($a)", vec!["SHA-512"], ""),
+        ("a.ps1", "New-Object -TypeName System.Security.Cryptography.HMACSHA256", vec!["HMAC-SHA-256"], ""),
+        ("a.ps1", "[Security.Cryptography.HashAlgorithm]::Create('SHA384')", vec!["SHA-384"], ""),
+        ("a.ps1", "[Security.Cryptography.HashAlgorithm]::Create($a)", vec![], "a variable or template"),
+        ("a.ps1", "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'", vec!["TLS"], ""),
+        ("a.ps1", "[Net.ServicePointManager]::SecurityProtocol = $a", vec![], "a variable or template"),
+        ("a.ps1", "if ($a -eq 'x') { Get-FileHash b -Algorithm SHA512 }", vec!["SHA-512"], ""),
+        ("a.ps1", "\"sum: $((Get-FileHash a).Hash)\"", vec!["SHA-256"], ""),
+        ("a.ps1", "'sum: $((Get-FileHash a).Hash)'", vec![], ""),
+        ("a.ps1", "[BCrypt.Net.BCrypt]::HashPassword($a)", vec![], "names cryptography"),
+        ("a.ps1", "$a.ToSha256($b)", vec![], "names cryptography"),
+        ("a.ps1", "[A.Text]::Md5($a)", vec![], "names cryptography"),
+        ("a.ps1", "Disable-TlsCipherSuite TLS_RSA_WITH_RC4_128_SHA", vec![], ""),
+        ("a.ps1", "iwr https://a.example/b", vec!["TLS"], ""),
+        ("a.ps1", "iwr http://a.example/$b", vec![], ""),
+        ("a.ps1", "iwr \"https://a.example/$b\"", vec!["TLS"], ""),
+        ("a.ps1", "iwr $a", vec![], "only known when it runs"),
+        ("a.ps1", "iwr @a", vec![], "only known when it runs"),
+        ("a.ps1", "$a.DownloadString('https://a.example/b')", vec!["TLS"], ""),
+        ("a.ps1", "(New-Object Net.WebClient).DownloadFile($a, 'b')", vec![], "only known when it runs"),
+        ("a.ps1", "iex $a", vec![], "only known when it runs"),
+        ("a.ps1", "iex 'openssl dgst -sha384 a'", vec!["SHA-384"], ""),
+        ("a.ps1", "& openssl dgst -sha512 a", vec!["SHA-512"], ""),
+        ("a.ps1", ". .\\other.ps1", vec![], "a script that is not there"),
+        ("a.ps1", "powershell -EncodedCommand RwBlAHQALQBGAGkAbABlAEgAYQBzAGgAIABhACAALQBBAGwAZwBvAHIAaQB0AGgAbQAgAE0ARAA1AA==", vec!["MD5"], ""),
+        ("a.ps1", "(Get-FileHash a", vec!["SHA-256"], "could not be read to its end"),
+        ("a.cmd", "certutil -hashfile a", vec!["SHA-1"], ""),
+        ("a.cmd", "CERTUTIL.EXE -hashfile \"a b\" sha512", vec!["SHA-512"], ""),
+        ("a.cmd", "certutil -hashfile a %KIND%", vec![], "a variable or template"),
+        ("a.cmd", "rem openssl md5 a\n:: openssl md5 b\n:md5\n", vec![], ""),
+        ("a.cmd", "if exist a (openssl md5 a) else (openssl sha1 a)", vec!["MD5", "SHA-1"], ""),
+        ("a.cmd", "if /i not \"%a%\" == \"b\" openssl md5 a", vec!["MD5"], ""),
+        ("a.cmd", "for /f \"skip=1\" %%h in ('certutil -hashfile a MD5 ^| find \"a\"') do openssl sha1 b", vec!["MD5", "SHA-1"], ""),
+        ("a.cmd", "openssl ^\n  dgst -sha384 a", vec!["SHA-384"], ""),
+        ("a.cmd", "(\necho ssl_protocols TLSv1.2;\n) > nginx.conf", vec!["TLS"], ""),
+        ("a.cmd", "cmd /c \"openssl md5 a\"", vec!["MD5"], ""),
+        ("a.cmd", "powershell -Command \"Get-FileHash a -Algorithm SHA1\"", vec!["SHA-1"], ""),
+        ("a.cmd", "%TOOL% a", vec![], "only known when it runs"),
+        ("a.cmd", "signtool sign /a b.exe", vec![], "its own default decides which"),
+        ("a.cmd", "for %%a in (b", vec![], "could not be read to its end"),
+        ("a.sh", "powershell.exe -Command 'Get-FileHash a -Algorithm SHA1'\ncurl https://a.example/b\n", vec!["SHA-1", "TLS"], ""),
+        ("Dockerfile", "FROM mcr.microsoft.com/windows/servercore:ltsc2022\nRUN certutil -hashfile a MD5\nSHELL [\"pwsh\", \"-Command\"]\nRUN Get-FileHash a; \\\n  Get-FileHash b -Algorithm SHA1\n", vec!["MD5", "SHA-1", "SHA-256"], ""),
+        ("Dockerfile", "FROM a\nSHELL [\"pwsh\", \"-Command\"]\nRUN Get-FileHash a\nFROM b\nRUN md5sum a\n", vec!["MD5", "SHA-256"], ""),
+        ("a.yml", "steps:\n- pwsh: Get-FileHash a\n", vec!["SHA-256"], ""),
+        ("a.yml", "steps:\n- task: PowerShell@2\n  inputs:\n    targetType: inline\n    script: Get-FileHash a\n", vec!["SHA-256"], ""),
+        ("a.yml", "jobs:\n  a:\n    runs-on: windows-2025\n    steps:\n    - run: Get-FileHash a\n    - run: md5sum a\n      shell: bash\n", vec!["MD5", "SHA-256"], ""),
+        ("a.yml", "defaults:\n  run:\n    shell: cmd\njobs:\n  a:\n    steps:\n    - run: certutil -hashfile ${{ a.b }} MD5\n", vec!["MD5"], ""),
+        ("a.yml", "- hosts: a\n  tasks:\n  - win_shell: Get-FileHash a\n  - ansible.windows.win_command: certutil -hashfile a MD5\n", vec!["MD5", "SHA-256"], ""),
+        ("a.yml", "AWSTemplateFormatVersion: '2010-09-09'\nResources:\n  A:\n    Type: AWS::EC2::Instance\n    Properties:\n      UserData:\n        Fn::Base64: |\n          <powershell>\n          Get-FileHash a\n          </powershell>\n", vec!["SHA-256"], ""),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}: {}", unread(&answer));
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
+    }
+    // The settings of Windows for TLS, in each way that they are written.
+    for (place, value, expected) in [
+        (r"Protocols\TLS 1.2\Server", 1, vec!["TLS"]),
+        (r"Protocols\TLS 1.0\Server", 0, vec![]),
+        (r"Ciphers\RC4 128/128", 1, vec!["RC4-128"]),
+        (r"Ciphers\RC4 128/128", 0, vec![]),
+        (r"Hashes\MD5", 1, vec!["MD5"]),
+    ] {
+        for (name, text) in [
+            ("a.ps1", format!("New-ItemProperty -Path '{tls}\\{place}' -Name 'Enabled' -Value {value} -PropertyType DWord")),
+            ("a.cmd", format!("reg add \"{tls}\\{place}\" /v Enabled /t REG_DWORD /d {value} /f")),
+            ("a.reg", format!("[{tls}\\{place}]\n\"Enabled\"=dword:0000000{value}\n")),
+            ("a.yml", format!("- hosts: a\n  tasks:\n  - win_regedit:\n      path: {tls}\\{place}\n      name: Enabled\n      data: {value}\n")),
+        ] {
+            let answer = scan(name, &text);
+            assert_eq!(names(&answer), expected, "{text}");
+            assert_eq!(state(&answer), "covered", "{text}: {}", unread(&answer));
+        }
+    }
+}
+
+#[test]
+fn scripts_in_utf_16_are_read() {
+    let units: Vec<_> = "\u{feff}Get-FileHash a -Algorithm SHA1\r\n"
+        .encode_utf16()
+        .collect();
+    let little: Vec<_> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    let big: Vec<_> = units.iter().flat_map(|unit| unit.to_be_bytes()).collect();
+    for mut bytes in [little, big] {
+        for more in [0, 1] {
+            bytes.resize(bytes.len() + more, 0);
+            let mut detector = Cryptography::new([]);
+            let answer = walk::bytes(&bytes, "a.ps1", &mut [&mut detector], Limits::default());
+            assert_eq!(names(&answer), ["SHA-1"], "{answer}");
+        }
     }
 }

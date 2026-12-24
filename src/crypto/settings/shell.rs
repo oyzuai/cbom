@@ -9,6 +9,7 @@ use super::{
         CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
+    powershell::{is_https, shell_of_windows, windows},
     Format,
 };
 use std::collections::HashSet;
@@ -94,6 +95,18 @@ pub(super) fn started(reader: &mut Reader, words: Vec<String>, is_all: bool, is_
         ..Command::default()
     };
     run(reader, &command);
+}
+
+/// A program that a script of another kind runs.
+pub(super) fn program(reader: &mut Reader, words: Vec<String>, line: u32) {
+    run(
+        reader,
+        &Command {
+            words,
+            line,
+            ..Command::default()
+        },
+    );
 }
 
 #[derive(Default)]
@@ -763,7 +776,7 @@ const SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
 
 /// Whether this is a program that is known here, so that whatever is in front of
 /// it only runs it.
-fn is_program(word: &str) -> bool {
+pub(super) fn is_program(word: &str) -> bool {
     let name = word.rsplit('/').next().unwrap_or(word);
     const MORE: &[&str] = &[
         "openssl",
@@ -1027,7 +1040,17 @@ fn run(reader: &mut Reader, command: &Command) {
                 }
             }
         }
+        "powershell" | "pwsh" | "powershell.exe" | "pwsh.exe" => {
+            shell_of_windows(reader, words, line);
+        }
         _ if PLAIN.contains(&name) => {}
+        _ if windows(
+            reader,
+            name.trim_end_matches(".exe"),
+            &call.shown,
+            words,
+            line,
+        ) => {}
         _ => {
             if let Some((_, algorithm)) = TOOLS.iter().find(|(tool, _)| *tool == name) {
                 return call.uses(reader, algorithm, None);
@@ -1040,7 +1063,7 @@ fn run(reader: &mut Reader, command: &Command) {
     }
 }
 
-fn set(reader: &mut Reader, name: &str, value: &str, line: u32) {
+pub(super) fn set(reader: &mut Reader, name: &str, value: &str, line: u32) {
     if value.contains('\n') {
         return super::embedded(reader, name, value, line, false, None);
     }
@@ -1814,6 +1837,9 @@ fn htpasswd(reader: &mut Reader, call: &Call) {
 }
 
 fn download(reader: &mut Reader, call: &Call) {
+    if call.words.iter().any(|word| is_https(word)) {
+        call.tls(reader);
+    }
     for word in call.words {
         let version = word
             .strip_prefix("--")

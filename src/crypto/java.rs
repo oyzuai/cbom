@@ -15,6 +15,7 @@ mod source;
 pub(super) use source::read as source;
 
 use super::{
+    address::ADDRESS,
     algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
     MORE_PLACES,
@@ -107,8 +108,6 @@ const UNTOLD: &str = "UntoldBlockMode";
 const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
-const ADDRESS: &str = "connects to an address that is only known when it runs, maybe with \
-    TLS";
 const TEXTS: &str = "[Ljava/lang/String;";
 
 /// Everything that has to wait until all classes are known.
@@ -2556,7 +2555,8 @@ fn keys(
         let Some(on) = on else { continue };
         let builder = builders.get(&on).copied().unwrap_or(on);
         builders.insert(*at, builder);
-        // Only pairs of keys sign, and only these have a specification.
+        // Only pairs of keys sign, and only these have a specification. The same
+        // builder can be for another key too, where that depends on a condition.
         if matches!(
             call.name,
             "setSignaturePaddings" | "setAlgorithmParameterSpec"
@@ -2602,10 +2602,11 @@ fn keys(
             }
             "setBlockModes" => {
                 all.found.entry(*at).or_default().extend(sizes);
-                let known = match pairs.contains(&builder) {
-                    true => Some(BTreeSet::from([Some(KeyKind::Pair)])),
-                    false => kinds.get(&builder).cloned(),
-                };
+                // Where no generator gets it, an AES key could too.
+                let known = kinds.get(&builder).map(|known| {
+                    let pair = pairs.contains(&builder).then_some(Some(KeyKind::Pair));
+                    known.iter().copied().chain(pair).collect()
+                });
                 all.kinds.extend(known.map(|known| (*at, known)));
             }
             _ => {}
@@ -2670,7 +2671,8 @@ pub(super) fn finish(into: &mut Cryptography) {
                     is_open = true;
                     break;
                 }
-                is_rest |= ask.on == CONNECTION && !names::is_address(name) && !has_base(ask.symbol);
+                is_rest |=
+                    ask.on == CONNECTION && !names::is_address(name) && !has_base(ask.symbol);
                 match asked.get(&written) {
                     None if names::is_nothing(ask.on, name) => {}
                     None if is_unknown(ask.on, name) => into.missed(file, not_known(ask.on, name)),
