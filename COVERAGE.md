@@ -22,6 +22,7 @@ the lists under the table say what is known to go wrong.
 | Java | Jar with its libraries merged in (shaded) | In part, and it says so | 5 of 5 | 7 of 8, 1 in part | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | War | In part, and it says so | 5 of 5 | 8 of 8 | 5 of 5 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 5 of 5 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -80,6 +81,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
+- A name that others give to a public method of a Java library is not known, and
+  only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

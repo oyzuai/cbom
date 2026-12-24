@@ -1,5 +1,7 @@
 //! The parts of a class file that are needed here (JVM specification, chapter 4).
 
+use crate::Budget;
+
 /// The Java machine takes no more code in one method.
 const MAX_CODE: usize = 65_535;
 
@@ -51,6 +53,7 @@ impl<'a> Reader<'a> {
 }
 
 pub(super) struct Class<'a> {
+    budget: &'a Budget,
     pub constants: Vec<Constant<'a>>,
     pub name: &'a str,
     /// The class it extends, and the interfaces it has.
@@ -83,7 +86,7 @@ pub(super) struct Code<'a> {
     pub bytes: &'a [u8],
     pub locals: usize,
     pub handlers: Vec<Handler>,
-    /// Where each line of the source starts in the code, in no order.
+    /// Where each line of the source starts in the code, in this order.
     pub lines: Vec<(u16, u16)>,
 }
 
@@ -95,10 +98,11 @@ pub(super) struct Handler {
 }
 
 impl<'a> Class<'a> {
-    pub(super) fn read(bytes: &'a [u8]) -> Option<Self> {
+    pub(super) fn read(bytes: &'a [u8], budget: &'a Budget) -> Option<Self> {
         let mut reader = Reader::new(bytes);
         reader.take(8)?;
         let mut class = Self {
+            budget,
             constants: constants(&mut reader)?,
             name: "",
             above: Vec::new(),
@@ -173,6 +177,8 @@ impl<'a> Class<'a> {
                 }
             }
         }
+        // By where they start, and the last one stays the last.
+        lines.sort_by_key(|(start, _)| *start);
         Some(Code {
             bytes,
             locals,
@@ -186,9 +192,14 @@ impl<'a> Class<'a> {
         constant.copied().unwrap_or(Constant::Other)
     }
 
+    /// Any number of things can have the same long text, so each time it is
+    /// asked for counts as work.
     pub(super) fn text(&self, index: u16) -> Option<&'a str> {
         match self.get(index) {
-            Constant::Text(text) => std::str::from_utf8(text).ok(),
+            Constant::Text(text) => {
+                self.budget.spend(1 + text.len() / 4)?;
+                std::str::from_utf8(text).ok()
+            }
             _ => None,
         }
     }
