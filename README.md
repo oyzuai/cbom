@@ -39,6 +39,10 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
 
+A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
+its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
+offer it. The entry of the protocol lists what it offers.
+
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
 
