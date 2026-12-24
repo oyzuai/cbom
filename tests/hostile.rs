@@ -867,10 +867,10 @@ fn text_that_names_cryptography_in_any_way_says_so() {
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
-            "a.ps1",
+            "a.groovy",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
         ),
-        ("a.bat", "certutil -hashfile x\n"),
+        ("a.vbs", "certutil -hashfile x\n"),
         (
             "page.html",
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",

@@ -830,6 +830,7 @@ fn kind(file: &File) -> Kind {
     let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
+    let is_text = is_text || settings::is_wide(file.path, bytes);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
     }

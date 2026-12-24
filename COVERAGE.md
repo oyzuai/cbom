@@ -94,6 +94,7 @@ the lists under the table say what is known to go wrong.
 | Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
 
 ## Not found
 
@@ -162,7 +163,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
-| PowerShell, batch files | – | – | Not yet |
+| PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
 
 ### Packages and apps
