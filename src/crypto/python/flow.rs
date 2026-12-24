@@ -1101,7 +1101,7 @@ impl<'p> Program<'p> {
     }
 
     /// Where the name that is used in this scope is given something.
-    fn scope_of(&self, module: u32, start: u32, name: Sym) -> Option<u32> {
+    pub(super) fn scope_of(&self, module: u32, start: u32, name: Sym) -> Option<u32> {
         let here = &self.modules[module as usize];
         let mut scope = start;
         loop {
@@ -1476,7 +1476,7 @@ impl<'p> Program<'p> {
     /// name the one that is closest.
     fn find(&mut self, module: u32, path: Sym) -> Option<u32> {
         let path = self.names.text(path).to_owned();
-        let is_library = libraries::is_known(&path);
+        let is_library = libraries::is_known(&path) || libraries::is_basic(&path);
         let parts: Vec<_> = path.split('.').map(|part| self.names.of(part)).collect();
         let candidates = match parts[..] {
             [last] => self.alone.get(&last),
