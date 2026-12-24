@@ -284,6 +284,23 @@ impl Tree {
         names.join(".").replace([OPEN, OPEN_NAMED], "?")
     }
 
+    /// Whether each group is in one like `tls: {enabled: false}`, where nothing
+    /// that is set counts.
+    fn off(&self) -> Vec<bool> {
+        let mut off = vec![false; self.levels.len()];
+        for leaf in &self.leaves {
+            let is_switch = matches!(&*leaf.name, "enabled" | "enable" | "Enabled");
+            if is_switch && meaning::switch(&leaf.value) == Some(false) {
+                let name = low(&self.levels[leaf.level].name);
+                off[leaf.level] = matches!(&*name, "ssl" | "tls" | "https");
+            }
+        }
+        for at in 1..off.len() {
+            off[at] |= off[self.levels[at].up];
+        }
+        off
+    }
+
     /// Tells what all the settings mean.
     pub(super) fn tell(&self, reader: &mut Reader) {
         let outer = reader.caller.clone();
@@ -309,6 +326,7 @@ impl Tree {
                 }
             }
         }
+        let off = self.off();
         let mut said = vec![false; self.things.len()];
         let mut at = 0;
         while let Some(leaf) = self.leaves.get(at) {
@@ -321,7 +339,7 @@ impl Tree {
             // `kubernetes.io/tls` says what else is in it.
             let is_type = &*leaf.name == "type";
             let is_type = is_type && (thing.kind == "Secret" || thing.kind == leaf.value);
-            if thing.skip || level.is_label || is_type {
+            if thing.skip || level.is_label || is_type || off[leaf.level] {
                 continue;
             }
             let before = reader.said;
