@@ -77,6 +77,66 @@ None in these artifacts. Algorithms that are only present, such as those that
 Go's TLS brings with it, are marked as `linked` or `library-name`, and they are
 not counted as used.
 
+## What is still to come
+
+Everything that this tool is meant to read. *Started* means that a row in the
+table at the top shows some of it. What isn't there yet is reported as not
+read. How source is joined to what ships is in [docs/source.md](docs/source.md).
+
+### Languages
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Go | Programs | **Started** | Not yet |
+| Java | Classes, jar, war, ear | **Started** | Not yet |
+| Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
+| C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | Not yet | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| Rust | Programs, libraries, crates | Not yet | Not yet |
+| C, C++ | Programs, libraries, archives | Not yet | Not yet |
+| Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
+| Zig | Programs, libraries | Not yet | Not yet |
+| PHP | Composer packages, phar | Not yet | Not yet |
+| Ruby | Gems | Not yet | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
+| Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
+| Perl, Lua, R, Julia | Packages | Not yet | Not yet |
+| WebAssembly | Modules and components | Not yet | – |
+| Solidity | Contracts | Not yet | Not yet |
+| COBOL | Programs | Not yet | Not yet |
+| Shell, PowerShell | – | – | Not yet |
+| SQL | – | – | Not yet |
+
+### Packages and apps
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Container images | Docker and OCI archives | **Started** | – |
+| Linux packages | deb, rpm, apk, Arch | Not yet | – |
+| Linux apps | AppImage, Snap, Flatpak | Not yet | – |
+| Windows apps | exe installers, msi, msix, drivers | Not yet | – |
+| Mac apps | app, dmg, pkg | Not yet | – |
+| Android apps | apk, aab, aar | Not yet | – |
+| iOS apps | ipa, xcframework | Not yet | – |
+| Browser and editor extensions | crx, xpi, vsix | Not yet | – |
+| Serverless functions | zip, layers | Not yet | – |
+| Disk images and firmware | iso, squashfs, qcow2, UEFI | Not yet | – |
+| Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
+
+### Settings and keys
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
+| Helm charts, Kubernetes | Charts, manifests | Not yet | Not yet |
+| Terraform, OpenTofu, Pulumi, CloudFormation, Bicep | Plans, modules | Not yet | Not yet |
+| Ansible, Chef, Puppet | – | – | Not yet |
+| Dockerfiles, build and CI files | – | – | Not yet |
+| Server settings | nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, Java | Not yet | Not yet |
+
 ## Known limits
 
 These go beyond single artifacts, and the answer doesn't name them each time.
