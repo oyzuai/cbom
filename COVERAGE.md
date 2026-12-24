@@ -23,6 +23,8 @@ the lists under the table say what is known to go wrong.
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | War | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar that keeps names in arrays | In part, and it says so | – | 6 of 6 | – | – | – | – | – | – |
+| Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
+| Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -156,6 +158,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   not read.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is not recognised.
+- A name that Java code puts into a field by reflection, by the field's name,
+  is not seen.
 - A name that others give to a public method of a Java library is not known, and
   only the names that are given inside the artifact are listed.
 - A program put behind the end of a picture is taken for a part of the picture.

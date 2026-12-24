@@ -33,12 +33,18 @@ wait
   go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/go-joined" ./cmd/server)
 pack "$work/go-joined" go-joined
 
-java_classes() { javac -g:source,lines --release 17 -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
+java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
+java_classes pieces
+jar_of "$out/pieces.jar" -C "$work/java/pieces" .
+# Older compilers put texts together in another way.
+rm -r "$work/java/pieces"
+java_classes pieces 8
+jar_of "$out/pieces-8.jar" -C "$work/java/pieces" .
 jar_of "$work/library.jar" -C "$work/java/library" .
 jar_of "$out/shaded.jar" -C "$work/java/planted" . -C "$work/java/library" .
 mkdir -p "$work"/boot/BOOT-INF/{classes,lib} "$work"/war/WEB-INF/{classes,lib}

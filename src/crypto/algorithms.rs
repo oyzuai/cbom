@@ -127,6 +127,7 @@ const ALGORITHMS: &[Row] = &[
     ("HKDF", "kdf", Some("HKDF"), None),
     ("HMAC", "mac", Some("HMAC"), None),
     ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),
+    ("HMAC-RIPEMD-160", "mac", Some("HMAC"), Some("RIPEMD-160")),
     ("HMAC-SHA-1", "mac", Some("HMAC"), Some("SHA-1")),
     ("HMAC-SHA-224", "mac", Some("HMAC"), Some("SHA-224")),
     ("HMAC-SHA-256", "mac", Some("HMAC"), Some("SHA-256")),

@@ -150,6 +150,8 @@ pub(super) struct Call<'a> {
     pub owner: &'a str,
     pub name: &'a str,
     pub kind: &'a str,
+    /// Of the constant that says what is called.
+    pub index: u16,
     /// With the object itself as the first, if there is one.
     pub arguments: Vec<Value<'a>>,
 }
@@ -167,6 +169,8 @@ pub(super) struct Flow<'a> {
     pub puts: BTreeMap<Source<'a>, Value<'a>>,
     /// What is put into an array that can't be told.
     pub lost: Option<Value<'a>>,
+    /// Everything that is an item of some array.
+    pub inside: Option<Value<'a>>,
     pub returned: Option<Value<'a>>,
 }
 
@@ -480,6 +484,7 @@ impl<'a> Run<'a, '_> {
                 let value = state.stack.pop()?;
                 state.pops(1)?;
                 let array = state.stack.pop()?;
+                merge_one(&mut self.flow.inside, &value, &self.room)?;
                 self.put(&array, &value)?;
             }
             0x4f..=0x56 => state.pops(if matches!(opcode, 0x50 | 0x52) { 4 } else { 3 })?,
@@ -651,8 +656,11 @@ impl<'a> Run<'a, '_> {
     fn puts_into(&mut self, owner: &str, name: &str, arguments: &[Value<'a>]) -> Option<()> {
         match (owner, name, arguments) {
             ("java/lang/System", "arraycopy", [from, _, to, ..]) => self.put(to, from),
-            ("java/util/Arrays", "fill", [array, .., value]) => self.put(array, value),
-            ("java/lang/reflect/Array", "set", [array, .., value]) => self.put(array, value),
+            ("java/util/Arrays", "fill", [array, .., value])
+            | ("java/lang/reflect/Array", "set", [array, .., value]) => {
+                merge_one(&mut self.flow.inside, value, &self.room)?;
+                self.put(array, value)
+            }
             ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
                 self.put(array, &UNKNOWN)
             }
@@ -706,6 +714,7 @@ impl<'a> Run<'a, '_> {
                     owner,
                     name,
                     kind,
+                    index,
                     arguments,
                 };
                 self.flow.calls.insert(place, call);

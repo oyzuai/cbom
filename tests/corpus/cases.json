@@ -475,6 +475,32 @@
         "kind": "digest"
       }
     ],
+    "pieces": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "Twofish-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "Serpent-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "key exchange"
+      }
+    ],
     "node": [
       {
         "name": "AES-GCM-256",
@@ -801,11 +827,36 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "which is not a known algorithm"
       ],
       "also": {
         "AES": "A helper with a choice of classes gets the name",
         "RSA": "A helper with a choice of classes gets the name"
+      }
+    },
+    {
+      "artifact": "pieces.jar",
+      "stack": "Java",
+      "shape": "Jar that puts names together",
+      "planted": [
+        "pieces"
+      ],
+      "coverage": "covered",
+      "also": {
+        "EC": "The call that makes the keys, without the curve"
+      }
+    },
+    {
+      "artifact": "pieces-8.jar",
+      "stack": "Java",
+      "shape": "Jar that puts names together, for Java 8",
+      "planted": [
+        "pieces"
+      ],
+      "coverage": "covered",
+      "also": {
+        "EC": "The call that makes the keys, without the curve"
       }
     },
     {
