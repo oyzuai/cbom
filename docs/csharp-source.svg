@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="Each C# file is parsed by itself. When all are known, names are told apart, and calls are handed to the same reader that reads assemblies">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="250"/>
+  <rect x="20" y="20" width="150" height="80" rx="6"/>
+  <text x="95" y="46" text-anchor="middle">Login.cs, …</text>
+  <text class="small" x="95" y="66" text-anchor="middle">one file at a time</text>
+  <rect x="210" y="20" width="150" height="80" rx="6"/>
+  <text x="285" y="46" text-anchor="middle">tokens.rs</text>
+  <text class="small" x="285" y="66" text-anchor="middle">words and signs,</text>
+  <text class="small" x="285" y="82" text-anchor="middle">with #if settled</text>
+  <rect x="400" y="20" width="150" height="80" rx="6"/>
+  <text x="475" y="46" text-anchor="middle">declare.rs</text>
+  <text class="small" x="475" y="66" text-anchor="middle">types, members,</text>
+  <text class="small" x="475" y="82" text-anchor="middle">usings</text>
+  <rect x="590" y="20" width="150" height="80" rx="6"/>
+  <text x="665" y="46" text-anchor="middle">source.rs</text>
+  <text class="small" x="665" y="66" text-anchor="middle">what each name is,</text>
+  <text class="small" x="665" y="82" text-anchor="middle">once all are known</text>
+  <rect x="20" y="150" width="150" height="80" rx="6"/>
+  <text x="95" y="176" text-anchor="middle">Shop.dll</text>
+  <text class="small" x="95" y="196" text-anchor="middle">one at a time</text>
+  <rect x="210" y="150" width="150" height="80" rx="6"/>
+  <text x="285" y="176" text-anchor="middle">dotnet.rs</text>
+  <text class="small" x="285" y="196" text-anchor="middle">what each method</text>
+  <text class="small" x="285" y="212" text-anchor="middle">does, in order</text>
+  <rect x="400" y="150" width="150" height="80" rx="6"/>
+  <text x="475" y="176" text-anchor="middle">names in it</text>
+  <text class="small" x="475" y="196" text-anchor="middle">are whole already</text>
+  <rect x="700" y="150" width="160" height="80" rx="6"/>
+  <text x="780" y="176" text-anchor="middle">Reader::member</text>
+  <text class="small" x="780" y="196" text-anchor="middle">algorithm, mode, size</text>
+  <path d="M170 60H208"/><path d="M360 60H398"/><path d="M550 60H588"/><path d="M740 60C790 60 780 110 780 148"/>
+  <path d="M170 190H208"/><path d="M360 190H398"/><path d="M550 190H698"/>
+</svg>

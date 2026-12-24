@@ -1,0 +1,726 @@
+//! What a C# file is made of: names, texts, numbers and signs, without the
+//! comments and with only those parts that some build can have together.
+
+use super::api;
+use crate::Budget;
+use std::{collections::HashMap, rc::Rc};
+
+/// Each token takes many times what the text of a short one does.
+const MAX_TOKENS: usize = 4 << 20;
+/// Texts with code in them, which have texts with code in them.
+const MAX_INNER: usize = 32;
+const MAX_BRANCHES: usize = 64;
+/// No name of an algorithm is longer.
+const MAX_TEXT: usize = 256;
+
+pub(super) const NOT_WHOLE: &str = "is not whole, so it could not be read as C#";
+const TOO_MUCH: &str = "has more code in it than is read of one file";
+const OTHER_BUILDS: &str = "has code that is only compiled under other conditions";
+
+/// A name or text by its number.
+pub(super) type Word = u32;
+
+/// The words that the language has a meaning for, by numbers that are known.
+macro_rules! words {
+    ($($name:ident $text:literal)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Number { $($name),* }
+        $(pub(super) const $name: Word = Number::$name as Word;)*
+        const WORDS: &[&str] = &[$($text),*];
+    };
+}
+words! {
+    EMPTY "" ABSTRACT "abstract" AS "as" ASYNC "async" AWAIT "await" BASE "base" CASE "case"
+    CATCH "catch" CHECKED "checked" CLASS "class" CONST "const" DEFAULT "default"
+    DELEGATE "delegate" DO "do" ELSE "else" ENUM "enum" EVENT "event" EXPLICIT "explicit"
+    EXTERN "extern" FALSE "false" FILE "file" FINALLY "finally" FIXED "fixed" FOR "for"
+    FOREACH "foreach" FROM "from" GLOBAL "global" GOTO "goto" IF "if" IMPLICIT "implicit" IN "in"
+    INIT "init" INTERFACE "interface" INTERNAL "internal" IS "is" LET "let" LOCK "lock"
+    NAMEOF "nameof" NAMESPACE "namespace" NEW "new" NOT "not" NULL "null" OPERATOR "operator"
+    OUT "out" OVERRIDE "override" PARAMS "params" PARTIAL "partial" PRIVATE "private"
+    PROTECTED "protected" PUBLIC "public" READONLY "readonly" RECORD "record" REF "ref"
+    REQUIRED "required" RETURN "return" SCOPED "scoped" SEALED "sealed" SELECT "select"
+    SIZEOF "sizeof" STACKALLOC "stackalloc" STATIC "static" STRUCT "struct" SWITCH "switch"
+    THIS "this" THROW "throw" TRUE "true" TRY "try" TYPEOF "typeof" UNCHECKED "unchecked"
+    UNSAFE "unsafe" USING "using" VAR "var" VIRTUAL "virtual" VOID "void" VOLATILE "volatile"
+    WHEN "when" WHERE "where" WHILE "while" WITH "with" YIELD "yield" BREAK "break"
+    CONTINUE "continue" AND "and" OR "or" BY "by" JOIN "join" ORDERBY "orderby" GROUP "group"
+    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove"
+    BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
+    ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
+}
+/// Up to here they can't be names of anything else.
+fn is_reserved(word: Word) -> bool {
+    !matches!(
+        word,
+        EMPTY
+            | ASYNC
+            | AWAIT
+            | FILE
+            | FROM
+            | GLOBAL
+            | INIT
+            | LET
+            | NAMEOF
+            | NOT
+            | PARTIAL
+            | RECORD
+            | REQUIRED
+            | SCOPED
+            | SELECT
+            | VAR
+            | WHEN
+            | WHERE
+            | WITH
+            | YIELD
+            | AND
+            | OR
+            | BY
+            | JOIN
+            | ORDERBY
+            | GROUP
+            | INTO
+            | ON
+            | EQUALS
+            | GET
+            | SET
+            | ADD
+            | REMOVE
+            | INVOKE
+            | ALIAS
+            | EXTENSION
+            | ASSEMBLY
+    ) && (word as usize) < WORDS.len()
+}
+
+/// Whether a word can be the name of something that is declared.
+pub(super) fn is_free(word: Word) -> bool {
+    !is_reserved(word)
+}
+
+/// Whether the language has a type by this name.
+pub(super) fn is_built_in(word: Word) -> bool {
+    matches!(word, BOOL | STRING | INT | BYTE | OBJECT | CHAR | VOID)
+}
+
+/// Every name and text once.
+pub(super) struct Words {
+    numbers: HashMap<Rc<str>, Word>,
+    texts: Vec<Rc<str>>,
+    /// Whether .NET has something for cryptography by this name.
+    telling: Vec<bool>,
+    pub kept: usize,
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        let mut words = Self {
+            numbers: HashMap::new(),
+            texts: Vec::new(),
+            telling: Vec::new(),
+            kept: 0,
+        };
+        for word in WORDS {
+            words.number(word);
+        }
+        words
+    }
+}
+
+impl Words {
+    pub fn number(&mut self, text: &str) -> Word {
+        if let Some(number) = self.numbers.get(text) {
+            return *number;
+        }
+        let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
+        self.kept += text.len() + 96;
+        let text: Rc<str> = text.into();
+        self.texts.push(text.clone());
+        self.telling
+            .push(api::is_telling(&text) || super::implements(&text).is_some());
+        self.numbers.insert(text, number);
+        number
+    }
+
+    /// The number of a name that is known, without making it one.
+    pub fn find(&self, text: &str) -> Option<Word> {
+        self.numbers.get(text).copied()
+    }
+
+    pub fn text(&self, word: Word) -> &str {
+        &self.texts[word as usize]
+    }
+
+    pub fn shared(&self, word: Word) -> Rc<str> {
+        self.texts[word as usize].clone()
+    }
+
+    pub fn is_telling(&self, word: Word) -> bool {
+        self.telling[word as usize]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum What {
+    Name(Word),
+    Text(Word),
+    Number(i64),
+    /// A character, or a number that isn't whole.
+    Literal,
+    Sign(u8),
+    End,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Token {
+    pub what: What,
+    pub line: u32,
+}
+
+// Signs of more than one character.
+pub(super) const ARROW: u8 = 128;
+pub(super) const SAME: u8 = 129;
+pub(super) const OTHER: u8 = 130;
+pub(super) const LESS: u8 = 131;
+pub(super) const MORE: u8 = 132;
+pub(super) const BOTH: u8 = 133;
+pub(super) const EITHER: u8 = 134;
+pub(super) const OTHERWISE: u8 = 135;
+pub(super) const SCOPE: u8 = 136;
+pub(super) const MAYBE: u8 = 137;
+pub(super) const POINTS: u8 = 138;
+pub(super) const STEP: u8 = 139;
+pub(super) const RANGE: u8 = 140;
+pub(super) const SHIFT: u8 = 141;
+/// `|=`, which adds to what was there.
+pub(super) const ADDS: u8 = 142;
+/// All others that change what was there.
+pub(super) const CHANGES: u8 = 143;
+
+const SIGNS: &[(&str, u8)] = &[
+    ("??=", CHANGES),
+    ("<<=", CHANGES),
+    ("=>", ARROW),
+    ("==", SAME),
+    ("!=", OTHER),
+    ("<=", LESS),
+    (">=", MORE),
+    ("&&", BOTH),
+    ("||", EITHER),
+    ("??", OTHERWISE),
+    ("::", SCOPE),
+    ("?.", MAYBE),
+    ("->", POINTS),
+    ("++", STEP),
+    ("--", STEP),
+    ("..", RANGE),
+    ("<<", SHIFT),
+    ("|=", ADDS),
+    ("+=", CHANGES),
+    ("-=", CHANGES),
+    ("*=", CHANGES),
+    ("/=", CHANGES),
+    ("%=", CHANGES),
+    ("&=", CHANGES),
+    ("^=", CHANGES),
+];
+
+/// Where a part that not every build has starts or ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// Each says whether what follows it holds.
+    If(bool),
+    Else(bool),
+    End,
+}
+
+struct Scanner<'a, 'b> {
+    text: &'a str,
+    bytes: &'a [u8],
+    at: usize,
+    line: u32,
+    out: Vec<Token>,
+    marks: Vec<(usize, Mark)>,
+    words: &'b mut Words,
+}
+
+/// The tokens of a file, and why some of them were left out.
+pub(super) fn tokens(
+    text: &str,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut scanner = Scanner {
+        text,
+        bytes: text.as_bytes(),
+        at: 0,
+        line: 1,
+        out: Vec::new(),
+        marks: Vec::new(),
+        words,
+    };
+    scanner.run(None, 0)?;
+    let Scanner { out, marks, .. } = scanner;
+    if marks.is_empty() {
+        return Ok((out, None));
+    }
+    together(&out, &marks, words, budget)
+}
+
+/// Leaves out what can't stand beside the other choices, all but the one that
+/// a current .NET is built with.
+fn together(
+    all: &[Token],
+    marks: &[(usize, Mark)],
+    words: &Words,
+    budget: &Budget,
+) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
+    let mut out: Vec<Token> = Vec::with_capacity(all.len());
+    // For each `#if` around: where its choices start, and which of them holds.
+    let mut open: Vec<(Vec<usize>, Option<usize>)> = Vec::new();
+    let mut left_out = None;
+    let mut from = 0;
+    for (at, mark) in marks {
+        out.extend(&all[from..*at]);
+        from = *at;
+        match mark {
+            Mark::If(_) if open.len() >= MAX_BRANCHES => return Err(NOT_WHOLE),
+            Mark::If(holds) => open.push((vec![out.len()], holds.then_some(0))),
+            Mark::Else(holds) => {
+                let (starts, chosen) = open.last_mut().ok_or(NOT_WHOLE)?;
+                *chosen = chosen.or(holds.then_some(starts.len()));
+                starts.push(out.len());
+            }
+            Mark::End => {
+                let (mut starts, chosen) = open.pop().ok_or(NOT_WHOLE)?;
+                let first = starts[0];
+                budget.spend(out.len() - first).ok_or(crate::SPENT)?;
+                let before = out[..first].last().map(|token| token.what);
+                starts.push(out.len());
+                let parts = || starts.windows(2).map(|ends| ends[0]..ends[1]);
+                if parts().all(|part| part.is_empty() || is_whole(before, &out[part])) {
+                    continue;
+                }
+                let kept = chosen.and_then(|chosen| parts().nth(chosen));
+                let kept = kept.unwrap_or(first..first);
+                let mut others = out[first..kept.start].iter().chain(&out[kept.end..]);
+                if others
+                    .any(|token| matches!(token.what, What::Name(word) if words.is_telling(word)))
+                {
+                    left_out = Some(OTHER_BUILDS);
+                }
+                out.truncate(kept.end);
+                out.drain(first..kept.start);
+            }
+        }
+    }
+    if !open.is_empty() {
+        return Err(NOT_WHOLE);
+    }
+    out.extend(&all[from..]);
+    Ok((out, left_out))
+}
+
+/// Whether this holds for a program that is built for a current .NET, without
+/// anything that only its own project says.
+fn holds(condition: &str) -> bool {
+    // `A || B && !C`, where brackets are rare enough to leave them out.
+    let condition = condition.replace(['(', ')'], "");
+    condition.split("||").any(|all| {
+        all.split("&&").all(|one| {
+            let one = one.trim();
+            let name = one.trim_start_matches(['!', ' ']);
+            let is_not = one[..one.len() - name.len()].matches('!').count() % 2 == 1;
+            let is_new = name == "true"
+                || name == "NET"
+                || name.starts_with("NETCOREAPP")
+                || name.starts_with("NET") && name.ends_with("_OR_GREATER") && {
+                    let version = name[3..].split('_').next().unwrap_or_default();
+                    // `NET48_OR_GREATER` is the older one.
+                    version.len() < 2 || version == "10"
+                };
+            is_new != is_not
+        })
+    })
+}
+
+/// Whether these are statements or members that others can stand behind.
+fn is_whole(before: Option<What>, part: &[Token]) -> bool {
+    let is_end = |what: What| matches!(what, What::Sign(b';' | b'}' | b'{'));
+    let mut depth = 0_usize;
+    for token in part {
+        match token.what {
+            What::Sign(b'(' | b'[' | b'{') => depth += 1,
+            What::Sign(b')' | b']' | b'}') => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    let last = part.last().map_or(What::End, |token| token.what);
+    depth == 0
+        && before.is_none_or(is_end)
+        && match last {
+            What::Sign(b';' | b'}' | b']') => true,
+            // `using (var key = RSA.Create())`, for the block behind it.
+            What::Sign(b')') => part[0].what == What::Name(USING),
+            _ => false,
+        }
+}
+
+impl<'a> Scanner<'a, '_> {
+    fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.at.min(self.bytes.len())..]
+    }
+
+    fn peek(&self, ahead: usize) -> u8 {
+        self.bytes.get(self.at + ahead).copied().unwrap_or(0)
+    }
+
+    fn push(&mut self, what: What, line: u32) -> Result<(), &'static str> {
+        if self.out.len() >= MAX_TOKENS {
+            return Err(TOO_MUCH);
+        }
+        self.out.push(Token { what, line });
+        Ok(())
+    }
+
+    /// Moves on, over a part that can have lines in it.
+    fn skip(&mut self, length: usize) {
+        let end = (self.at + length).min(self.bytes.len());
+        let lines = self.bytes[self.at..end].iter().filter(|b| **b == b'\n');
+        self.line += lines.count() as u32;
+        self.at = end;
+    }
+
+    /// Up to the end, or inside of a text up to as many brackets as end the
+    /// code in it.
+    fn run(&mut self, inner: Option<usize>, depth: usize) -> Result<(), &'static str> {
+        if depth > MAX_INNER {
+            return Err(NOT_WHOLE);
+        }
+        let mut open = 0_usize;
+        let mut is_first = self.at == 0;
+        while let Some(&byte) = self.bytes.get(self.at) {
+            let line = self.line;
+            match byte {
+                b'\n' => {
+                    self.skip(1);
+                    is_first = true;
+                    continue;
+                }
+                _ if byte.is_ascii_whitespace() => {
+                    self.at += 1;
+                    continue;
+                }
+                b'/' if self.peek(1) == b'/' => {
+                    let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
+                    self.at += end;
+                    continue;
+                }
+                b'/' if self.peek(1) == b'*' => {
+                    let end = self.text[self.at + 2..].find("*/").ok_or(NOT_WHOLE)?;
+                    self.skip(end + 4);
+                    continue;
+                }
+                b'#' if is_first && inner.is_none() => {
+                    self.directive()?;
+                    continue;
+                }
+                _ => is_first = false,
+            }
+            if let Some(count) = inner.filter(|_| open == 0) {
+                if byte == b'}' {
+                    let is_end = self.rest().iter().take(count).all(|b| *b == b'}');
+                    self.at += count;
+                    return if is_end { Ok(()) } else { Err(NOT_WHOLE) };
+                }
+                // How it is written, and not code any more.
+                if byte == b':' && self.peek(1) != b':' {
+                    let end = memchr(b'}', self.rest()).ok_or(NOT_WHOLE)?;
+                    self.skip(end);
+                    continue;
+                }
+            }
+            match byte {
+                b'"' | b'$' => self.text(depth)?,
+                b'@' if matches!(self.peek(1), b'"' | b'$') => self.text(depth)?,
+                b'\'' => {
+                    self.at += 1;
+                    loop {
+                        match self.peek(0) {
+                            b'\\' => self.at += 2,
+                            b'\'' => break,
+                            0 | b'\n' => return Err(NOT_WHOLE),
+                            _ => self.at += 1,
+                        }
+                    }
+                    self.at += 1;
+                    self.push(What::Literal, line)?;
+                }
+                _ if byte.is_ascii_digit() || byte == b'.' && self.peek(1).is_ascii_digit() => {
+                    let number = self.number();
+                    self.push(number, line)?;
+                }
+                _ if is_word(byte) || byte == b'@' => {
+                    let is_plain = byte == b'@';
+                    self.at += usize::from(is_plain);
+                    let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+                    let text = self.text.get(self.at..self.at + length);
+                    let text = text.filter(|text| !text.is_empty()).ok_or(NOT_WHOLE)?;
+                    let text = super::short(text);
+                    let mut word = self.words.number(&text);
+                    if is_plain && (word as usize) < WORDS.len() {
+                        word = self.words.number(&format!("@{text}"));
+                    }
+                    self.at += length;
+                    self.push(What::Name(word), line)?;
+                }
+                _ => {
+                    let rest = self.rest();
+                    let long = SIGNS
+                        .iter()
+                        .find(|(sign, _)| rest.starts_with(sign.as_bytes()));
+                    // `a ?.5 : 1`
+                    let long =
+                        long.filter(|(_, sign)| *sign != MAYBE || !self.peek(2).is_ascii_digit());
+                    let (sign, length) = long.map_or((byte, 1), |(sign, code)| (*code, sign.len()));
+                    match sign {
+                        b'(' | b'[' | b'{' => open += 1,
+                        b')' | b']' | b'}' => open = open.saturating_sub(1),
+                        _ if sign >= 128 && length == 1 => return Err(NOT_WHOLE),
+                        _ => {}
+                    }
+                    self.at += length;
+                    self.push(What::Sign(sign), line)?;
+                }
+            }
+        }
+        match inner {
+            Some(_) => Err(NOT_WHOLE),
+            None => Ok(()),
+        }
+    }
+
+    /// `#if NET8_0`. What never holds doesn't even have to be C#.
+    fn directive(&mut self) -> Result<(), &'static str> {
+        let (word, rest) = self.after_hash();
+        let condition = rest.split("//").next().unwrap_or_default().trim();
+        let is_never = condition == "false";
+        let mark = match word {
+            "if" => Mark::If(holds(condition)),
+            "elif" => Mark::Else(holds(condition)),
+            "else" => Mark::Else(true),
+            "endif" => Mark::End,
+            _ => return Ok(()),
+        };
+        self.marks.push((self.out.len(), mark));
+        if word == "endif" || !is_never {
+            return Ok(());
+        }
+        // On to the line that ends this part, which is read like any other.
+        let mut inner = 0_usize;
+        while self.at < self.bytes.len() {
+            self.skip(1);
+            let space = self.rest().iter();
+            let space = space.take_while(|b| matches!(b, b' ' | b'\t')).count();
+            let start = self.at;
+            let is_directive = self.peek(space) == b'#';
+            let (word, _) = self.after_hash();
+            match word {
+                _ if !is_directive => {}
+                "if" => inner += 1,
+                "elif" | "else" | "endif" if inner == 0 => {
+                    self.at = start;
+                    return Ok(());
+                }
+                "endif" => inner -= 1,
+                _ => {}
+            }
+        }
+        Err(NOT_WHOLE)
+    }
+
+    /// The first word behind the `#` of this line, and what follows it. Leads to
+    /// the end of the line.
+    fn after_hash(&mut self) -> (&'a str, &'a str) {
+        let text = self.text;
+        let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
+        // A line starts and ends with a whole character.
+        let line = text.get(self.at..self.at + end).unwrap_or_default();
+        self.at += end;
+        let line = line.trim_start().trim_start_matches('#').trim_start();
+        let length = line.bytes().take_while(u8::is_ascii_alphabetic).count();
+        line.split_at(length)
+    }
+
+    fn number(&mut self) -> What {
+        let rest = self.rest();
+        let is_hex = rest.len() > 1 && rest[0] == b'0' && matches!(rest[1], b'x' | b'X');
+        let mut length = 0;
+        while let Some(&byte) = rest.get(length) {
+            let is_part = is_word(byte)
+                || byte == b'.' && rest.get(length + 1).is_some_and(u8::is_ascii_digit)
+                || matches!(byte, b'+' | b'-')
+                    && !is_hex
+                    && length > 0
+                    && matches!(rest[length - 1], b'e' | b'E');
+            if !is_part {
+                break;
+            }
+            length += 1;
+        }
+        let text: String = String::from_utf8_lossy(&rest[..length.min(80)]).into_owned();
+        self.at += length;
+        let text = text.replace('_', "").to_ascii_lowercase();
+        let digits = text.trim_end_matches(['u', 'l']);
+        let value = if let Some(hex) = digits.strip_prefix("0x") {
+            i64::from_str_radix(hex, 16)
+        } else if let Some(bits) = digits.strip_prefix("0b") {
+            i64::from_str_radix(bits, 2)
+        } else {
+            digits.parse()
+        };
+        value.map_or(What::Literal, What::Number)
+    }
+
+    /// Any text: `"a"`, `@"a"`, `$"{a}"`, `"""a"""`.
+    fn text(&mut self, depth: usize) -> Result<(), &'static str> {
+        let line = self.line;
+        let (mut holes, mut is_plain) = (0, false);
+        loop {
+            match self.peek(0) {
+                b'$' => holes += 1,
+                b'@' => is_plain = true,
+                b'"' => break,
+                _ => return Err(NOT_WHOLE),
+            }
+            self.at += 1;
+        }
+        let quotes = self.rest().iter().take_while(|b| **b == b'"').count();
+        let raw = (quotes >= 3 && !is_plain).then_some(quotes);
+        self.at += raw.unwrap_or(1);
+        let mut value = String::new();
+        // Code in it makes it a list of its parts.
+        let mut is_list = false;
+        loop {
+            let rest = self.rest();
+            let Some(&byte) = rest.first() else {
+                return Err(NOT_WHOLE);
+            };
+            if byte == b'"' {
+                match raw {
+                    Some(raw) => {
+                        let count = rest.iter().take_while(|b| **b == b'"').count();
+                        self.at += count;
+                        if count >= raw {
+                            break;
+                        }
+                        value.extend(std::iter::repeat_n('"', count.min(MAX_TEXT)));
+                    }
+                    None if is_plain && self.peek(1) == b'"' => {
+                        value.push('"');
+                        self.at += 2;
+                    }
+                    None => {
+                        self.at += 1;
+                        break;
+                    }
+                }
+                continue;
+            }
+            if holes > 0 && matches!(byte, b'{' | b'}') {
+                let count = rest.iter().take_while(|b| **b == byte).count();
+                // As many as there are `$` open code. In others two are one.
+                let opens = match raw {
+                    Some(_) => count >= holes && byte == b'{',
+                    None => count % 2 == 1 && byte == b'{',
+                };
+                self.at += count;
+                value.extend(std::iter::repeat_n(byte as char, count.min(MAX_TEXT) / 2));
+                if opens {
+                    if !is_list {
+                        self.push(What::Sign(b'('), line)?;
+                        self.push(What::Text(EMPTY), line)?;
+                        is_list = true;
+                    }
+                    self.push(What::Sign(b','), self.line)?;
+                    self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1)?;
+                }
+                continue;
+            }
+            match byte {
+                b'\n' if raw.is_none() && !is_plain => return Err(NOT_WHOLE),
+                b'\\' if raw.is_none() && !is_plain => self.escape(&mut value)?,
+                _ => {
+                    let length = rest.iter().position(|b| {
+                        matches!(b, b'"' | b'\\' | b'\n') || holes > 0 && matches!(b, b'{' | b'}')
+                    });
+                    let length = length.unwrap_or(rest.len()).max(1);
+                    let part = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
+                    if value.len() <= MAX_TEXT {
+                        value.push_str(&crate::shortened(part, MAX_TEXT + 1));
+                    }
+                    self.skip(length);
+                }
+            }
+        }
+        // `"a"u8` is bytes.
+        if self.rest().starts_with(b"u8") && !is_word(self.peek(2)) {
+            self.at += 2;
+        }
+        if is_list {
+            return self.push(What::Sign(b')'), line);
+        }
+        let value = if raw.is_some() { value.trim() } else { &value };
+        let word = match value.len() <= MAX_TEXT {
+            true => self.words.number(value),
+            false => EMPTY,
+        };
+        self.push(What::Text(word), line)
+    }
+
+    fn escape(&mut self, value: &mut String) -> Result<(), &'static str> {
+        let kind = self.peek(1);
+        self.at += 2;
+        let digits = match kind {
+            b'u' => 4,
+            b'U' => 8,
+            b'x' => {
+                let digits = self.rest().iter().take(4);
+                digits.take_while(|b| b.is_ascii_hexdigit()).count()
+            }
+            _ => 0,
+        };
+        let c = if digits > 0 {
+            let code = self.text.get(self.at..self.at + digits).ok_or(NOT_WHOLE)?;
+            let code = u32::from_str_radix(code, 16).map_err(|_| NOT_WHOLE)?;
+            self.at += digits;
+            char::from_u32(code).unwrap_or('\u{fffd}')
+        } else {
+            match kind {
+                b'n' => '\n',
+                b't' => '\t',
+                b'r' => '\r',
+                b'0' => '\0',
+                b'\n' | 0 => return Err(NOT_WHOLE),
+                _ if kind.is_ascii() => kind as char,
+                _ => return Err(NOT_WHOLE),
+            }
+        };
+        if value.len() <= MAX_TEXT {
+            value.push(c);
+        }
+        Ok(())
+    }
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|b| *b == byte)
+}

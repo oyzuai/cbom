@@ -63,10 +63,14 @@ it is, and has a reader for each:
   made the cipher.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+- *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
+  into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
   around a module (see below).
+- *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
+  for, and most releases have none (see below).
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
@@ -260,6 +264,22 @@ those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Li
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads.
 
+![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
+
+WebAssembly has no libraries of a system to ask, so most modules bring their own
+cryptography. Of a module, `native/wasm.rs` reads the functions it takes from others
+and those it offers or has a name for, and looks these up in the same lists. Tools
+that make a module small leave no names. Then the numbers and tables remain: some lie
+in the data as in any program, others in the code, in groups of seven bits. So every
+place in the code that could be a number is taken for one, and no list of instructions
+is needed that would have to grow with each version of WebAssembly. A module with code
+is always reported as read in part.
+
+Many packages for JavaScript have the module inside a script: in base64, hex, a list
+of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
+a find names the script and its line. A script that runs a module and says nothing of
+where it comes from is reported.
+
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each
 layer, as digests, and the marks that delete files of the layers below. So each find
@@ -274,6 +294,18 @@ its digest, and for the image's settings not its history. Images for several
 processors can share a layer, so where a find is told for each of them, if they differ.
 Text of an image goes into a report only as far as it can't carry a secret or act on
 a terminal: the name of an instruction, and of a command the program.
+
+![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
+
+A Rust program with its names says which function asks for what: `crypto/rust/program.rs`
+finds every place in the code that leads to a known one, for x86-64 and 64-bit ARM.
+Most programs that are given to others are stripped of their names. Then two things
+are left: the tables and constants an algorithm can't do without (`crypto/marks.rs`),
+and the names of source files in the messages of a panic. Both only show that it is
+there. Code that was built into its caller, or that can't panic, can leave nothing,
+so a Rust program is always reported as read in part. The list of packages that
+`cargo auditable` writes names the crates, and says nothing of the project's own code.
+What is in C in such a program, or taken from a library, is read as in any native one.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -317,5 +349,6 @@ another can refer to it.
 - The parsers for class files, Android's files, .NET metadata, DER, Go tables and
   packages are written here.
   Each reads only the small part that is needed, and a general library would bring
-  more code to trust.
+  more code to trust. Programs are taken apart with `object`, and the names of Rust
+  with `rustc-demangle`, which are what the compiler's own tools use.
 - `COVERAGE.md` comes from the tests, so it can't promise what they don't show.
