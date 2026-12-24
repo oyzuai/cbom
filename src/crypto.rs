@@ -28,7 +28,7 @@ use std::{
 };
 
 /// How many places of one finding are named. `seen` counts them all.
-const MAX_OCCURRENCES: usize = 20;
+pub(crate) const MAX_OCCURRENCES: usize = 20;
 /// How many places are told apart, so that a hostile file can't fill memory.
 const MAX_SEEN: usize = 100_000;
 const MAX_CERTIFICATES: usize = 5_000;
@@ -112,9 +112,9 @@ impl Places {
         self.0.contains(&place)
     }
 
-    fn render(&self, out: &mut Value) {
+    fn render(&self, out: &mut Value, named: usize) {
         out["seen"] = json!(self.0.len());
-        let places = self.0.iter().take(MAX_OCCURRENCES).map(|place| {
+        let places = self.0.iter().take(named).map(|place| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
             if let Some(line) = place.line {
@@ -145,7 +145,7 @@ struct Finding {
 }
 
 impl Finding {
-    fn render(&self, algorithm: Algorithm) -> Value {
+    fn render(&self, algorithm: Algorithm, named: usize) -> Value {
         let kind = match algorithm.primitive {
             Some(_) => "algorithm",
             None => "protocol",
@@ -174,7 +174,7 @@ impl Finding {
         if !self.groups.is_empty() {
             out["groups_from"] = json!("default");
         }
-        self.places.render(&mut out);
+        self.places.render(&mut out, named);
         out
     }
 }
@@ -199,6 +199,10 @@ pub struct Cryptography {
     read: usize,
     /// A checkout is read, and not something that was built.
     is_source: bool,
+    /// Every place is named, and not only the first few.
+    names_all: bool,
+    /// The uses in Go source, until all modules are known.
+    go: go::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: BTreeMap<String, (usize, String)>,
@@ -209,6 +213,7 @@ pub struct Cryptography {
 /// What a file is to this detector.
 enum Kind {
     Go,
+    GoSource,
     Java,
     Dotnet,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -242,6 +247,14 @@ impl Cryptography {
         Self {
             is_source: true,
             ..Self::new(packages)
+        }
+    }
+
+    /// The same, naming every place it finds, which is what a join needs.
+    pub fn naming_all(self) -> Self {
+        Self {
+            names_all: true,
+            ..self
         }
     }
 
@@ -307,9 +320,10 @@ impl Detector for Cryptography {
 
     fn context(&self) -> Value {
         // Answers are kept by this too, and those of a checkout are others.
-        match self.is_source {
-            true => json!({"packages": self.packages, "source": true}),
-            false => json!(self.packages),
+        if self.is_source || self.names_all {
+            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
+        } else {
+            json!(self.packages)
         }
     }
 
@@ -318,16 +332,31 @@ impl Detector for Cryptography {
         *self = Self {
             packages,
             is_source: self.is_source,
+            names_all: self.names_all,
             ..Self::default()
         };
     }
 
     fn file(&mut self, file: &File) -> Look {
-        let kind = kind(file);
+        if self.is_source {
+            // What a version control system keeps is no part of a checkout.
+            let mut folders = file.path.split('/').skip(1);
+            if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
+                return Ok(());
+            }
+            if file.name() == "go.mod" {
+                go::module(self, file);
+            }
+        }
+        let kind = match kind(file) {
+            Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            kind => kind,
+        };
         // They can be written into any file, also into one that is not read.
         let marks = material::embedded(self, file, matches!(kind, Kind::Text));
         match kind {
             Kind::Go => go::read(self, file)?,
+            Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
@@ -358,6 +387,7 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
+        go::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -380,21 +410,25 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
+        let named = match self.names_all {
+            true => MAX_SEEN,
+            false => MAX_OCCURRENCES,
+        };
         let mut findings: Vec<_> = self
             .findings
             .iter()
-            .map(|(algorithm, finding)| finding.render(*algorithm))
+            .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
-            places.render(&mut out);
+            places.render(&mut out, named);
             findings.push(out);
         }
         for ((algorithm, what, encrypted), places) in &self.keys {
             let words = what.replace('-', " ");
             let mut out = json!({"kind": "key", "name": format!("{algorithm} {words}"),
                 "type": what, "algorithm": algorithm, "encrypted": encrypted});
-            places.render(&mut out);
+            places.render(&mut out, named);
             findings.push(out);
         }
         Outcome {

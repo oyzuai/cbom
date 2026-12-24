@@ -3,6 +3,7 @@
 //! name that is there is code the program can run.
 
 mod program;
+mod source;
 mod table;
 
 use super::{
@@ -11,6 +12,7 @@ use super::{
 };
 use aho_corasick::AhoCorasick;
 use program::{Program, Use};
+pub(super) use source::{finish, module, read as source, Later};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::LazyLock,

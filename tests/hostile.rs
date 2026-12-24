@@ -27,6 +27,7 @@ fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
     cyclonedx::bill(&[Artifact {
         name,
         sha256: None,
+        is_source: false,
         answer: &answer,
     }]);
     answer
@@ -1028,6 +1029,7 @@ fn names_stay_plain_text_in_sarif() {
     let artifact = |name, answer| Artifact {
         name,
         sha256: None,
+        is_source: false,
         answer,
     };
     let log = sarif::log(&[artifact("odd.zip", &answer), artifact("../a.jar", &found)]);

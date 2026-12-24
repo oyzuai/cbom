@@ -353,6 +353,7 @@ fn both_formats_follow_their_official_schemas() {
         .map(|(case, answer)| Artifact {
             name: &case.artifact,
             sha256: None,
+            is_source: false,
             answer,
         })
         .collect();
