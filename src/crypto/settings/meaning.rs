@@ -135,7 +135,7 @@ impl Reader<'_, '_> {
             evidence,
             location: self.file.path.to_owned(),
             line: Some(self.at(line)),
-            symbol: symbol.to_owned(),
+            symbol: symbol.replace([OPEN, OPEN_NAMED], "?"),
             caller: self.caller.clone(),
             source: None,
         };
@@ -156,7 +156,7 @@ impl Reader<'_, '_> {
     pub(super) fn missed(&mut self, name: &str, line: u32, reason: &str) {
         self.said += 1;
         let line = self.at(line);
-        let name = shortened(name, MAX_SHOWN);
+        let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
         let place = match &*name {
             "" => format!("{}:{line}", self.file.path),
             name => format!("{}:{line} ({name})", self.file.path),

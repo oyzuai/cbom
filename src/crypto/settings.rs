@@ -25,7 +25,7 @@ use super::{algorithms::size, material, Cryptography, Evidence, File, Occurrence
 use crate::Budget;
 use aho_corasick::AhoCorasick;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
-use meaning::{Reader, TOO_MUCH, UNKNOWN};
+use meaning::{Reader, BROKEN, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
 
 /// The languages that settings and scripts are written in.
@@ -45,6 +45,8 @@ pub(super) enum Format {
     Passwords,
     Shell,
     Sql,
+    /// A file that Ansible has encrypted.
+    Vault,
     /// XML for the classic .NET Framework.
     Dotnet,
 }
@@ -58,6 +60,8 @@ impl Format {
 
 /// Larger ones are data, and not settings.
 const MAX_TEXT: usize = 16 << 20;
+/// Why a vault says nothing about what is in it.
+const HIDDEN: &str = "is encrypted, so what is in it can't be read";
 /// Texts in texts.
 const MAX_DEPTH: u8 = 6;
 
@@ -66,6 +70,26 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
+    if bytes.starts_with(VAULT) {
+        return Some(Format::Vault);
+    }
+    // `nginx.conf.j2` is what its name says before the end.
+    let inner = without_template(name);
+    if inner != name {
+        let folders = &path[..path.len() - name.len()];
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+        let text = template::without(&text);
+        return format(&format!("{folders}{inner}"), text.as_bytes());
+    }
+    // `nginx.conf.template` too, if that has a language of its own.
+    let inner = GENERAL.iter().find_map(|end| name.strip_suffix(end));
+    if let Some(inner) = inner.filter(|inner| inner.contains('.')) {
+        let folders = &path[..path.len() - name.len()];
+        let known = format(&format!("{folders}{inner}"), bytes);
+        if known.is_some_and(|known| known != Format::Yaml) {
+            return known;
+        }
+    }
     let first = bytes
         .split(|byte| *byte == b'\n')
         .next()
@@ -142,6 +166,55 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
 }
 
+/// How a file begins that Ansible has encrypted.
+const VAULT: &[u8] = b"$ANSIBLE_VAULT;";
+
+const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
+/// Templates of many kinds have these.
+const GENERAL: &[&str] = &[".template", ".tmpl", ".tpl"];
+const RUBY: &[&str] = &[".erb", ".epp"];
+
+/// The language of what a page of Ruby is in, if that is settings.
+pub(super) fn around(path: &str, bytes: &[u8]) -> Option<Format> {
+    let is_ruby = RUBY
+        .iter()
+        .any(|end| path.to_ascii_lowercase().ends_with(end));
+    is_ruby.then(|| format(path, bytes)).flatten()
+}
+
+/// The name of the file that a template is for.
+fn without_template(name: &str) -> &str {
+    let mut ends = JINJA.iter().chain(RUBY);
+    ends.find_map(|end| name.strip_suffix(end)).unwrap_or(name)
+}
+
+/// What a template puts into a text is marked in it.
+fn filled<'t>(reader: &mut Reader, text: &'t str, format: Format) -> Option<Cow<'t, str>> {
+    let path = reader.file.path.to_ascii_lowercase();
+    let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
+    if ends(JINJA) {
+        template::fill(reader, text, true).map(Cow::Owned)
+    } else if ends(RUBY) {
+        template::fill_ruby(text).map(Cow::Owned)
+    } else if ends(GENERAL) && format != Format::Yaml && text.contains("{{") {
+        template::fill(reader, text, false).map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(text))
+    }
+}
+
+/// `$ANSIBLE_VAULT;1.1;AES256`
+fn vault(reader: &mut Reader, text: &str, line: u32) {
+    let first = text.lines().next().unwrap_or_default().trim_end();
+    if first.split(';').nth(2) != Some("AES256") {
+        return reader.missed("ANSIBLE_VAULT", line, UNKNOWN);
+    }
+    for name in template::VAULT.split(' ') {
+        let algorithms = names::algorithms(name).unwrap_or_default();
+        reader.set(&algorithms, "ANSIBLE_VAULT", line);
+    }
+}
+
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
     if marks.ssh {
@@ -163,7 +236,10 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         installed: false,
         said: 0,
     };
-    of(&mut reader, &text, format);
+    match filled(&mut reader, &text, format) {
+        Some(text) => of(&mut reader, &text, format),
+        None => reader.missed("", 1, BROKEN),
+    }
 }
 
 /// A program that code starts, as far as that is known.
@@ -251,6 +327,10 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
         Format::Sql => sql::read(reader, &text),
+        Format::Vault => {
+            vault(reader, &text, 1);
+            reader.missed("", 1, HIDDEN);
+        }
         Format::Dotnet => dotnet::read(reader, &text),
     }
 }
