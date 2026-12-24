@@ -84,6 +84,8 @@ type Row = (
 
 const ALGORITHMS: &[Row] = &[
     ("3DES", "block-cipher", Some("3DES"), None),
+    // What .NET calls MACTripleDES.
+    ("3DES-MAC", "mac", Some("3DES"), None),
     ("AES", "block-cipher", Some("AES"), None),
     ("AES-CBC", "block-cipher", Some("AES"), None),
     ("AES-CCM", "ae", Some("AES"), None),
@@ -130,6 +132,7 @@ const ALGORITHMS: &[Row] = &[
     ("HKDF", "kdf", Some("HKDF"), None),
     ("HMAC", "mac", Some("HMAC"), None),
     ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),
+    ("HMAC-RIPEMD-160", "mac", Some("HMAC"), Some("RIPEMD-160")),
     ("HMAC-SHA-1", "mac", Some("HMAC"), Some("SHA-1")),
     ("HMAC-SHA-224", "mac", Some("HMAC"), Some("SHA-224")),
     ("HMAC-SHA-256", "mac", Some("HMAC"), Some("SHA-256")),
@@ -192,6 +195,7 @@ const ALGORITHMS: &[Row] = &[
     ("Whirlpool", "hash", Some("Whirlpool"), None),
     ("Salsa20", "stream-cipher", Some("Salsa20"), None),
     ("Twofish", "block-cipher", Some("Twofish"), None),
+    ("UMAC", "mac", Some("UMAC"), None),
     // A mode was seen, and the cipher in it couldn't be told.
     ("Unknown cipher", "block-cipher", None, None),
     ("X-Wing", "kem", None, None),
@@ -200,6 +204,8 @@ const ALGORITHMS: &[Row] = &[
     ("XChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
+    // One half of the usual key exchange of SSH.
+    ("sntrup761", "kem", None, None),
 ];
 
 const MODES: &[(&str, &str)] = &[

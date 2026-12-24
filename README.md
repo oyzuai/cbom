@@ -1,6 +1,6 @@
 # oyzu-cbom
 
-Finds the cryptography inside built software: which algorithms a program, jar,
+Finds the cryptography inside built software and its settings: which algorithms a program, jar,
 .NET assembly, Python package or container image asks for, with their modes, key sizes
 and curves, who asks for them, and which certificates and keys lie among the
 files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
@@ -9,6 +9,7 @@ SARIF 2.1.0.
 ```
 oyzu-cbom scan app.jar > cbom.json
 oyzu-cbom scan --format sarif --output crypto.sarif ./server image.tar
+oyzu-cbom scan --source ./checkout ./server > cbom.json
 ```
 
 It needs no account, network, source code or build tool. It only reads what it
@@ -34,12 +35,21 @@ Each occurrence says how it was seen, first in its `additionalContext`:
 | `own-call` | The program's own code asks for it. |
 | `dependency-call` | Code of a dependency in the artifact asks for it. |
 | `source` | A checkout has it, whether or not it ships. |
+| `config` | A setting chooses it, such as one for nginx, Kubernetes or Terraform. |
 | `linked` | The linker kept it, which it only does for code that can be reached. |
 | `certificate` | A certificate or key uses it. |
 | `library-name` | It is there, and nothing shows that it is used. |
 
+A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
+its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
+offer it. The entry of the protocol lists what it offers.
+
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
+
+Each find also says what it is inside of. An image's layers, and the jars and programs
+in them, are components of their own with their SHA-256 digests, which are the ones
+that their own builds and registries know them by.
 
 ## Building it
 
@@ -52,8 +62,9 @@ cargo test
 
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
-[docs/design.md](docs/design.md) describes how it works, and
-[docs/source.md](docs/source.md) how source will be joined to what ships.
+[docs/design.md](docs/design.md) describes how it works,
+[docs/settings.md](docs/settings.md) how settings and scripts are read, and
+[docs/source.md](docs/source.md) how source is joined to what ships.
 
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.

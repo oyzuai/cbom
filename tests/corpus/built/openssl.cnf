@@ -1,0 +1,26 @@
+openssl_conf = default_conf
+
+[default_conf]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1.2
+CipherString = ECDHE-RSA-AES256-SHA384:AES256-CCM
+Ciphersuites = TLS_AES_128_GCM_SHA256
+Groups = X25519:P-521
+SignatureAlgorithms = ECDSA+SHA512:rsa_pss_rsae_sha256:ed25519
+
+[req]
+default_bits = 4096
+default_md = sha384
+distinguished_name = dn
+x509_extensions = v3
+
+[dn]
+commonName = web.example
+
+[v3]
+subjectAltName = DNS:web.example

@@ -331,6 +331,22 @@ fn names_are_found_however_they_are_written_or_made() {
 }
 
 #[test]
+fn a_program_that_a_shell_starts_is_read() {
+    let after = "import hashlib\nhashlib.md5()\n";
+    for start in [
+        "#!/usr/bin/env python3\n",
+        "#!/bin/sh\n'''exec' /a/bin/python3 \"$0\" \"$@\"\n' '''\n",
+        "#!/bin/sh\n\"\"\":\"\nexec python3 \"$0\"\n\"\"\"\n",
+    ] {
+        for name in ["tool", "tool.py", "dockerfile.py"] {
+            let answer = scan(name, format!("{start}{after}").as_bytes());
+            assert_eq!(used(&answer), BTreeSet::from(["MD5"]), "{name} {answer}");
+            assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+        }
+    }
+}
+
+#[test]
 fn what_is_changed_from_elsewhere_counts() {
     let class = "import hashlib\nclass C:\n  n = 'sha256'\n  def f(s): return hashlib.new(s.n)\n";
     let both = ["SHA-256", "MD5"];

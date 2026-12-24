@@ -15,8 +15,10 @@
 
 mod archive;
 mod bundle;
+mod contents;
 pub mod crypto;
 pub mod cyclonedx;
+pub mod join;
 pub mod sarif;
 pub mod walk;
 
@@ -27,7 +29,7 @@ use std::{borrow::Cow, cell::Cell};
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
 /// Changes when the walk reaches more files. Together with each detector's
 /// version and context it decides whether an earlier answer still holds.
-pub const WALKER: &str = "4";
+pub const WALKER: &str = "5";
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {

@@ -113,11 +113,17 @@ pub(super) fn is_source(bytes: &[u8], extension: &str) -> bool {
     if matches!(extension, "py" | "pyw") {
         return true;
     }
-    let line = bytes
-        .split(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    line.starts_with(b"#!") && crate::contains(&line[..line.len().min(200)], b"python")
+    let mut lines = bytes.split(|byte| *byte == b'\n');
+    let first = lines.next().unwrap_or_default();
+    if !first.starts_with(b"#!") {
+        return false;
+    }
+    // Where the path to Python is too long, a shell is asked to start it, in
+    // what Python takes for a text.
+    let second = lines.next().unwrap_or_default();
+    crate::contains(&first[..first.len().min(200)], b"python")
+        || second.starts_with(b"'''") && crate::contains(second, b"exec")
+        || second.starts_with(b"\"\"\"") && crate::contains(second, b":")
 }
 
 /// What installers and builders write about a package, beside its code.
