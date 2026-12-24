@@ -1447,6 +1447,140 @@
         "kind": "digest"
       }
     ],
+    "apache": [
+      {
+        "name": "AES-192",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "haproxy": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-3072",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
     "php": [
       {
         "name": "AES-GCM-256",
@@ -2510,6 +2644,24 @@
       "unread": [
         "only as a group"
       ]
+    },
+    {
+      "artifact": "httpd.conf",
+      "stack": "Server settings",
+      "shape": "Apache",
+      "planted": [
+        "apache"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "haproxy.cfg",
+      "stack": "Server settings",
+      "shape": "HAProxy",
+      "planted": [
+        "haproxy"
+      ],
+      "coverage": "covered"
     },
     {
       "artifact": "keys.sh",
