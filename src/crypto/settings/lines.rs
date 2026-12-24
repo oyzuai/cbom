@@ -32,6 +32,16 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         .collect();
     for (line, row) in &rows {
         let row = row.trim();
+        // OpenSSL has the first, with or without `=`, and MySQL the others.
+        let include = [".include", "!includedir", "!include"]
+            .iter()
+            .find_map(|word| row.strip_prefix(word))
+            .filter(|path| path.starts_with([' ', '\t', '=']));
+        if let Some(path) = include {
+            let path = path.trim_start_matches([' ', '\t', '=']);
+            reader.includes(&variables(uncommented(path)), *line);
+            continue;
+        }
         if row.is_empty() || row.starts_with(['#', ';', '[', '.']) {
             continue;
         }
@@ -81,7 +91,7 @@ fn uncommented(value: &str) -> &str {
 }
 
 /// Lines with those that a `\` at their end continues, and the number of the first.
-fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
+pub(super) fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
     let mut rows: Vec<(u32, Cow<str>)> = Vec::new();
     let mut goes_on = false;
     for (number, row) in (1..).zip(text.lines()) {
@@ -99,7 +109,7 @@ fn joined(text: &str) -> Vec<(u32, Cow<'_, str>)> {
 }
 
 /// `$dir`, `${dir}` and `$ENV::HOME`.
-fn variables(value: &str) -> String {
+pub(super) fn variables(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(at) = rest.find('$') {
@@ -152,6 +162,11 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
                 None => reader.missed(name, line, UNKNOWN),
             },
             "hostkeyalias" => {}
+            "include" => {
+                for path in value.split_whitespace() {
+                    reader.includes(path, line);
+                }
+            }
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
         }

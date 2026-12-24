@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 450" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="A release is noticed, run in a sealed box and compared with what the tool knows. If nothing differs, the version is marked as checked. If something does, Claude drafts new knowledge, a fixed gate and a second Claude check it, and it is published. Only a change that would make reports say less waits for a person">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .ai { fill: #ede9fe; stroke: #7c3aed } .person { fill: #fef3c7; stroke: #b45309 }
+    .area { fill: none; stroke-dasharray: 5 4; stroke: #94a3b8 }
+    .weak { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="450"/>
+  <rect x="20" y="30" width="190" height="68" rx="6"/>
+  <text x="115" y="51" text-anchor="middle">Watch</text>
+  <text class="small" x="115" y="69" text-anchor="middle">new versions, every hour</text>
+  <text class="small" x="115" y="85" text-anchor="middle">or every day</text>
+  <rect x="245" y="30" width="190" height="68" rx="6"/>
+  <text x="340" y="51" text-anchor="middle">Measure</text>
+  <text class="small" x="340" y="69" text-anchor="middle">runs the release in</text>
+  <text class="small" x="340" y="85" text-anchor="middle">a sealed box</text>
+  <rect x="470" y="30" width="190" height="68" rx="6"/>
+  <text x="565" y="51" text-anchor="middle">Compare</text>
+  <text class="small" x="565" y="69" text-anchor="middle">with what our reader</text>
+  <text class="small" x="565" y="85" text-anchor="middle">says about it</text>
+  <rect x="695" y="30" width="165" height="68" rx="6"/>
+  <text x="777.5" y="51" text-anchor="middle">Checked</text>
+  <text class="small" x="777.5" y="69" text-anchor="middle">the version is marked,</text>
+  <text class="small" x="777.5" y="85" text-anchor="middle">and that is all</text>
+  <path d="M210 64H243"/>
+  <path d="M435 64H468"/>
+  <path d="M660 64H693"/>
+  <text class="small" x="677" y="24" text-anchor="middle">nothing differs</text>
+  <path d="M565 98V158"/>
+  <text class="small" x="575" y="132" text-anchor="start">something differs</text>
+  <rect class="ai" x="470" y="160" width="190" height="68" rx="6"/>
+  <text x="565" y="181" text-anchor="middle">Draft</text>
+  <text class="small" x="565" y="199" text-anchor="middle">new knowledge and</text>
+  <text class="small" x="565" y="215" text-anchor="middle">a test program</text>
+  <rect x="245" y="160" width="190" height="68" rx="6"/>
+  <text x="340" y="181" text-anchor="middle">Gate</text>
+  <text class="small" x="340" y="199" text-anchor="middle">fixed rules that the</text>
+  <text class="small" x="340" y="215" text-anchor="middle">draft can’t change</text>
+  <rect class="ai" x="20" y="160" width="190" height="68" rx="6"/>
+  <text x="115" y="181" text-anchor="middle">Review</text>
+  <text class="small" x="115" y="199" text-anchor="middle">a second one, which</text>
+  <text class="small" x="115" y="215" text-anchor="middle">says yes or no</text>
+  <path d="M470 194H437"/>
+  <path d="M245 194H212"/>
+  <rect x="20" y="290" width="190" height="68" rx="6"/>
+  <text x="115" y="311" text-anchor="middle">Publish</text>
+  <text class="small" x="115" y="329" text-anchor="middle">merges, signs and</text>
+  <text class="small" x="115" y="345" text-anchor="middle">publishes</text>
+  <path d="M115 228V288"/>
+  <rect class="person" x="245" y="290" width="190" height="68" rx="6"/>
+  <text x="340" y="311" text-anchor="middle">A person looks</text>
+  <text class="small" x="340" y="329" text-anchor="middle">with both reports</text>
+  <text class="small" x="340" y="345" text-anchor="middle">side by side</text>
+  <path d="M340 228V288"/>
+  <text class="small" x="350" y="262" text-anchor="start">reports would say less</text>
+  <path d="M245 324H212"/>
+  <rect x="470" y="290" width="190" height="68" rx="6"/>
+  <text x="565" y="311" text-anchor="middle">Installed copies</text>
+  <text class="small" x="565" y="329" text-anchor="middle">say what isn’t known</text>
+  <text class="small" x="565" y="345" text-anchor="middle">until it is</text>
+  <path d="M115 358V386H565V360"/>
+  <text class="small" x="340" y="402" text-anchor="middle">knowledge</text>
+  <rect x="20" y="418" width="16" height="16" rx="3"/>
+  <text class="small" x="44" y="430" text-anchor="start">a program</text>
+  <rect class="ai" x="130" y="418" width="16" height="16" rx="3"/>
+  <text class="small" x="154" y="430" text-anchor="start">Claude, without tools or secrets</text>
+  <rect class="person" x="360" y="418" width="16" height="16" rx="3"/>
+  <text class="small" x="384" y="430" text-anchor="start">a person</text>
+</svg>

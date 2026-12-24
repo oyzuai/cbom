@@ -9,7 +9,7 @@ A dash means that nothing of the kind was planted, so nothing is known about it.
 A sample is not every program. A row says that this kind of artifact is read, and
 the lists under the table say what is known to go wrong.
 
-| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private keys |
+| Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -26,12 +26,6 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
-| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
-| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
-| Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
-| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -42,16 +36,24 @@ the lists under the table say what is known to go wrong.
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
-| Python | Wheel | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
-| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
+| Node.js | Checkout of the source of that bundle | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
+| Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Python | Wheel with only compiled files | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Python | Wheel without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Rust | Program for Linux on x86-64 | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| C and C++ | Program for Linux that uses OpenSSL | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -60,23 +62,34 @@ the lists under the table say what is known to go wrong.
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
+| .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
+| .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
+| .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
+| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
 
 ## Not found
 
-- RC2-ECB. The call is looked up by its name, which is reported.
-  In: Android (App with a cryptography library made smaller into it, beside its mapping file); Java (Jar that asks by reflection).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
-- MD5. Python is not read yet.
-  In: Python (Wheel).
+- MD5. Compiled Python is not read without its source.
+  In: Python (Wheel with only compiled files).
 - SHA-256. Native code is not read yet.
   In: Rust (Program for Linux on x86-64).
 - MD5. Native code is not read yet.
   In: C and C++ (Program for Linux that uses OpenSSL).
+- RC2-ECB. The call is looked up by its name, which is reported.
+  In: Android (App with a cryptography library made smaller into it, beside its mapping file); Java (Jar that asks by reflection).
 
 ## Found in part
 
@@ -112,10 +125,10 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear | **Started** | Not yet |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
-| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
+| Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
 | Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
@@ -160,8 +173,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Ansible, Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
-| Settings of nginx, OpenSSL and SSH | Files | **Started** | **Started** |
-| Settings of Apache, HAProxy, Envoy, Java and IIS | Files | Not yet | Not yet |
+| Settings of nginx, Apache, HAProxy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
+| Settings of Envoy, Java and IIS | Files | Not yet | Not yet |
 
 ## Known limits
 
@@ -187,8 +201,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   nothing is said, since many programs do that for other things.
 - Android code in the assets of an app, which the app may load by itself, is
   taken for a part of the app.
-- A name that others give to a public method of a Java library is not known, and
-  only the names that are given inside the artifact are listed.
+- A name that others give to a public method of a Java or Python library is not
+  known, and only the names that are given inside the artifact are listed.
+- Python that opens a TLS connection without saying so, such as `requests` does
+  for an `https` address, is not listed as using TLS.
+- What Python asks other programs for, as with `subprocess`, is reported and not read.
+- A compiled Python file that was made by the date of its source is taken for that
+  source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.

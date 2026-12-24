@@ -115,6 +115,207 @@ fn damaged_assemblies() {
 }
 
 #[test]
+fn damaged_python() {
+    survives("planted-1.0.0-py3-none-any.whl", 200);
+    survives("notebook.ipynb", 200);
+    // Not packed, so that what is damaged is the program.
+    let source = include_bytes!("corpus/src/python/project/src/planted/names.py");
+    let mut numbers = Numbers(0x5851_f42d_4c95_7f2d);
+    let pieces: Vec<&[u8]> = source
+        .split_inclusive(|byte| b" \n(".contains(byte))
+        .collect();
+    for round in 0..400 {
+        let mut pieces = pieces.clone();
+        for _ in 0..=numbers.below(8) {
+            let (one, other) = (numbers.below(pieces.len()), numbers.below(pieces.len()));
+            pieces.swap(one, other);
+        }
+        let start = Instant::now();
+        scan("a.py", &pieces.concat(), Limits::default());
+        assert!(start.elapsed() < Duration::from_secs(20), "{round}");
+    }
+}
+
+/// Programs of a few MiB in which a lot can stand for a lot.
+#[test]
+fn a_small_python_program_cannot_take_forever() {
+    let import = "import hashlib\n";
+    let each =
+        |count: usize, line: &dyn Fn(usize) -> String| -> String { (0..count).map(line).collect() };
+    let programs: Vec<(&str, String)> = vec![
+        (
+            "brackets",
+            format!("x={}1{}", "(".repeat(400_000), ")".repeat(400_000)),
+        ),
+        (
+            "attributes",
+            format!("{import}hashlib{}()", ".a".repeat(2_000_000)),
+        ),
+        (
+            "calls",
+            format!("{import}hashlib.md5{}", "()".repeat(2_000_000)),
+        ),
+        ("signs", format!("x={}1", "-".repeat(4_000_000))),
+        ("choices", format!("x={}a", "a if a else ".repeat(500_000))),
+        ("functions", format!("x={}1", "lambda:".repeat(1_000_000))),
+        (
+            "sums",
+            format!(
+                "{import}x=\"a\"{}\nhashlib.new(x)",
+                "+\"a\"".repeat(1_000_000)
+            ),
+        ),
+        (
+            "one name",
+            format!(
+                "{import}def {}():\n{}",
+                "n".repeat(4_000_000),
+                " hashlib.md5()\n".repeat(200_000)
+            ),
+        ),
+        (
+            "doubled",
+            format!(
+                "{import}a0=\"a\"\n{}hashlib.new(a90000)",
+                each(100_000, &|n| format!("a{}=a{n}+a{n}\n", n + 1))
+            ),
+        ),
+        (
+            "all with all",
+            format!(
+                "{import}{}{}",
+                each(3_000, &|n| format!("a=\"{n}\"\n")),
+                each(30_000, &|n| format!("b{n}=a+a+a\nhashlib.new(b{n}+a)\n"))
+            ),
+        ),
+        (
+            "long joined",
+            format!(
+                "{import}{}{}",
+                each(63, &|n| format!("a=\"{}{n}\"\n", "z".repeat(250))),
+                each(200_000, &|n| format!("hashlib.new(a+\"{n}\")\n"))
+            ),
+        ),
+        (
+            "circles",
+            format!(
+                "{import}{}",
+                each(3_000, &|n| format!(
+            "def f{n}(x,y):\n f{}(y,x)\n f{}(x+y,\"a{n}\")\n hashlib.new(x)\n return f{}(y,y)\n",
+            (n + 1) % 3_000, n * 7 % 3_000, n * 3 % 3_000,
+        ))
+            ),
+        ),
+        (
+            "classes",
+            format!(
+                "{import}class C0:\n a=\"md5\"\n{}",
+                each(8_000, &|n| format!(
+                    "class C{}(C{n},C{},C{}):\n def f(self):\n  hashlib.new(self.a)\n",
+                    n + 1,
+                    n / 2,
+                    n / 3,
+                ))
+            ),
+        ),
+        (
+            "dictionary",
+            format!(
+                "{import}D={{{}}}\n{}",
+                each(200_000, &|n| format!("\"k{n}\":\"v{n}\",")),
+                "hashlib.new(D[a])\nfor k,v in D.items(): hashlib.new(v)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "long text, many places",
+            format!(
+                "{import}a=\"{}\"\n{}",
+                "z".repeat(3_000_000),
+                each(20_000, &|n| format!(
+                    "b{n}=a\nhashlib.new(b{n})\ngetattr(hashlib,b{n})()\n__import__(b{n})\n"
+                ))
+            ),
+        ),
+        (
+            "set from outside",
+            format!(
+                "{import}class C: pass\n{}",
+                each(20_000, &|n| format!(
+                    "def f{n}(a):\n a.x=\"{n}\"\n a.x=a.x\n hashlib.new(a.x)\n"
+                ))
+            ),
+        ),
+        (
+            "lists in lists",
+            format!(
+                "{import}a0=[\"md5\"]\n{}",
+                each(20_000, &|n| format!(
+                    "a{}=[a{n},a{n}]\na{n}.append(a{})\na0.extend(a{n})\nhashlib.new(a{n}[0])\n",
+                    n + 1,
+                    n / 2
+                ))
+            ),
+        ),
+        (
+            "many reasons",
+            format!(
+                "{import}{}",
+                each(300_000, &|n| format!("hashlib.new(\"sha{n}\")\n"))
+            ),
+        ),
+    ];
+    // Each needs most of a second or two, so they share the processors.
+    std::thread::scope(|scope| {
+        for some in programs.chunks(5) {
+            scope.spawn(move || {
+                for (what, program) in some {
+                    let said = is_cheap("a.py", program.as_bytes());
+                    assert!(said.contains("a.py"), "{what}: {said}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn python_files_that_take_everything_from_each_other_end_somewhere() {
+    let stars: String = (0..300).map(|n| format!("from m{n} import *\n")).collect();
+    let files: Vec<_> = (0..300)
+        .map(|n| {
+            (
+                format!("m{n}.py"),
+                format!("{stars}import hashlib\nhashlib.new(x{n})\nq{n}=\"md5\"\n"),
+            )
+        })
+        .collect();
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    let said = is_cheap("stars.zip", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn python_files_in_deep_folders_are_cheap() {
+    let deep = |number: usize| format!("{}m{number}.py", "a/".repeat(2_000));
+    let files: Vec<_> = (0..4_000)
+        .map(|n| {
+            let program = format!(
+                "import hashlib, m{0}\nfrom . import m{0} as b\nb.md5()\n",
+                n / 2
+            );
+            (deep(n), program)
+        })
+        .collect();
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    is_cheap("deep.zip", &zip(&files));
+}
+
+#[test]
 fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
@@ -213,13 +414,10 @@ fn the_number_of_files_has_an_end() {
 fn a_name_that_leads_out_of_the_archive_is_only_a_name() {
     let answer = scan(
         "odd.zip",
-        &zip(&[("../../etc/evil.py", b"import hashlib")]),
+        &zip(&[("../../etc/evil.rb", b"require 'openssl'")]),
         Limits::default(),
     );
-    assert!(
-        unread(&answer).contains("Python is not read yet"),
-        "{answer}"
-    );
+    assert!(unread(&answer).contains("Ruby is not read yet"), "{answer}");
 }
 
 #[test]
@@ -632,7 +830,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("tool", "#!/usr/bin/env python3\nimport hashlib\n"),
+        ("tool", "#!/usr/bin/env ruby\nrequire 'openssl'\n"),
         (
             "a.ps1",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
@@ -643,7 +841,6 @@ fn text_that_names_cryptography_in_any_way_says_so() {
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
         ),
         // They begin like a picture or a sound, or are called documentation.
-        ("id3.py", "ID3 = 1\nimport hashlib\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
     }
@@ -1416,7 +1613,7 @@ fn many_reasons_make_a_short_answer() {
 
 #[test]
 fn a_name_cannot_act_on_the_terminal() {
-    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.py";
+    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.rb";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
@@ -1424,7 +1621,7 @@ fn a_name_cannot_act_on_the_terminal() {
 
 #[test]
 fn names_stay_plain_text_in_sarif() {
-    let name = "../../../a [b](https://example.com) {0}.py";
+    let name = "../../../a [b](https://example.com) {0}.rb";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
     let class = asks("a/A[b](https://example.com){0}", DIGEST, "MD5");
     let found = scan(
@@ -2149,6 +2346,143 @@ fn scripts_are_found_wherever_they_are() {
         let (_, missed) = script(name, code);
         assert!(missed.contains("script"), "{code}: {missed}");
     }
+}
+
+/// Where in the source the only find of a script comes from, and its evidence.
+fn traced(files: &[(&str, u8, &[u8])]) -> (String, String) {
+    let answer = scan("a.tgz", &gzip(&tar(files)), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    let place = &found[0]["occurrences"][0];
+    assert_eq!(found[0]["seen"], 1, "{answer}");
+    let [source, evidence] = ["source", "evidence"].map(|key| place[key].to_string());
+    (source, evidence)
+}
+
+#[test]
+fn a_source_map_says_where_a_script_comes_from() {
+    let code = b"crypto.createHash('md5')";
+    let linked = |link: &str| format!("crypto.createHash('md5')\n//# sourceMappingURL={link}\n");
+    let map = br#"{"version":3,"sources":["../src/a.ts"],"names":[],"mappings":"AAEA"}"#;
+    let own = ("\"src/a.ts:3\"".to_owned(), "\"own-call\"".to_owned());
+    for files in [
+        // It can come before the script or after it, and be somewhere else.
+        &[("d/a.js", b'0', &code[..]), ("d/a.js.map", b'0', map)][..],
+        &[("d/a.js.map", b'0', map), ("d/a.js", b'0', code)],
+        &[
+            ("d/a.js", b'0', linked("../maps/b.js.map?1").as_bytes()),
+            ("maps/b.js.map", b'0', map),
+        ],
+        &[(
+            "a.js",
+            b'0',
+            linked("data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIi4uL3NyYy9hLnRzIl0sIm5hbWVzIjpbXSwibWFwcGluZ3MiOiJBQUVBIn0=").as_bytes(),
+        )],
+    ] {
+        assert_eq!(traced(files), own);
+    }
+    let map = br#"{"version":3,"sources":["webpack://a/./node_modules/b/c.js"],"mappings":"AAAA"}"#;
+    let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+    let expected = ["\"node_modules/b/c.js:1\"", "\"dependency-call\""].map(str::to_owned);
+    assert_eq!(traced(&files), expected.into());
+    // One that is damaged takes nothing away.
+    let deep = [&b"{\"sources\":"[..], &b"[".repeat(1 << 20)].concat();
+    for map in [&b"{\"mappings\":\"!\"}"[..], b"{", b"", b"crypto", &deep] {
+        let files = [("a.js", b'0', &code[..]), ("a.js.map", b'0', map)];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+        let files = [("a.js.map", b'0', map), ("a.js", b'0', &code[..])];
+        assert_eq!(traced(&files).1, "\"own-call\"");
+    }
+    let map = br#"{"sources":["../node_modules/crypto-js/core.js"],"mappings":"AAAA"}"#;
+    for files in [
+        [("a.js", b'0', &b"a()"[..]), ("a.js.map", b'0', &map[..])],
+        [("a.js.map", b'0', &map[..]), ("a.js", b'0', &b"a()"[..])],
+    ] {
+        let answer = scan("a.tgz", &gzip(&tar(&files)), Limits::default());
+        assert!(
+            unread(&answer).contains("cryptography library in it"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn source_maps_that_ask_for_much_work_end_soon() {
+    let code = "crypto.createHash('md5');".repeat(50_000);
+    let sections: Vec<_> = (0..16_000)
+        .map(|at| {
+            let map = r#"{"sources":["a"],"mappings":"AAAA"}"#;
+            format!(r#"{{"offset":{{"line":0,"column":{at}}},"map":{map}}}"#)
+        })
+        .collect();
+    for map in [
+        // The name of a file is needed for each of the places.
+        format!(
+            r#"{{"sources":["{}"],"mappings":"{}"}}"#,
+            "a/".repeat(15_000_000),
+            "AAAA,yBAAA,".repeat(20_000)
+        ),
+        format!(r#"{{"sections":[{}]}}"#, sections.join(",")),
+        format!(
+            r#"{{"sources":[{}"a"],"mappings":"{}"}}"#,
+            "\"a\",".repeat(1_000_000),
+            "AAAA;".repeat(5_000_000)
+        ),
+    ] {
+        let files = [
+            ("a.js", b'0', code.as_bytes()),
+            ("a.js.map", b'0', map.as_bytes()),
+        ];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn long_names_around_many_uses_are_cheap() {
+    let uses = "c.createHash('md5');".repeat(100_000);
+    let around: String = ('a'..='h')
+        .map(|letter| format!("function {}(){{", letter.to_string().repeat(1 << 20)))
+        .collect();
+    for (before, after) in [
+        (format!("function {}(){{", "x".repeat(5 << 20)), "}"),
+        (around, "}}}}}}}}"),
+    ] {
+        let code = format!("const c=require('crypto');{before}{uses}{after}");
+        is_cheap("a.js", code.as_bytes());
+        is_cheap_source("a.js", code.as_bytes());
+        let map = br#"{"sources":["a.ts"],"mappings":"AAAA"}"#;
+        let files = [("a.js", b'0', code.as_bytes()), ("a.js.map", b'0', map)];
+        is_cheap("a.tgz", &gzip(&tar(&files)));
+    }
+}
+
+#[test]
+fn components_have_scripts_and_code_around_them() {
+    let code = "<script setup lang=\"ts\">const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)</script>";
+    for name in ["a.vue", "a.svelte"] {
+        let (found, missed) = script(name, &format!("<p>{{{{ b }}}}</p>\n{code}"));
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let bare = code.replace("\"ts\"", "ts");
+        let (found, missed) = script(name, &bare);
+        assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+        let (_, missed) = script(name, &format!("{code}<p @click=\"sha256(b)\"></p>"));
+        assert!(missed.contains("names cryptography"), "{missed}");
+    }
+}
+
+#[test]
+fn a_script_in_a_page_keeps_its_line() {
+    let page = "<p>\n<script>\n\n  crypto.createHash('md5')\n</script>\n\
+                <script>crypto.createHash('sha1')</script>\n";
+    let answer = scan("a.html", page.as_bytes(), Limits::default());
+    let lines: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| (&finding["name"], &finding["occurrences"][0]["line"]))
+        .map(|(name, line)| format!("{name} {line}"))
+        .collect();
+    assert_eq!(lines, ["\"MD5\" 4", "\"SHA-1\" 6"]);
 }
 
 #[test]

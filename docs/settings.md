@@ -12,11 +12,12 @@ and the folder beside it.
 | YAML and JSON | Kubernetes, Helm charts, Compose, GitHub workflows, Terraform plans, any other |
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
-| nginx | By what is in the file, since its settings have no name of their own |
+| nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
 | Lines | `openssl.cnf`, `.env`, `.ini`, `.properties` |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
 | SQL | Functions that hash and encrypt, how passwords are kept, TLS |
+| XML | `web.config`, `app.config` and `machine.config` of the classic .NET Framework |
 
 A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
 in Terraform, SQL in a command. It goes to its own reader, and what is found has the
@@ -50,6 +51,14 @@ is the script's `own-call`.
   `"$TOOL" x` are reported as running a command that is only known when it runs, and
   `. ./other.sh` as running a script that is not there, unless a file with that name
   was read, wherever it is.
+- **It is in another file.** `include` in nginx, Apache, SSH, OpenSSL and MySQL and
+  `configSource` in .NET are reported when no such file was read. For `conf.d/*.conf`
+  one has to be in a folder with that name. The files that nginx itself brings, such
+  as `mime.types`, set nothing here and are left out.
+
+- **The program's own default decides.** Apache encrypts a session as soon as it has a
+  passphrase. Without a cipher in the same file that is reported as left to the
+  default, because another file can have it.
 
 `!RC4` and `-SSLv3` take something away, so they are never findings. Only what is left
 of a list is.
@@ -58,6 +67,27 @@ A few settings only say *on*. Where a provider's documentation names the algorit
 Amazon's does for its disks and databases, it is listed. In China some of Amazon's
 services use others, which can't be told from the file. Everywhere else it is reported
 as encryption without an algorithm.
+
+## The classic .NET Framework
+
+Some of its settings mean something that their names don't say, so they are read before
+the table is asked, as Microsoft's documentation has them:
+
+- `machineKey` protects cookies and view state. `validation="SHA1"` is an HMAC with
+  SHA-1, and `AES` or `3DES` there is a cipher and that HMAC. `decryption="Auto"` is AES,
+  or DES if the key has 8 bytes. `validationKey` and `decryptionKey` are secrets: that one is
+  written there is a finding of its own, a secret key, with its line and nothing else.
+  The length of a key for AES is told, since it is part of the algorithm.
+- `httpRuntime targetFramework` below 4.5, or a `compatibilityMode` for 2.0, keeps the
+  older way to protect cookies. No setting names the algorithms of it, so it is reported.
+- `algorithmSuite` of WCF, such as `Basic256Sha256`, is a cipher, a digest and the way a
+  key is sent. `Transport` is TLS over HTTP, and over TCP only with a certificate.
+- `sslProtocols="Tls"` is version 1.0 there, and `None` leaves it to Windows.
+- A switch that brings back what older versions did for TLS is reported.
+- A connection string is taken apart for whether it asks for TLS.
+- Where a transformation takes a setting out, it isn't in use.
+
+Names of classes and assemblies aren't settings. What is in them is found where they are.
 
 ## Secrets
 

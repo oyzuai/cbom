@@ -8,7 +8,7 @@
 use super::{
     super::{
         algorithms::{curve, size, ssh, tls, Algorithm},
-        Cryptography, Evidence, File, Finding, Occurrence,
+        Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
     },
     names::{self, Algorithms, Word},
     word,
@@ -98,6 +98,17 @@ pub(super) struct Reader<'a, 'f> {
 }
 
 impl Reader<'_, '_> {
+    /// Other settings are read here, from a file or all of a folder.
+    pub(super) fn includes(&mut self, path: &str, line: u32) {
+        let path = path.trim().trim_matches(['"', '\'']);
+        let name = path.trim_end_matches('/').rsplit('/').next();
+        if name.is_none_or(|name| name.is_empty() || name.contains([OPEN, OPEN_NAMED])) {
+            return self.missed("", line, NO_SETTINGS);
+        }
+        let place = format!("{}:{}", self.file.path, self.at(line));
+        self.into.needs(path, NO_SETTINGS, place);
+    }
+
     pub(super) fn at(&self, line: u32) -> u32 {
         match self.flat {
             true => self.before + 1,
@@ -373,28 +384,39 @@ impl Reader<'_, '_> {
             return true;
         }
         let mut is_left = false;
+        let mut on = Vec::new();
         for word in one.value.split([',', ' ', '|', ':', ';']) {
             let word = word.trim_matches(['"', '\'', '[', ']']);
             // Apache and OpenSSL take some away again.
-            if word.is_empty() || word.starts_with(['-', '!']) {
+            if let Some(gone) = word.strip_prefix(['-', '!']) {
+                let gone = names::version(gone, true);
+                on.retain(|on| Some(*on) != gone);
+                continue;
+            }
+            if word.is_empty() {
                 continue;
             }
             let word = word.trim_start_matches('+');
             if let Some(version) = names::version(word, true) {
-                self.tls(shown, line).versions.insert(version);
+                on.push(version);
             } else if matches!(
                 &*word.to_ascii_lowercase(),
                 "all" | "any" | "auto" | "default" | "tls" | "ssl" | "sslv23" | "tls_auto"
             ) {
                 is_left = true;
             } else if one.low.ends_with("protocol") && !is_open(word) {
+                if !on.is_empty() {
+                    self.tls(shown, line).versions.extend(on);
+                }
                 return self.protocol(one);
             } else {
                 self.missed(shown, line, reason(word));
             }
         }
+        if is_left || !on.is_empty() {
+            self.tls(shown, line).versions.extend(on);
+        }
         if is_left {
-            self.tls(shown, line);
             self.missed(shown, line, LEFT);
         }
         true

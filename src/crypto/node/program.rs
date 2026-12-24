@@ -71,6 +71,8 @@ impl Values {
 const MAX_VALUES: usize = 64;
 /// How deep expressions, and names that stand for others, are followed.
 const MAX_DEPTH: usize = 40;
+/// How many functions around a use are looked at for one with a name.
+const MAX_CALLERS: usize = 8;
 const MAX_NAMES: usize = 1_000_000;
 /// The longest text that could be the name of anything.
 const MAX_TEXT: u32 = 300;
@@ -1427,10 +1429,16 @@ impl<'a> Program<'a> {
             && !matches!(text, b"var" | b"let" | b"const" | b"function" | b"class")
     }
 
-    /// The function around a token, by a name that says something.
-    pub fn caller(&self, index: u32) -> Option<String> {
+    /// The names of the functions around a token, the nearest first.
+    pub fn callers(&self, index: u32) -> Vec<u32> {
+        let mut names = Vec::new();
+        self.find_callers(index, &mut names);
+        names
+    }
+
+    fn find_callers(&self, index: u32, names: &mut Vec<u32>) -> Option<()> {
         let mut scope = self.scope_of[index as usize];
-        while scope != NONE && scope != 0 {
+        while scope != NONE && scope != 0 && names.len() < MAX_CALLERS {
             self.budget.spend(1)?;
             let of = &self.scopes[scope as usize];
             if of.is_function {
@@ -1450,13 +1458,13 @@ impl<'a> Program<'a> {
                 let name = self.text(before);
                 let is_name =
                     self.kind(before) == Some(Kind::Name) && !is_operator(name, self.dialect);
-                if is_name && name.len() > 2 && !is_control(name) {
-                    return Some(String::from_utf8_lossy(name).into_owned());
+                if is_name && !is_control(name) {
+                    names.push(before);
                 }
             }
             scope = of.parent;
         }
-        None
+        Some(())
     }
 
     fn decoded(&self, raw: &[u8]) -> Option<String> {

@@ -48,7 +48,7 @@ fn written(name: &str, text: &str) -> String {
 }
 
 /// Every language, by a name that it goes by.
-const FILES: [(&str, &str); 11] = [
+const FILES: &[(&str, &str)] = &[
     (
         "values.yaml",
         include_str!("corpus/src/settings/chart/values.yaml"),
@@ -78,6 +78,14 @@ const FILES: [(&str, &str); 11] = [
         include_str!("corpus/src/settings/nginx/nginx.conf"),
     ),
     (
+        "httpd.conf",
+        include_str!("corpus/src/settings/apache/httpd.conf"),
+    ),
+    (
+        "haproxy.cfg",
+        include_str!("corpus/src/settings/haproxy/haproxy.cfg"),
+    ),
+    (
         "openssl.cnf",
         include_str!("corpus/src/settings/openssl/openssl.cnf"),
     ),
@@ -89,6 +97,18 @@ const FILES: [(&str, &str); 11] = [
     (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
+    ),
+    (
+        "web.config",
+        include_str!("corpus/src/settings/dotnet/web.config"),
+    ),
+    (
+        "app.config",
+        include_str!("corpus/src/settings/dotnet/app.config"),
+    ),
+    (
+        "machine.config",
+        include_str!("corpus/src/settings/dotnet/machine.config"),
     ),
 ];
 
@@ -118,6 +138,12 @@ fn a_secret_is_never_repeated() {
         ("Dockerfile", "FROM a\nRUN echo SECRET | sha256sum && SECRET\nSECRET tls\n"),
         ("nginx.conf", "server {\n ssl_password SECRET;\n ssl_ciphers SECRET;\n ssl_protocols SECRET;\n}\n"),
         ("nginx.conf", "server {\n ssl_ecdh_curve SECRET;\n set $tls \"SECRET\";\n ssl_x SECRET"),
+        ("httpd.conf", "SSLEngine on\nSSLCipherSuite SECRET\nSSLProtocol SECRET\nSSLX SECRET\nSSLOpenSSLConfCmd Ciphers SECRET\n"),
+        ("httpd.conf", "SSLEngine on\nSessionCryptoPassphrase SECRET\nSessionCryptoCipher SECRET\nOIDCCryptoPassphrase SECRET\nOIDCClientSecret SECRET\n"),
+        ("httpd.conf", "SSLEngine on\nSSLSRPUnknownUserSeed SECRET\nSetEnv TLS_KEY SECRET\nDefine cipher SECRET\nMDPrivateKeys SECRET\nAuthLDAPURL ldap://a SECRET\n"),
+        ("haproxy.cfg", "userlist a\n user b password SECRET\n user c insecure-password SECRET\n user d password $6$SECRET\n"),
+        ("haproxy.cfg", "global\n ssl-default-bind-ciphers SECRET\n setenv TLS_KEY SECRET\n tune.ssl.default-dh-param SECRET\n ssl-x SECRET\n"),
+        ("haproxy.cfg", "frontend a\n bind :1 ssl ca-sign-pass SECRET ciphers SECRET\n http-request deny if { x,hmac(sha256,SECRET) }\n http-request deny if { x,hmac(SECRET,SECRET),sha2(SECRET) \"SECRET\n"),
         ("a.cnf", "default_md = SECRET\ninput_password = SECRET\nCipherString = SECRET\nSECRET\nSECRET md5 aes\n"),
         (".env", "TLS_KEY=SECRET\nTLS_TEXT=\"one\nSECRET\"\nCIPHER=SECRET\n"),
         ("sshd_config", "Ciphers SECRET\nMACs SECRET\nKexAlgorithms SECRET,SECRET\nFingerprintHash SECRET\n"),
@@ -134,13 +160,36 @@ fn a_secret_is_never_repeated() {
         ("a.sql", "SELECT encrypt(x, 'SECRET', 'aes'), digest(x, 'SECRET'), hmac(x, 'SECRET', 'SECRET');\n"),
         ("a.sql", "SELECT pgp_sym_encrypt(x, 'SECRET', 'cipher-algo=SECRET');\nSET ssl_ciphers = 'SECRET';\n"),
         ("a.sql", "CREATE CERTIFICATE c ENCRYPTION BY PASSWORD = 'SECRET';\nSELECT md5('SECRET"),
+        ("web.config", "<a><machineKey validation='SECRET' validationKey='SECRET' decryption='SECRET' decryptionKey='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation='SHA1' validationKey='SECRET' decryption='Auto' decryptionKey='SECRET,IsolateApps'/></a>"),
+        ("web.config", "<a><machineKey validationKey='SECRET' compatibilityMode='SECRET'/><httpRuntime targetFramework='SECRET'/></a>"),
+        ("web.config", "<a><machineKey validation=\"SHA1\" validationKey=\"SECRET decryption=\"AES\"/></a>"),
+        ("web.config", "<a><machineKey validationKey='x'SECRET/></a>"),
+        ("web.config", "<a><machineKey SECRET/></a>"),
+        ("web.config", "<a><add key='TlsKey' value='SECRET'/><add key='Cipher' value='SECRET'/><SECRET"),
+        ("web.config", "<a><add name='a' connectionString='Server=a;Password=SECRET;Encrypt=SECRET;SslMode=SECRET;TlsVersion=SECRET'/></a>"),
+        ("web.config", "<a><add name='a' connectionString='Password=\"a;Encrypt=True;SECRET=SECRET\";SECRET'/></a>"),
+        ("web.config", "<a><setting name='TlsPassword'><value>SECRET</value></setting><tls>SECRET</tls></a>"),
+        ("web.config", "<a><EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#SECRET'/><CipherValue>SECRET</CipherValue></a>"),
+        ("web.config", "<a><security mode='SECRET'><transport sslProtocols='SECRET'/><message algorithmSuite='SECRET'/></security></a>"),
+        ("web.config", "<a><cryptoClass a='SECRET'/><membership hashAlgorithmType='SECRET'><add passwordFormat='SECRET'/></membership></a>"),
+        ("web.config", "<a><AppContextSwitchOverrides value='Switch.SECRET=true;SECRET'/><access sslFlags='SECRET'/></a>"),
+        ("web.config", "<a><user name='a' password='SECRET'/><credentials passwordFormat='SHA1'><user password='SECRET'/></credentials></a>"),
     ] {
         let said = written(name, &text.replace("SECRET", SECRET));
         assert!(!said.contains("7Hx9QzSecret"), "{name}: {text}\n{said}");
     }
     for (name, text) in FILES {
         let said = written(name, text);
-        for secret in ["hunter2", "cGxhbnRlZC1", "LS0tLS1CRUdJTiB", "MIGHAgEA"] {
+        for secret in [
+            "hunter2",
+            "01020304",
+            "41424344",
+            "cGxhbnRlZC1kYXRh",
+            "cGxhbnRlZC1",
+            "LS0tLS1CRUdJTiB",
+            "MIGHAgEA",
+        ] {
             assert!(!said.contains(secret), "{name}: {said}");
         }
     }
@@ -165,6 +214,11 @@ fn what_a_variable_or_a_template_chooses_is_not_guessed() {
         ("a.sh", "openssl enc \"-$cipher\" -in a\n"),
         ("a.sh", "openssl genpkey -algorithm \"$(cat kind)\"\n"),
         ("a.sh", "\"$TOOL\" --cipher \"$CIPHER\"\n"),
+        ("web.config", "<a><machineKey validation='#{Validation}'/></a>"),
+        ("web.config", "<a><machineKey validation='$(Kind)' decryption='__Kind__'/></a>"),
+        ("web.config", "<a><add key='JwtAlgorithm' value='%ALG%'/></a>"),
+        ("web.config", "<a><add connectionString='Server=a;Encrypt={{Encrypt}}'/></a>"),
+        ("web.config", "<a><message algorithmSuite='#{Suite}'/></a>"),
         ("a.sql", "SELECT digest(x, kind) FROM a;\n"),
         ("a.sql", "SELECT hmac(x, 'k', :'kind');\n"),
         ("a.sql", "SELECT encrypt(x, 'k', 'aes-' || mode);\n"),
@@ -199,6 +253,26 @@ fn what_is_turned_off_is_not_in_use() {
             "AES",
         ),
         ("sshd_config", "Port 22\nMACs -hmac-md5\n", "MD5"),
+        (
+            "web.config",
+            "<a><!-- <machineKey validation='MD5'/> --></a>",
+            "MD5",
+        ),
+        (
+            "web.release.config",
+            "<a><machineKey validation='MD5' xdt:Transform='Remove'/></a>",
+            "MD5",
+        ),
+        (
+            "web.config",
+            "<a><add connectionString='Server=a;Encrypt=False;SslMode=None'/></a>",
+            "TLS",
+        ),
+        (
+            "web.config",
+            "<a><access sslFlags='None'/><forms requireSSL='false'/></a>",
+            "TLS",
+        ),
         ("a.sh", "# md5sum a\necho md5\n", "MD5"),
         (
             "a.sql",
@@ -239,6 +313,12 @@ fn what_is_not_written_correctly_is_reported() {
         ("a.sh", "echo 'never ends\nmd5sum a\n"),
         ("a.sh", "cat <<EOF\nmd5sum a\n"),
         ("a.sql", "SELECT 'never ends;\nSELECT md5(a);\n"),
+        ("web.config", "<a><machineKey validation='SHA1'></a>"),
+        (
+            "web.config",
+            "<a b='never ends><machineKey validation='SHA1'/></a>",
+        ),
+        ("web.config", "<a><!-- never ends"),
     ] {
         let answer = scan(name, text);
         let said = unread(&answer);
@@ -415,6 +495,41 @@ fn a_text_cannot_take_long() {
     ] {
         texts.push(("a.sql", many(part)));
     }
+    for part in [
+        "<a>",
+        "<a/>",
+        "<a b='c'/>",
+        "<!--",
+        "<![CDATA[",
+        "<machineKey validation='SHA1'/>",
+        "<security mode='Transport'>",
+        "<wsHttpBinding>",
+        "<add key='tls' value='x;y=z;'/>",
+        "&#60;",
+        "& ",
+        "<x>__a</x>",
+        "\n<b\n c='1'\n",
+    ] {
+        texts.push(("web.config", format!("<a>{}", many(part))));
+    }
+    for part in [
+        "__a",
+        "%a",
+        "#{a",
+        "{{",
+        "Encrypt=True;",
+        "a=b,",
+        "&lt;",
+        "&",
+    ] {
+        let value = many(part);
+        texts.push((
+            "web.config",
+            format!("<a><add key='a' value='{value}'/></a>"),
+        ));
+    }
+    let many_attributes = many("a='1' ");
+    texts.push(("web.config", format!("<a {many_attributes}/>")));
     // One value alone.
     for (name, start, part) in [
         ("a.yaml", "ssl_ciphers: ", "RC4-SHA:"),
@@ -425,6 +540,7 @@ fn a_text_cannot_take_long() {
         ("sshd_config", "Ciphers ", "aes128-ctr,"),
         ("a.sh", "openssl ciphers ", "RC4-SHA:"),
         ("a.sh", "echo ", "md5 "),
+        ("web.config", "<a sslProtocols='", "Tls12,"),
     ] {
         texts.push((name, format!("{start}{}\n", long(part))));
     }
@@ -580,5 +696,349 @@ fn what_is_only_known_when_it_runs_is_said() {
         "echo a | sh -c 'cat'\n",
     ] {
         assert_eq!(state(&scan("a.sh", text)), "covered", "{text}");
+    }
+}
+
+/// The setting and line of each finding with this name.
+fn places(answer: &Value, name: &str) -> Vec<(String, u64)> {
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let places = findings
+        .iter()
+        .filter(|finding| finding["name"] == name)
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+    let place = |of: &Value| {
+        let setting = of["symbol"].as_str().unwrap().to_owned();
+        (setting, of["line"].as_u64().unwrap())
+    };
+    places.map(place).collect()
+}
+
+#[test]
+fn the_keys_of_asp_net_are_told_by_their_place_alone() {
+    let key = "0123456789abcdef".repeat(4);
+    let text = format!(
+        "<a>\n<machineKey validation='SHA1'\nvalidationKey='{key}'\ndecryption='AES'\ndecryptionKey='{key}'/></a>"
+    );
+    let answer = scan("web.config", &text);
+    let one = |name: &str, line| vec![(name.to_owned(), line)];
+    let key_of = |name: &str| places(&answer, name);
+    assert_eq!(key_of("HMAC-SHA-1 secret key"), one("validationKey", 3));
+    assert_eq!(key_of("AES-256 secret key"), one("decryptionKey", 5));
+    for value in ["AutoGenerate,IsolateApps", "#{Key}", ""] {
+        let text = format!("<a><machineKey validation='SHA1' validationKey='{value}'/></a>");
+        let answer = scan("web.config", &text);
+        assert_eq!(names(&answer), ["HMAC-SHA-1"], "{value}");
+    }
+}
+
+#[test]
+fn settings_of_the_classic_net_framework() {
+    for (text, found, missed) in [
+        ("<machineKey validation='AES' decryption='Auto'/>", "AES HMAC-SHA-1", ""),
+        ("<machineKey validation='3DES' decryption='DES'/>", "3DES DES HMAC-SHA-1", ""),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='#{Key}'/>", "HMAC-SHA-1", "a variable or template"),
+        ("<machineKey validation='SHA1' decryption='Auto' decryptionKey='0123456789abcdef'/>", "DES DES secret key HMAC-SHA-1", ""),
+        ("<machineKey validation='alg:HMACSHA384'/>", "HMAC-SHA-384", ""),
+        ("<machineKey validation='alg:Own.Hash'/>", "", "not known"),
+        ("<machineKey/>", "", "its own default"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework20SP2'/>", "HMAC-SHA-256", "before version 4.5"),
+        ("<machineKey validation='HMACSHA256' compatibilityMode='Framework45'/><httpRuntime targetFramework='4.0'/>", "HMAC-SHA-256", ""),
+        ("<httpRuntime targetFramework='4.0'/>", "", "before version 4.5"),
+        ("<httpRuntime targetFramework='4.5'/>", "", ""),
+        ("<httpRuntime targetFramework='4.7.2'/>", "", ""),
+        ("<membership><providers><add passwordFormat='Clear'/></providers></membership>", "", ""),
+        ("<membership><providers><add passwordFormat='Hashed'/></providers></membership>", "", "its own default"),
+        ("<membership hashAlgorithmType='SHA1'><providers><add passwordFormat='Hashed'/></providers></membership>", "SHA-1", ""),
+        ("<forms><credentials passwordFormat='MD5'/></forms>", "MD5", ""),
+        ("<basicHttpBinding><binding><security mode='Transport'/></binding></basicHttpBinding>", "TLS", ""),
+        ("<basicHttpBinding><binding><security mode='None'/></binding></basicHttpBinding>", "", ""),
+        ("<netTcpBinding><binding><security mode='Transport'/></binding></netTcpBinding>", "", "does not say with which"),
+        ("<wsHttpBinding><binding><security mode='Message'/></binding></wsHttpBinding>", "", "its own default"),
+        ("<wsHttpBinding><binding><security mode='Message'><message algorithmSuite='Basic128'/></security></binding></wsHttpBinding>", "AES-128 RSAES-OAEP SHA-1", ""),
+        ("<transport sslProtocols='None'/>", "TLS", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=true'/>", "", "as a group"),
+        ("<AppContextSwitchOverrides value='Switch.System.Net.DontEnableSchUseStrongCrypto=false'/>", "", ""),
+        ("<connectionStrings configProtectionProvider='DataProtectionConfigurationProvider'/>", "DPAPI", ""),
+        ("<SignatureMethod Algorithm='http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'/>", "RSASSA-PKCS1 SHA-256", ""),
+        ("<DigestMethod Algorithm='http://www.w3.org/2000/09/xmldsig#sha1'/>", "SHA-1", ""),
+        ("<Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>", "", ""),
+        ("<add key='StorageConnection' value='DefaultEndpointsProtocol=https;AccountName=a;AccountKey=b'/>", "TLS", ""),
+        ("<runtime><assemblyBinding><dependentAssembly><assemblyIdentity name='System.Security.Cryptography.Algorithms' publicKeyToken='b03f5f7f11d50a3a'/></dependentAssembly></assemblyBinding></runtime>", "", ""),
+        ("<compilation><assemblies><add assembly='BouncyCastle.Crypto, Version=1.8.0.0'/></assemblies></compilation>", "", ""),
+    ] {
+        let answer = scan("web.config", &format!("<configuration>{text}</configuration>"));
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named.join(" "), found, "{text}: {answer}");
+        let said = unread(&answer);
+        match missed {
+            "" => assert_eq!(state(&answer), "covered", "{text}: {said}"),
+            missed => assert!(said.contains(missed), "{text}: {said}"),
+        }
+    }
+    let answer = scan("a.config", "<a><transport sslProtocols='Tls|Tls11'/></a>");
+    let versions = answer["findings"].to_string();
+    assert!(
+        versions.contains("\"1.0\"") && versions.contains("\"1.1\""),
+        "{versions}"
+    );
+}
+
+/// Settings that are in a file which isn't there could be anything.
+#[test]
+fn settings_that_are_not_there_are_said() {
+    const GONE: &str = "includes settings that are not there";
+    let nginx = |of: &str| format!("server {{\n  listen 443 ssl;\n  include {of};\n}}\n");
+    let cases = [
+        ("nginx.conf", nginx("/etc/nginx/ssl.conf"), "ssl.conf"),
+        ("nginx.conf", nginx("conf.d/*.conf"), "conf.d/a.conf"),
+        (
+            "nginx.conf",
+            "http { include conf.d/*.conf; }\n".to_owned(),
+            "conf.d/b.conf",
+        ),
+        (
+            "nginx.conf",
+            "include conf.d/*.conf;\n".to_owned(),
+            "conf.d/b.conf",
+        ),
+        ("nginx.conf", nginx("\"sites/$host.conf\""), ""),
+        (
+            "sshd_config",
+            "Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n".to_owned(),
+            "sshd_config.d/50-a.conf",
+        ),
+        (
+            "openssl.cnf",
+            ".include /etc/ssl/other.cnf\n[req]\ndefault_md = sha256\n".to_owned(),
+            "other.cnf",
+        ),
+        (
+            "openssl.cnf",
+            ".include = conf.d\n[req]\ndefault_md = sha256\n".to_owned(),
+            "conf.d/a.cnf",
+        ),
+        (
+            "web.config",
+            "<configuration><system.web><machineKey configSource=\"Config\\Keys.config\"/></system.web></configuration>".to_owned(),
+            "Config/Keys.config",
+        ),
+    ];
+    for (index, (name, text, other)) in cases.into_iter().enumerate() {
+        let alone = scan(name, &text);
+        assert!(unread(&alone).contains(GONE), "{text}: {}", unread(&alone));
+        assert_ne!(state(&alone), "covered", "{text}");
+        if other.is_empty() {
+            continue;
+        }
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let _ = fs::remove_dir_all(&folder);
+        for (path, text) in [(name, &*text), (other, "# nothing\n")] {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
+    }
+    let said = unread(&scan("nginx.conf", &nginx("mime.types")));
+    assert!(!said.contains(GONE), "{said}");
+}
+
+#[test]
+fn what_protects_sections_of_net_settings_is_named() {
+    let provider = |more: &str| {
+        format!("<configuration><configProtectedData><providers><add name=\"p\" type=\"System.Configuration.{more}/></providers></configProtectedData></configuration>")
+    };
+    for (text, expected) in [
+        (provider("RsaProtectedConfigurationProvider\""), vec!["3DES", "RSAES-PKCS1"]),
+        (
+            provider("RsaProtectedConfigurationProvider, System.Configuration\" useOAEP=\"true\" useFIPS=\"true\""),
+            vec!["AES", "RSAES-OAEP"],
+        ),
+        (provider("DpapiProtectedConfigurationProvider\""), vec!["DPAPI"]),
+        (
+            "<a><connectionStrings configProtectionProvider=\"RsaProtectedConfigurationProvider\"/></a>".to_owned(),
+            vec!["RSA"],
+        ),
+    ] {
+        let answer = scan("web.config", &text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+    }
+    let open = provider("RsaProtectedConfigurationProvider\" useFIPS=\"#{Fips}\"");
+    let said = unread(&scan("web.config", &open));
+    assert!(said.contains("a variable or template chooses"), "{said}");
+}
+
+/// Each text in an element uses its name again.
+#[test]
+fn a_long_name_in_net_settings_is_not_used_again_and_again() {
+    let long = "x".repeat(2 << 20);
+    let started = Instant::now();
+    for text in [
+        format!(
+            "<a><b name=\"{long}\">{}</b></a>",
+            "<value>ssl</value>".repeat(100_000)
+        ),
+        format!("<{long}>{}</{long}>", "t<a/>".repeat(200_000)),
+    ] {
+        assert!(written("web.config", &text).len() < 4 << 20);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+#[test]
+fn what_apache_and_haproxy_have_of_their_own() {
+    const KEYED: &str = "its own default decides which";
+    for (name, text, expected, reason) in [
+        (
+            "httpd.conf",
+            "SSLEngine off\nSSLProxyEngine off\n",
+            vec![],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "<VirtualHost a>\nSSLRequireSSL\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nMDPrivateKeys secp256r1 rsa3072\n",
+            vec!["EC-P-256", "RSA-3072", "TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nMDPrivateKeys RSA 4096\n",
+            vec!["RSA-4096", "TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "LoadModule a b\nMDomain a.example\n",
+            vec![],
+            KEYED,
+        ),
+        (
+            "httpd.conf",
+            "LoadModule a b\nSessionCryptoPassphrase a\n",
+            vec![],
+            KEYED,
+        ),
+        (
+            "httpd.conf",
+            "AuthType Basic\nAuthLDAPURL \"ldap://a/b?c\" STARTTLS\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "AuthType Digest\nAuthDigestAlgorithm MD5-sess\n",
+            vec!["MD5"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "Define kind x\nSSLEngine on\nSSLCipherSuite ${kind}\n",
+            vec!["TLS"],
+            "a variable or template",
+        ),
+        (
+            "httpd.conf",
+            "SSLEngine on\nTLSCiphersSuppress TLS_AES_128_GCM_SHA256\n",
+            vec!["TLS"],
+            "only as a group",
+        ),
+        (
+            "httpd.conf",
+            "<IfModule a>\nSecRule ARGS \"@rx a\" \"id:1,t:sha1,deny\"\n",
+            vec!["SHA-1"],
+            "",
+        ),
+        (".htaccess", "AuthType Digest\n", vec!["MD5"], ""),
+        (
+            "haproxy.cfg",
+            "listen a\n server ssl 10.0.0.1:80 # ssl\n server b c name ssl\n",
+            vec![],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind quic4@:443 crt ssl\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request set-var(txn.a) str(sha1),sha2,digest(md5)\n",
+            vec!["MD5", "SHA-256"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request set-var(txn.a) b,aes_gcm_dec(256,txn.n,txn.k,txn.t)\n",
+            vec!["AES-GCM-256"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n http-request deny if { b,jwt_verify(txn.alg,\"/a.pem\") }\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind :443 ssl ciphers \"${KINDS}\"\n",
+            vec!["TLS"],
+            "a variable or template",
+        ),
+        (
+            "haproxy.cfg",
+            "listen a\n bind :443 ssl 'crt\n",
+            vec![],
+            "not written correctly",
+        ),
+        (
+            "haproxy.cfg",
+            "userlist a\n user b password rl0Yp3SLVwNzE\n",
+            vec![],
+            "not known",
+        ),
+        ("setup.cfg", "[metadata]\nname = a\n", vec![], ""),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(
+            state(&answer) == "covered",
+            reason.is_empty(),
+            "{text}: {said}"
+        );
+    }
+}
+
+/// A version that is taken away again is off, and the order counts.
+#[test]
+fn versions_that_apache_takes_away_are_off() {
+    for (value, expected) in [
+        ("-all +TLSv1.1 +TLSv1.2 -TLSv1.1", "[\"1.2\"]"),
+        ("all -SSLv3 -TLSv1", "null"),
+        ("-TLSv1.2 +TLSv1.2 TLSv1.3", "[\"1.2\",\"1.3\"]"),
+    ] {
+        let answer = scan(
+            "httpd.conf",
+            &format!("SSLEngine on\nSSLProtocol {value}\n"),
+        );
+        let versions = &answer["findings"]["cryptography"][0]["versions"];
+        assert_eq!(versions.to_string(), expected, "{value}");
     }
 }

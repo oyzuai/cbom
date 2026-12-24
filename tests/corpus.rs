@@ -76,7 +76,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Password, "Password and key derivation"),
     (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
-    (Kind::PrivateKey, "Private keys"),
+    (Kind::PrivateKey, "Private and secret keys"),
 ];
 
 #[derive(Deserialize)]
@@ -89,6 +89,9 @@ struct Case {
     /// where the same things are in several: `go@server`.
     planted: Vec<String>,
     coverage: String,
+    /// It is a checkout, and not something that was built.
+    #[serde(default)]
+    source: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -158,12 +161,17 @@ static CORPUS: LazyLock<Corpus> = LazyLock::new(|| {
 });
 static ANSWERS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let cases = CORPUS.cases.iter();
-    cases.map(|case| scan(&case.artifact)).collect()
+    cases
+        .map(|case| scan(&case.artifact, case.source))
+        .collect()
 });
 
-fn scan(artifact: &str) -> Value {
+fn scan(artifact: &str, is_source: bool) -> Value {
     let path = folder().join("corpus/built").join(artifact);
-    let mut detector = Cryptography::new([]);
+    let mut detector = match is_source {
+        true => Cryptography::of_source([]),
+        false => Cryptography::new([]),
+    };
     walk::artifact(&path, artifact, &mut [&mut detector], Limits::default())
 }
 
@@ -200,6 +208,10 @@ fn planted(case: &Case) -> Vec<Planted> {
         };
         all.extend(CORPUS.planted[list].iter().cloned().map(|planted| Planted {
             r#in: file.clone().or(planted.r#in),
+            evidence: match case.source {
+                true => Some("source".to_owned()),
+                false => planted.evidence,
+            },
             ..planted
         }));
     }
@@ -379,7 +391,7 @@ fn a_program_without_cryptography_has_none() {
 #[test]
 fn a_find_names_its_line() {
     let source = include_str!("corpus/src/java/planted/ex/Planted.java");
-    let answer = scan("planted.jar");
+    let answer = scan("planted.jar", false);
     for (name, code) in [
         ("SHA-1", "digest(\"SHA-1\")"),
         ("RC4", "getInstance(\"RC4\")"),
@@ -393,7 +405,7 @@ fn a_find_names_its_line() {
     }
     // One has the lines, and one has shortened names and a file that maps them.
     for program in ["android-debug.apk", "android.aab"] {
-        let answer = scan(program);
+        let answer = scan(program, false);
         for (name, method, code) in [
             ("RC4", "ex.Planted.ciphers", "getInstance(\"RC4\")"),
             ("SHA-1", "ex.Planted.main", "digest(\"SHA-1\")"),
@@ -413,7 +425,7 @@ fn a_find_names_its_line() {
         .position(|line| line.contains("hmac.New(sha256.New"))
         .unwrap();
     for program in ["go-linux-amd64.zst", "go-darwin-arm64.zst"] {
-        let answer = scan(program);
+        let answer = scan(program, false);
         let at = format!("main.go:{line}\"");
         let found = findings(&answer).iter().any(|finding| {
             text(&finding["name"]) == "HMAC-SHA-256" && finding.to_string().contains(&at)
@@ -427,7 +439,7 @@ fn a_find_names_its_line() {
 #[test]
 fn a_part_of_a_protocol_says_so() {
     let part_of = |artifact: &str, name: &str| {
-        let answer = scan(artifact);
+        let answer = scan(artifact, false);
         let findings = findings(&answer).iter();
         let mut found = findings.filter(|finding| text(&finding["name"]) == name);
         found.next().unwrap()["part_of"].clone()
@@ -438,9 +450,37 @@ fn a_part_of_a_protocol_says_so() {
 }
 
 #[test]
+fn a_find_in_python_names_its_line() {
+    let folder = "corpus/src/python/project/src/planted";
+    for artifact in ["planted-1.0.0-py3-none-any.whl", "planted-1.0.0.tar.gz"] {
+        let answer = scan(artifact, false);
+        for (file, name, code) in [
+            ("own.py", "SHA3-256", "\"sha3_256\""),
+            ("library.py", "AES-CTR-128", "modes.CTR"),
+            ("others.py", "bcrypt", "bcrypt.hashpw"),
+            ("names.py", "SHA-224", "settings.DIGEST"),
+        ] {
+            let source = fs::read_to_string(self::folder().join(folder).join(file)).unwrap();
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let mut all = findings(&answer).iter();
+            let found = all.find(|finding| finding["name"] == name).unwrap();
+            let mut places = found["occurrences"].as_array().unwrap().iter();
+            let at =
+                |place: &Value| text(&place["location"]).ends_with(file) && place["line"] == line;
+            assert!(places.any(at), "{name} at line {line} of {file}: {found}");
+        }
+    }
+}
+
+#[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
-        assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);
+        assert_eq!(
+            &scan(&case.artifact, case.source),
+            answer,
+            "{}",
+            case.artifact
+        );
     }
 }
 
@@ -708,8 +748,13 @@ the lists under the table say what is known to go wrong.
          \x20 nothing is said, since many programs do that for other things.\n\
          - Android code in the assets of an app, which the app may load by itself, is\n\
          \x20 taken for a part of the app.\n\
-         - A name that others give to a public method of a Java library is not known, and\n\
-         \x20 only the names that are given inside the artifact are listed.\n\
+         - A name that others give to a public method of a Java or Python library is not\n\
+         \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Python that opens a TLS connection without saying so, such as `requests` does\n\
+         \x20 for an `https` address, is not listed as using TLS.\n\
+         - What Python asks other programs for, as with `subprocess`, is reported and not read.\n\
+         - A compiled Python file that was made by the date of its source is taken for that\n\
+         \x20 source when the source is there and as long as the compiled file says.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n",
@@ -720,7 +765,7 @@ the lists under the table say what is known to go wrong.
 /// An image names each layer by its digest, which is not made here.
 #[test]
 fn a_layer_has_the_digest_that_its_image_names_it_by() {
-    let answer = scan("image.tar.zst");
+    let answer = scan("image.tar.zst", false);
     let containers = answer["containers"].as_array().unwrap();
     let mut layers = 0;
     for container in containers {
