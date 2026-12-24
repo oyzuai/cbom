@@ -4621,10 +4621,20 @@ fn a_damaged_app_for_iphones_is_never_said_to_be_read_completely() {
     assert!(finds(&answer, "CN=signer.example"), "{answer}");
     let start = [0xfa, 0xde, 0x0c, 0xc0];
     let at = program.windows(4).position(|four| four == start).unwrap();
+    // Where it is, by the command that has the number 29.
+    let command = [29_u32, 16].map(u32::to_le_bytes).concat();
+    let command = program.windows(8).position(|eight| eight == command);
+    let command = command.unwrap() + 8;
     // What it is, how many parts it has, and where the first one is.
-    for (place, bytes) in [(0, [0; 4]), (8, [0xff; 4]), (16, [0xff; 4])] {
+    for (place, bytes) in [
+        (at, [0; 4]),
+        (at + 8, [0xff; 4]),
+        (at + 8, [0; 4]),
+        (at + 16, [0xff; 4]),
+        (command, [0xff; 4]),
+    ] {
         let mut broken = program.clone();
-        broken[at + place..at + place + 4].copy_from_slice(&bytes);
+        broken[place..place + 4].copy_from_slice(&bytes);
         let answer = scan("Vault", &broken, Limits::default());
         assert!(
             unread(&answer).contains("has a signature that could not be read"),
@@ -4648,6 +4658,37 @@ fn a_damaged_app_for_iphones_is_never_said_to_be_read_completely() {
             assert_ne!(state(&answer), "covered", "{answer}");
         }
     }
+}
+
+#[test]
+fn a_use_of_cryptokit_that_is_not_known_is_said_not_to_be_read() {
+    let long = format!("$s9CryptoKit3NewO1000{}yyF", "a".repeat(1000));
+    for name in ["$s9CryptoKit3NewO4sealyyF", "$s9CryptoKit00AbcyyF", &long] {
+        let answer = scan("app", &with_names(&[name], &[], b""), Limits::default());
+        assert!(
+            unread(&answer).contains("uses Apple's CryptoKit in a way that is not read yet"),
+            "{name:.40}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_program_in_go_that_an_app_store_encrypted_is_said_to_be_so() {
+    let mut program = built("go-darwin-arm64.zst");
+    let said = |program: &[u8]| {
+        let answer = scan("app", program, Limits::default());
+        unread(&answer).contains("is encrypted by an app store")
+    };
+    assert!(!said(&program));
+    let [count, size] =
+        [16, 20].map(|at| u32::from_le_bytes(program[at..at + 4].try_into().unwrap()));
+    program[16..20].copy_from_slice(&(count + 1).to_le_bytes());
+    program[20..24].copy_from_slice(&(size + 24).to_le_bytes());
+    let end = 32 + size as usize;
+    assert_eq!(program[end..end + 24], [0; 24]);
+    let command = [0x2c_u32, 24, 0x4000, 0x4000, 1, 0].map(u32::to_le_bytes);
+    program[end..end + 24].copy_from_slice(&command.concat());
+    assert!(said(&program));
 }
 
 /// A list of settings in its binary form, with these values, each of which is
@@ -4686,6 +4727,41 @@ fn settings_of_an_app_are_read_or_said_not_to_be() {
         let answer = scan("Info.plist", &broken, Limits::default());
         assert_eq!(state(&answer), "not-covered", "{answer}");
     }
+    // As text, where a name can be written in more than one way.
+    let list = |head: &str, key: &str| {
+        format!("{head}<plist version=\"1.0\"><dict><key>{key}</key><true/></dict></plist>")
+    };
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    for secure in [
+        list(head, "NSAppTransportSecurity"),
+        list(head, "NSAppTransport&#83;ecurity"),
+        list(head, "NSAppTransport&#x53;ecurity"),
+        list(head, "NSAppTransport<!-- -->Security"),
+        list(head, "<![CDATA[NSAppTransport]]><![CDATA[Security]]>"),
+        list(
+            "<!DOCTYPE plist [<!ENTITY s \"S\">]>",
+            "NSAppTransport&s;ecurity",
+        ),
+        list(
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?>",
+            "NSAppTransport+AFM-ecurity",
+        ),
+        "{ NSAppTransportSecurity = { NSAllowsArbitraryLoads = YES; }; }".into(),
+        r#"{ "NSAppTransport\U0053ecurity" = { NSAllowsArbitraryLoads = YES; }; }"#.into(),
+    ] {
+        for name in ["Info.plist", "Info.PLIST"] {
+            let answer = scan(name, secure.as_bytes(), Limits::default());
+            assert_ne!(state(&answer), "covered", "{secure}: {answer}");
+        }
+    }
+    for plain in [
+        list(head, "CFBundleIdentifier"),
+        list(head, "Terms &amp; conditions"),
+        "{ CFBundleIdentifier = \"com.example.app\"; }".into(),
+    ] {
+        let answer = scan("Info.plist", plain.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{plain}: {answer}");
+    }
     // The same long text, over and over.
     let long = [&[0x5f, 0x12, 0, 0x10, 0, 0][..], &[b'a'; 1 << 20]].concat();
     let said = is_cheap("Info.plist", &settings(&long, &[8; 1 << 18]));
@@ -4704,6 +4780,30 @@ fn universal(parts: &[(u32, u32, u32)], bytes: &[u8]) -> Vec<u8> {
     out.resize(4096, 0);
     out.extend(bytes);
     out
+}
+
+#[test]
+fn a_library_beside_a_program_for_another_processor_hides_neither() {
+    let library = built("libown.a");
+    let mut both = library.clone();
+    both.resize(library.len().next_multiple_of(16), 0);
+    let start = both.len() as u32;
+    let program = built("c-darwin-arm64.zst");
+    both.extend(&program);
+    let parts = [
+        (0x0100_0007, 4096, library.len() as u32),
+        (0x0100_000c, 4096 + start, program.len() as u32),
+    ];
+    let answer = scan("tool", &universal(&parts, &both), Limits::default());
+    for whole in [("libown.a", &library), ("tool", &program)] {
+        let alone = scan(whole.0, whole.1, Limits::default());
+        let found = alone["findings"]["cryptography"].as_array().unwrap();
+        assert!(!found.is_empty());
+        for one in found {
+            let name = one["name"].to_string();
+            assert!(finds(&answer, &name), "{name}: {answer}");
+        }
+    }
 }
 
 #[test]

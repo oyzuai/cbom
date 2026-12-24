@@ -38,6 +38,10 @@ pub(super) enum By {
     /// The size of a key for this algorithm.
     Bits(&'static str),
     Number(&'static [(i64, &'static str)]),
+    /// One of Apple's ciphers, with its mode in this argument.
+    InMode(u8),
+    /// The same, with the mode among the options in this argument.
+    WithOptions(u8),
 }
 
 pub(super) const LATER: &str =
@@ -567,7 +571,7 @@ const GNUTLS_CIPHERS: &[(i64, &str)] = &[
     (36, "ChaCha20"),
     (39, "AES-GCM-192"),
 ];
-const APPLE_CIPHERS: &[(i64, &str)] = &[
+pub(super) const APPLE_CIPHERS: &[(i64, &str)] = &[
     (0, "AES"),
     (1, "DES"),
     (2, "3DES"),
@@ -612,7 +616,7 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(super) fn function(name: &str) -> Option<Meaning> {
-    use By::{Bits, Curve, Name, NameAndMore, Number, WideName};
+    use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
@@ -659,8 +663,12 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         | "EVP_Q_mac" => Chooses(1, Name),
         "sec_protocol_options_set_min_tls_protocol_version"
         | "sec_protocol_options_set_max_tls_protocol_version"
+        | "sec_protocol_options_set_tls_min_version"
+        | "sec_protocol_options_set_tls_max_version"
         | "SSLSetProtocolVersionMin"
         | "SSLSetProtocolVersionMax" => Meaning::Version(1),
+        // It can also turn a version off.
+        "SSLSetProtocolVersionEnabled" => Unread(super::TLS_VERSION),
         name if apple::is_tls(name) => Tls(None),
         "EVP_PKEY_Q_keygen" => Chooses(2, NameAndMore),
         "EVP_EC_gen" => Chooses(0, Curve),
@@ -683,8 +691,8 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         "gnutls_hmac_fast" => Chooses(0, Number(GNUTLS_MACS)),
         "gnutls_cipher_init" | "gnutls_aead_cipher_init" => Chooses(1, Number(GNUTLS_CIPHERS)),
         "CCCrypt" | "CCCryptorCreate" | "CCCryptorCreateWithMode" => match name {
-            "CCCryptorCreateWithMode" => Chooses(2, Number(APPLE_CIPHERS)),
-            _ => Chooses(1, Number(APPLE_CIPHERS)),
+            "CCCryptorCreateWithMode" => Chooses(2, InMode(1)),
+            _ => Chooses(1, WithOptions(2)),
         },
         "CCHmac" => Chooses(0, Number(APPLE_MACS)),
         "CCHmacInit" => Chooses(1, Number(APPLE_MACS)),

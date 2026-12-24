@@ -12,7 +12,7 @@ mod loaded;
 mod names;
 mod swift;
 
-pub(super) use apple::signed;
+pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
@@ -144,6 +144,10 @@ fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> cr
         file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
         if is_fat(bytes) {
             return Err(BROKEN.into());
+        }
+        // The walk opens libraries.
+        if bytes.starts_with(crate::archive::AR) {
+            continue;
         }
         each(&File { bytes, ..*file })?;
     }
@@ -458,10 +462,14 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                     finding.versions.extend(version);
                 }
             }
-            Meaning::Later if apple::is_told(name, names.calls.iter()) => {}
+            Meaning::Later
+                if apple::is_told(name, names.calls.iter()) && !contains(file.bytes, b"algid:") => {
+            }
             Meaning::Later => {
                 reasons.insert(LATER);
             }
+            // Of its own code, it is said below that it isn't read.
+            Meaning::Unread(_) if *evidence == Evidence::Linked && name.starts_with("$s") => {}
             Meaning::Unread(what) => {
                 reasons.insert(what);
             }
@@ -510,6 +518,16 @@ fn found(into: &mut Cryptography, file: &File, object: &object::File, names: &Na
                         .map(|code| chosen(code, &call.arguments, *argument, *by))
                         .unwrap_or_default();
                     all_told &= !told.is_empty();
+                    let told = match by {
+                        // Its cipher can be known without its mode.
+                        By::InMode(_) | By::WithOptions(_) if told.is_empty() => {
+                            let by = By::Number(names::APPLE_CIPHERS);
+                            let code = code.as_ref();
+                            code.map(|code| chosen(code, &call.arguments, *argument, by))
+                                .unwrap_or_default()
+                        }
+                        _ => told,
+                    };
                     uses(into, &told, &BTreeSet::from([caller(call)]));
                 }
                 if let (false, By::Bits(name)) = (all_told, by) {
@@ -790,6 +808,24 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
                 .and_then(|bits| Some((named(name)?.with(Some(bits)), Some("keygen"))));
             known.into_iter().collect()
         }
+        By::InMode(mode) | By::WithOptions(mode) => {
+            // Without its mode, it isn't told what is asked for.
+            let known = || {
+                let row = names::APPLE_CIPHERS
+                    .iter()
+                    .find(|(key, _)| Some(*key) == number)?;
+                let cipher = named(row.1)?;
+                let mode = match arguments.get(usize::from(mode)).copied().flatten() {
+                    Some(Argument::Number(number)) => apple::mode(by, number),
+                    _ => None,
+                };
+                Some(match cipher.primitive {
+                    Some("block-cipher") => cipher.in_mode(mode?),
+                    _ => cipher,
+                })
+            };
+            known().map(|one| (one, None)).into_iter().collect()
+        }
         By::Number(table) => {
             let row = table.iter().find(|(key, _)| Some(*key) == number);
             let known = row.and_then(|(_, name)| names::sized(name));
@@ -915,7 +951,8 @@ impl Cryptography {
                 self.native.has.insert(name.to_ascii_lowercase());
             }
         }
-        let ours = |name: &&String| !apple::is_of_system(name);
+        let is_apples = object.format() == object::BinaryFormat::MachO;
+        let ours = |name: &&String| !is_apples || !apple::is_of_system(name);
         for name in names.needs.iter().take(MAX_NEEDS).filter(ours) {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned();
             let known = self.native.needs.contains_key(&name) || is_plain(&name) || is_known(&name);

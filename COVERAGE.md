@@ -68,7 +68,7 @@ the lists under the table say what is known to go wrong.
 | C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
-| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | 2 of 2 | 3 of 3 | – | – | 2 of 2 | – | – | – |
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
@@ -128,7 +128,7 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on x86-64).
 - RC2-ECB. The call is looked up by its name, which is reported.
   In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
-- 3DES in Store. The call that names it is in the encrypted code.
+- 3DES-CBC in Store. The call that names it is in the encrypted code.
   In: iOS (The same as an app store encrypts it).
 
 ## Found in part

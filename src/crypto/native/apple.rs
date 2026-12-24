@@ -2,7 +2,7 @@
 //! of the Security framework, code that an app store encrypted, and the signature
 //! of whoever made the program.
 
-use super::names::{Known, Meaning};
+use super::names::{By, Known, Meaning};
 use crate::crypto::{
     algorithms::{hash, named},
     material, Cryptography, File,
@@ -70,6 +70,24 @@ pub(super) fn constant(name: &str) -> Option<Meaning> {
     Some(Meaning::Uses(known.into_iter().flatten().collect()))
 }
 
+/// The mode that a number stands for in a call of CommonCrypto.
+pub(super) fn mode(by: By, number: i64) -> Option<&'static str> {
+    Some(match (by, number) {
+        // An option turns this on, and it is the other one without.
+        (By::WithOptions(_), options) if options & 2 != 0 => "ecb",
+        (By::WithOptions(_), _) => "cbc",
+        (_, 1) => "ecb",
+        (_, 2) => "cbc",
+        (_, 3 | 10) => "cfb",
+        (_, 4) => "ctr",
+        (_, 7) => "ofb",
+        (_, 8) => "xts",
+        (_, 11) => "gcm",
+        (_, 12) => "ccm",
+        _ => return None,
+    })
+}
+
 /// The version of TLS in one of the two ways that Apple counts them.
 pub(super) fn version(number: i64) -> Option<&'static str> {
     super::names::version(match number {
@@ -80,6 +98,19 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
         10 => 0x0304,
         other => other,
     })
+}
+
+/// The same for a program that another reader reads.
+pub(in crate::crypto) fn encrypted(into: &mut Cryptography, file: &File) {
+    if super::is_fat(file.bytes) {
+        // What is wrong with it, its reader says.
+        let _ = super::each_processor(file, |part| {
+            encrypted(into, part);
+            Ok(())
+        });
+    } else if object::File::parse(file.bytes).is_ok_and(|object| is_encrypted(&object)) {
+        into.missed(file.path, ENCRYPTED);
+    }
 }
 
 pub(super) fn is_encrypted(object: &object::File) -> bool {
@@ -109,15 +140,19 @@ fn kept_apart<'a>(object: &object::File<'a>, wanted: LoadCommandType) -> Option<
     ) -> Option<&'a [u8]> {
         let endian = file.endian();
         let mut commands = file.macho_load_commands().ok()?.flatten();
-        let at = commands.find_map(|command| match command.variant().ok()? {
+        let (start, size) = commands.find_map(|command| match command.variant().ok()? {
             LoadCommandVariant::LinkeditData(it) if it.cmd.get(endian) == wanted => {
                 Some((it.dataoff.get(endian), it.datasize.get(endian)))
             }
             _ => None,
         })?;
-        let start = usize::try_from(at.0).ok()?;
-        let end = start.checked_add(usize::try_from(at.1).ok()?)?;
-        file.data().get(start..end)
+        let part = || {
+            let start = usize::try_from(start).ok()?;
+            let end = start.checked_add(usize::try_from(size).ok()?)?;
+            file.data().get(start..end)
+        };
+        // One that isn't there can't be understood either.
+        Some(part().unwrap_or_default())
     }
     match object {
         object::File::MachO32(file) => of(file, wanted),
@@ -160,7 +195,7 @@ fn signature(into: &mut Cryptography, file: &File, block: &[u8]) -> Option<()> {
     let mut message = None;
     // No program has more than a few.
     let count = number(block, 8)?;
-    if count > 64 {
+    if !(1..=64).contains(&count) {
         return None;
     }
     for index in 0..count {
@@ -173,6 +208,7 @@ fn signature(into: &mut Cryptography, file: &File, block: &[u8]) -> Option<()> {
                 1 => "SHA-1",
                 2 | 3 => "SHA-256",
                 4 => "SHA-384",
+                5 => "SHA-512",
                 _ => return None,
             }),
             0xfade_0b01 => message = part.get(8..).filter(|message| !message.is_empty()),

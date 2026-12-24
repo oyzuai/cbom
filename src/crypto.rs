@@ -593,6 +593,7 @@ impl Detector for Cryptography {
             Kind::Go => {
                 native::signed(self, file);
                 go::read(self, file)?;
+                native::encrypted(self, file);
             }
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,

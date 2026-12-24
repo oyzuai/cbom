@@ -18,7 +18,9 @@ fn damaged() -> io::Error {
 }
 
 /// Static libraries for several of Apple's processors in one file, by processor.
-pub fn libraries(bytes: &[u8]) -> Option<Vec<(&'static str, &[u8])>> {
+/// Nothing stands for a program, which can be beside them.
+#[allow(clippy::type_complexity)]
+pub fn libraries(bytes: &[u8]) -> Option<Vec<Option<(&'static str, &[u8])>>> {
     let number = |at: usize| {
         let four = bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_be_bytes(four.try_into().ok()?))
@@ -45,7 +47,7 @@ pub fn libraries(bytes: &[u8]) -> Option<Vec<(&'static str, &[u8])>> {
             (0x0200_000c, _) => "arm64_32",
             _ => "other",
         };
-        library.starts_with(AR).then_some((name, library))
+        Some(library.starts_with(AR).then_some((name, library)))
     };
     rows.map(library).collect()
 }

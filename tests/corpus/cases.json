@@ -1252,6 +1252,22 @@
       {
         "name": "HMAC-SHA-512",
         "kind": "digest"
+      },
+      {
+        "name": "AES-ECB",
+        "kind": "cipher"
+      },
+      {
+        "name": "Blowfish-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "ANSI X9.63 KDF",
+        "kind": "password"
       }
     ],
     "node-app": [
@@ -2543,7 +2559,7 @@
         "evidence": "dependency-call"
       },
       {
-        "name": "3DES",
+        "name": "3DES-CBC",
         "kind": "cipher",
         "evidence": "dependency-call"
       },
@@ -4085,7 +4101,7 @@
         "EC-P-256": "The key of who signed it"
       },
       "misses": {
-        "3DES in Store": "The call that names it is in the encrypted code"
+        "3DES-CBC in Store": "The call that names it is in the encrypted code"
       }
     },
     {

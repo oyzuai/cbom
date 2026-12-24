@@ -522,10 +522,12 @@ impl Walk<'_, '_> {
             return;
         }
         if let Some(libraries) = archive::libraries(bytes) {
-            for (processor, library) in libraries {
+            for (processor, library) in libraries.iter().flatten() {
                 self.inner(path, processor, None, &mut Cursor::new(library), depth);
             }
-            return;
+            if libraries.iter().all(Option::is_some) {
+                return;
+            }
         }
         // The files that an Electron archive leaves out are in a folder beside it.
         let is_alone = !path.contains('/');

@@ -147,6 +147,40 @@ pub(super) fn plain(symbol: &str) -> String {
     all.join(".")
 }
 
+const CRYPTOKIT: &str = "uses Apple's CryptoKit in a way that is not read yet";
+
+/// Whether the module that it is in is CryptoKit, by however much of the name can
+/// be read.
+fn is_of_cryptokit(symbol: &str) -> bool {
+    let rest = symbol.strip_prefix("$s").or(symbol.strip_prefix("$S"));
+    const MODULES: &[&str] = &["9CryptoKit", "6Crypto", "12CryptoExtras", "13_CryptoExtras"];
+    rest.is_some_and(|rest| MODULES.iter().any(|module| rest.starts_with(module)))
+}
+
+/// Keys, texts, errors and what several algorithms have in common. A program that
+/// uses these names the algorithm as well.
+const SHARED: &[&str] = &[
+    "CryptoKitASN1Error",
+    "CryptoKitError",
+    "CryptoKitMetaError",
+    "DiffieHellmanKeyAgreement",
+    "Digest",
+    "HashFunction",
+    "HashedAuthenticationCode",
+    "KEM",
+    "KEMPrivateKey",
+    "KEMPublicKey",
+    "MessageAuthenticationCode",
+    "SHA256Digest",
+    "SHA384Digest",
+    "SHA3_256Digest",
+    "SHA3_384Digest",
+    "SHA3_512Digest",
+    "SHA512Digest",
+    "SymmetricKey",
+    "SymmetricKeySize",
+];
+
 /// Whether it is of a library that the system brings. What a program has of
 /// these itself is only made for using them.
 pub(super) fn is_of_system(symbol: &str) -> bool {
@@ -156,7 +190,10 @@ pub(super) fn is_of_system(symbol: &str) -> bool {
 /// What a function or a type of CryptoKit is for. The open version of it, for
 /// other systems, is called `Crypto`.
 pub(super) fn function(symbol: &str) -> Option<Meaning> {
-    let name = read(symbol)?;
+    let unread = is_of_cryptokit(symbol).then_some(Meaning::Unread(CRYPTOKIT));
+    let Some(name) = read(symbol) else {
+        return unread;
+    };
     let (module, types) = name.types.split_first()?;
     if module == "Network" && types.first().is_some_and(|first| first == "NWProtocolTLS") {
         return Some(Meaning::Tls(None));
@@ -215,10 +252,22 @@ pub(super) fn function(symbol: &str) -> Option<Meaning> {
         ["_RSA", "Encryption", ..] => named("RSAES-OAEP"),
         ["KDF", "Scrypt", ..] => named("scrypt"),
         ["KDF", "Insecure", "PBKDF2", ..] => named("PBKDF2"),
-        // Keys, texts and errors, which are for no algorithm by themselves.
+        ["SharedSecret"] => match member {
+            "hkdfDerivedSymmetricKey" => named("HKDF"),
+            "x963DerivedSymmetricKey" => named("ANSI X9.63 KDF"),
+            "" | "description" | "hash" | "withUnsafeBytes" => return None,
+            _ => None,
+        },
+        ["Insecure", "MD5Digest" | "SHA1Digest"] => return None,
+        // A protocol's name can stand where a function has its own.
+        [first, ..] if SHARED.contains(&first) => return None,
+        [] if SHARED.contains(&member) => return None,
         _ => None,
     };
-    let known: Known = (algorithm?, what);
+    let Some(algorithm) = algorithm else {
+        return unread;
+    };
+    let known: Known = (algorithm, what);
     Some(Meaning::Uses(vec![known]))
 }
 
@@ -271,6 +320,16 @@ mod tests {
                 Some("sign"),
             ),
             ("$s9CryptoKit8InsecureO3MD5VMa", "MD5", None),
+            (
+                "$s9CryptoKit12SharedSecretV23hkdfDerivedSymmetricKey5using4salt10sharedInfo15outputByteCountAA0cD0Vxm_q_q0_SitAA12HashFunctionRzAA12DataProtocolR_r1_lF",
+                "HKDF",
+                None,
+            ),
+            (
+                "$s9CryptoKit12SharedSecretV23x963DerivedSymmetricKey5using10sharedInfo15outputByteCountAA0cD0Vxm_q_SitAA12HashFunctionRzAA12DataProtocolR_r0_lF",
+                "ANSI X9.63 KDF",
+                None,
+            ),
         ] {
             let Some(Meaning::Uses(all)) = function(symbol) else {
                 panic!("{symbol}");
@@ -284,8 +343,23 @@ mod tests {
             "$s5Vault6SHA256VMa",
             "$s09Aaa",
             "$s1",
+            "$s9CryptoKit12SharedSecretV15withUnsafeBytesyxxSWKXEKlF",
+            "$s9CryptoKit12HashFunctionPAAE4hash4data6DigestQzx_tAA12DataProtocolRd__lFZ",
         ] {
             assert!(function(other).is_none(), "{other}");
+        }
+        // What isn't known is never left out.
+        let long = format!("$s9CryptoKit3NewO1000{}yyF", "a".repeat(1000));
+        for other in [
+            "$s9CryptoKit3NewO4sealyyF",
+            "$s9CryptoKit12SharedSecretV3newyyF",
+            "$s9CryptoKit00AbcyyF",
+            &long,
+        ] {
+            assert!(
+                matches!(function(other), Some(Meaning::Unread(_))),
+                "{other}"
+            );
         }
     }
 }
