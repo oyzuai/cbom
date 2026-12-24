@@ -1163,6 +1163,24 @@ fn what_envoy_and_cloudformation_have_of_their_own() {
         ),
         (
             "a.yaml",
+            "Resources:\n  A:\n    Type: A::B\n    Fn::Transform: {Name: AWS::Include, Parameters: {Location: b.yaml}}\n",
+            vec![],
+            "settings that are not there",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: A::B\n    C: !Transform {Name: AWS::Include, Parameters: {Location: b.yaml}}\n",
+            vec![],
+            "settings that are not there",
+        ),
+        (
+            "a.yaml",
+            "Transform:\n  Name: AWS::Include\n  Parameters:\n    Location: b.yaml\n",
+            vec![],
+            "settings that are not there",
+        ),
+        (
+            "a.yaml",
             "Resources:\n  A:\n    Type: AWS::CloudFormation::Stack\n    Properties:\n      TemplateURL: ./b.yaml\n",
             vec![],
             "settings that are not there",

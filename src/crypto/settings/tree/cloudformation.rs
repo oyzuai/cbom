@@ -10,6 +10,9 @@ use crate::crypto::settings::meaning::{is_crypto, OPEN, OPEN_NAMED};
 /// is far more than the file.
 const MAX_MADE: usize = 32 << 20;
 
+/// It can bring in another file, so what is in it is looked at.
+const TRANSFORM: &str = "Fn::Transform";
+
 /// The name that a function has where it isn't written as `!Sub`.
 pub(in crate::crypto::settings) fn function(tag: &str) -> Option<&'static str> {
     Some(match tag {
@@ -17,10 +20,11 @@ pub(in crate::crypto::settings) fn function(tag: &str) -> Option<&'static str> {
         "!Sub" => "Fn::Sub",
         "!Join" => "Fn::Join",
         "!Base64" => "Fn::Base64",
+        "!Transform" => TRANSFORM,
         // What these give isn't in the text.
         "!Cidr" | "!FindInMap" | "!GetAZs" | "!GetAtt" | "!If" | "!ImportValue" | "!Length"
-        | "!Select" | "!Split" | "!ToJsonString" | "!Transform" | "!And" | "!Condition"
-        | "!Equals" | "!Not" | "!Or" => "Fn::Other",
+        | "!Select" | "!Split" | "!ToJsonString" | "!And" | "!Condition" | "!Equals" | "!Not"
+        | "!Or" => "Fn::Other",
         // The same for other programs: GitLab, Home Assistant, CloudWatch.
         "!reference" | "!secret" | "!env_var" => "Fn::Other",
         _ => return None,
@@ -210,7 +214,8 @@ impl Made<'_> {
         };
         // A list has the name of what it is in, and can't be one itself.
         let is_own = *self.levels[level].name != **name;
-        let is_known = name.starts_with("Fn::") || &**name == "Ref" && self.is_template;
+        let is_known = name.starts_with("Fn::") && &**name != TRANSFORM
+            || &**name == "Ref" && self.is_template;
         (is_own && is_known).then_some((name, *node))
     }
 

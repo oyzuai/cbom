@@ -362,6 +362,11 @@ impl Tree {
         let low = low(name);
         let level = &self.levels[leaf.level];
         match (setting.kind, &*low, &*level.name) {
+            (_, "location", "Parameters")
+                if matches!(&*self.levels[level.up].name, "Transform" | "Fn::Transform") =>
+            {
+                return reader.includes(value, line);
+            }
             ("AWS::CloudFormation::Stack", "templateurl", _)
             | ("AWS::Serverless::Application", "location", _)
             // Envoy watches these.
