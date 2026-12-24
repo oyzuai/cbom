@@ -41,6 +41,12 @@ const MAX_KEPT: usize = 256 << 20;
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
+/// The name of a function, class or file, to be kept with a place. Shortened
+/// before it is copied, since a program can use one long name everywhere.
+fn name(text: &str) -> String {
+    shortened(text, MAX_NAME).into_owned()
+}
+
 /// How sure a finding is that the program uses the algorithm.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Evidence {

@@ -697,6 +697,15 @@ fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
+    is_cheap_as(name, bytes, false)
+}
+
+/// The same for a checkout.
+fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
+    is_cheap_as(name, bytes, true)
+}
+
+fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     // Tests run beside each other, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -713,7 +722,15 @@ fn is_cheap(name: &str, bytes: &[u8]) -> String {
         Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
     };
     let start = Instant::now();
-    let ran = command.arg("scan").arg(&path).arg("-o").arg(&out).output();
+    command.args(["scan", "-o"]).arg(&out);
+    if is_source {
+        // Something has to be built from it.
+        fs::write(folder.join("built"), "").unwrap();
+        command.arg("--source").arg(&path).arg(folder.join("built"));
+    } else {
+        command.arg(&path);
+    }
+    let ran = command.output();
     let (ran, took) = (ran.unwrap(), start.elapsed());
     let said = String::from_utf8(ran.stderr).unwrap();
     assert!(ran.status.success(), "{name}: {said}");
@@ -867,10 +884,11 @@ fn arrays_in_arrays_end_somewhere() {
 fn names_that_others_put_into_an_array_are_not_missed() {
     let bytes = built("arrays.jar");
     let answer = scan("arrays.jar", &bytes, Limits::default());
-    // A name from outside can get to the calls in two of these.
+    // A name from outside can get to the calls in two of these, and which call
+    // gets it can't be told in the third.
     let parts = &answer["detectors"][0]["parts"];
     assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
-    assert!(parts[0].as_str().unwrap().contains("2 times"), "{parts}");
+    assert!(parts[0].as_str().unwrap().contains("3 times"), "{parts}");
     let one = |class: &str| {
         let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
         let mut class_bytes = Vec::new();
@@ -886,10 +904,67 @@ fn names_that_others_put_into_an_array_are_not_missed() {
     for class in ["Put", "Copied"] {
         assert_eq!(state(&one(class)), "covered");
     }
-    for class in ["Handed", "Called"] {
+    for class in ["Handed", "Called", "Several"] {
         let answer = one(class);
         assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
+}
+
+/// `RSA` is a key to one class and an encryption with an old padding to another.
+#[test]
+fn a_name_that_any_of_several_calls_can_get_is_listed_for_each() {
+    let bytes = built("arrays.jar");
+    let mut folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut class = Vec::new();
+    let mut file = folder.by_name("arrays/Several.class").unwrap();
+    file.read_to_end(&mut class).unwrap();
+    let answer = scan("A.class", &class, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = findings
+        .iter()
+        .map(|finding| finding["name"].as_str().unwrap())
+        .collect();
+    // `SHA-512` only means something to one of them.
+    assert_eq!(names, ["AES", "AES-ECB", "RSA", "RSAES-PKCS1", "SHA-512"]);
+}
+
+#[test]
+fn a_text_of_many_parts_with_many_meanings_each_ends_somewhere() {
+    const TEXT: &str = "Ljava/lang/String;";
+    let builder = "java/lang/StringBuilder";
+    let mut class = Class::default();
+    let names: Vec<_> = (0..250)
+        .map(|n| class.load(&format!("with{n}{}", "z".repeat(20_000))))
+        .collect();
+    // A switch to each name, which goes into variable 1.
+    let (switch, end): (i32, i32) = (4 + 12 + 4 * 250, 7 * 250);
+    let mut code = vec![0x03, 0xaa, 0, 0];
+    for value in [switch - 1, 0, 249] {
+        code.extend(value.to_be_bytes());
+    }
+    for index in 0..250 {
+        code.extend((switch - 1 + 7 * index).to_be_bytes());
+    }
+    for (index, name) in (0..).zip(&names) {
+        let rest = (end - 7 * index - 4) as i16;
+        code.extend([&name[..], &[0x4c, 0xa7], &rest.to_be_bytes()].concat());
+    }
+    let new = class.call("a/B", "f", &format!("()L{builder};"));
+    let append = class.call(
+        builder,
+        "append",
+        &format!("(L{builder};{TEXT})L{builder};"),
+    );
+    let whole = class.call(builder, "toString", &format!("(L{builder};){TEXT}"));
+    let ask = class.call(DIGEST, "getInstance", KIND);
+    code.extend(new);
+    code.extend([&[0x2b][..], &append].concat().repeat(95));
+    // It is asked for many times.
+    code.extend([&[0x59][..], &whole, &ask].concat().repeat(2_000));
+    code.push(0xb1);
+    let class = class.build("a/A", &vec![code; 10]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("too much work"), "{said}");
 }
 
 #[test]
@@ -1014,6 +1089,17 @@ fn go_source_is_read_as_go_reads_it() {
     assert_eq!(program(md5, "md5.New()"), ["MD5"]);
     assert_eq!(program("import m \"crypto/md5\"", "m.New()"), ["MD5"]);
     assert_eq!(program("import . \"crypto/md5\"", "New()"), ["MD5"]);
+    // Packages with another name than the end of their path.
+    let simd = "import \"github.com/minio/md5-simd\"";
+    assert_eq!(program(simd, "md5simd.NewServer()"), ["MD5"]);
+    let simd = "import \"github.com/minio/sha256-simd\"";
+    assert_eq!(program(simd, "sha256.Sum256(b)"), ["SHA-256"]);
+    // The number of a hash makes it, or is given to who does.
+    let numbers = "import (\n\"crypto\"\n_ \"crypto/sha1\"\n)";
+    assert_eq!(program(numbers, "h := crypto.SHA1.New()"), ["SHA-1"]);
+    assert_eq!(program(numbers, "sign(key, crypto.SHA256, d)"), ["SHA-256"]);
+    let choice = "switch h {\ncase crypto.SHA1, crypto.MD5:\n}";
+    assert!(program(numbers, choice).is_empty());
     // None of these calls it.
     for body in [
         "// md5.New()",
@@ -1076,6 +1162,79 @@ fn calls_in_calls_end_somewhere() {
     let answer = go_source(&format!("package a\n{imports}\nfunc f() {{ {calls} }}"));
     assert!(start.elapsed() < Duration::from_secs(20));
     assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn an_import_that_is_not_followed_is_named() {
+    let answer = |import: &str| go_source(&format!("\u{feff}package main\nimport {import}\n"));
+    for import in [
+        ". \"example.com/crypto/thing\"",
+        "_ \"example.com/crypto/thing\"",
+        "\"example.com/crypto/thing\"",
+    ] {
+        let answer = answer(import);
+        assert!(
+            unread(&answer).contains("cryptography of its own"),
+            "{answer}"
+        );
+    }
+    assert!(unread(&answer(r#""crypto/\x6dd5""#)).contains("not read"));
+    assert_eq!(state(&answer("\"fmt\"")), "covered");
+}
+
+/// Each of these took minutes or gigabytes once.
+#[test]
+fn go_source_that_asks_for_too_much_ends_somewhere() {
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let text = |import: &str, body: &str| {
+        format!("package main\nimport (\n{import}\n)\nfunc f() {{\n{body}\n}}\n")
+    };
+    let aes = "a \"crypto/aes\"";
+    let named = "a.NewCipher(k);".repeat(20_000);
+    let long = format!(
+        "package main\nimport {aes}\nfunc {}() {{{named}}}\n",
+        "f".repeat(1 << 20)
+    );
+    let imports = many(50_000, &|index| format!("a{index} \"x/{index}\"\n"));
+    let open = many(3_000, &|index| format!(". \"x/{index}\"\n"));
+    let path = format!("a \"{}\"", "x".repeat(4 << 20));
+    for (name, text) in [
+        ("caller.go", long),
+        ("signs.go", ";".repeat(40 << 20)),
+        (
+            "small.go",
+            text(
+                "a \"golang.org/x/crypto/salsa20/salsa\"",
+                &"a.b(1);".repeat(4 << 20),
+            ),
+        ),
+        ("method.go", text(&imports, &"b.ECDH(k);".repeat(50_000))),
+        ("open.go", text(&open, &"b;".repeat(100_000))),
+        ("path.go", text(&path, &"a.b;".repeat(20_000))),
+        (
+            "nested.go",
+            text("h \"crypto/hmac\"", &"h.New(".repeat(8_000)),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+    let own = many(20_000, &|index| {
+        format!("a{index} \"x.y/crypto/{index}\"\n")
+    });
+    let own = text(&own, "");
+    let modules: Vec<_> = (0..20_000)
+        .map(|index| (format!("{index}/go.mod"), format!("module q/{index}")))
+        .collect();
+    let mut files: Vec<_> = modules
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    let module = format!("module {}", "m".repeat(8 << 20));
+    let calls = text(aes, &"a.NewCipher(k);".repeat(50_000));
+    files.extend([("a.go", own.as_bytes()), ("b/go.mod", module.as_bytes())]);
+    files.push(("b/b.go", calls.as_bytes()));
+    is_cheap_source("modules.zip", &zip(&files));
 }
 
 #[test]

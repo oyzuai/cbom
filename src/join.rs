@@ -8,11 +8,19 @@
 
 use crate::cyclonedx::record;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    rc::Rc,
+};
 
 /// More places with the same name than this can't be told apart, and looking at
 /// all of them for each would take a hostile artifact's time.
 const MAX_ALIKE: usize = 1 << 10;
+/// How many places may be compared, with more for long names. Real programs take
+/// a thousandth of it.
+const MAX_WORK: usize = 1 << 28;
+const SPENT: &str = "has more places than can be compared with what ships";
 /// Files that are both what was written and what ships, or are named after it.
 const CODE: &[&str] = &[
     "class", "cjs", "js", "jsx", "lua", "mjs", "php", "pl", "pm", "py", "pyc", "rb", "ts", "tsx",
@@ -22,22 +30,65 @@ const CODE: &[&str] = &[
 struct Place {
     finding: usize,
     index: usize,
-    evidence: String,
-    /// The path of its file without the extension, from the end.
-    file: Vec<String>,
+    evidence: Evidence,
+    /// The path of its file without the extension. Empty when it isn't known.
+    file: Rc<str>,
     line: Option<u64>,
-    caller: Option<String>,
-    fingerprint: Option<String>,
-    shown: String,
-    found: Option<Found>,
+    caller: Option<Rc<str>>,
+    /// A Go program has `crypto.SHA1` as a bare number, which no reader sees.
+    is_number: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Evidence {
+    OwnCall,
+    DependencyCall,
+    /// It is there, and nothing shows a use.
+    Weak,
+    Other,
 }
 
 impl Place {
-    fn in_line(&self) -> Option<String> {
-        Some(format!("{}:{}", self.file.first()?, self.line?))
+    fn name(&self) -> Option<&str> {
+        Some(self.file.rsplit('/').next()?).filter(|name| !name.is_empty())
+    }
+
+    /// The last folder on the path.
+    fn folder(&self) -> Option<&str> {
+        self.file.rsplit('/').nth(1)
     }
 }
 
+/// Each text once, so that the same ones are at the same address.
+#[derive(Default)]
+struct Texts(HashSet<Rc<str>>);
+
+impl Texts {
+    fn one(&mut self, text: &str) -> Rc<str> {
+        if let Some(known) = self.0.get(text) {
+            return known.clone();
+        }
+        let text: Rc<str> = text.into();
+        self.0.insert(text.clone());
+        text
+    }
+}
+
+/// What may still be compared.
+struct Work(Cell<usize>);
+
+impl Work {
+    fn spend(&self, work: usize) -> Option<()> {
+        self.0.set(self.0.get().saturating_sub(work));
+        (self.0.get() > 0).then_some(())
+    }
+
+    fn is_spent(&self) -> bool {
+        self.0.get() == 0
+    }
+}
+
+#[derive(Clone)]
 struct Found {
     ships: &'static str,
     matched_by: &'static str,
@@ -47,59 +98,122 @@ struct Found {
 /// Write into the answers for a checkout and for what was built from it. What
 /// is in any of the artifacts ships.
 pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
-    let mut written = places(source, true);
-    let own: BTreeSet<String> = written
+    let (mut texts, work) = (Texts::default(), Work(Cell::new(MAX_WORK)));
+    let written = places(source, true, &mut texts);
+    let mut found: Vec<Option<Found>> = vec![None; written.len()];
+    let own: HashSet<&str> = written
         .iter()
-        .filter(|place| place.evidence != "dependency-call")
-        .filter_map(|place| Some(package(place.caller.as_ref()?).to_owned()))
+        .filter(|place| place.evidence != Evidence::DependencyCall)
+        .filter_map(|place| Some(package(place.caller.as_ref()?)))
         .collect();
     // An artifact can't always say whose code it has. The source can.
     let is_foreign = |place: &Place| {
         let caller = place.caller.as_ref();
-        place.evidence == "dependency-call"
+        place.evidence == Evidence::DependencyCall
             && !caller.is_some_and(|caller| own.contains(package(caller)))
     };
-    let mut unexplained: Vec<Value> = Vec::new();
+    let mut unexplained = Unexplained::default();
     let mut complete = true;
     for (name, artifact) in artifacts.iter_mut() {
         complete &= record(artifact)["state"] == "covered";
-        let mut built = places(artifact, false);
-        Matching {
+        let built = places(artifact, false, &mut texts);
+        let matching = Matching {
             source,
             artifact,
-            written: &mut written,
-            built: &mut built,
+            written: &written,
+            built: &built,
             name,
-        }
-        .run();
+            work: &work,
+            alike: HashMap::new(),
+        };
+        let explained = matching.run(&mut found);
         // One that a dependency or standard library is known to use isn't what
         // the source is about.
-        let open = built.iter().filter(|place| {
-            let calls = matches!(&*place.evidence, "own-call" | "dependency-call");
-            place.found.is_none() && !is_foreign(place) && (place.caller.is_none() || calls)
+        let open = built.iter().zip(&explained).filter(|(place, found)| {
+            let calls = matches!(place.evidence, Evidence::OwnCall | Evidence::DependencyCall);
+            found.is_none() && !is_foreign(place) && (place.caller.is_none() || calls)
         });
-        let open: BTreeSet<usize> = open.map(|place| place.finding).collect();
-        unexplained.extend(open.into_iter().map(|finding| {
-            let finding = &findings(artifact)[finding];
-            let keys = ["kind", "name", "family", "parameter", "mode"];
-            keys.into_iter()
-                .map(|key| (key.to_owned(), finding[key].clone()))
-                .collect()
-        }));
-        write(artifact, &built, |place, _| match is_foreign(place) {
-            true => "dependency",
-            false => "unknown",
+        let open: BTreeSet<usize> = open.map(|(place, _)| place.finding).collect();
+        for finding in open {
+            unexplained.add(&findings(artifact)[finding]);
+        }
+        write(artifact, &built, &explained, |_, place| {
+            match is_foreign(place) {
+                true => "dependency",
+                false => "unknown",
+            }
         });
     }
     // Some use in what ships that nothing explains could be this one.
-    write(source, &written, |_, finding| {
-        let could_be = unexplained.iter().any(|other| is_alike(finding, other));
-        if complete && !could_be {
+    let could_be: Vec<bool> = findings(source)
+        .iter()
+        .map(|finding| unexplained.could_be(finding, &work))
+        .collect();
+    let complete = complete && !work.is_spent();
+    write(source, &written, &found, |finding, place| {
+        if complete && !place.is_number && !could_be[finding] {
             "not-found"
         } else {
             "unknown"
         }
     });
+    if work.is_spent() {
+        spent(source);
+    }
+}
+
+/// Say in the answer that not everything was compared.
+fn spent(answer: &mut Value) {
+    let Some(records) = answer["detectors"].as_array_mut() else {
+        return;
+    };
+    for record in records {
+        if record["name"] != "cryptography" {
+            continue;
+        }
+        if record["state"] == "covered" {
+            record["state"] = json!("partial");
+        }
+        match record["parts"].as_array_mut() {
+            Some(parts) => parts.push(json!(SPENT)),
+            None => record["parts"] = json!([SPENT]),
+        }
+    }
+}
+
+/// Findings of what ships that no place in the source explains.
+#[derive(Default)]
+struct Unexplained {
+    names: HashSet<(String, String)>,
+    /// Those that can be the same as one with another name.
+    algorithms: Vec<Value>,
+}
+
+impl Unexplained {
+    fn add(&mut self, finding: &Value) {
+        let is_new = self.names.insert(name_of(finding));
+        if is_new && finding["kind"] == "algorithm" {
+            let keys = ["kind", "name", "family", "parameter", "mode"];
+            let keys = keys.map(|key| (key.to_owned(), finding[key].clone()));
+            self.algorithms.push(keys.into_iter().collect());
+        }
+    }
+
+    fn could_be(&self, finding: &Value, work: &Work) -> bool {
+        if self.names.contains(&name_of(finding)) {
+            return true;
+        }
+        if finding["kind"] != "algorithm" {
+            return false;
+        }
+        work.spend(self.algorithms.len() * 16).is_none()
+            || self.algorithms.iter().any(|other| is_alike(finding, other))
+    }
+}
+
+fn name_of(finding: &Value) -> (String, String) {
+    let text = |key: &str| finding[key].as_str().unwrap_or_default().to_owned();
+    (text("kind"), text("name"))
 }
 
 fn findings(answer: &Value) -> &[Value] {
@@ -128,44 +242,62 @@ fn is_alike(one: &Value, other: &Value) -> bool {
             && fits("mode")
 }
 
-fn places(answer: &Value, is_source: bool) -> Vec<Place> {
+/// The path of the file that a place is in, and its line.
+fn position(place: &Value, is_source: bool) -> (&str, Option<u64>) {
+    let text = |key: &str| place[key].as_str();
+    let location = text("location").unwrap_or_default();
+    match text("source") {
+        // What a compiler left: `auth/login.go:77`.
+        Some(from) => match from.rsplit_once(':') {
+            Some((path, line)) => (path, line.parse().ok()),
+            None => (from, None),
+        },
+        None if is_source => {
+            // The name of the checkout says nothing.
+            let path = location.split_once('/').map_or(location, |(_, path)| path);
+            (path, place["line"].as_u64())
+        }
+        None => {
+            let evidence = text("evidence").unwrap_or_default();
+            let is_itself = matches!(evidence, "certificate" | "config");
+            (packed(location, is_itself), place["line"].as_u64())
+        }
+    }
+}
+
+/// Where a place is, for a person.
+fn shown(answer: &Value, place: &Place) -> String {
+    let about = &findings(answer)[place.finding]["occurrences"][place.index];
+    let location = about["location"].as_str().unwrap_or_default();
+    match place.line {
+        Some(line) if about["source"].is_null() => format!("{location}:{line}"),
+        _ => location.to_owned(),
+    }
+}
+
+fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
     let mut out = Vec::new();
     for (finding, about) in findings(answer).iter().enumerate() {
         let all = about["occurrences"].as_array().into_iter().flatten();
         for (index, place) in all.enumerate() {
-            let text = |key: &str| place[key].as_str();
-            let location = text("location").unwrap_or_default();
-            let (path, line) = match text("source") {
-                // What a compiler left: `auth/login.go:77`.
-                Some(from) => match from.rsplit_once(':') {
-                    Some((path, line)) => (path, line.parse().ok()),
-                    None => (from, None),
-                },
-                None if is_source => {
-                    // The name of the checkout says nothing.
-                    let path = location.split_once('/').map_or(location, |(_, path)| path);
-                    (path, place["line"].as_u64())
-                }
-                None => {
-                    let evidence = text("evidence").unwrap_or_default();
-                    let is_itself = matches!(evidence, "certificate" | "config");
-                    (packed(location, is_itself), place["line"].as_u64())
-                }
-            };
-            let shown = match (text("source"), line) {
-                (None, Some(line)) => format!("{location}:{line}"),
-                _ => location.to_owned(),
-            };
+            let (path, line) = position(place, is_source);
             out.push(Place {
                 finding,
                 index,
-                evidence: text("evidence").unwrap_or_default().to_owned(),
-                file: parts(path),
+                evidence: match place["evidence"].as_str() {
+                    Some("own-call") => Evidence::OwnCall,
+                    Some("dependency-call") => Evidence::DependencyCall,
+                    Some("library-name" | "linked") => Evidence::Weak,
+                    _ => Evidence::Other,
+                },
+                file: texts.one(&stem(path)),
                 line,
-                caller: text("caller").map(plain),
-                fingerprint: about["fingerprint"].as_str().map(str::to_owned),
-                shown,
-                found: None,
+                caller: place["caller"]
+                    .as_str()
+                    .map(|caller| texts.one(&plain(caller))),
+                is_number: place["symbol"]
+                    .as_str()
+                    .is_some_and(|symbol| symbol.starts_with("crypto.")),
             });
         }
     }
@@ -186,21 +318,24 @@ fn packed(location: &str, is_itself: bool) -> &str {
         .unwrap_or(path)
 }
 
-/// `[Login, auth]` of `auth/Login$Session.class`.
-fn parts(path: &str) -> Vec<String> {
-    let path = path.replace('\\', "/");
-    let mut parts: Vec<_> = path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .map(str::to_owned)
-        .collect();
-    parts.reverse();
-    if let Some(name) = parts.first_mut() {
-        let stem = name.split_once('.').map_or(&**name, |(stem, _)| stem);
-        let class = stem.split('$').next().filter(|class| !class.is_empty());
-        *name = class.unwrap_or(stem).to_owned();
+/// `auth/Login` of `./auth/Login$Session.class`.
+fn stem(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for part in path.split(['/', '\\']) {
+        if !part.is_empty() && part != "." {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(part);
+        }
     }
-    parts
+    let start = out.rfind('/').map_or(0, |at| at + 1);
+    let name = &out[start..];
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    let class = stem.split('$').next().filter(|class| !class.is_empty());
+    let end = start + class.unwrap_or(stem).len();
+    out.truncate(end);
+    out
 }
 
 /// A function without what compilers add for code inside of it.
@@ -256,117 +391,157 @@ fn package(caller: &str) -> &str {
 }
 
 /// Whether the shorter of two paths is the end of the other.
-fn same_file(one: &[String], other: &[String]) -> bool {
-    !one.is_empty() && !other.is_empty() && one.iter().zip(other).all(|(a, b)| a == b)
+fn same_file(one: &str, other: &str) -> bool {
+    let (short, long) = match one.len() < other.len() {
+        true => (one, other),
+        false => (other, one),
+    };
+    let before = long.strip_suffix(short).filter(|_| !short.is_empty());
+    before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
 }
 
 /// Whether two files are in the same folder, for paths that say one.
-fn same_folder(one: &[String], other: &[String]) -> bool {
-    one.len() > 1 && other.len() > 1 && same_file(&one[1..], &other[1..])
+fn same_folder(one: &str, other: &str) -> bool {
+    let folders = one.rsplit_once('/').zip(other.rsplit_once('/'));
+    folders.is_some_and(|((one, _), (other, _))| same_file(one, other))
 }
 
 struct Matching<'a> {
     source: &'a Value,
     artifact: &'a Value,
-    written: &'a mut [Place],
-    built: &'a mut [Place],
+    written: &'a [Place],
+    built: &'a [Place],
     name: &'a str,
+    work: &'a Work,
+    /// Whether two findings can be the same, and whether they have the same
+    /// name, for those that were asked about.
+    alike: HashMap<(usize, usize), (bool, bool)>,
 }
 
-type Index = HashMap<String, Vec<usize>>;
+type Index<K> = HashMap<K, Vec<usize>>;
 
 impl Matching<'_> {
-    fn run(&mut self) {
+    /// Notes in `found` what each place of the source is matched with, and
+    /// returns the same for the artifact.
+    fn run(mut self, found: &mut [Option<Found>]) -> Vec<Option<Found>> {
+        let (written, built) = (self.written, self.built);
+        let (source, artifact) = (self.source, self.artifact);
         // The places of the source by all that they can be looked up by.
-        let (mut files, mut lines, mut callers) = (Index::new(), Index::new(), Index::new());
-        let (mut folders, mut contents) = (Index::new(), Index::new());
-        for (index, place) in self.written.iter().enumerate() {
-            let add = |into: &mut Index, key: Option<&String>| {
-                if let Some(key) = key {
-                    into.entry(key.clone()).or_default().push(index);
-                }
-            };
-            add(&mut files, place.file.first());
-            add(&mut lines, place.in_line().as_ref());
-            add(&mut folders, place.file.get(1));
-            add(&mut callers, place.caller.as_ref());
-            add(&mut contents, place.fingerprint.as_ref());
+        let (mut files, mut folders) = (Index::new(), Index::new());
+        let (mut callers, mut contents) = (Index::new(), Index::new());
+        let mut lines: Index<(&str, u64)> = Index::new();
+        fn add<K: std::hash::Hash + Eq>(into: &mut Index<K>, key: Option<K>, index: usize) {
+            if let Some(key) = key {
+                into.entry(key).or_default().push(index);
+            }
         }
-        let was_found: Vec<_> = self.written.iter().map(|w| w.found.is_some()).collect();
+        fn print<'a>(answer: &'a Value, place: &Place) -> Option<&'a str> {
+            findings(answer)[place.finding]["fingerprint"].as_str()
+        }
+        for (index, place) in written.iter().enumerate() {
+            add(&mut files, place.name(), index);
+            add(&mut lines, place.name().zip(place.line), index);
+            add(&mut folders, place.folder(), index);
+            add(&mut callers, place.caller.as_deref(), index);
+            add(&mut contents, print(source, place), index);
+        }
+        let was_found: Vec<_> = found.iter().map(Option::is_some).collect();
+        let mut out: Vec<Option<Found>> = vec![None; built.len()];
         // The best matches first, so that a weaker one can't take their places.
         for step in ["content", "line", "caller", "file", "package"] {
-            for index in 0..self.built.len() {
-                let place = &self.built[index];
-                if place.found.is_some() {
+            for (index, place) in built.iter().enumerate() {
+                if out[index].is_some() {
                     continue;
                 }
-                let own = place.evidence != "dependency-call";
+                let own = place.evidence != Evidence::DependencyCall;
                 // Nothing shows a use here, so one that has its match explains it.
-                let weak = matches!(&*place.evidence, "library-name" | "linked");
-                let name = place.file.first();
+                let weak = place.evidence == Evidence::Weak;
                 let candidates = match step {
-                    "content" => place.fingerprint.as_ref().and_then(|key| contents.get(key)),
-                    "line" if own => place.in_line().and_then(|key| lines.get(&key)),
-                    "caller" => place.caller.as_ref().and_then(|key| callers.get(key)),
-                    "file" if own => name.and_then(|key| files.get(key)),
-                    "package" if own => place.file.get(1).and_then(|key| folders.get(key)),
+                    "content" => print(artifact, place).and_then(|key| contents.get(key)),
+                    "line" if own => {
+                        let key = place.name().zip(place.line);
+                        key.and_then(|key| lines.get(&key))
+                    }
+                    "caller" => place.caller.as_deref().and_then(|key| callers.get(key)),
+                    "file" if own => place.name().and_then(|key| files.get(key)),
+                    "package" if own => place.folder().and_then(|key| folders.get(key)),
                     _ => None,
                 };
-                let candidates = candidates.filter(|all| all.len() <= MAX_ALIKE);
-                let about = &findings(self.artifact)[place.finding];
-                let mut fit: Vec<usize> = candidates
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|at| {
-                        let written = &self.written[*at];
-                        let is_free = written.found.is_none() || was_found[*at];
-                        match step {
-                            "line" => same_file(&written.file, &place.file),
-                            "file" => (is_free || weak) && same_file(&written.file, &place.file),
-                            "package" => is_free && same_folder(&written.file, &place.file),
-                            _ => true,
-                        }
-                    })
-                    .filter(|at| is_alike(about, &findings(self.source)[self.written[*at].finding]))
-                    .collect();
-                // Those that say the same about it are better than the others.
-                let same_name = |at: &usize| {
-                    findings(self.source)[self.written[*at].finding]["name"] == about["name"]
+                let Some(candidates) = candidates.filter(|all| all.len() <= MAX_ALIKE) else {
+                    continue;
                 };
-                let same_caller = |at: &usize| self.written[*at].caller == place.caller;
-                let same_line = |at: &usize| self.written[*at].line == place.line;
-                prefer(&mut fit, same_caller);
-                prefer(&mut fit, same_name);
-                if place.line.is_some() {
-                    prefer(&mut fit, same_line);
+                let each = 8 + place.file.len() / 16;
+                if self.work.spend(candidates.len() * each).is_none() {
+                    return out;
                 }
-                let Some(first) = fit.first() else { continue };
+                let mut fit: Vec<usize> = Vec::new();
+                for at in candidates {
+                    let other = &written[*at];
+                    let is_free = found[*at].is_none() || was_found[*at];
+                    let fits = match step {
+                        "line" => same_file(&other.file, &place.file),
+                        "file" => (is_free || weak) && same_file(&other.file, &place.file),
+                        "package" => is_free && same_folder(&other.file, &place.file),
+                        _ => true,
+                    };
+                    if fits && self.alike(place.finding, other.finding).0 {
+                        fit.push(*at);
+                    }
+                }
+                // Those that say the same about it are better than the others.
+                let is_same = |one: &Option<Rc<str>>, other: &Option<Rc<str>>| match (one, other) {
+                    (Some(one), Some(other)) => Rc::ptr_eq(one, other),
+                    (one, other) => one.is_none() && other.is_none(),
+                };
+                prefer(&mut fit, |at| is_same(&written[*at].caller, &place.caller));
+                let alike = &self.alike;
+                prefer(&mut fit, |at| {
+                    alike[&(place.finding, written[*at].finding)].1
+                });
+                if place.line.is_some() {
+                    prefer(&mut fit, |at| written[*at].line == place.line);
+                }
+                let Some(first) = fit.first().map(|at| &written[*at]) else {
+                    continue;
+                };
                 // The same name in two files could be either of them.
-                let file = &self.written[*first].file;
-                let certain = fit.iter().all(|at| self.written[*at].file == *file);
+                let certain = fit
+                    .iter()
+                    .all(|at| Rc::ptr_eq(&written[*at].file, &first.file));
                 if !certain && step != "content" {
                     continue;
                 }
-                let vendored = self.written[*first].evidence == "dependency-call";
+                let vendored = first.evidence == Evidence::DependencyCall;
                 let ships = if vendored { "dependency" } else { "yes" };
-                let found = |counterpart: String| Found {
+                let matched = |counterpart: String| Found {
                     ships,
                     matched_by: step,
                     counterpart,
                 };
-                let shown = self.written[*first].shown.clone();
-                for at in &fit {
-                    let place = &self.built[index];
-                    let shown = match place.shown.split(['!', '/', ':']).next() {
-                        Some(first) if first == self.name => place.shown.clone(),
-                        _ => format!("{}: {}", self.name, place.shown),
-                    };
-                    self.written[*at].found.get_or_insert_with(|| found(shown));
+                out[index] = Some(matched(shown(source, first)));
+                if fit.iter().all(|at| found[*at].is_some()) {
+                    continue;
                 }
-                self.built[index].found = Some(found(shown));
+                let mut here = shown(artifact, place);
+                if here.split(['!', '/', ':']).next() != Some(self.name) {
+                    here = format!("{}: {here}", self.name);
+                }
+                for at in &fit {
+                    found[*at].get_or_insert_with(|| matched(here.clone()));
+                }
             }
         }
+        out
+    }
+
+    fn alike(&mut self, built: usize, written: usize) -> (bool, bool) {
+        let (source, artifact) = (self.source, self.artifact);
+        let known = self.alike.entry((built, written));
+        *known.or_insert_with(|| {
+            let one = &findings(artifact)[built];
+            let other = &findings(source)[written];
+            (is_alike(one, other), one["name"] == other["name"])
+        })
     }
 }
 
@@ -377,29 +552,30 @@ fn prefer(among: &mut Vec<usize>, is_better: impl Fn(&usize) -> bool) {
     }
 }
 
-fn write(answer: &mut Value, places: &[Place], otherwise: impl Fn(&Place, &Value) -> &'static str) {
+fn write(
+    answer: &mut Value,
+    places: &[Place],
+    found: &[Option<Found>],
+    otherwise: impl Fn(usize, &Place) -> &'static str,
+) {
     let Some(findings) = answer["findings"]["cryptography"].as_array_mut() else {
         return;
     };
-    let mut of: Vec<Vec<&Place>> = findings.iter().map(|_| Vec::new()).collect();
-    for place in places {
-        of[place.finding].push(place);
-    }
-    for (finding, places) in findings.iter_mut().zip(of) {
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for place in &places {
-            let ships = match &place.found {
-                Some(found) => found.ships,
-                None => otherwise(place, finding),
-            };
-            *counts.entry(ships).or_default() += 1;
-            let out = &mut finding["occurrences"][place.index];
-            out["ships"] = json!(ships);
-            if let Some(found) = &place.found {
-                out["matched_by"] = json!(found.matched_by);
-                out["counterpart"] = json!(found.counterpart);
-            }
+    let mut counts: Vec<BTreeMap<&str, usize>> = vec![BTreeMap::new(); findings.len()];
+    for (place, found) in places.iter().zip(found) {
+        let ships = match found {
+            Some(found) => found.ships,
+            None => otherwise(place.finding, place),
+        };
+        *counts[place.finding].entry(ships).or_default() += 1;
+        let out = &mut findings[place.finding]["occurrences"][place.index];
+        out["ships"] = json!(ships);
+        if let Some(found) = found {
+            out["matched_by"] = json!(found.matched_by);
+            out["counterpart"] = json!(found.counterpart);
         }
+    }
+    for (finding, counts) in findings.iter_mut().zip(counts) {
         finding["ships"] = json!(counts);
     }
 }
@@ -452,6 +628,37 @@ mod tests {
     }
 
     #[test]
+    fn paths_are_compared_from_their_ends() {
+        assert_eq!(stem("./a//b\\Login$Session.class"), "a/b/Login");
+        assert!(same_file("auth/Login", "src/auth/Login"));
+        assert!(!same_file("auth/Login", "src/oauth/Login"));
+        assert!(!same_file("", "auth/Login"));
+        assert!(same_folder("auth/a", "src/auth/b"));
+        assert!(!same_folder("a", "b"));
+    }
+
+    /// Every place has a thousand that could be its counterpart.
+    #[test]
+    fn many_places_that_could_be_the_same_end_somewhere() {
+        let deep = "a/".repeat(2_000);
+        let source: Vec<_> = (0..1_000)
+            .map(|index| written(&format!("{deep}{index}/x.go"), 1, "m.f"))
+            .collect();
+        for (count, state) in [(5_000, "covered"), (50_000, "partial")] {
+            let built: Vec<_> = (0..count)
+                .map(|index| own(&format!("b/{index}/x.go:2"), "m.f"))
+                .collect();
+            let mut source = answer("covered", json!(source));
+            let mut built = answer("covered", json!(built));
+            join(&mut source, &mut [("app".to_owned(), &mut built)]);
+            assert_eq!(record(&source)["state"], state);
+            let is_said = record(&source)["parts"] == json!([SPENT]);
+            assert_eq!(is_said, state == "partial");
+            assert_eq!(findings(&source)[0]["ships"], json!({"unknown": 1_000}));
+        }
+    }
+
+    #[test]
     fn a_name_that_fits_two_files_fits_neither() {
         let source = json!([
             written("a/main.go", 5, "main.main"),
@@ -476,6 +683,9 @@ mod tests {
         };
         assert_eq!(joined(source(), built("covered")).0, ["not-found"]);
         assert_eq!(joined(source(), built("partial")).0, ["unknown"]);
+        let mut number = source();
+        number["findings"]["cryptography"][0]["occurrences"][0]["symbol"] = json!("crypto.SHA1");
+        assert_eq!(joined(number, built("covered")).0, ["unknown"]);
         assert_eq!(joined(source(), built("not-covered")).0, ["unknown"]);
         // Something that uses the same, and nobody knows what.
         let built = answer(
