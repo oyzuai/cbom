@@ -37,6 +37,10 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher.
+- *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
+  with every name made short. Each file is taken apart into its words, and names are
+  followed to the module or text they stand for, also through what bundlers put
+  around a module (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
@@ -59,6 +63,17 @@ so there a name counts only for the class it belongs to: `HmacSHA256` is asked o
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
 method. A method that the platform can call has open parameters.
+
+![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
+
+JavaScript has no list of what it calls, so `crypto/node/tokens.rs` tells code from
+texts, patterns and markup, and `crypto/node/program.rs` finds what each name was
+given. A name that can be something else too is open. An open name for the algorithm
+is reported as chosen when the program runs, and code that can't be taken apart is
+reported as not read. There is no full parser: only calls, names and values matter,
+so new syntax seldom gets in the way. A library bundled into an app loses its name
+when it is made small, and then only its fixed numbers show it, such as the first
+ones of SHA-256. That is listed as weaker evidence than a call.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
