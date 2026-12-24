@@ -62,7 +62,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
+source, `knowledge/`, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -75,12 +75,17 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  What TLS offers is up to the Java that runs them, so that is told by the file
+  `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
+  answer says that it isn't known.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
-  made the cipher.
+  made the cipher. The addresses that it connects to are followed through all of the
+  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  `HttpClient` uses TLS.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
@@ -99,7 +104,7 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.

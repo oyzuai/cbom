@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -9,7 +9,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <!-- What is used here is old on purpose. -->
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <NoWarn>$(NoWarn);SYSLIB0021;SYSLIB0041;SYSLIB0045;SYSLIB0060;CS0067;CS8321</NoWarn>
+    <NoWarn>$(NoWarn);SYSLIB0021;SYSLIB0041;SYSLIB0045;SYSLIB0060;SYSLIB5009;CS0067;CS8321</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.Security.Cryptography" />

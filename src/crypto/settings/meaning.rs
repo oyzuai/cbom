@@ -11,10 +11,12 @@ use super::{
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
     },
+    java,
     names::{self, Algorithms, Word},
     word,
 };
 use crate::shortened;
+use std::borrow::Cow;
 
 /// Stands for what a variable or a template puts there. No text has these.
 pub(in crate::crypto) const OPEN: char = '\0';
@@ -31,6 +33,7 @@ pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
 pub(super) const TOO_MUCH: &str = "has more settings than are read of one file";
+pub(super) const OFFERED: &str = "names cryptography that is only used if the other side offers it";
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
 /// The longest list of ciphers that anyone writes is far shorter.
@@ -205,6 +208,11 @@ impl Reader<'_, '_> {
         if is_http || low.starts_with("enabledfor") {
             return;
         }
+        let value = &*self.options(setting, value);
+        self.address(setting, value);
+        if java::setting(self, setting, &path(setting.shown), value) {
+            return;
+        }
         // Names of protocols for HTTP, which come with TLS.
         if low.contains("alpn") {
             return;
@@ -221,7 +229,7 @@ impl Reader<'_, '_> {
         let one = One {
             low: &low,
             value,
-            tls: setting.tls || has_any(&low, &["tls", "ssl"]),
+            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
             of: setting,
         };
         if self.by_name(&one) {
@@ -248,6 +256,59 @@ impl Reader<'_, '_> {
             }
         }
         self.rest(&one);
+    }
+
+    /// Reads what options for Java set in a value, as in `JAVA_OPTS`, and gives
+    /// the rest of it.
+    fn options<'v>(&mut self, setting: &Setting, value: &'v str) -> Cow<'v, str> {
+        if !value
+            .split_whitespace()
+            .any(|word| java::option(word).is_some())
+        {
+            return Cow::Borrowed(value);
+        }
+        let mut rest = Vec::new();
+        for word in value.split_whitespace() {
+            match java::option(word) {
+                Some((name, value)) => java::property(self, name, value, setting.line),
+                None => rest.push(word),
+            }
+        }
+        Cow::Owned(rest.join(" "))
+    }
+
+    /// The address of a server, which can say that TLS is used and how:
+    /// `postgres://db/shop?sslmode=require`, `rediss://cache`.
+    fn address(&mut self, setting: &Setting, value: &str) {
+        let Setting { shown, line, .. } = *setting;
+        if !value.contains("://") {
+            return;
+        }
+        // Kafka has several.
+        let is_secure = |one: &str| {
+            let scheme = one.trim_start().split_once("://");
+            let scheme = scheme.map(|(scheme, _)| scheme.to_ascii_lowercase());
+            scheme.is_some_and(|scheme| SECURE.contains(&&*scheme))
+        };
+        if value.split(',').take(MAX_ADDRESSES).any(is_secure) {
+            self.tls(shown, line);
+        }
+        if value.starts_with("http") {
+            return;
+        }
+        let parts = value.split(['?', '&', ';']).skip(1).take(MAX_ADDRESSES);
+        for (name, value) in parts.filter_map(|part| part.split_once('=')) {
+            let low = low(name);
+            if checks::is_setting(&low) || PARAMETERS.contains(&&*low) {
+                self.setting(&Setting {
+                    name,
+                    value,
+                    tls: true,
+                    beside: &alone,
+                    ..*setting
+                });
+            }
+        }
     }
 
     /// `false` when the name doesn't say what the value is.
@@ -325,7 +386,7 @@ impl Reader<'_, '_> {
             self.policy(one);
         } else if one.is_version() {
             return self.versions(one);
-        } else if low.ends_with("protocol") || low == "scheme" || low == "sslmode" {
+        } else if low.ends_with("protocol") || low == "scheme" || low.ends_with("sslmode") {
             return self.protocol(one);
         } else if one.is_tls_end() {
             self.tls(one.of.shown, one.of.line);
@@ -401,9 +462,12 @@ impl Reader<'_, '_> {
     }
 
     fn groups(&mut self, one: &One) {
-        let Setting { shown, line, .. } = *one.of;
+        self.groups_of(one.value, one.of.shown, one.of.line);
+    }
+
+    pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
         self.tls(shown, line);
-        for word in one.value.split([':', ',', ' ', '/']) {
+        for word in value.split([':', ',', ' ', '/']) {
             // Newer ones mark what may be missing, and what to send first.
             let word = word.trim_start_matches(['?', '*']);
             if word.is_empty() || word.starts_with('-') {
@@ -516,11 +580,7 @@ impl Reader<'_, '_> {
             | "VERIFY_IDENTITY" => {
                 self.tls(shown, line);
             }
-            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(
-                shown,
-                line,
-                "names cryptography that is only used if the other side offers it",
-            ),
+            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(shown, line, OFFERED),
             _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
                 self.tls(shown, line);
             }
@@ -667,7 +727,7 @@ impl Reader<'_, '_> {
         let says = [
             "enabled", "enable", "on", "enforce", "enforced", "force", "require", "required",
         ];
-        let is_own = has_any(one.low, &["tls", "ssl", "https"]);
+        let is_own = has_any(&tls_part(one.low), &["tls", "ssl", "https"]);
         if is_own || one.of.tls && says.contains(&one.low) {
             if !refuses || one.of.tls {
                 self.tls(shown, line);
@@ -967,6 +1027,27 @@ const ENCRYPTED_WITH_AES: &[&str] = &[
     "AWS::Redshift::Cluster",
 ];
 
+/// How many addresses, or parts of one, are looked at.
+const MAX_ADDRESSES: usize = 100;
+/// How addresses begin that are for TLS alone. That of a page says nothing of who
+/// goes there, so it isn't one of these.
+const SECURE: &[&str] = &[
+    "amqps", "imaps", "ldaps", "mqtts", "pop3s", "rediss", "sasl_ssl", "smtps", "ssl", "tls",
+];
+/// What addresses of databases say of TLS.
+const PARAMETERS: &[&str] = &[
+    "enabledtlsprotocols",
+    "encrypt",
+    "requiressl",
+    "ssl",
+    "sslenabled",
+    "sslmode",
+    "tls",
+    "tlsciphersuites",
+    "tlsversions",
+    "usessl",
+];
+
 const ALGORITHM: &[&str] = &[
     "algorithm",
     "algorithms",
@@ -1072,6 +1153,35 @@ pub(super) fn low(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let last = last.chars().filter(char::is_ascii_alphanumeric);
     last.collect::<String>().to_ascii_lowercase()
+}
+
+/// A name with those it is in, in the same way.
+fn path(name: &str) -> String {
+    let all = name.chars().filter(char::is_ascii_alphanumeric);
+    all.collect::<String>().to_ascii_lowercase()
+}
+
+/// A name without words that only have `ssl` in them where two words meet, as in
+/// `accesslog` and `ClassLoader`.
+fn tls_part(low: &str) -> Cow<'_, str> {
+    const OTHERS: &[&str] = &[
+        "accessl",
+        "addressl",
+        "businessl",
+        "classl",
+        "compressl",
+        "lossl",
+        "passl",
+        "processl",
+    ];
+    let mut rest = Cow::Borrowed(low);
+    for other in OTHERS {
+        // What comes after `accesslog` can still be `ssl`.
+        if rest.contains(other) {
+            rest = Cow::Owned(rest.replace(other, "-"));
+        }
+    }
+    rest
 }
 
 fn has_any(text: &str, parts: &[&str]) -> bool {
@@ -1254,6 +1364,13 @@ fn kept(value: &str) -> Option<&'static str> {
             "SHA256" | "SSHA256" => "SHA-256",
             "SHA512" | "SSHA512" => "SHA-512",
             "MD5" | "SMD5" => "MD5",
+            // As Spring writes them.
+            "SHA-1" => "SHA-1",
+            "SHA-256" | "sha256" => "SHA-256",
+            "bcrypt" => "bcrypt",
+            _ if kind.starts_with("pbkdf2") => "PBKDF2",
+            _ if kind.starts_with("scrypt") => "scrypt",
+            _ if kind.starts_with("argon2") => "Argon2",
             _ => return None,
         };
         return (rest.len() > 20).then_some(name);
@@ -1326,7 +1443,7 @@ pub(super) fn is_tls(name: &str) -> bool {
     ] {
         low = low.replace(library, "");
     }
-    has_any(&low, &["tls", "ssl", "https"]) || low == "viewercertificate"
+    has_any(&tls_part(&low), &["tls", "ssl", "https"]) || low == "viewercertificate"
 }
 
 /// The words of a list for SSH. `+` adds to the program's own, `^` puts first.

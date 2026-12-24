@@ -3,7 +3,7 @@
 # in the repository so that the tests need none of these compilers. After
 # running it, update cases.json for whatever was planted.
 #
-# It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
+# It needs go 1.27, a JDK, dotnet 11, openssl and its headers,
 # gcc, clang with wasm-ld, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
@@ -88,6 +88,15 @@ pack "$work/single/Planted" dotnet-single-file
 cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
 (cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
 cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
+
+# One assembly for each way in which an address can come to a client.
+cp -r "$here/src/dotnet/opens" "$work/dotnet-opens"
+for part in $(sed -n 's/^#e*l*if //p' "$work/dotnet-opens/Opens.cs"); do
+  (cd "$work/dotnet-opens" && rm -rf obj \
+    && dotnet build -v q --nologo -c Release -p:Part="$part" -o "$work/opens-out")
+  mkdir -p "$work/opens" && cp "$work/opens-out/$part.dll" "$work/opens"
+done
+jar_of "$here/opens.zip" --no-manifest -C "$work/opens" .
 
 bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
@@ -225,13 +234,14 @@ cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
 cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
 cp "$settings/envoy/envoy.yaml" "$out"
 cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
-cp "$settings"/dotnet/*.config "$out"
+cp "$settings"/{dotnet/*,iis/applicationHost}.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

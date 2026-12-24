@@ -2573,6 +2573,120 @@
         "kind": "digest",
         "evidence": "linked"
       }
+    ],
+    "java-settings": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBES2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2-SHA-512",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "iis": [
+      {
+        "name": "AES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -4599,6 +4713,24 @@
         "has code of its own, and of the",
         "has no names for functions that were built into others"
       ]
+    },
+    {
+      "artifact": "java-settings.tar.gz",
+      "stack": "Java settings",
+      "shape": "Spring, java.security and Tomcat",
+      "planted": [
+        "java-settings"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "applicationHost.config",
+      "stack": "IIS settings",
+      "shape": "applicationHost.config",
+      "planted": [
+        "iis"
+      ],
+      "coverage": "covered"
     },
     {
       "artifact": "wasm-named.wasm",

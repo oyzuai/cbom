@@ -1,6 +1,7 @@
 //! .NET assemblies. Each one has a table of the members it uses from others
 //! (ECMA-335, partition II), and .NET has one type for each algorithm.
 
+mod addresses;
 mod api;
 mod declare;
 mod source;
@@ -8,12 +9,18 @@ mod tokens;
 
 pub(super) use source::{follow as finish, project, read as source, Files};
 
+use addresses::Shape;
+
 use super::{
+    address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
@@ -168,7 +175,15 @@ struct Method<'a> {
     gives: Option<Option<Algorithm>>,
     kind: Rc<Kind>,
     name: String,
+    /// Who can call it, and whether another can take its place (II.23.1.10).
+    flags: usize,
     code: &'a [u8],
+}
+
+impl Method<'_> {
+    fn caller(&self) -> String {
+        short(&format!("{}.{}", self.kind.symbol, within(&self.name)))
+    }
 }
 
 /// Why some method could not be read.
@@ -188,12 +203,38 @@ struct Assembly<'a> {
     members: BTreeMap<u32, Member>,
     /// The highest of these numbers.
     last: u32,
+    /// What each method takes, by its number, also where whose it is isn't known.
+    shapes: BTreeMap<u32, Rc<Shape>>,
+    /// The methods that are used with types of one's choice, in their table's
+    /// order: `For<IApi>`.
+    chosen: Vec<u32>,
     methods: Vec<Method<'a>>,
     /// The texts in its code.
     texts: &'a [u8],
 }
 
 impl Assembly<'_> {
+    /// The method that is meant, whatever types it is used with.
+    fn meant(&self, token: u32) -> u32 {
+        match (token >> 24, (token & 0x00ff_ffff).checked_sub(1)) {
+            (0x2b, Some(row)) => self.chosen.get(row as usize).copied().unwrap_or(token),
+            _ => token,
+        }
+    }
+
+    /// The first letters of a text, which can be of any length.
+    fn start(&self, token: u32) -> String {
+        let at = (token & 0x00ff_ffff) as usize;
+        let text = self.texts.get(at..).unwrap_or_default();
+        let (from, length) = compressed(text).unwrap_or_default();
+        let text = text.get(from..).unwrap_or_default();
+        let units = text[..text.len().min(length).min(64)].as_chunks::<2>().0;
+        let units = units.iter().map(|unit| u16::from_le_bytes(*unit));
+        char::decode_utf16(units)
+            .map(|letter| letter.unwrap_or('?'))
+            .collect()
+    }
+
     /// The text that code has this number for, unless it is longer than any
     /// name of an algorithm.
     fn text(&self, token: u32) -> Option<String> {
@@ -302,6 +343,9 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         4 + string + blob,
         8 + 2 * string + to(2, &[0x26, 0x23, 0x27]),
         8 + string + to(2, &[0x26, 0x23, 0x27]),
+        2 * to(0, &[0x02]),
+        4 + to(1, &[0x02, 0x06]) + string,
+        to(1, &[0x06, 0x0a]) + blob,
     ];
     let start = |table: usize| -> usize {
         at + (0..table)
@@ -327,6 +371,16 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let (from, length) = compressed(signature)?;
         signature.get(from..from.checked_add(length)?)
     };
+    // Any number of members can have the same one, by its place.
+    let mut known = HashMap::new();
+    let mut shape = |at: usize| -> Option<Rc<Shape>> {
+        let found = known.entry(read(at, blob)?).or_insert_with(|| {
+            let signature = signature(at)?;
+            budget.spend(8 * signature.len())?;
+            Shape::read(signature).map(Rc::new)
+        });
+        found.clone()
+    };
     // Whether the signature says that the method returns a cipher, and which.
     let gives_cipher = |at: usize| {
         let signature = signature(at)?;
@@ -350,10 +404,13 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     });
     let native: Vec<_> = native.take(8).collect();
     let mut broken = Broken::default();
-    let mut members = BTreeMap::new();
+    let (mut members, mut shapes) = (BTreeMap::new(), BTreeMap::new());
     for row in 0..rows[0x0a] {
         let member = start(0x0a) + row * (parent + string + blob);
         let owner = read(member, parent)?;
+        if let Some(shape) = shape(member + parent + string) {
+            shapes.insert(MEMBER | (row as u32 + 1), shape);
+        }
         // Tag 1 is a type of another assembly.
         let (tag, index) = (owner & 7, owner >> 3);
         if tag != 1 {
@@ -432,6 +489,9 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             let row = start(0x06) + (method - 1) * widths[0x06];
             // Methods without code are those of interfaces, and of others.
             let address = u32_at(tables, row)?;
+            if let Some(shape) = shape(row + 8 + string) {
+                shapes.insert(METHOD | u32::try_from(method).ok()?, shape);
+            }
             if address == 0 {
                 continue;
             }
@@ -445,14 +505,27 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                     gives: gives_cipher(row + 8 + string),
                     kind: owner.clone(),
                     name: short(text(row + 8)?),
+                    flags: u16_at(tables, row + 6)?,
                     code,
                 }),
                 None => broken.code = true,
             }
         }
     }
+    let mut chosen = Vec::new();
+    for row in 0..rows[0x2b] {
+        let method = to(1, &[0x06, 0x0a]);
+        // The tables between are for types and the file itself.
+        let Some(method) = read(start(0x2b) + row * widths[0x2b], method) else {
+            break;
+        };
+        let table = if method & 1 == 0 { METHOD } else { MEMBER };
+        chosen.push(table | u32::try_from(method >> 1).ok()?);
+    }
     Some(Assembly {
         broken,
+        shapes,
+        chosen,
         native,
         members,
         last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
@@ -501,6 +574,11 @@ fn steps(code: &[u8]) -> impl Iterator<Item = Step> + '_ {
         at = next;
         Some(step)
     })
+}
+
+/// Where the instruction after this one is.
+fn step_at(code: &[u8], at: usize) -> Option<usize> {
+    step(code, at).map(|(next, _)| next)
 }
 
 /// One instruction, and where the next one is.
@@ -637,7 +715,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget
             .spend(4 * method.code.len() + kind.symbol.len() + method.name.len())
             .ok_or(SPENT)?;
-        let caller = short(&format!("{}.{}", kind.symbol, within(&method.name)));
+        let caller = method.caller();
         let mut reader = Reader {
             into,
             place: Occurrence {
@@ -705,6 +783,31 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             };
         }
     }
+    let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    if openings.is_handed {
+        into.missed(file.path, HANDED);
+    }
+    for opening in openings.calls {
+        let method = &assembly.methods[opening.method];
+        if method.kind.space.starts_with(BOUNCY_CASTLE) {
+            continue;
+        }
+        if opening.address != Address::Tls {
+            into.missed(file.path, ADDRESS);
+            continue;
+        }
+        let member = &assembly.members[&opening.member];
+        let place = Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: format!("{}.{}", member.kind, member.name),
+            caller: Some(method.caller()),
+            source: None,
+        };
+        file.budget.spend(64 + method.name.len()).ok_or(SPENT)?;
+        into.found(tls(), None, place);
+    }
     if library {
         into.missed(file.path, LIBRARY);
     }
@@ -718,6 +821,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 }
 
 const OWN: &str = "has cryptography of its own, which is only told by the names of its types";
+const CURVE_BY_NAME: &str = "a curve is chosen by its name when it runs";
+const BY_PASSWORD: &str = "protects a key by a password, and with what isn't told";
 const BY_NAME: &str = "an algorithm is chosen by its name when it runs";
 
 /// These take the name of an algorithm, or make whichever is the default.
@@ -818,6 +923,14 @@ impl Reader<'_> {
                 self.curve = super::algorithms::curve(tail);
                 return;
             }
+            // `ECCurve.CreateFromFriendlyName("nistP256")`
+            (CRYPTOGRAPHY, "ECCurve") if name.starts_with("CreateFrom") => {
+                self.curve = text.and_then(super::algorithms::curve);
+                if self.curve.is_none() {
+                    self.into.missed(&self.place.location, CURVE_BY_NAME);
+                }
+                return;
+            }
             (CRYPTOGRAPHY, "HashAlgorithmName") => {
                 let digest = hash(tail);
                 self.digest = digest.map(|digest| digest.name);
@@ -836,10 +949,23 @@ impl Reader<'_> {
             }
             (CRYPTOGRAPHY, _) if CHOOSES.contains(&(kind, name)) => chosen(member, text),
             (CRYPTOGRAPHY, "CngAlgorithm") => {
-                let (known, curve) = cng(tail);
+                // `new CngAlgorithm("ECDSA_P256")`
+                let is_new = name == ".ctor";
+                let (known, curve) = cng(if is_new { text.unwrap_or("") } else { tail });
+                if is_new && known.is_none() {
+                    self.into.missed(&self.place.location, BY_NAME);
+                }
                 self.curve = curve.or(self.curve);
                 known
             }
+            // With SHA-1 it can be the older scheme of PKCS #12, with 3DES.
+            (CRYPTOGRAPHY, "PbeParameters") if name == ".ctor" => match self.digest.take() {
+                Some("SHA-1") | None => {
+                    self.into.missed(&self.place.location, BY_PASSWORD);
+                    None
+                }
+                Some(_) => named("PBES2"),
+            },
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
                 if let Some(digest) = text.and_then(hash) {
                     let mut place = self.place.clone();
@@ -960,8 +1086,15 @@ fn chosen(member: &Member, text: Option<&str>) -> Option<Algorithm> {
 fn cng(name: &str) -> (Option<Algorithm>, Option<&'static str>) {
     let curve = super::algorithms::curve;
     match name {
-        "Rsa" => (named("RSA"), None),
+        "Rsa" | "RSA" => (named("RSA"), None),
+        "AES" => (named("AES"), None),
         "ECDsa" | "ECDiffieHellman" => (algorithm(name, ""), None),
+        // As the system calls them: `ECDH_P256`.
+        _ if name.starts_with("ECDSA") || name.starts_with("ECDH") => {
+            let (kind, on) = name.split_once('_').unwrap_or((name, ""));
+            let on = curve(on);
+            (named(kind).map(|known| known.with(on)), on)
+        }
         _ if name.starts_with("ECD") => {
             let kind = name.trim_end_matches(|c: char| c == 'P' || c.is_ascii_digit());
             let on = curve(&name[kind.len()..]);
@@ -969,6 +1102,9 @@ fn cng(name: &str) -> (Option<Algorithm>, Option<&'static str>) {
         }
         _ if name.starts_with("MLDsa") => (named("ML-DSA"), None),
         _ if name.starts_with("MLKem") => (named("ML-KEM"), None),
+        "CompositeMLDsa" | "ML-DSA" => (named("ML-DSA"), None),
+        "CompositeMLKem" | "ML-KEM" => (named("ML-KEM"), None),
+        "SlhDsa" => (named("SLH-DSA"), None),
         _ => (hash(name), None),
     }
 }
@@ -1076,6 +1212,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "Aes" | "Rijndael" if mode("Cbc") => "AES-CBC",
         "Aes" | "Rijndael" if mode("Cfb") => "AES-CFB",
         "Aes" | "Rijndael" if mode("Ecb") => "AES-ECB",
+        "Aes" if mode("KeyWrap") && !mode("Length") => "AES-KW",
         "Aes" | "Rijndael" => "AES",
         "AesCcm" => "AES-CCM",
         "AesGcm" => "AES-GCM",
@@ -1085,6 +1222,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "ECDiffieHellman" => "ECDH",
         "ECDsa" => "ECDSA",
         "HKDF" => "HKDF",
+        "Hpke" | "HpkeRecipient" | "HpkeSender" | "HpkeSuite" => "HPKE",
         "Kmac128" | "KmacXof128" => "KMAC128",
         "Kmac256" | "KmacXof256" => "KMAC256",
         // `CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pss` has an older one too.
@@ -1112,6 +1250,7 @@ pub(super) fn algorithm(kind: &str, member: &str) -> Option<Algorithm> {
         "SP800108HmacCounterKdf" => "SP800-108",
         "SlhDsa" | "SlhDsaAlgorithm" => "SLH-DSA",
         "TripleDES" => "3DES",
+        "X25519DiffieHellman" => "X25519",
         other => return hash(other),
     })
 }

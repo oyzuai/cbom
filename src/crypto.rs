@@ -18,6 +18,7 @@ mod checks;
 mod dotnet;
 mod go;
 mod java;
+mod knowledge;
 mod marks;
 mod material;
 mod native;
@@ -263,6 +264,7 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    runtimes: java::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
     /// The same for JavaScript.
@@ -291,7 +293,9 @@ pub struct Cryptography {
     shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
-    unread: BTreeMap<String, (usize, String)>,
+    unread: Reasons,
+    /// What doesn't make the answer incomplete, and is good to know.
+    notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
 }
@@ -498,16 +502,34 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
-        let mut reason = shortened(reason.as_ref(), MAX_NAME);
-        if !self.unread.contains_key(&*reason) && self.unread.len() >= MAX_REASONS {
-            reason = "could not be read for yet other reasons".into();
-        }
-        let entry = self
-            .unread
-            .entry(reason.into_owned())
-            .or_insert_with(|| (0, path.to_owned()));
-        entry.0 += 1;
+        add(&mut self.unread, path, reason.as_ref());
     }
+
+    fn note(&mut self, path: &str, note: impl AsRef<str>) {
+        if self.notes.len() < MAX_REASONS {
+            add(&mut self.notes, path, note.as_ref());
+        }
+    }
+}
+
+/// Something about files, how many there are, and the first one.
+type Reasons = BTreeMap<String, (usize, String)>;
+
+fn add(reasons: &mut Reasons, path: &str, reason: &str) {
+    let mut reason = shortened(reason, MAX_NAME);
+    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
+        reason = "could not be read for yet other reasons".into();
+    }
+    let entry = reasons.entry(reason.into_owned());
+    entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
+}
+
+fn lines(reasons: &Reasons) -> Vec<String> {
+    let lines = reasons.iter().map(|(reason, (count, first))| match count {
+        1 => format!("{first}: {reason}"),
+        _ => format!("{count} times, such as in {first}: {reason}"),
+    });
+    lines.collect()
 }
 
 /// Finding nothing in one of these must not look as if nothing was there.
@@ -581,9 +603,10 @@ impl Detector for Cryptography {
                 "go.sum" => return Ok(()),
                 name if [".csproj", ".props", ".targets"]
                     .iter()
-                    .any(|end| name.ends_with(end)) =>
+                    .any(|end| name.ends_with(end))
+                    && dotnet::project(self, file) =>
                 {
-                    dotnet::project(self, file);
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -662,7 +685,7 @@ impl Detector for Cryptography {
             Kind::Text => {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
-                if !scripts::package(self, file, name) {
+                if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
                     settings::read(self, file, &marks);
                 }
                 return Ok(());
@@ -696,19 +719,13 @@ impl Detector for Cryptography {
         scripts::finish(self);
         python::finish(self);
         self.look_for_needed();
+        java::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
             }
         }
-        let parts: Vec<_> = self
-            .unread
-            .iter()
-            .map(|(reason, (count, first))| match count {
-                1 => format!("{first}: {reason}"),
-                _ => format!("{count} times, such as in {first}: {reason}"),
-            })
-            .collect();
+        let parts = lines(&self.unread);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
                 State::Covered,
@@ -718,6 +735,8 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
+        let notes = lines(&self.notes).join(". ");
+        let reason = reason.or((!notes.is_empty()).then_some(notes));
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,
