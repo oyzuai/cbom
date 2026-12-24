@@ -75,6 +75,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
+    yaml.tree.azure(&yaml.documents);
+    yaml.tree.pulumi(&yaml.documents, reader.file.path);
     yaml.tree.ansible(&yaml.documents);
     yaml.tree.plan();
     yaml.tree.tell(reader);

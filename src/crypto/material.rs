@@ -4,6 +4,7 @@
 
 use super::{
     algorithms::{hash, named, size, Algorithm},
+    checks::Checks,
     settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
     MAX_NAME, MORE_PLACES,
 };
@@ -459,7 +460,10 @@ pub(super) fn key_at(
 ) {
     let path = place.location.clone();
     let places = into.keys.entry((algorithm.to_owned(), what, encrypted));
-    if !places.or_default().add(place, &mut into.kept) {
+    if !places
+        .or_default()
+        .add(place, Checks::Unseen, &mut into.kept)
+    {
         into.missed(&path, MORE_PLACES);
     }
 }
@@ -528,7 +532,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    if !places.add(at, &mut into.kept) {
+    if !places.add(at, Checks::Unseen, &mut into.kept) {
         into.missed(file.path, MORE_PLACES);
     }
     true

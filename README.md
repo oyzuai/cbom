@@ -51,6 +51,11 @@ A find that only the code of a protocol uses has the property `oyzu-cbom:part-of
 its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
 offer it. The entry of the protocol lists what it offers.
 
+A find of TLS has the property `oyzu-cbom:certificate-check` where the code or a setting
+turns the check of certificates `off`, so that anyone in between can read along, or only
+that of the host name (`hostname-off`). The occurrence with that place says it too. It
+isn't there where nothing of the kind was seen, which doesn't say that the check is on.
+
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
 there. It never says whether an algorithm is good or bad: that is for the reader.
 

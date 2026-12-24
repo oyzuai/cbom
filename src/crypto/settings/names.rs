@@ -228,6 +228,8 @@ fn mode(rest: &str) -> Option<(&'static str, &str)> {
 fn code(plain: &str) -> Option<Algorithms> {
     match plain {
         "HMAC" => return Some(all(&["HMAC"])),
+        // What Kerberos has for old clients.
+        "RC4HMAC" | "ARCFOURHMAC" => return Some(all(&["RC4", "HMAC-MD5"])),
         // The sizes that key services give their keys for HMAC.
         "HMAC224" | "HMAC256" | "HMAC384" | "HMAC512" => {
             return Some(all(&[&format!("HMAC-SHA-{}", &plain[4..])]));

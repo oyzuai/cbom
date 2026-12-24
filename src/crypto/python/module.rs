@@ -106,6 +106,8 @@ pub(super) struct Set {
     pub value: At,
     /// It is set on the first parameter of a method.
     pub own: bool,
+    pub line: u32,
+    pub scope: u32,
 }
 
 pub(super) struct Module {
@@ -461,6 +463,8 @@ impl<'n> Builder<'n> {
             name,
             value,
             own,
+            line: self.line,
+            scope: self.scope,
         });
     }
 
