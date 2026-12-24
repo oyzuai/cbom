@@ -980,5 +980,8 @@
         "MD5": "Native code is not read yet"
       }
     }
+  ],
+  "joined": [
+    {"stack": "Go", "source": "go", "artifact": "go-joined.zst"}
   ]
 }
