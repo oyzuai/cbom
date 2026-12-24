@@ -4,7 +4,7 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
+# gcc, clang with wasm-ld, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
@@ -122,6 +122,31 @@ printf 'NAME="Planted"\n' > base/etc/os-release
 cp server app/app
 python3 -I "$here/layers.py" base app usr/bin/tool image-layers.tar
 pack image-layers.tar image-layers.tar
+cd "$here"
+
+# WebAssembly, with names, as part of a package without them, and as a component.
+# A component that only holds a module is a header, a 1 and that with its length.
+mkdir -p "$work/wasm/package" && cd "$work/wasm"
+wasm() { # name of the output, more flags
+  clang --target=wasm32 -nostdlib -ffreestanding -fno-builtin -O2 -Wl,--no-entry \
+    "${@:2}" "$here/src/wasm/planted.c" -o "$1"
+}
+wasm wasm-named.wasm -Wl,--allow-undefined -DOPENSSL '-DSHA256="sha256_transform"' '-DMD5="md5_transform"'
+wasm wasm-clean.wasm -Wl,-s -DCLEAN
+wasm package/digests.wasm -Wl,-s '-DSHA256="b"' '-DMD5="c"'
+wasm sponge.wasm -Wl,-s '-DKECCAK="d"'
+cp "$here/src/wasm/package/"* package
+printf 'module.exports = "%s";\n' "$(base64 -w0 sponge.wasm)" > package/packed.js
+node -e '
+  const module = require("fs").readFileSync("sponge.wasm");
+  let [length, rest] = [[], module.length];
+  do length.push((rest & 127) | (rest > 127 ? 128 : 0)); while ((rest >>= 7));
+  const head = [0, 97, 115, 109, 13, 0, 1, 0, 1, ...length];
+  require("fs").writeFileSync("wasm-component.wasm", Buffer.concat([Buffer.from(head), module]));
+'
+cp wasm-*.wasm "$out"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=u+rw,go+r \
+  -czf "$out/planted-wasm-1.0.0.tgz" package
 cd "$here"
 
 # JavaScript as it is published, installed and bundled.

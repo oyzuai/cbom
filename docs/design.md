@@ -63,6 +63,8 @@ it is, and has a reader for each:
   made the cipher.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+- *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
+  into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
   with every name made short. Each file is taken apart into its words, and names are
   followed to the module or text they stand for, also through what bundlers put
@@ -268,6 +270,22 @@ same tables say what a function means, and constants such as `EVP_PKEY_RSA` stil
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
+
+![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
+
+WebAssembly has no libraries of a system to ask, so most modules bring their own
+cryptography. Of a module, `native/wasm.rs` reads the functions it takes from others
+and those it offers or has a name for, and looks these up in the same lists. Tools
+that make a module small leave no names. Then the numbers and tables remain: some lie
+in the data as in any program, others in the code, in groups of seven bits. So every
+place in the code that could be a number is taken for one, and no list of instructions
+is needed that would have to grow with each version of WebAssembly. A module with code
+is always reported as read in part.
+
+Many packages for JavaScript have the module inside a script: in base64, hex, a list
+of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
+a find names the script and its line. A script that runs a module and says nothing of
+where it comes from is reported.
 
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each

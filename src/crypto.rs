@@ -313,6 +313,7 @@ enum Kind {
     Native,
     /// The source of one of those.
     NativeSource,
+    Wasm,
     /// JavaScript or TypeScript.
     Script,
     /// A page or drawing with scripts in it.
@@ -538,6 +539,7 @@ impl Detector for Cryptography {
             "lua",
             "python",
             "native",
+            "webassembly",
             "rust",
             "settings",
             "shell",
@@ -622,6 +624,13 @@ impl Detector for Cryptography {
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
             Kind::NativeSource => native::source::read(self, file)?,
+            Kind::Wasm => {
+                let used = match node::is_of_others(file.path) {
+                    true => Evidence::DependencyCall,
+                    false => Evidence::OwnCall,
+                };
+                native::wasm::read(self, file, native::wasm::From { used, line: None });
+            }
             Kind::Script => node::read(self, file)?,
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
@@ -937,8 +946,8 @@ fn kind(file: &File) -> Kind {
     if java::dex::is_dex(bytes) {
         return Kind::Android;
     }
-    if bytes.starts_with(b"\0asm") {
-        return Kind::Other("WebAssembly is not read yet");
+    if native::wasm::is_wasm(bytes) {
+        return Kind::Wasm;
     }
     let name = file.name().to_ascii_lowercase();
     // One that is compressed by itself was unpacked, and goes by the name before.

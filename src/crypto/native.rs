@@ -11,6 +11,7 @@ mod lines;
 mod loaded;
 mod names;
 pub(super) mod source;
+pub(super) mod wasm;
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
@@ -712,19 +713,30 @@ fn unnamed(
         searched += range.len().min(file.bytes.len());
     }
     file.budget.spend(searched)?;
-    let mut found: BTreeSet<_> = marks::find(file.bytes, if arm { &code } else { &[] })
-        .iter()
-        .filter_map(|mark| match mark.name.strip_prefix("EC-") {
-            Some(on) => Some(named("EC")?.with(Some(curve(on)?))),
-            None => named(mark.name),
-        })
-        .collect();
+    let mut found = by_marks(&marks::find(file.bytes, if arm { &code } else { &[] }));
     let aes = calls::aes(object, file.bytes, &code);
     if aes == calls::Aes::Encrypts {
         found.extend(named("AES"));
     }
     let is_aes = |one: &Algorithm| one.name == "AES" || one.family == Some("AES");
     let told = own.iter().chain(&found).any(is_aes);
+    not_told(&mut found, own);
+    Some((found, aes == calls::Aes::Unclear && !told))
+}
+
+/// The algorithms that marks stand for.
+fn by_marks(marks: &[marks::Mark]) -> BTreeSet<Algorithm> {
+    marks
+        .iter()
+        .filter_map(|mark| match mark.name.strip_prefix("EC-") {
+            Some(on) => Some(named("EC")?.with(Some(curve(on)?))),
+            None => named(mark.name),
+        })
+        .collect()
+}
+
+/// Leaves out what the names in the file have told already.
+fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
     found.retain(|mark| {
         !own.iter().any(|one| {
             // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
@@ -737,7 +749,6 @@ fn unnamed(
             }
         })
     });
-    Some((found, aes == calls::Aes::Unclear && !told))
 }
 
 /// The algorithms that an argument names.

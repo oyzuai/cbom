@@ -354,6 +354,14 @@ fn every_artifact_has_a_case() {
     }
 }
 
+impl Joined {
+    /// A program in C is always read in part, so that something is left out of it
+    /// can't be told.
+    fn is_never_whole(&self) -> bool {
+        self.stack == "C and C++"
+    }
+}
+
 /// The answers for a checkout and what was built from it, joined.
 fn join(joined: &Joined) -> (Value, Value) {
     let read = |path: PathBuf, name: &str, detector: Cryptography| {
@@ -410,10 +418,10 @@ fn source_says_what_ships() {
             }
         }
         assert_eq!(found, expected, "{}", joined.stack);
-        // That something is left out is only told of what was read completely.
-        let left_out = match built["detectors"][0]["state"] == "covered" {
-            true => "not-found",
-            false => "unknown",
+        let left_out = if joined.is_never_whole() {
+            "unknown"
+        } else {
+            "not-found"
         };
         for words in ["yes", left_out] {
             assert!(expected.values().any(|answer| answer == words), "{words}");
@@ -636,8 +644,8 @@ fn both_formats_follow_their_official_schemas() {
         // What doesn't ship is marked in CycloneDX's own words too.
         let excluded = |component: &&Value| component["scope"] == "excluded";
         let components = bill["components"].as_array().unwrap();
-        let is_whole = built["detectors"][0]["state"] == "covered";
-        assert_eq!(components.iter().any(|one| excluded(&one)), is_whole);
+        let any_excluded = components.iter().any(|one| excluded(&one));
+        assert_eq!(any_excluded, !joined.is_never_whole());
     }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
@@ -846,6 +854,11 @@ the lists under the table say what is known to go wrong.
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
+         - Of WebAssembly only names, fixed numbers and tables are told, and always that\n\
+         \x20 there can be more. The crates that a module of Rust was made from are not\n\
+         \x20 told yet. A module in a script is found in base64, hex, a list of numbers or\n\
+         \x20 the bytes themselves, also compressed as zlib or gzip. One that was packed in\n\
+         \x20 another way is only told by the code that runs it.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
@@ -875,7 +888,8 @@ the lists under the table say what is known to go wrong.
          \x20 source when the source is there and as long as the compiled file says.\n\
          - The source of C and C++ is read without the headers of others and without\n\
          \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
-         \x20 macro is followed only within its own file.\n\
+         \x20 macro is followed only within its own file. A call outside of any function\n\
+         \x20 counts if nothing in front of it looks like a type.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\

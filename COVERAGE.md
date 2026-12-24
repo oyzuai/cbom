@@ -119,6 +119,10 @@ the lists under the table say what is known to go wrong.
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – |
 | Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| WebAssembly | Module with the names of its functions, linked to OpenSSL | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
+| WebAssembly | npm package with a module without names, and one packed into a text | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 
 ## Not found
 
@@ -237,7 +241,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Perl | CPAN packages | **Started** | Not yet |
 | Lua | Rocks, OpenResty apps | **Started** | Not yet |
 | R, Julia | Packages | Not yet | Not yet |
-| WebAssembly | Modules and components | Not yet | – |
+| WebAssembly | Modules, components, modules packed into JavaScript | **Started** | – |
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
@@ -307,6 +311,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
+- Of WebAssembly only names, fixed numbers and tables are told, and always that
+  there can be more. The crates that a module of Rust was made from are not
+  told yet. A module in a script is found in base64, hex, a list of numbers or
+  the bytes themselves, also compressed as zlib or gzip. One that was packed in
+  another way is only told by the code that runs it.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
@@ -336,8 +345,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   source when the source is there and as long as the compiled file says.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
-  macro is followed only within its own file. A call outside of any function counts
-  if nothing in front of it looks like a type.
+  macro is followed only within its own file. A call outside of any function
+  counts if nothing in front of it looks like a type.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
