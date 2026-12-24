@@ -12,11 +12,14 @@ use oyzu_cbom::{
     sarif,
     walk::{self, Limits},
 };
-use serde::Deserialize;
+use serde::{
+    de::{self, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
+    fmt::{self, Write},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -25,6 +28,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Corpus {
+    #[serde(deserialize_with = "each_once")]
     planted: BTreeMap<String, Vec<Planted>>,
     cases: Vec<Case>,
     joined: Vec<Joined>,
@@ -149,6 +153,33 @@ impl Planted {
         let default = if file { "certificate" } else { "own-call" };
         self.evidence.as_deref().unwrap_or(default)
     }
+}
+
+/// Two that are called the same come together from two branches without a word,
+/// and only the last would count.
+fn each_once<'de, D: Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, Vec<Planted>>, D::Error> {
+    struct Sets;
+    impl<'de> Visitor<'de> for Sets {
+        type Value = BTreeMap<String, Vec<Planted>>;
+        fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+            to.write_str("sets of what is planted")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut sets: A,
+        ) -> Result<BTreeMap<String, Vec<Planted>>, A::Error> {
+            let mut all = BTreeMap::new();
+            while let Some((name, set)) = sets.next_entry::<String, _>()? {
+                if all.insert(name.clone(), set).is_some() {
+                    return Err(de::Error::custom(format!("{name} is planted twice")));
+                }
+            }
+            Ok(all)
+        }
+    }
+    from.deserialize_map(Sets)
 }
 
 fn folder() -> PathBuf {
@@ -412,6 +443,22 @@ fn a_find_names_its_line() {
                 && finding.to_string().contains(&format!("\"line\":{line}"))
         });
         assert!(found, "{name} at line {line}: {answer}");
+    }
+    // One has the lines, and one has shortened names and a file that maps them.
+    for program in ["android-debug.apk", "android.aab"] {
+        let answer = scan(program, false);
+        for (name, method, code) in [
+            ("RC4", "ex.Planted.ciphers", "getInstance(\"RC4\")"),
+            ("SHA-1", "ex.Planted.main", "digest(\"SHA-1\")"),
+        ] {
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let at = format!("\"ex/Planted.java:{line}\"");
+            let found = findings(&answer).iter().any(|finding| {
+                let all = finding.to_string();
+                text(&finding["name"]) == name && all.contains(&at) && all.contains(method)
+            });
+            assert!(found, "{program}, {name} at {at}: {answer}");
+        }
     }
     let source = include_str!("corpus/src/go/planted/main.go");
     let line = 1 + source
@@ -759,8 +806,14 @@ the lists under the table say what is known to go wrong.
          - Libraries that a program loads when it runs, and that are not in the\n\
          \x20 artifact, are not looked for.\n\
          - JavaScript is followed inside each file. A name that one file hands to\n\
-         \x20 another is reported as chosen when the program runs, and an address that\n\
-         \x20 begins with `https:` is not reported as a use of TLS.\n\
+         \x20 another is reported as chosen when the program runs.\n\
+         - An address without its beginning, such as `/a` in the script of a page, is not\n\
+         \x20 reported. It goes to where the page came from.\n\
+         - Connections go by lists of libraries and programs. One that isn't in them is\n\
+         \x20 only reported if it is given an address with `https:` in a usual way. What\n\
+         \x20 package managers and other programs connect to by themselves is not told.\n\
+         - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
+         \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
          \x20 not read.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
@@ -770,10 +823,19 @@ the lists under the table say what is known to go wrong.
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
+         - A Java method that is looked up by its name is reported if it can be one that\n\
+         \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
+         - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
+         \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
+         \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
+         \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         - A list of shortened names is believed if it has the number that the Android app\n\
+         \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
+         \x20 that moved a library below a name of its own, can hide the library.\n\
+         - Android code in the assets of an app, which the app may load by itself, is\n\
+         \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
-         - Python that opens a TLS connection without saying so, such as `requests` does\n\
-         \x20 for an `https` address, is not listed as using TLS.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - The source of C and C++ is read without the headers of others and without\n\
@@ -820,4 +882,17 @@ fn the_checklist_says_what_these_tests_show() {
         written == coverage(),
         "COVERAGE.md is out of date: run it with UPDATE_COVERAGE=1"
     );
+}
+
+/// Of two with the same name, the last would take the place of the first.
+#[test]
+fn no_two_lists_have_one_name() {
+    let text = fs::read_to_string(folder().join("corpus/cases.json")).unwrap();
+    let lists = text.lines().filter_map(|line| line.strip_prefix("    \""));
+    let names = lists.filter_map(|line| line.split_once("\": ["));
+    let mut seen = BTreeSet::new();
+    for (name, _) in names {
+        assert!(seen.insert(name), "{name} is there twice");
+    }
+    assert!(!seen.is_empty());
 }

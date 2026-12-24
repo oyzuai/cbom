@@ -1,6 +1,11 @@
 //! Dockerfiles: the commands they run, and the variables they set.
 
 use super::{
+    super::{
+        address::{is_tls, ADDRESS},
+        algorithms::tls,
+        Evidence,
+    },
     meaning::{names_any, Reader, BROKEN, UNKNOWN},
     Format,
 };
@@ -15,7 +20,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         .unwrap_or('\\');
     let mut rows = (1..).zip(text.lines()).peekable();
     let default = if escape == '`' {
-        How::Windows
+        How::Windows(Format::Batch)
     } else {
         How::Shell
     };
@@ -61,7 +66,11 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         let low = first.to_ascii_lowercase();
         // Each part of the file begins with the shell that there is.
         if low.starts_with("from ") {
-            how = default;
+            let is_windows = low.contains("/windows/") || low.contains("nanoserver");
+            how = match is_windows {
+                true => How::Windows(Format::Batch),
+                false => default,
+            };
         } else if low.starts_with("shell") {
             how = How::of(&low);
         }
@@ -73,7 +82,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
 #[derive(Clone, Copy, PartialEq)]
 enum How {
     Shell,
-    Windows,
+    Windows(Format),
     Other,
 }
 
@@ -84,7 +93,8 @@ impl How {
         let program = program.rsplit(['/', '\\']).next().unwrap_or_default();
         match program.trim_end_matches(".exe") {
             "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" => Self::Shell,
-            "powershell" | "pwsh" | "cmd" => Self::Windows,
+            "powershell" | "pwsh" => Self::Windows(Format::Powershell),
+            "cmd" => Self::Windows(Format::Batch),
             _ => Self::Other,
         }
     }
@@ -141,16 +151,23 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, how: How) {
             if how == How::Other && !is_list {
                 return reader.missed(&name, line, OTHER);
             }
-            if how == How::Windows {
-                if names_any(rest) {
-                    reader.missed(
-                        &name,
-                        line,
-                        "names cryptography in a script for Windows, which is not read yet",
-                    );
-                }
-                return;
+            let is_document = rest.trim_start().starts_with("<<");
+            // Many files for Windows don't say that they are.
+            let is_powershell = rest.trim_start().to_ascii_lowercase();
+            let is_powershell = is_powershell.starts_with("powershell");
+            let windows = match how {
+                How::Windows(format) => Some(format),
+                _ => is_powershell.then_some(Format::Batch),
+            };
+            if let Some(format) = windows.filter(|_| !is_list && !is_document) {
+                let more = match format {
+                    Format::Batch => "^\n",
+                    _ => "`\n",
+                };
+                let text = rest.replace("\\\n", more);
+                return super::embedded(reader, &name, &text, line, false, Some(format));
             }
+            let shell = windows.unwrap_or(Format::Shell);
             let words = is_list.then(|| serde_json::from_str::<Vec<String>>(rest.trim()).ok());
             match words.flatten() {
                 Some(words) => super::shell::command(reader, words, line),
@@ -160,7 +177,7 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, how: How) {
                         let body = document.split_once('\n').map_or("", |(_, body)| body);
                         let body = body.trim_end();
                         let body = body.rsplit_once('\n').map_or("", |(body, _)| body);
-                        super::embedded(reader, &name, body, line + 1, false, Some(Format::Shell));
+                        super::embedded(reader, &name, body, line + 1, false, Some(shell));
                     }
                     None => {
                         super::embedded(reader, &name, rest, line, false, Some(Format::Shell));
@@ -184,8 +201,21 @@ fn instruction(reader: &mut Reader, whole: &str, line: u32, how: How) {
             super::embedded(reader, file, body, line + 1, false, None);
         }
         // Where files come from, and texts about the image.
-        "FROM" | "COPY" | "ADD" | "LABEL" | "MAINTAINER" | "WORKDIR" | "USER" | "EXPOSE"
-        | "VOLUME" | "STOPSIGNAL" | "SHELL" => {}
+        "ADD" => {
+            let words = rest.split([' ', '\t', '\n', '\\', '"', ',', '[', ']']);
+            let mut words = words.filter(|word| !word.is_empty() && !word.starts_with("--"));
+            if words.clone().any(|word| is_tls(word.as_bytes())) {
+                reader.found(tls(), None, &name, line, Evidence::OwnCall);
+            }
+            // `ADD $TOOL_URL /a`, and not `ADD $FOLDER /a`
+            let is_open =
+                |word: &str| word.starts_with('$') && word.to_ascii_lowercase().contains("url");
+            if words.any(is_open) {
+                reader.missed(&name, line, ADDRESS);
+            }
+        }
+        "FROM" | "COPY" | "LABEL" | "MAINTAINER" | "WORKDIR" | "USER" | "EXPOSE" | "VOLUME"
+        | "STOPSIGNAL" | "SHELL" => {}
         _ => {
             if names_any(whole) {
                 reader.missed("", line, UNKNOWN);

@@ -10,6 +10,7 @@
 mod ask;
 mod changes;
 mod commands;
+mod connections;
 mod flow;
 mod folders;
 mod lexer;
@@ -478,8 +479,9 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
             )
             || word == "__builtins__"
             || is_command(word)
+            || connections::is_word(word)
     };
-    let light = !names_cryptography(text) && !words().any(hides);
+    let light = !names_cryptography(text) && !words().any(hides) && !connections::has_address(text);
     if light {
         let words = words().map(|word| names.of(&spelled(word)));
         into.python.loose.extend(words);

@@ -7,6 +7,7 @@
 # gcc, zig 0.17, cargo, node 22 with npm (which fetches the bundlers, bun and deno),
 # python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
+# android.sh says what it needs for the Android apps.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +45,9 @@ pack "$work/go-joined" go-joined
 java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
+javac -g:source,lines --release 17 -d "$work/java/joined" \
+  "$here"/src/joined/java/src/main/java/com/example/shop/*.java
+jar_of "$out/joined.jar" -C "$work/java/joined" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
@@ -82,6 +86,7 @@ cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
 
+bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
 # library with the names of its functions takes its place.
 c="$here/src/c"
@@ -189,6 +194,7 @@ cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

@@ -89,6 +89,11 @@ impl Budget {
         self.scan.set(self.scan.get().saturating_add(work));
     }
 
+    /// What the whole artifact may still ask for.
+    fn left(&self) -> u64 {
+        self.scan.get()
+    }
+
     /// `None` once there is nothing left, and from then on.
     pub fn spend(&self, work: usize) -> Option<()> {
         let work = work as u64;

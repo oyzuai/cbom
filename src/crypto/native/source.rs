@@ -12,7 +12,11 @@ use super::{
     },
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
 };
-use std::collections::{BTreeSet, HashMap};
+use crate::shortened;
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 const DAMAGED: &str = "is source code that ends in the middle";
 const CRYPTOPP: &str = "uses Crypto++, whose algorithms are not listed yet";
@@ -25,6 +29,7 @@ const BEHIND: &[&str] = &[
     "const", "final", "noexcept", "override", "requires", "throw", "volatile",
 ];
 const MAX_SCOPES: usize = 10_000;
+const MAX_SCOPE_NAME: usize = 1_000;
 
 /// Whether a file is in one of these languages, by the end of its name. `m` is
 /// also that of MATLAB and others.
@@ -237,8 +242,8 @@ fn number(text: &[u8]) -> Option<u64> {
 #[derive(Clone, PartialEq, Debug)]
 enum Scope {
     /// A namespace or class, by its name.
-    Named(String),
-    Function(String),
+    Named(Rc<str>),
+    Function(Rc<str>),
     /// Whatever else is in these braces belongs to what is around them.
     Other,
     /// `extern "C"`, which changes nothing.
@@ -427,7 +432,16 @@ impl<'a> Reader<'a, '_> {
                         true => Scope::Other,
                         false => self.opens(&self.all[head..at], &scopes)?,
                     };
-                    scopes.push(scope);
+                    // Each use inside of it gets a copy.
+                    let short = |name: Rc<str>| match name.len() {
+                        0..=MAX_SCOPE_NAME => name,
+                        _ => shortened(&name, MAX_SCOPE_NAME).into(),
+                    };
+                    scopes.push(match scope {
+                        Scope::Named(name) => Scope::Named(short(name)),
+                        Scope::Function(name) => Scope::Function(short(name)),
+                        scope => scope,
+                    });
                     head = at + 1;
                 }
                 Sign(b'}') => {
@@ -498,7 +512,7 @@ impl<'a> Reader<'a, '_> {
                 return Some(match all.is_empty() {
                     // The compiler calls it so.
                     true => Scope::Named("(anonymous namespace)".into()),
-                    false => Scope::Named(all.join("::")),
+                    false => Scope::Named(all.join("::").into()),
                 });
             }
             Some("extern") if matches!(head.last().map(|last| &last.kind), Some(Text(_))) => {
@@ -556,13 +570,15 @@ impl<'a> Reader<'a, '_> {
                 return Some(Scope::Function("operator".into()));
             };
             let around = scopes.iter().filter_map(|scope| match scope {
-                Scope::Named(name) => Some(name.clone()),
+                Scope::Named(name) => Some(&**name),
                 _ => None,
             });
-            let whole: Vec<_> = around.chain(parts).collect();
+            let whole: Vec<_> = around.chain(parts.iter().map(String::as_str)).collect();
+            let length = whole.iter().map(|part| part.len()).sum();
+            self.file.budget.spend(length)?;
             let whole = whole.join("::");
             self.defines(&own, head[at].line, &whole);
-            return Some(Scope::Function(whole));
+            return Some(Scope::Function(whole.into()));
         }
         // - (void)name
         if matches!(
@@ -576,7 +592,7 @@ impl<'a> Reader<'a, '_> {
         let mut after = words().skip_while(|word| !matches!(*word, "class" | "struct" | "union"));
         after.next();
         Some(match after.next() {
-            Some(name) => Scope::Named(name.to_owned()),
+            Some(name) => Scope::Named(name.into()),
             None => Scope::Other,
         })
     }

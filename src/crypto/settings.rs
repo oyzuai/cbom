@@ -5,6 +5,7 @@
 //! as in any other file.
 
 mod apache;
+mod batch;
 mod docker;
 mod dotnet;
 mod haproxy;
@@ -12,12 +13,14 @@ mod lines;
 mod meaning;
 mod names;
 mod nginx;
+mod powershell;
 mod shell;
 mod sql;
 mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod web;
 mod xml;
 mod yaml;
 
@@ -44,6 +47,10 @@ pub(super) enum Format {
     /// `name:hash` in lines.
     Passwords,
     Shell,
+    Powershell,
+    Batch,
+    /// What `reg export` writes.
+    Registry,
     Sql,
     /// A file that Ansible has encrypted.
     Vault,
@@ -54,7 +61,10 @@ pub(super) enum Format {
 impl Format {
     /// It does something, and doesn't only say how.
     pub(super) fn is_code(self) -> bool {
-        matches!(self, Self::Shell | Self::Sql)
+        matches!(
+            self,
+            Self::Batch | Self::Powershell | Self::Shell | Self::Sql
+        )
     }
 }
 
@@ -109,6 +119,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return words.any(is_shell).then_some(Format::Shell);
     }
     let start = name.split('.').next().unwrap_or(name);
+    // Also `Dockerfile_windows`, but not `dockerfile-parse.js`.
+    let start = match name.contains('.') {
+        true => start,
+        false => start.split(['_', '-']).next().unwrap_or(start),
+    };
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }
@@ -139,6 +154,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
+        "ps1" | "psm1" | "psd1" => Some(Format::Powershell),
+        "bat" | "cmd" => Some(Format::Batch),
+        "reg" => Some(Format::Registry),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
         "htpasswd" => Some(Format::Passwords),
         "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
@@ -215,6 +233,32 @@ fn vault(reader: &mut Reader, text: &str, line: u32) {
     }
 }
 
+/// UTF-16, which programs of Windows write, by the mark that it begins with.
+fn wide(bytes: &[u8]) -> Option<String> {
+    let (first, bytes) = bytes.split_first_chunk::<2>()?;
+    let read = match first {
+        [0xff, 0xfe] => u16::from_le_bytes,
+        [0xfe, 0xff] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let (units, _) = bytes.as_chunks::<2>();
+    let units = units.iter().map(|two| read(*two));
+    let text = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+    Some(text.collect())
+}
+
+/// Whether this is a script of Windows in UTF-16.
+pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
+    let is_marked = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
+    let is_known = |format| {
+        matches!(
+            format,
+            Format::Batch | Format::Powershell | Format::Registry
+        )
+    };
+    is_marked && format(path, b"").is_some_and(is_known)
+}
+
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
     if marks.ssh {
@@ -225,7 +269,10 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if file.bytes.len() > MAX_TEXT {
         return into.missed(file.path, TOO_MUCH);
     }
-    let text = String::from_utf8_lossy(file.bytes);
+    let text = match wide(file.bytes) {
+        Some(text) => Cow::Owned(text),
+        None => String::from_utf8_lossy(file.bytes),
+    };
     let mut reader = Reader {
         into,
         file,
@@ -259,11 +306,18 @@ pub(super) struct Place<'a> {
     pub installed: bool,
     /// It is given something to read.
     pub is_fed: bool,
+    /// Names and values that it finds in its environment.
+    pub settings: &'a [(String, String)],
 }
 
 /// A command in code of another language, which has a mark for each value that
-/// isn't known.
-pub(super) fn started(into: &mut Cryptography, budget: &Budget, place: &Place, start: Start) {
+/// isn't known. Without one it is only the settings, which are for all of them.
+pub(super) fn started(
+    into: &mut Cryptography,
+    budget: &Budget,
+    place: &Place,
+    start: Option<Start>,
+) {
     let file = File {
         path: place.path,
         bytes: &[],
@@ -279,9 +333,20 @@ pub(super) fn started(into: &mut Cryptography, budget: &Budget, place: &Place, s
         installed: place.installed,
         said: 0,
     };
+    for (name, value) in place.settings {
+        let work = 16 * (name.len() + value.len());
+        if budget.spend(work).is_none() {
+            reader.missed("", 1, TOO_MUCH);
+            break;
+        }
+        shell::set(&mut reader, name, value, 1);
+    }
     match start {
-        Start::Line(text) => shell::read(&mut reader, &text),
-        Start::Words(words, is_all) => shell::started(&mut reader, words, is_all, place.is_fed),
+        Some(Start::Line(text)) => shell::read(&mut reader, &text),
+        Some(Start::Words(words, is_all)) => {
+            shell::started(&mut reader, words, is_all, place.is_fed);
+        }
+        None => {}
     }
 }
 
@@ -326,6 +391,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
+        Format::Powershell => powershell::read(reader, &without_marks(&text)),
+        Format::Batch => batch::read(reader, &without_marks(&text)),
+        Format::Registry => batch::exported(reader, &text),
         Format::Sql => sql::read(reader, &text),
         Format::Vault => {
             vault(reader, &text, 1);
@@ -333,6 +401,23 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         }
         Format::Dotnet => dotnet::read(reader, &text),
     }
+}
+
+/// Without the marks that Amazon's machines want around a script.
+fn without_marks(text: &str) -> Cow<'_, str> {
+    const MARKS: &[&str] = &[
+        "<powershell>",
+        "</powershell>",
+        "<persist>true</persist>",
+        "<persist>false</persist>",
+        "<script>",
+        "</script>",
+    ];
+    if !text.contains("</powershell>") && !text.contains("</script>") {
+        return Cow::Borrowed(text);
+    }
+    let without = |text: String, mark: &&str| text.replace(mark, "");
+    Cow::Owned(MARKS.iter().fold(text.to_owned(), without))
 }
 
 /// A text in another, such as a file in a ConfigMap. It begins in this line, and
@@ -407,6 +492,13 @@ fn told(text: &str) -> Option<Format> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     };
+    // What Amazon's machines run when they start.
+    if word == "<powershell>" {
+        return Some(Format::Powershell);
+    }
+    if word == "<script>" && !text.contains("</script>\n<") {
+        return Some(Format::Batch);
+    }
     let (name, value) = first.split_once(':')?;
     let is_yaml = is_name(name)
         && (value.is_empty() || value.starts_with(' '))

@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=oneshot
 User=cbom-publish
 LoadCredential=github:/etc/cbom-watch/github
+LoadCredential=push:/etc/cbom-watch/push
 StateDirectory=cbom-publish cbom-source
 ExecStart=/usr/bin/python3 /opt/cbom-watch/publish.py source /var/lib/cbom-publish /var/lib/cbom-source
 UMask=0022

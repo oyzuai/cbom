@@ -2,7 +2,9 @@
 
 mod made;
 
-use made::{asks, entry, frame, gzip, library, line, md5, zip, Assembly, Class, END};
+use made::{
+    asks, entry, frame, gzip, leb, library, line, md5, signed, zip, Assembly, Class, Dex, END,
+};
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -68,10 +70,13 @@ impl Numbers {
 
 /// Whatever is broken, there is an answer, and soon.
 fn survives(name: &str, rounds: usize) {
-    let whole = built(name);
+    survives_in(name, &built(name), rounds);
+}
+
+fn survives_in(name: &str, whole: &[u8], rounds: usize) {
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds {
-        let mut bytes = whole.clone();
+        let mut bytes = whole.to_vec();
         if round % 4 == 0 {
             bytes.truncate(numbers.below(whole.len()));
         } else {
@@ -298,6 +303,31 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "large settings, many times",
+            format!(
+                "import subprocess\ne={{{}}}\n{}",
+                each(60_000, &|n| format!("\"SSL_{n}\":\"AES256\",")),
+                "subprocess.run([\"x\"],env={**e,**e})\n".repeat(20_000)
+            ),
+        ),
+        (
+            "settings of settings",
+            format!(
+                "import subprocess,os\ne=os.environ.copy()\n{}",
+                "e.update({**e,**e})\ne=dict(e,a=\"b\")\nsubprocess.run([\"x\"],env=e)\n"
+                    .repeat(3_000)
+            ),
+        ),
+        (
+            "long addresses, many times",
+            format!(
+                "import requests\na=\"{}\"\n{}",
+                "h".repeat(3_000_000),
+                "requests.get(a)\nrequests.get(a+x)\nrequests.get(\"{}\".format(a))\n"
+                    .repeat(20_000)
+            ),
+        ),
+        (
             "every word can be many",
             format!(
                 "import subprocess\n{}{}",
@@ -380,6 +410,45 @@ fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
     survives("keys.tar.gz", 500);
+}
+
+/// The files in one of the archives, by their last names.
+fn within(name: &str, file: &str) -> Vec<u8> {
+    within_bytes(&built(name), file)
+}
+
+fn within_bytes(archive: &[u8], file: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let mut bytes = Vec::new();
+    let mut file = archive.by_name(file).unwrap();
+    file.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn damaged_android_apps() {
+    survives("android-debug.apk", 2000);
+    survives("android.aab", 2000);
+}
+
+#[test]
+fn damaged_parts_of_android_apps() {
+    for (app, file) in [
+        ("android-debug.apk", "classes.dex"),
+        ("android-release.apk", "classes.dex"),
+        ("android-debug.apk", "resources.arsc"),
+        ("android-debug.apk", "AndroidManifest.xml"),
+        ("android.aab", "base/resources.pb"),
+        ("android.aab", "base/manifest/AndroidManifest.xml"),
+        ("android-hidden.zip", "mapping.txt"),
+    ] {
+        survives_in(file, &within(app, file), 2000);
+    }
+    let apk = built("android-debug.apk");
+    let end = apk.windows(16).position(|part| part == b"APK Sig Block 42");
+    let end = end.unwrap() + 16;
+    let size = u64::from_le_bytes(apk[end - 24..end - 16].try_into().unwrap()) as usize;
+    survives_in("signature", &apk[end - size - 8..end], 2000);
 }
 
 #[test]
@@ -858,10 +927,10 @@ fn text_that_names_cryptography_in_any_way_says_so() {
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
-            "a.ps1",
+            "a.groovy",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
         ),
-        ("a.bat", "certutil -hashfile x\n"),
+        ("a.vbs", "certutil -hashfile x\n"),
         (
             "page.html",
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
@@ -1424,6 +1493,312 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+/// The answer for one file of Java in a checkout.
+fn java_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "A.java", detectors, Limits::default())
+}
+
+/// The names of what is used, and not only named.
+fn used(answer: &Value) -> Vec<String> {
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    all.iter()
+        .filter(|finding| {
+            let mut places = finding["occurrences"].as_array().unwrap().iter();
+            places.any(|place| place["evidence"] != "library-name")
+        })
+        .map(|finding| finding["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn java_source_is_read_as_java_reads_it() {
+    let program = |members: &str| {
+        let imports = "import java.security.*;\nimport javax.crypto.Cipher;";
+        let answer = java_source(&format!(
+            "package a;\n{imports}\nclass A {{\n{members}\n}}\n"
+        ));
+        (used(&answer), state(&answer).to_owned())
+    };
+    let get = |name: &str| format!("Object f() {{ return MessageDigest.getInstance({name}); }}");
+    let is = |name: &str| (vec![name.to_owned()], "covered".to_owned());
+    for (name, others, found) in [
+        (r#""MD5""#, "", "MD5"),
+        ("\"\"\"\n    MD5\"\"\"", "", "MD5"),
+        (r#""\u004dD\65""#, "", "MD5"),
+        (r#"(String) ("SHA-" + 256)"#, "", "SHA-256"),
+        (
+            "N",
+            r#"static final String N = P + 1, P = "SHA-";"#,
+            "SHA-1",
+        ),
+        ("A.B.N", r#"interface B { String N = "MD5"; }"#, "MD5"),
+        (
+            "n()",
+            r#"String n() { String n; n = "MD5"; return n; }"#,
+            "MD5",
+        ),
+        ("n[0]", r#"String[] n = {"MD5"};"#, "MD5"),
+        (r#""md5".toUpperCase().trim()"#, "", "MD5"),
+        (
+            r#"new StringBuilder("SHA").append('-').append(1).toString()"#,
+            "",
+            "SHA-1",
+        ),
+    ] {
+        let members = get(name) + others;
+        assert_eq!(program(&members), is(found), "{members}");
+    }
+    for members in [
+        // A class in a method has a name of its own, and not the method's.
+        r#"void f(String n) { new Object() { String n = "MD5";
+            Object g() { return MessageDigest.getInstance(n); } }; }"#,
+        // `make(int)` isn't meant.
+        r#"void f() { make("MD5"); } void make(int n) { make("" + n, 1); }
+            void make(String n, int i) {}
+            void make(String n) { MessageDigest.getInstance(n); }"#,
+        r#"<T extends Comparable<T>> void f(Map.Entry<T, T[]>[] e) {
+            boolean b = 1 < 2 && e.length > (3 >> 1);
+            var d = java.security.MessageDigest.<String>getInstance("MD5"); }"#,
+    ] {
+        assert_eq!(program(members), is("MD5"), "{members}");
+    }
+    // The method is another class's, or nobody says whose it is.
+    let file = |text: &str| {
+        let answer = java_source(text);
+        (used(&answer), state(&answer).to_owned())
+    };
+    let own = "import java.security.*; abstract class M extends MessageDigest";
+    for text in [
+        r#"import static java.security.MessageDigest.getInstance;
+            class A { Object f() { return getInstance("MD5"); } }"#,
+        r#"import static java.security.MessageDigest.*;
+            class A { Object f() { return getInstance("MD5"); } }"#,
+        r#"import module java.base; class A { Object f() { return MessageDigest.getInstance("MD5"); } }"#,
+        r#"void main() { IO.println(MessageDigest.getInstance("MD5")); } int n; class B {}"#,
+    ] {
+        assert_eq!(file(text), is("MD5"), "{text}");
+    }
+    // The class could be an algorithm itself.
+    for text in [
+        format!(r#"{own} {{}} class A {{ Object f() {{ return M.getInstance("MD5"); }} }}"#),
+        format!(r#"{own} {{ Object f() {{ return getInstance("MD5"); }} }}"#),
+    ] {
+        let (used, state) = file(&text);
+        assert_eq!((used, &*state), (is("MD5").0, "partial"), "{text}");
+    }
+    for text in [
+        r#"import java.security.*; class A { void f() { g(MessageDigest::getInstance); } }"#,
+        r#"class A { Object f() { return g().getInstance("MD5"); } }"#,
+        r#"import x.*; class A { Object f() { return MessageDigest.getInstance("MD5"); } }"#,
+    ] {
+        assert_eq!(file(text).1, "partial", "{text}");
+    }
+    // None of these calls it.
+    for members in [
+        r#"// MessageDigest.getInstance("MD5")"#,
+        r#"/* MessageDigest.getInstance("MD5") */"#,
+        r#"class MessageDigest { static Object getInstance(String n) { return n; } }
+            Object f() { return MessageDigest.getInstance("MD5"); }"#,
+        r#"Object f() { return new MessageDigest("MD5") {}; }"#,
+    ] {
+        assert!(program(members).0.is_empty(), "{members}");
+    }
+    // What can't be told is said.
+    for name in [
+        r#"System.getenv("N")"#,
+        "n",
+        r#"names.get("MD5")"#,
+        "switch (n) { default -> { yield g(); } }",
+        r#"String.format("SHA-%d", 1)"#,
+        r#"(String) c.getMethod("getInstance", String.class).invoke(null, "MD5")"#,
+    ] {
+        let members = get(name) + "public String n; Map names;";
+        assert_eq!(program(&members).1, "partial", "{members}");
+    }
+    let keys = r#"static final int BITS = 1024 * 3; void f() {
+        KeyPairGenerator k = KeyPairGenerator.getInstance("RSA"); k.initialize(BITS); }"#;
+    assert_eq!(program(keys), is("RSA-3072"));
+}
+
+/// Nothing that asks for cryptography is taken for a file without any.
+#[test]
+fn java_source_says_what_it_does_not_follow() {
+    for text in [
+        "import org.apache.commons.codec.digest.DigestUtils;
+         class A { String f(String a) { return DigestUtils.md5Hex(a); } }",
+        "import org.springframework.util.*;
+         class A { String f(byte[] a) { return DigestUtils.md5DigestAsHex(a); } }",
+        "import static com.google.common.hash.Hashing.md5;
+         class A { Object f(byte[] a) { return md5().hashBytes(a); } }",
+        "import java.security.*;
+         class A { Object f(Provider p) { return p.getService(\"MessageDigest\", \"MD5\"); } }",
+        "import java.security.MessageDigest;
+         abstract class A extends MessageDigest { A() { super(\"mine\"); } }",
+        "abstract class A extends javax.crypto.CipherSpi { }",
+    ] {
+        assert_eq!(state(&java_source(text)), "partial", "{text}");
+    }
+    // The same names, for other things.
+    for text in [
+        "import org.springframework.util.*;
+         class A { boolean f(String a) { return StringUtils.hasText(a); } }",
+        "class A extends Signature { Object f() { return a.getService(b, c); } }",
+        "package io.jsonwebtoken.lang; import io.jsonwebtoken.Claims; class A { }",
+    ] {
+        assert_eq!(state(&java_source(text)), "covered", "{text}");
+    }
+}
+
+#[test]
+fn broken_java_source_is_not_said_to_be_read() {
+    for text in [
+        "class A { /*",
+        "class A { String a = \"",
+        "class A { String a = \"\"\"",
+        "class A { void f() { a( } }",
+        "class A { void f() { a b c; } }",
+        "class A { } }",
+        "\\u0063lass A { }",
+    ] {
+        let answer = java_source(text);
+        assert_eq!(state(&answer), "not-covered", "{text}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    let whole = include_str!("corpus/src/joined/java/src/main/java/com/example/shop/Auth.java");
+    for end in (0..whole.len()).step_by(5) {
+        let said = unread(&java_source(&whole[..end]));
+        assert!(!said.contains("broke this tool"), "{end}: {said}");
+    }
+}
+
+#[test]
+fn java_syntax_that_never_ends_does() {
+    let body = |body: &str| format!("class A {{ void f() {{\n{body}\n}} }}\n");
+    let pairs = |open: &str, close: &str| open.repeat(100_000) + &close.repeat(100_000);
+    for (name, text) in [
+        ("signs.java", ";".repeat(40 << 20)),
+        ("deep.java", body(&"(".repeat(1 << 20))),
+        ("calls.java", body(&pairs("a(", ")"))),
+        ("blocks.java", body(&pairs("{", "}"))),
+        ("classes.java", pairs("class A { ", "}")),
+        ("chain.java", body(&format!("a{};", ".a()".repeat(500_000)))),
+        ("path.java", body(&format!("a{};", ".a".repeat(500_000)))),
+        (
+            "less.java",
+            body(&format!("x = a{};", " < a".repeat(500_000))),
+        ),
+        ("types.java", body(&format!("a{};", "<a".repeat(500_000)))),
+        (
+            "maps.java",
+            body(&format!("x = a.b{};", "<a".repeat(500_000))),
+        ),
+        ("else.java", body(&"if (a) ; else ".repeat(200_000))),
+        (
+            "choice.java",
+            body(&format!("x = {}a;", "a ? b : ".repeat(200_000))),
+        ),
+        ("lambdas.java", body(&"a = b -> ".repeat(100_000))),
+        (
+            "sum.java",
+            body(&format!("k = 1{};", " + 1".repeat(1 << 20))),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn java_names_that_lead_everywhere_end_somewhere() {
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let class = |members: &str| format!("class A {{\n{members}\n}}\n");
+    let body = |body: &str| class(&format!("void f() {{\n{body}\n}}"));
+    let get = |name: &str| format!("java.security.MessageDigest.getInstance({name});");
+    let next = |start: &str, value: &dyn Fn(usize) -> String| {
+        many(20_000, &|index| {
+            format!("{start}{} = {};\n", index + 1, value(index))
+        })
+    };
+    let locals = next("String a", &|index| format!("a{index}"));
+    let sums = next("static final String a", &|index| {
+        format!("a{index} + a{index}")
+    });
+    let long = "n".repeat(1 << 20);
+    let same = many(20_000, &|index| {
+        format!("static String g(String a, int b) {{ return g(a, {index}); }}\n")
+    });
+    let interfaces = many(3_000, &|index| {
+        format!("interface I{index} {{ void f(String a); }}\n")
+    });
+    let all = many(3_000, &|index| format!("I{index}, "));
+    let classes = many(5_000, &|index| {
+        format!("class A{index} {{ void g(String a) {{}} }}\n")
+    });
+    for (name, text) in [
+        (
+            "above.java",
+            many(20_000, &|index| {
+                format!("class A{index} extends A{} {{}}\n", index + 1)
+            }),
+        ),
+        (
+            "same.java",
+            class(&format!(
+                "{same} void f() {{ {} }}",
+                "g(a, 1);".repeat(20_000)
+            )),
+        ),
+        (
+            "locals.java",
+            body(&format!(
+                "String a0 = \"MD5\"; {locals} {}",
+                get("a20000").repeat(2_000)
+            )),
+        ),
+        (
+            "values.java",
+            body(&format!(
+                "String a; {}",
+                format!("a = \"MD5\"; {}", get("a")).repeat(50_000)
+            )),
+        ),
+        (
+            "sums.java",
+            class(&format!(
+                "static final String a0 = \"MD5\"; {sums} void f() {{ {} }}",
+                get("a20000").repeat(2_000)
+            )),
+        ),
+        (
+            "names.java",
+            format!(
+                "class {long} {{ void {long}() {{ {} }} }}",
+                get("\"MD5\"").repeat(20_000)
+            ),
+        ),
+        (
+            "imports.java",
+            many(20_000, &|index| format!("import static p{index}.B.*;\n"))
+                + &body(&"a = b;".repeat(20_000)),
+        ),
+        (
+            "interfaces.java",
+            format!(
+                "{interfaces} interface J extends {all} K {{}} {}",
+                body(&"J a = x -> {};".repeat(20_000))
+            ),
+        ),
+        (
+            "anything.java",
+            classes + &body(&"a.b().g(\"MD5\");".repeat(20_000)),
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
 /// The answer for one file of Go in a checkout.
 fn go_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
@@ -1755,6 +2130,619 @@ fn a_digest_that_is_not_certain_is_not_given() {
     let cut = zip(&[("layer.gz", &packed[..packed.len() - 4])]);
     let answer = scan("cut.zip", &cut, Limits::default());
     assert_ne!(answer["containers"][0]["sha256"], json!(digest(&packed)));
+}
+
+#[test]
+fn an_android_file_that_ends_early_or_late_is_not_read() {
+    let whole = within("android-debug.apk", "classes.dex");
+    is_found("classes.dex", &whole);
+    let reason = "does not end where it says it does";
+    is_reported("classes.dex", &whole[..whole.len() - 1], reason);
+    is_reported("classes.dex", &[&whole[..], b"x"].concat(), reason);
+    // The newest form has several of them in one file.
+    let mut several = whole;
+    several[0x24] = 0x78;
+    is_reported("classes.dex", &several, "several Android files in one");
+}
+
+#[test]
+fn an_app_without_the_list_of_what_its_names_were_says_so() {
+    let answer = scan("a.apk", &built("android-release.apk"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    let named = |name| {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        dex.build()
+    };
+    let bundle = built("android.aab");
+    let answer = scan("a.aab", &bundle, Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    // This is a class that Android's own tools make.
+    let answer = scan("a.dex", &named(b"La/R;"), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan("a.dex", &named(b"La/b;"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    // One that is beside another app says nothing about this one.
+    let (dex, map) = (
+        within("android-release.apk", "classes.dex"),
+        b"ex.Planted -> a.a:\n" as &[u8],
+    );
+    let both = zip(&[
+        ("a/classes.dex", &dex),
+        ("b.zip", &zip(&[("mapping.txt", map)])),
+    ]);
+    let answer = scan("both.zip", &both, Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+}
+
+#[test]
+fn many_of_the_same_in_an_android_file_end_somewhere() {
+    let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
+    let cases = [
+        (
+            "code",
+            Dex {
+                methods: 400_000,
+                code: nothing(1_000_000),
+                ..Dex::default()
+            },
+        ),
+        (
+            "classes",
+            Dex {
+                classes: 100_000,
+                methods: 100_000,
+                ..Dex::default()
+            },
+        ),
+        (
+            "lines",
+            Dex {
+                methods: 400_000,
+                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "handlers",
+            Dex {
+                methods: 100_000,
+                code: nothing(1_000_000),
+                handled: (0..60_000).map(|at| (at, 1)).collect(),
+                handlers: [
+                    // The number of handlers, less than nothing for one more.
+                    vec![0x80, 0x80, 0x7c],
+                    vec![0; 2 * 65_536 + 1],
+                ]
+                .concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "registers",
+            Dex {
+                methods: 1_000,
+                registers: u16::MAX,
+                // Go on, or go to the next one.
+                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "jumps",
+            Dex {
+                methods: 1_000,
+                // All of them have the same places to go to.
+                code: (0..30_000_u32)
+                    .flat_map(|at| {
+                        let to = 90_002 - at * 3;
+                        [0x2b, to as u16, (to >> 16) as u16]
+                    })
+                    .chain([0x0e, 0, 0x100, 60_000, 0, 0])
+                    .chain([3, 0].repeat(60_000))
+                    .collect(),
+                ..Dex::default()
+            },
+        ),
+    ];
+    let answer = scan("a.dex", &Dex::default().build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    for (name, dex) in cases {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains("too much work"), "{name}: {said}");
+    }
+}
+
+#[test]
+fn long_names_in_an_android_file_end_somewhere() {
+    let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
+    let types = Dex {
+        texts: vec![&long],
+        kinds: vec![vec![2; 60_000]; 60_000],
+        ..Dex::default()
+    };
+    // Each instruction takes the same text.
+    let text = Dex {
+        texts: vec![&long],
+        methods: 100,
+        code: [[0x1a, 3].repeat(1_000_000), vec![0x0e]].concat(),
+        ..Dex::default()
+    };
+    // Few of these are needed, since each takes room for the long one.
+    let back = Dex {
+        texts: vec![&long],
+        kinds: vec![Vec::new(); 3300],
+        back: 2,
+        ..Dex::default()
+    };
+    for (name, dex, why) in [
+        ("types", types, "more types of methods"),
+        ("back", back, "more types of methods"),
+        ("text", text, "too much work"),
+    ] {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains(why), "{name}: {said}");
+    }
+}
+
+/// An app with a library in it whose classes have other names now.
+fn hidden(map: Option<&[u8]>) -> Vec<u8> {
+    hidden_with(map, true)
+}
+
+/// Some shrinkers don't say in the app which list of names they made.
+fn hidden_with(map: Option<&[u8]>, has_id: bool) -> Vec<u8> {
+    let app = within("android-hidden.zip", "app.apk");
+    let mut dex = within_bytes(&app, "classes.dex");
+    if !has_id {
+        let id = b"pg-map-id";
+        let at = dex.windows(id.len()).position(|part| part == id).unwrap();
+        dex[at] = b'x';
+    }
+    let mut files: Vec<(&str, &[u8])> = vec![("classes.dex", &dex)];
+    files.extend(map.map(|map| ("mapping.txt", map)));
+    zip(&files)
+}
+
+#[test]
+fn a_library_with_other_names_is_still_one() {
+    let map = within("android-hidden.zip", "mapping.txt");
+    for answer in [
+        // The list can come before the app or behind it.
+        scan("a.apk", &hidden(Some(&map)), Limits::default()),
+        scan(
+            "a.zip",
+            &zip(&[("mapping.txt", &map), ("b/a.apk", &hidden(None))]),
+            Limits::default(),
+        ),
+    ] {
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+        assert!(!said.contains("shortened names"), "{answer}");
+        for name in ["DES", "MD5"] {
+            let name = format!("\"name\":\"{name}\"");
+            assert!(answer.to_string().contains(&name), "{name}: {answer}");
+        }
+    }
+    let answer = scan("a.apk", &hidden(None), Limits::default());
+    assert!(unread(&answer).contains("no mapping file"), "{answer}");
+}
+
+#[test]
+fn a_mapping_of_something_else_is_none() {
+    let map = String::from_utf8(within("android-hidden.zip", "mapping.txt")).unwrap();
+    let id = "# pg_map_id: ";
+    // Another app, one that has classes with the same short names, and one with
+    // the same names for all but which says that it is another build.
+    let same: String = map
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let few: String = same
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .take(4)
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let other = map.replace(id, "# pg_map_id: 0000000");
+    // Every app has classes called `a` and `b`, but not with the same methods.
+    let classes = |line: &&str| !line.starts_with(' ');
+    let short: Vec<_> = same.lines().filter(classes).collect();
+    let short = short.iter().map(|line| line.split_once(" -> ").unwrap().1);
+    let mut next = short.clone().skip(1).chain(short.take(1));
+    let moved: String = same
+        .lines()
+        .map(|line| match line.split_once(" -> ") {
+            Some((name, _)) if classes(&line) => format!("{name} -> {}\n", next.next().unwrap()),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    for (map, has_id) in [
+        ("other.Thing -> a:\n", true),
+        (&few, true),
+        (&other, true),
+        // A shrinker that gives a number writes it to both.
+        (&same, true),
+        ("other.Thing -> a:\n", false),
+        (&few, false),
+        (&moved, false),
+    ] {
+        let app = hidden_with(Some(map.as_bytes()), has_id);
+        let answer = scan("a.apk", &app, Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is about something else"), "{answer}");
+        assert!(!said.contains("is a cryptography library"), "{answer}");
+    }
+    // Some give no number, and then the names and what has them have to do.
+    let app = hidden_with(Some(same.as_bytes()), false);
+    let answer = scan("a.apk", &app, Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    assert!(unread(&answer).contains("is a cryptography library"));
+    // A text can have any name.
+    for text in [
+        "algorithm: MD5\ncipher: DES-ECB\n",
+        "a.B -> a:\nalgorithm: MD5\n",
+    ] {
+        let file = zip(&[("mapping.txt", text.as_bytes())]);
+        let answer = scan("a.zip", &file, Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("text that names cryptography"), "{answer}");
+    }
+    let twice = zip(&[
+        ("mapping.txt", map.as_bytes()),
+        ("proguard.map", b"a.B -> a:\n"),
+    ]);
+    let answer = scan("a.zip", &twice, Limits::default());
+    assert!(unread(&answer).contains("is a second list"), "{answer}");
+}
+
+#[test]
+fn a_copy_of_a_library_under_another_name_is_one() {
+    for name in [
+        &b"Lex/shaded/org/bouncycastle/A;"[..],
+        b"Lcom/android/org/conscrypt/Native;",
+        b"Lcom/google/crypto/tink/Aead;",
+    ] {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        let answer = scan("a.dex", &dex.build(), Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+    }
+}
+
+#[test]
+fn an_android_file_that_is_never_loaded_is_named() {
+    let dex = Dex::default().build();
+    let app = |names: &[&str]| {
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &*dex)).collect();
+        zip(&files)
+    };
+    let whole = app(&["classes.dex", "classes2.dex", "classes3.dex"]);
+    let answer = scan("a.apk", &whole, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan(
+        "a.apk",
+        &app(&["classes.dex", "classes3.dex"]),
+        Limits::default(),
+    );
+    let said = unread(&answer);
+    assert!(said.contains("classes3.dex: is never loaded"), "{answer}");
+}
+
+#[test]
+fn names_that_are_no_proper_text_do_not_end_an_android_file() {
+    // How Android writes a letter that takes four bytes elsewhere, and a zero.
+    let dex = Dex {
+        name: b"Lex/\xed\xa0\xbd\xed\xb8\x80\xc0\x80;",
+        ..Dex::default()
+    };
+    let answer = scan("a.dex", &dex.build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let broken = Dex {
+        name: b"Lex/\xff\xe0\x80;",
+        ..Dex::default()
+    };
+    scan("a.dex", &broken.build(), Limits::default());
+    let long = [&b"L"[..], &[0xff; 60_000], b";"].concat();
+    let many = Dex {
+        texts: vec![&long; 60_000],
+        ..Dex::default()
+    };
+    // All of them are the same one there.
+    is_cheap("a.apk", &zip(&[("classes.dex", &many.build())]));
+}
+
+#[test]
+fn unknown_parts_of_a_signature_give_one_reason() {
+    let sized = |bytes: Vec<u8>| [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat();
+    let algorithms = (0x10000..0x10000 + 500_000_u32).flat_map(|id| {
+        let id = id.to_le_bytes();
+        [&[8, 0, 0, 0][..], &id, &[0; 4]].concat()
+    });
+    // No digests, certificates or attributes.
+    let signer = [sized(vec![0; 12]), sized(algorithms.collect()), vec![0; 4]].concat();
+    let signers = sized(sized(signer));
+    let dex = Dex::default().build();
+    let parts: Vec<(u32, &[u8])> = (1..500).map(|id| (id, &[][..])).collect();
+    let parts = [&[(0x7109_871a, &*signers)][..], &parts].concat();
+    let app = signed(&[("classes.dex", &dex)], &parts);
+    let said = is_cheap("a.apk", &app);
+    assert!(said.contains("0x10000, and 499999 others"), "{said}");
+    assert!(said.contains("0x1, and 498 others"), "{said}");
+    assert!(said.lines().count() < 5, "{said}");
+    // What only fills up has nothing in it.
+    for (filler, is_fine) in [(&[0; 9][..], true), (&dex, false)] {
+        let app = signed(&[("classes.dex", &dex)], &[(0x4272_6577, filler)]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn a_profile_is_one_to_its_end() {
+    let dex = Dex::default().build();
+    let profile = |data: &[u8]| {
+        let size = (data.len() as u32).to_le_bytes();
+        [b"pro\x00010\0\x01", &size[..], &size, data].concat()
+    };
+    let hides = [&b"pro\x00010\0"[..], &built("android-debug.apk")].concat();
+    for (bytes, is_fine) in [
+        (profile(b"\x78\x9c0"), true),
+        (profile(b"\x78\x9c0")[..18].to_vec(), false),
+        (profile(&dex), false),
+        (hides, false),
+    ] {
+        let app = zip(&[
+            ("classes.dex", &dex),
+            ("assets/dexopt/baseline.prof", &bytes),
+        ]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn many_names_of_a_shrinker_end_somewhere() {
+    let dex = within("android-release.apk", "classes.dex");
+    // One method that was a million, and a million lists of names.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for line in 0..1_000_000 {
+        map += &format!("    {line}:{line}:void n{line}():1:1 -> a\n");
+    }
+    is_cheap(
+        "map.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    // A library of a million classes, each with one that was put into it.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for n in 0..1_000_000 {
+        map += &format!("org.conscrypt.A{n} -> b{n}:\n    void org.conscrypt.B{n}.c() -> a\n");
+    }
+    is_cheap(
+        "library.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    let names: Vec<_> = (0..50_000).map(|n| format!("{n}/mapping.txt")).collect();
+    let map = b"ex.Planted -> a.a:\n" as &[u8];
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|name| (&**name, map)).collect();
+    files.push(("classes.dex", &dex));
+    is_cheap("maps.apk", &zip(&files));
+}
+
+#[test]
+fn one_mapping_for_many_files_is_read_once() {
+    let dex = Dex {
+        name: b"La;",
+        ..Dex::default()
+    };
+    let dex = dex.build();
+    let names: Vec<_> = (2..302).map(|n| format!("classes{n}.dex")).collect();
+    for (name, line) in [
+        ("classes", "ex.Thing -> a:\n"),
+        ("methods", "    void m() -> a\n"),
+    ] {
+        let map = format!("ex.Thing -> a:\n{}", line.repeat((60 << 20) / line.len()));
+        let mut files: Vec<(&str, &[u8])> = vec![("mapping.txt", map.as_bytes())];
+        files.push(("classes.dex", &dex));
+        files.extend(names.iter().map(|name| (&**name, &*dex)));
+        let start = Instant::now();
+        is_cheap("maps.apk", &zip(&files));
+        assert!(start.elapsed() < Duration::from_secs(15), "{name}");
+    }
+}
+
+#[test]
+fn a_method_that_is_looked_up_in_any_way_is_not_silent() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const CLASS: &str = "Ljava/lang/Class;";
+    // The class, and the name if one method is looked up.
+    let look = |class: Option<&str>, is_written: bool, name: Option<Option<&str>>| {
+        let mut made = Class::default();
+        let anything = made.call("a/B", "n", &format!("(){TEXT}"));
+        let mut code = match class {
+            Some(class) if is_written => made.load_class(class),
+            Some(class) => made.load(class),
+            None => anything.clone(),
+        };
+        if !is_written {
+            code.extend(made.call("java/lang/Class", "forName", &format!("({TEXT}){CLASS}")));
+        }
+        if let Some(name) = name {
+            code.extend(name.map_or(anything, |name| made.load(name)));
+            code.extend(made.call("a/B", "types", &format!("()[{CLASS}")));
+            let kind = format!("({CLASS}{TEXT}[{CLASS})Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getMethod", &kind));
+        } else {
+            let kind = format!("({CLASS})[Ljava/lang/reflect/Method;");
+            code.extend(made.call("java/lang/Class", "getDeclaredMethods", &kind));
+        }
+        code.extend([0x57, 0xb1]);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        unread(&answer)
+    };
+    let (cipher, asks) = (Some("javax.crypto.Cipher"), Some("getInstance"));
+    let (chosen, looked) = ("an algorithm is chosen", "looks up a method by a name");
+    for (class, is_written, name, says) in [
+        (cipher, false, Some(None), chosen),
+        (cipher, false, None, chosen),
+        (Some("javax/crypto/Cipher"), true, Some(None), chosen),
+        (Some("javax/crypto/Cipher"), true, Some(asks), chosen),
+        (None, false, Some(asks), chosen),
+        (None, false, Some(None), looked),
+        (None, false, None, looked),
+    ] {
+        let said = look(class, is_written, name);
+        assert!(said.contains(says), "{class:?} {name:?}: {said}");
+    }
+    // These can't be one.
+    for (class, is_written, name) in [
+        (None, false, Some(Some("toString"))),
+        (Some("a.B"), false, Some(None)),
+        (Some("a/B"), true, Some(None)),
+        (Some("a/B"), true, None),
+        (cipher, false, Some(Some("doFinal"))),
+    ] {
+        let said = look(class, is_written, name);
+        assert_eq!(said, "null", "{class:?} {name:?}");
+    }
+}
+
+#[test]
+fn a_block_mode_goes_to_each_key_that_gets_it() {
+    const TEXT: &str = "Ljava/lang/String;";
+    const SPEC: &str = "Ljava/security/spec/AlgorithmParameterSpec;";
+    let builder = "android/security/keystore/KeyGenParameterSpec$Builder";
+    let answer = |makers: &[(&str, &str, &str, &str)], signs: bool| {
+        let mut made = Class::default();
+        let (array, mode) = (made.array(), made.load("ECB"));
+        let padding = made.load("PKCS1");
+        let start = made.call("a/B", "start", &format!("()L{builder};"));
+        let kind = format!("([{TEXT})L{builder};");
+        let modes = made.call_on(builder, "setBlockModes", &kind);
+        let paddings = made.call_on(builder, "setSignaturePaddings", &kind);
+        let build = made.call_on(builder, "build", &format!("(){SPEC}"));
+        // The builder is still there for the next call on it.
+        let padded = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &padding,
+            &[0x53, 0x4d, 0x2c],
+            &paddings,
+        ]
+        .concat();
+        let mut code = [
+            &[0x04][..],
+            &array,
+            &[0x59, 0x03],
+            &mode,
+            &[0x53, 0x4c],
+            &start,
+            &[0x2b],
+            &modes,
+            if signs { &padded } else { &[] },
+            &build,
+            &[0x4d],
+        ]
+        .concat();
+        for (owner, name, algorithm, class) in makers {
+            code.extend(made.load(algorithm));
+            code.extend(made.call(owner, name, &format!("({TEXT})L{class};")));
+            code.push(0x2c);
+            let init = match class.ends_with("KeyGenerator") {
+                true => "init",
+                false => "initialize",
+            };
+            code.extend(made.call_on(class, init, &format!("({SPEC})V")));
+        }
+        code.push(0xb1);
+        let answer = scan("A.class", &made.build("a/A", &[code]), Limits::default());
+        let all = answer["findings"]["cryptography"].as_array().unwrap();
+        let names = all
+            .iter()
+            .map(|one| one["name"].as_str().unwrap().to_owned());
+        (names.collect::<Vec<_>>(), unread(&answer))
+    };
+    let (one, two) = (
+        "javax/crypto/KeyGenerator",
+        "java/security/KeyPairGenerator",
+    );
+    let aes = (one, "getInstance", "AES", one);
+    let triple = (one, "getInstance", "DESede", one);
+    let pair = (two, "getInstance", "RSA", two);
+    // The name is not for the generator that this one gives.
+    let other = ("a/B", "make", "AES", one);
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB"][..], true),
+        (&[pair], &["RSA"], true),
+        (&[aes, pair], &["AES", "AES-ECB", "RSA"], true),
+        (&[pair, aes], &["AES", "AES-ECB", "RSA"], true),
+        (
+            &[aes, triple],
+            &["3DES", "3DES-ECB", "AES", "AES-ECB"],
+            true,
+        ),
+        (&[other], &[], false),
+        (&[aes, other], &["AES", "AES-ECB"], false),
+    ] {
+        let (found, said) = answer(makers, false);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
+    // Only pairs of keys sign, but it can depend on a condition that this one does.
+    for (makers, names, is_told) in [
+        (&[aes][..], &["AES", "AES-ECB", "RSASSA-PKCS1"][..], true),
+        (&[pair], &["RSA", "RSASSA-PKCS1"], true),
+        (
+            &[aes, pair],
+            &["AES", "AES-ECB", "RSA", "RSASSA-PKCS1"],
+            true,
+        ),
+        // A helper for keys of every kind.
+        (&[], &["RSASSA-PKCS1"], false),
+    ] {
+        let (found, said) = answer(makers, true);
+        assert_eq!(found, names, "{makers:?}");
+        assert_eq!(!said.contains("without saying"), is_told, "{said}");
+    }
+}
+
+#[test]
+fn messages_in_messages_end_somewhere() {
+    let mut bytes = [8, 1].repeat(500_000);
+    for _ in 0..200 {
+        bytes = [vec![10], leb(bytes.len()), bytes].concat();
+    }
+    is_cheap("a.aab", &zip(&[("base/resources.pb", &bytes)]));
+    // Texts that name something, more than any app has.
+    let names = [b"\x0a\x03MD5" as &[u8], b"\x0a\x04DESX"].concat();
+    is_cheap(
+        "b.aab",
+        &zip(&[("base/resources.pb", &names.repeat(1_000_000))]),
+    );
+}
+
+#[test]
+fn many_texts_of_a_page_that_are_the_same_end_somewhere() {
+    let count = 4_000_000_usize;
+    let text = [&[127, 127][..], &[b'A'; 127], &[0]].concat();
+    let start = 28 + count * 4;
+    let mut chunk = [1_u16, 28].map(u16::to_le_bytes).concat();
+    let numbers = [start + text.len(), count, 0, 0x100, start, 0];
+    chunk.extend(numbers.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+    chunk.resize(start, 0);
+    chunk.extend(text);
+    let mut page = [3_u16, 8].map(u16::to_le_bytes).concat();
+    page.extend((chunk.len() as u32 + 8).to_le_bytes());
+    page.extend(chunk);
+    let said = is_cheap("a.apk", &zip(&[("res/a.xml", &page)]));
+    assert!(said.contains("not read"), "{said}");
 }
 
 #[test]
@@ -2620,6 +3608,7 @@ fn source_of_c_is_read_as_a_compiler_would() {
 #[test]
 fn source_that_never_ends_ends_somewhere() {
     let many = 300_000;
+    let long = "a".repeat(1_000_000);
     for text in [
         "EVP_get_digestbyname(".repeat(many),
         "{".repeat(many),
@@ -2632,6 +3621,13 @@ fn source_that_never_ends_ends_somewhere() {
             + &"void f() { EVP_get_digestbyname(A); }\n".repeat(many / 4),
         "0x428a2f98,".repeat(many),
         "x = ".repeat(many),
+        // Long names, which each use inside of them has.
+        format!("void {long}() {{ {} }}", "MD5_Init(&c); ".repeat(many / 4)),
+        format!(
+            "namespace {long} {{ {} }}",
+            "void MD5_Init() {} ".repeat(many / 4)
+        ),
+        format!("namespace {} {{ ", &long[..900]).repeat(5000) + &"void f() {} ".repeat(many / 4),
     ] {
         is_cheap("a.c", text.as_bytes());
     }

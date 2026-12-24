@@ -104,6 +104,13 @@ the lists under the table say what is known to go wrong.
 | Perl | Package without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Lua | Rock | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | – | 1 of 1 | 1 of 1 | – | – |
 | Lua | Rock without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
+| Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | Library (aar) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
+| Android | App with a cryptography library made smaller into it, beside its mapping file | In part, and it says so | 1 of 2 | 1 of 1 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -115,6 +122,8 @@ the lists under the table say what is known to go wrong.
   In: Python (Wheel with only compiled files).
 - SHA-256. Only that it is there is told, and not who uses it.
   In: Rust (Program for Linux on x86-64).
+- RC2-ECB. The call is looked up by its name, which is reported.
+  In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 
 ## Found in part
 
@@ -151,7 +160,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Go | Programs | **Started** | **Started** |
-| Java | Classes, jar, war, ear | **Started** | Not yet |
+| Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs | **Started** | Not yet |
@@ -174,7 +183,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Solidity | Contracts | Not yet | Not yet |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
-| PowerShell, batch files | – | – | Not yet |
+| PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
 
 ### Packages and apps
@@ -186,7 +195,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux apps | AppImage, Snap, Flatpak | Not yet | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
-| Android apps | apk, aab, aar | Not yet | – |
+| Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
@@ -221,8 +230,14 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Libraries that a program loads when it runs, and that are not in the
   artifact, are not looked for.
 - JavaScript is followed inside each file. A name that one file hands to
-  another is reported as chosen when the program runs, and an address that
-  begins with `https:` is not reported as a use of TLS.
+  another is reported as chosen when the program runs.
+- An address without its beginning, such as `/a` in the script of a page, is not
+  reported. It goes to where the page came from.
+- Connections go by lists of libraries and programs. One that isn't in them is
+  only reported if it is given an address with `https:` in a usual way. What
+  package managers and other programs connect to by themselves is not told.
+- PHP's functions for files, such as `file_get_contents`, also open addresses. One
+  that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
   not read.
 - An algorithm that a program has its own code for, instead of asking a known
@@ -232,10 +247,19 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
   is not seen.
+- A Java method that is looked up by its name is reported if it can be one that
+  gives an algorithm. That is said for each file, and not which algorithm it is.
+- Java source that uses a library for cryptography, such as `DigestUtils` or
+  `Hashing`, is reported as not read, and so is a class that is made to be an
+  algorithm. This goes by a list of libraries. One that isn't in it, and
+  commands that Java source runs, are not looked for yet, and nothing is said.
+- A list of shortened names is believed if it has the number that the Android app
+  says, or its classes with their methods. One that was changed by hand, or an app
+  that moved a library below a name of its own, can hide the library.
+- Android code in the assets of an app, which the app may load by itself, is
+  taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
-- Python that opens a TLS connection without saying so, such as `requests` does
-  for an `https` address, is not listed as using TLS.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - The source of C and C++ is read without the headers of others and without

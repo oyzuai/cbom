@@ -92,6 +92,8 @@ enum Known {
 pub(super) struct Marks {
     pub is_module: fn(&str) -> bool,
     pub is_member: fn(&[u8]) -> bool,
+    /// What only matters for the address that it is given.
+    pub is_connecting: fn(&[u8]) -> bool,
 }
 
 struct Scope {
@@ -278,6 +280,10 @@ impl<'a> Program<'a> {
             Some(token) => &self.bytes[token.start as usize..token.end as usize],
             None => b"",
         }
+    }
+
+    pub fn has_word(&self, word: &[u8]) -> bool {
+        self.words.contains_key(word)
     }
 
     pub fn before(&self, index: u32) -> &'a [u8] {
@@ -1369,21 +1375,23 @@ impl<'a> Program<'a> {
                 return true;
             }
         }
-        if (self.marks.is_member)(text) {
+        let is_named =
+            |name: &[u8]| (self.marks.is_member)(name) || (self.marks.is_connecting)(name);
+        if is_named(text) || self.is_open(first, b"(") && self.is_given_tls(first) {
             return true;
         }
         let mut at = first;
         while self.budget.spend(1).is_some() {
-            let is_named = match self.text(at) {
+            let is_hot = match self.text(at) {
                 b"." | b"?." => {
                     at += 1;
-                    (self.marks.is_member)(self.text(at))
+                    is_named(self.text(at))
                 }
-                b"[" => (self.marks.is_member)(self.member_name(at + 1)),
+                b"[" => is_named(self.member_name(at + 1)),
                 b"(" | b"!" => false,
                 _ => return false,
             };
-            if is_named {
+            if is_hot {
                 return true;
             }
             at = self.next(at);
