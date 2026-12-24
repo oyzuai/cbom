@@ -45,8 +45,10 @@ it is, and has a reader for each:
   for, and most releases have none (see below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
-- *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
-  yet, and are reported as not read.
+- *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform,
+  Dockerfiles, nginx, OpenSSL, SSH, shell and SQL each have a reader, and one table
+  says what a setting means. [settings.md](settings.md) describes it.
+- *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
@@ -57,12 +59,25 @@ arrives. A name that reaches a call is used there. What can't be told is open, a
 is all that it reaches: the names that are known are still listed, and the class is
 reported as one where an algorithm is chosen when it runs. A call on an object can
 mean the method of any class below it, so more names can be listed than one run uses.
-A helper that asks any of Java's classes for the name it is given would mix them up,
-so there a name counts only for the class it belongs to: `HmacSHA256` is asked of
-`Mac`, not of `Cipher`.
+A helper that asks any of Java's classes for the name it is given would mix them up.
+There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`, not
+of `Cipher`. One that means something to several of them, as `RSA` does, is listed
+with all its meanings, and the class is reported as one where it is chosen.
+
+![Two calls each give a cipher and a mode to the same two fields. The pieces that one call wrote are put together, and pieces of different calls are not](java-pieces.svg)
+
+A name can be put together when the program runs, as in `cipher + "/" + mode`. Each
+such text is a place of its own that is filled again whenever a piece of it gets
+something new. Where several pieces can be more than one thing, those that were
+written for the same call belong together, and nothing else is combined: a list of all
+combinations would name ciphers that nobody uses. If the pieces don't match up in this
+way, the text is open.
+
 An array can be changed by whoever has it, so what a method puts into one goes back
 to where the array came from, but not to others who only gave theirs to the same
-method. A method that the platform can call has open parameters.
+method. One that is in another array, or that goes to a method of the platform that
+isn't known to only read it, can get anything. A method that the platform can call has
+open parameters.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
@@ -74,6 +89,11 @@ reported as not read. There is no full parser: only calls, names and values matt
 so new syntax seldom gets in the way. A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
+
+A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
+the file, line and function it was written in, and tells the program's own calls from
+those of a library in the bundle. Only the places of finds are looked up. A map is
+taken at its word, so it changes what is said about a find and never removes one.
 
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
@@ -89,6 +109,29 @@ so a Rust program is always reported as read in part. The list of packages that
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Bills inside bills
+
+![An image has a layer, the layer has a jar, and the jar has a class that asks for MD5. Each one has its own digest, and the same digest is in the bill that was made when the jar was built](containers.svg)
+
+A finding in an image is in some jar or program, which was built by itself and can
+have a bill of its own. So the walk makes the SHA-256 digest of every archive and
+program that it opens (`src/contents.rs`), and the answer lists those that a finding
+is in. In CycloneDX they are components inside the artifact's component, and
+`dependencies` goes from the artifact to each of them and on to what is found there.
+The digest is what joins two bills: it is the same whether a jar is read by itself or
+in an image.
+
+- `oyzu-cbom:location` is the path from the artifact's name on, and `oyzu-cbom:kind`
+  is `archive` or `program`.
+- An image names a layer by the digest of the compressed file, and in its settings by
+  that of what is in it. The second is `oyzu-cbom:unpacked-sha256`.
+- One without a digest could not be read to its end, or two files have its path.
+- The artifact also points at everything that is found anywhere in it, so a reader
+  that doesn't follow the parts misses nothing.
+
+`serialNumber` is made from the bill, so the same bill always has the same one and
+another can refer to it.
 
 ## Choices
 

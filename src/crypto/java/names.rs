@@ -1,7 +1,7 @@
 //! What the names of Java's cryptography stand for: `AES/GCM/NoPadding`,
 //! `SHA256withECDSA`.
 
-use super::super::algorithms::{hash, hmac, named, size, tls, Algorithm};
+use super::super::algorithms::{curve, hash, hmac, named, size, tls, Algorithm};
 
 /// A name that can only be meant for Java's cryptography.
 pub(super) fn choice(name: &str) -> Vec<Algorithm> {
@@ -11,60 +11,65 @@ pub(super) fn choice(name: &str) -> Vec<Algorithm> {
 /// The class that a name is most likely for, by the name alone.
 pub(super) fn asked_of(name: &str) -> Option<&'static str> {
     let upper = name.to_ascii_uppercase();
-    Some(if upper.starts_with("HMACSHA") || upper == "HMACMD5" {
-        "Mac"
-    } else if upper.starts_with("PBKDF2WITH") {
-        "SecretKeyFactory"
-    } else if name.contains('/') && !cipher(&upper).is_empty() {
-        "Cipher"
-    } else if upper.contains("WITH") {
-        "Signature"
-    } else if ["ML-KEM", "ML-DSA", "SLH-DSA"]
-        .iter()
-        .any(|family| name.starts_with(family))
-    {
-        "KeyFactory"
-    } else {
-        // Short names are those of keys, and each is written in one way.
-        const NAMES: &[&str] = &[
-            "AES",
-            "AESWrap",
-            "ARCFOUR",
-            "Blowfish",
-            "ChaCha20",
-            "ChaCha20-Poly1305",
-            "DES",
-            "DESede",
-            "DSA",
-            "DiffieHellman",
-            "EC",
-            "ECDH",
-            "Ed25519",
-            "Ed448",
-            "EdDSA",
-            "MD5",
-            "RSA",
-            "RSASSA-PSS",
-            "SHA-1",
-            "SHA-256",
-            "SHA-384",
-            "SHA-512",
-            "SHA1",
-            "X25519",
-            "X448",
-            "XDH",
-        ];
-        if !NAMES.contains(&name) && hash(name).is_none() {
-            return None;
-        }
-        if hash(name).is_some() {
-            "MessageDigest"
-        } else if name == "AESWrap" {
+    Some(
+        if ["HMACSHA", "HMACMD5", "HMACRIPEMD"]
+            .iter()
+            .any(|start| upper.starts_with(start))
+        {
+            "Mac"
+        } else if upper.starts_with("PBKDF2WITH") {
+            "SecretKeyFactory"
+        } else if name.contains('/') && !cipher(&upper).is_empty() {
             "Cipher"
-        } else {
+        } else if upper.contains("WITH") {
+            "Signature"
+        } else if ["ML-KEM", "ML-DSA", "SLH-DSA"]
+            .iter()
+            .any(|family| name.starts_with(family))
+        {
             "KeyFactory"
-        }
-    })
+        } else {
+            // Short names are those of keys, and each is written in one way.
+            const NAMES: &[&str] = &[
+                "AES",
+                "AESWrap",
+                "ARCFOUR",
+                "Blowfish",
+                "ChaCha20",
+                "ChaCha20-Poly1305",
+                "DES",
+                "DESede",
+                "DSA",
+                "DiffieHellman",
+                "EC",
+                "ECDH",
+                "Ed25519",
+                "Ed448",
+                "EdDSA",
+                "MD5",
+                "RSA",
+                "RSASSA-PSS",
+                "SHA-1",
+                "SHA-256",
+                "SHA-384",
+                "SHA-512",
+                "SHA1",
+                "X25519",
+                "X448",
+                "XDH",
+            ];
+            if !NAMES.contains(&name) && hash(name).is_none() {
+                return None;
+            }
+            if hash(name).is_some() {
+                "MessageDigest"
+            } else if name == "AESWrap" {
+                "Cipher"
+            } else {
+                "KeyFactory"
+            }
+        },
+    )
 }
 
 /// Whether the part of a name says what it is without the rest, as in
@@ -95,13 +100,31 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
             let prf = prf.and_then(|prf| meaning("Mac", prf).into_iter().next());
             named("PBKDF2").into_iter().chain(prf).collect()
         }
+        "Curve" => match curve(name) {
+            Some(on) => named("EC")
+                .map(|ec| ec.with(Some(on)))
+                .into_iter()
+                .collect(),
+            None if matches!(&*upper, "X25519" | "X448" | "ED25519" | "ED448") => meaning("", name),
+            None if upper.starts_with("ML-") => meaning("", name),
+            None => Vec::new(),
+        },
         "KEM" if upper == "DHKEM" => one("HPKE"),
         "KeyAgreement" if matches!(upper.as_str(), "XDH" | "ECDHC") => one("ECDH"),
         _ => match upper.as_str() {
             "AES" => one("AES"),
             "AESCMAC" | "CMAC" => one("CMAC"),
             "ARCFOUR" | "RC4" => one("RC4"),
+            "ARIA" => one("ARIA"),
             "BLOWFISH" => one("Blowfish"),
+            "CAMELLIA" => one("Camellia"),
+            "CAST5" => one("CAST5"),
+            "CAST6" => one("CAST6"),
+            "IDEA" => one("IDEA"),
+            "SEED" => one("SEED"),
+            "SERPENT" => one("Serpent"),
+            "SM4" => one("SM4"),
+            "TWOFISH" => one("Twofish"),
             "CHACHA20" => one("ChaCha20"),
             "DES" => one("DES"),
             "DESEDE" | "TRIPLEDES" => one("3DES"),
