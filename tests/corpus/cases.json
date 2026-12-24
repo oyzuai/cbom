@@ -1127,6 +1127,107 @@
         "name": "RSA-2048",
         "kind": "signature"
       }
+    ],
+    "web-config": [
+      {
+        "name": "AES-192",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-192 secret key",
+        "kind": "private key",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512 secret key",
+        "kind": "private key",
+        "evidence": "config"
+      }
+    ],
+    "app-config": [
+      {
+        "name": "3DES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "machine-config": [
+      {
+        "name": "3DES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -1825,6 +1926,37 @@
       "unread": [
         "its own default decides",
         "a variable or template chooses which"
+      ]
+    },
+    {
+      "artifact": "web.config",
+      "stack": ".NET Framework settings",
+      "shape": "web.config",
+      "planted": [
+        "web-config"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "app.config",
+      "stack": ".NET Framework settings",
+      "shape": "app.config",
+      "planted": [
+        "app-config"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "machine.config",
+      "stack": ".NET Framework settings",
+      "shape": "machine.config",
+      "planted": [
+        "machine-config"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "before version 4.5",
+        "in a way that is not known"
       ]
     }
   ],

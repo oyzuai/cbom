@@ -123,6 +123,7 @@ helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
+cp "$settings"/dotnet/*.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 # It makes a plan without an account, since nothing in it asks for one.
