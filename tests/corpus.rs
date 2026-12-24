@@ -845,3 +845,16 @@ fn the_checklist_says_what_these_tests_show() {
         "COVERAGE.md is out of date: run it with UPDATE_COVERAGE=1"
     );
 }
+
+/// Of two with the same name, the last would take the place of the first.
+#[test]
+fn no_two_lists_have_one_name() {
+    let text = fs::read_to_string(folder().join("corpus/cases.json")).unwrap();
+    let lists = text.lines().filter_map(|line| line.strip_prefix("    \""));
+    let names = lists.filter_map(|line| line.split_once("\": ["));
+    let mut seen = BTreeSet::new();
+    for (name, _) in names {
+        assert!(seen.insert(name), "{name} is there twice");
+    }
+    assert!(!seen.is_empty());
+}
