@@ -7,6 +7,7 @@ use super::{
         address::{is_tls, ADDRESS, HANDED},
         algorithms::ssh,
         algorithms::tls,
+        checks::{self, Checks, ADDRESS_UNCHECKED},
         Evidence, Finding,
     },
     meaning::{
@@ -1894,13 +1895,24 @@ fn connects(reader: &mut Reader, call: &Call, is_fed: bool) {
         name => web::other(name, call.words),
     };
     if web.tls {
-        call.tls(reader);
+        reader.checked(web.checks, &call.shown, call.line, Evidence::OwnCall);
     }
     if web.ssh {
         reader.found(ssh(), None, &call.shown, call.line, Evidence::OwnCall);
     }
     if web.open {
-        call.missed(reader, ADDRESS);
+        let is_unchecked = web.checks == Checks::Off;
+        call.missed(
+            reader,
+            if is_unchecked {
+                ADDRESS_UNCHECKED
+            } else {
+                ADDRESS
+            },
+        );
+    }
+    if web.maybe {
+        call.missed(reader, checks::MAYBE);
     }
     if web.handed {
         call.missed(reader, HANDED);

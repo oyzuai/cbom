@@ -806,6 +806,11 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
+         - That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,\n\
+         \x20 Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like\n\
+         \x20 have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and\n\
+         \x20 Git, it isn't told yet. A library that leaves the check out by itself isn't\n\
+         \x20 told either, nor what a Python function hands on with `**options`.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
