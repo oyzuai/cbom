@@ -76,7 +76,9 @@ it is, and has a reader for each:
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
-  made the cipher.
+  made the cipher. The addresses that it connects to are followed through all of the
+  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  `HttpClient` uses TLS.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
@@ -324,6 +326,15 @@ there. Code that was built into its caller, or that can't panic, can leave nothi
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
+
+Rust source, also in a crate, is read by its words and signs and not compiled
+(`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and
+the other names for types of its file to the crate it is from: `Mac256::new` is
+`hmac::Hmac<sha2::Sha256>::new`. The function around it is spelled as the compiler
+spells it, with the name of the crate from `Cargo.toml`. All code counts, also what a
+feature turns off. What another file hands on is not followed: the line that hands it
+on is a finding, or is reported when it could be any part of a crate. Algorithms that
+a project has its own code for are found by their constants, as in programs.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

@@ -2688,6 +2688,12 @@
         "evidence": "config"
       }
     ],
+    "rust-off": [
+      {
+        "name": "MD4",
+        "kind": "digest"
+      }
+    ],
     "machines": [
       {
         "name": "AES-CBC-256",
@@ -4835,6 +4841,17 @@
       "unread": [
         "has WebAssembly with code of its own"
       ]
+    },
+    {
+      "artifact": "planted-1.0.0.crate",
+      "stack": "Rust",
+      "shape": "Crate, which is source",
+      "planted": [
+        "rust",
+        "rust-off"
+      ],
+      "coverage": "covered",
+      "source": true
     }
   ],
   "joined": [
@@ -4867,6 +4884,11 @@
       "stack": "Ruby",
       "source": "ruby",
       "artifact": "ruby-joined.gem"
+    },
+    {
+      "stack": "Rust",
+      "source": "rust",
+      "artifact": "rust-joined.zst"
     }
   ]
 }
