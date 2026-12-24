@@ -6,13 +6,15 @@
 //! everything that it is ever set to. What can't be told is [`Term::Open`].
 
 use super::{
+    changes::{owner, On, Whole},
+    folders::Folders,
     libraries,
     module::{Asks, At, How, Module, Node, ScopeKind},
     parser::{Pass, Take},
     Names, Sym,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -52,12 +54,14 @@ pub(super) enum Term {
 pub(super) type Terms = Rc<Vec<Term>>;
 
 /// More than one name ever stands for in a real program.
-const MAX_TERMS: usize = 64;
+pub(super) const MAX_TERMS: usize = 64;
 /// The longest path of calls on calls that is followed.
 const MAX_PATH: usize = 300;
 const MAX_DEPTH: u32 = 150;
+/// How often the values of a circle are looked at.
+const MAX_ROUNDS: u32 = 8;
 /// How many values are looked at for one artifact.
-const MAX_STEPS: u64 = 30_000_000;
+const MAX_STEPS: u64 = 60_000_000;
 /// How much of them is kept, in bytes.
 const MAX_HELD: usize = 256 << 20;
 
@@ -67,62 +71,102 @@ type Given = HashMap<(u32, u32, Sym), Vec<(u32, At)>>;
 pub(super) struct Program<'p> {
     pub modules: &'p [Module],
     pub names: &'p mut Names,
+    pub(super) folders: &'p Folders,
+    /// The file or package of each folder, if it has one.
+    pub(super) files: Vec<Option<u32>>,
+    /// The first package around each folder that is itself in no package.
+    pub(super) firsts: Vec<u32>,
     /// Files by the last name of their path and the one before it.
-    index: HashMap<(String, String), Vec<u32>>,
+    pub(super) index: HashMap<(Sym, Sym), Rc<Vec<u32>>>,
     /// The same by the last name alone.
-    alone: HashMap<String, Vec<u32>>,
-    folders: HashMap<String, u32>,
-    imported: HashMap<(u32, Sym), Option<u32>>,
-    known: HashMap<(u32, At), Terms>,
+    pub(super) alone: HashMap<Sym, Rc<Vec<u32>>>,
+    pub(super) imported: HashMap<(u32, Sym), Option<u32>>,
+    pub(super) known: HashMap<(u32, At), Terms>,
     /// What is being looked up, and how deep each of it is.
-    open: HashMap<(u32, At), u32>,
+    pub(super) open: HashMap<(u32, At), u32>,
     /// Answers that lack what a circle would add, until the circle is closed,
     /// with the depth at which that is. They are in the order they came.
-    partial: HashMap<(u32, At), (Terms, u32)>,
-    waiting: Vec<(u32, At)>,
+    pub(super) partial: HashMap<(u32, At), (Terms, u32)>,
+    pub(super) waiting: Vec<(u32, At)>,
     /// The first of what is open that was asked for again.
-    low: u32,
-    members: HashMap<(u32, u32, Sym, bool), Terms>,
-    variables: HashMap<(u32, u32, Sym), Terms>,
+    pub(super) low: u32,
+    pub(super) members: HashMap<(u32, u32, Sym, bool), Terms>,
+    pub(super) variables: HashMap<(u32, u32, Sym), Terms>,
     /// What callers give to the parameters of functions.
-    given: Given,
+    pub(super) given: Given,
     /// Names of functions that something can call that isn't known.
-    loose: HashSet<Sym>,
+    pub(super) loose: HashSet<Sym>,
     /// Functions whose callers are all known.
-    called: HashSet<(u32, u32)>,
+    pub(super) called: HashSet<(u32, u32)>,
     /// How many folders are above the name of each first package.
-    tops: HashMap<&'p [String], usize>,
-    children: HashMap<(u32, u32), Vec<(u32, u32)>>,
-    depth: u32,
+    pub(super) tops: HashMap<u32, u32>,
+    /// Values that are set on something from outside of it, by the name.
+    pub(super) set: HashMap<(On, Sym), Vec<(u32, At)>>,
+    pub(super) set_known: HashMap<(On, Sym), Terms>,
+    /// Values that a class gets by a name that can't be told.
+    pub(super) unnamed: HashMap<(u32, u32), Vec<(u32, At)>>,
+    /// What else is put into a list or dictionary after it is made.
+    pub(super) more: HashMap<(u32, At), Vec<(u32, At)>>,
+    pub(super) wholes: HashMap<(u32, At), Rc<Whole>>,
+    /// Lists and dictionaries that code which isn't known can change.
+    pub(super) changed: HashSet<(u32, At)>,
+    /// Where names are made that can't be told, by file and line.
+    pub made: BTreeSet<(u32, u32)>,
+    pub(super) children: HashMap<(u32, u32), Vec<(u32, u32)>>,
+    pub(super) depth: u32,
     pub steps: u64,
     /// How much memory the answers take, in bytes.
-    held: usize,
+    pub(super) held: usize,
     /// How large the names were before.
-    before: usize,
-    answers: HashSet<Terms>,
+    pub(super) before: usize,
+    pub(super) answers: HashSet<Terms>,
 }
 
 impl<'p> Program<'p> {
-    pub(super) fn new(modules: &'p [Module], names: &'p mut Names, loose: HashSet<Sym>) -> Self {
-        let mut index: HashMap<_, Vec<u32>> = HashMap::new();
-        let mut alone: HashMap<_, Vec<u32>> = HashMap::new();
-        let mut folders = HashMap::new();
+    pub(super) fn new(
+        modules: &'p [Module],
+        folders: &'p Folders,
+        names: &'p mut Names,
+        loose: HashSet<Sym>,
+    ) -> Self {
+        let mut index: HashMap<_, Rc<Vec<u32>>> = HashMap::new();
+        let mut alone: HashMap<_, Rc<Vec<u32>>> = HashMap::new();
+        let mut files = vec![None; folders.count() as usize];
         for (number, module) in modules.iter().enumerate() {
             let number = number as u32;
-            let mut end = module.parts.iter().rev().cloned();
-            let last = end.next().unwrap_or_default();
-            let before = end.next().unwrap_or_default();
-            alone.entry(last.clone()).or_default().push(number);
-            index.entry((last, before)).or_default().push(number);
-            folders.insert(module.parts.join("/"), number);
+            let last = folders.name(module.place);
+            let before = folders.name(folders.around(module.place));
+            Rc::make_mut(alone.entry(last).or_default()).push(number);
+            Rc::make_mut(index.entry((last, before)).or_default()).push(number);
+            files[module.place as usize] = Some(number);
+        }
+        let mut firsts = vec![0; files.len()];
+        for folder in 1..folders.count() {
+            let around = folders.around(folder);
+            let is_inside = files[around as usize]
+                .is_some_and(|package: u32| modules[package as usize].is_package);
+            firsts[folder as usize] = if is_inside {
+                firsts[around as usize]
+            } else {
+                folder
+            };
         }
         let before = names.size;
         let mut program = Self {
             modules,
             names,
+            folders,
+            files,
+            firsts,
             index,
             alone,
-            folders,
+            set: HashMap::new(),
+            set_known: HashMap::new(),
+            unnamed: HashMap::new(),
+            more: HashMap::new(),
+            wholes: HashMap::new(),
+            changed: HashSet::new(),
+            made: BTreeSet::new(),
             imported: HashMap::new(),
             known: HashMap::new(),
             open: HashMap::new(),
@@ -165,33 +209,33 @@ impl<'p> Program<'p> {
                     continue;
                 };
                 let count = text.split('.').count();
-                let above = modules[file as usize].parts.len() - count;
-                let top = self.top(file);
-                let known = self.tops.entry(top).or_insert(above);
+                let place = modules[file as usize].place;
+                let above = self.folders.depth(place).saturating_sub(count as u32);
+                let first = self.firsts[place as usize];
+                let known = self.tops.entry(first).or_insert(above);
                 *known = above.min(*known);
             }
         }
     }
 
-    /// The first package or file that has this one in it.
-    fn top(&self, module: u32) -> &'p [String] {
-        let parts = &self.modules[module as usize].parts;
-        let mut end = parts.len();
-        while end > 1 {
-            match self.folders.get(&parts[..end - 1].join("/")) {
-                Some(around) if self.modules[*around as usize].is_package => end -= 1,
-                _ => break,
-            }
-        }
-        &parts[..end]
-    }
-
-    /// The name that others import a file by, such as `package.module`. It is the
-    /// same wherever the package is put.
-    pub(super) fn import_name(&self, module: u32) -> &'p [String] {
-        let top = self.top(module);
-        let above = self.tops.get(top).copied().unwrap_or(usize::MAX);
-        &self.modules[module as usize].parts[above.min(top.len().saturating_sub(1))..]
+    /// The name that others import a file by, such as `package.module`, from its
+    /// last part on. It is the same wherever the package is put.
+    pub(super) fn import_name(&self, module: u32) -> Vec<Sym> {
+        let place = self.modules[module as usize].place;
+        let first = self.firsts[place as usize];
+        let least = self.folders.depth(first).saturating_sub(1);
+        let above = self
+            .tops
+            .get(&first)
+            .map_or(least, |above| least.min(*above));
+        let count = self.folders.depth(place) - above;
+        let mut folder = place;
+        let names = (0..count).map(|_| {
+            let name = self.folders.name(folder);
+            folder = self.folders.around(folder);
+            name
+        });
+        names.collect()
     }
 
     /// Whatever is named without calling it can be called by anyone.
@@ -236,10 +280,17 @@ impl<'p> Program<'p> {
             }
         }
         self.children = children;
+        self.forget();
+    }
+
+    /// The answers so far, which lack what was found since.
+    fn forget(&mut self) {
         self.held = 0;
         self.answers.clear();
         self.known.clear();
         self.members.clear();
+        self.set_known.clear();
+        self.wholes.clear();
         self.variables.clear();
     }
 
@@ -294,12 +345,11 @@ impl<'p> Program<'p> {
             } else {
                 called
             };
-            self.held = 0;
-            self.answers.clear();
-            self.known.clear();
-            self.members.clear();
-            self.variables.clear();
+            self.forget();
         }
+        self.sets();
+        self.changes();
+        self.forget();
     }
 
     fn give(
@@ -357,10 +407,9 @@ impl<'p> Program<'p> {
         }
     }
 
-    /// Everything that the value can be.
     /// Keeps an answer, and each that is the same only once. When there are too
     /// many of them, nothing more is looked up, which is reported.
-    fn hold(&mut self, terms: Vec<Term>) -> Terms {
+    pub(super) fn hold(&mut self, terms: Vec<Term>) -> Terms {
         self.held += 32;
         if let Some(known) = self.answers.get(&terms) {
             return known.clone();
@@ -374,6 +423,7 @@ impl<'p> Program<'p> {
         terms
     }
 
+    /// Everything that the value can be.
     pub(super) fn terms(&mut self, module: u32, at: At) -> Terms {
         if let Some(known) = self.known.get(&(module, at)) {
             return known.clone();
@@ -395,37 +445,106 @@ impl<'p> Program<'p> {
         let before = std::mem::replace(&mut self.low, u32::MAX);
         let waiting = self.waiting.len();
         self.depth += 1;
-        let mut out = Vec::new();
-        self.look(module, at, &mut out);
+        let out = self.looked((module, at), &[]);
         self.depth -= 1;
         self.open.remove(&(module, at));
+        if self.low >= depth && self.waiting.len() == waiting {
+            self.known.insert((module, at), out.clone());
+            self.low = before;
+            return out;
+        }
+        self.partial.insert((module, at), (out, self.low));
+        self.waiting.push((module, at));
+        if self.low >= depth {
+            self.low = self.close(waiting, depth);
+        }
+        let out = match self.partial.get(&(module, at)) {
+            Some((out, _)) => out.clone(),
+            None => self.known[&(module, at)].clone(),
+        };
+        self.low = self.low.min(before);
+        out
+    }
+
+    /// Looks at one value, which was these things before.
+    fn looked(&mut self, value: (u32, At), before: &[Term]) -> Terms {
+        let mut out = Vec::new();
+        self.look(value.0, value.1, &mut out);
+        out.splice(..0, before.iter().copied());
         let mut seen = HashSet::new();
         out.retain(|term| seen.insert(*term));
-        self.steps = self.steps.saturating_sub(out.len() as u64);
+        self.steps = self.steps.saturating_sub(out.len() as u64 / 8);
         if out.len() > MAX_TERMS {
+            // Whatever has that many can't be told. Only names stay of interest.
+            out.retain(|term| match term {
+                Term::Text(_) => true,
+                Term::Library { path, .. } => libraries::is_known(self.names.text(*path)),
+                _ => false,
+            });
             out.truncate(MAX_TERMS);
             out.push(Term::Open);
         }
-        let out = self.hold(out);
-        if self.low >= depth {
-            // Whatever was left out in this circle is looked up again, and then
-            // this is known.
-            for key in self.waiting.drain(waiting..) {
-                self.partial.remove(&key);
+        self.hold(out)
+    }
+
+    /// Goes through the values of a circle until none of them gets more, which
+    /// is mostly soon. It gives the lowest depth of what they still wait for.
+    fn close(&mut self, from: usize, depth: u32) -> u32 {
+        let mut low = u32::MAX;
+        for key in &self.waiting[from..] {
+            if let Some((_, low)) = self.partial.get_mut(key) {
+                *low = depth;
             }
-            self.known.insert((module, at), out.clone());
-            self.low = before;
-        } else {
-            self.partial.insert((module, at), (out.clone(), self.low));
-            self.waiting.push((module, at));
-            self.low = self.low.min(before);
         }
-        out
+        self.depth += 1;
+        for round in 1..=MAX_ROUNDS {
+            let mut is_done = true;
+            let mut next = from;
+            // Others can join while it goes on.
+            while next < self.waiting.len() && self.steps > 0 {
+                let key = self.waiting[next];
+                next += 1;
+                self.steps -= 1;
+                let (before, _) = self.partial[&key].clone();
+                self.low = u32::MAX;
+                let mut out = self.looked(key, &before);
+                low = low.min(self.low);
+                if out.len() > before.len() {
+                    is_done = false;
+                    if round == MAX_ROUNDS && !out.contains(&Term::Open) {
+                        let open = out.iter().copied().chain([Term::Open]).collect();
+                        out = self.hold(open);
+                    }
+                    self.partial.insert(key, (out, depth));
+                }
+            }
+            if is_done || low < depth || self.steps == 0 {
+                break;
+            }
+        }
+        self.depth -= 1;
+        if low < depth {
+            // It is a part of a larger one.
+            for key in &self.waiting[from..] {
+                if let Some((_, lowest)) = self.partial.get_mut(key) {
+                    *lowest = low;
+                }
+            }
+            return low;
+        }
+        for key in self.waiting.drain(from..) {
+            if let Some((out, _)) = self.partial.remove(&key) {
+                self.known.insert(key, out);
+            }
+        }
+        u32::MAX
     }
 
     fn look(&mut self, module: u32, at: At, out: &mut Vec<Term>) {
         let here = &self.modules[module as usize];
         match here.nodes[at as usize] {
+            // No name is that long, and this one can be used many times.
+            Node::Text(text) if self.names.text(text).len() > MAX_PATH => out.push(Term::Open),
             Node::Text(text) => out.push(Term::Text(text)),
             Node::Bytes(length) => out.push(Term::Bytes(length)),
             Node::Int(number) => out.push(Term::Int(number)),
@@ -479,11 +598,20 @@ impl<'p> Program<'p> {
                         Term::Many(module, at) => self.items(*module, *at, None, out),
                         Term::Values(module, at) => self.values(*module, *at, out),
                         Term::Pairs(module, at) => {
-                            if let Node::Dict(_, count) =
-                                self.modules[*module as usize].nodes[*at as usize]
-                            {
-                                let pairs = 0..(count / 2).min(1 + MAX_TERMS as u32);
-                                out.extend(pairs.map(|pair| Term::Pair(*module, *at, pair)));
+                            let whole = self.whole(*module, *at);
+                            for (module, at) in whole.parts.iter().copied() {
+                                if let Node::Dict(_, count) =
+                                    self.modules[module as usize].nodes[at as usize]
+                                {
+                                    let pairs = 0..(count / 2).min(1 + MAX_TERMS as u32);
+                                    out.extend(pairs.map(|pair| Term::Pair(module, at, pair)));
+                                }
+                                if self.is_full(out) {
+                                    break;
+                                }
+                            }
+                            if !whole.is_all {
+                                out.push(Term::Open);
                             }
                         }
                         Term::Pair(module, at, pair) => self.pair(*module, *at, *pair, None, out),
@@ -499,6 +627,9 @@ impl<'p> Program<'p> {
                         Term::Values(module, at) => self.values(*module, *at, out),
                         Term::Pair(module, at, pair) => {
                             self.pair(*module, *at, *pair, Some(&index), out);
+                        }
+                        Term::Library { path, from } => {
+                            self.by_name(module, (*path, *from), &index, out);
                         }
                         _ => out.push(Term::Open),
                     }
@@ -537,12 +668,28 @@ impl<'p> Program<'p> {
     fn result(&mut self, function: Term, call: (u32, u32), out: &mut Vec<Term>) {
         match function {
             Term::Library { path, from } => {
-                let text = self.names.text(path);
+                let text = self.names.text(path).to_owned();
+                let text = text.as_str();
                 if let Some(
                     "str" | "list" | "tuple" | "set" | "frozenset" | "sorted" | "reversed" | "iter",
                 ) = text.strip_prefix("builtins.")
                 {
                     return self.same(call, out);
+                }
+                // `object.__new__(cls)`
+                if let (Some(_), Some((_, class))) = (
+                    text.strip_suffix(".__new__"),
+                    self.modules[call.0 as usize].calls[call.1 as usize]
+                        .args
+                        .first(),
+                ) {
+                    for class in self.terms(call.0, *class).iter() {
+                        out.push(match class {
+                            Term::Class(module, class) => Term::Made(*module, *class),
+                            _ => Term::Open,
+                        });
+                    }
+                    return;
                 }
                 let fetched = match text {
                     "importlib.import_module" => Some(true),
@@ -554,6 +701,18 @@ impl<'p> Program<'p> {
                 }
                 if text.len() > MAX_PATH {
                     return out.push(Term::Open);
+                }
+                // `globals().get(name)`
+                let of = text.strip_suffix(".get").or(text.strip_suffix(".pop"));
+                if let Some(of) = of.filter(|of| is_table(of)) {
+                    let of = self.names.of(of);
+                    let args = &self.modules[call.0 as usize].calls[call.1 as usize].args;
+                    let index = args.first().map(|(_, name)| self.terms(call.0, *name));
+                    self.by_name(call.0, (of, from), &index.unwrap_or_default(), out);
+                    if let Some((_, default)) = args.get(1) {
+                        out.extend(self.terms(call.0, *default).iter());
+                    }
+                    return;
                 }
                 let path = format!("{text}()");
                 let path = self.names.of(&path);
@@ -644,6 +803,19 @@ impl<'p> Program<'p> {
     }
 
     fn values(&mut self, module: u32, at: At, out: &mut Vec<Term>) {
+        let whole = self.whole(module, at);
+        for (module, at) in whole.parts.iter().copied() {
+            self.own_values(module, at, out);
+            if self.is_full(out) {
+                break;
+            }
+        }
+        if !whole.is_all {
+            out.push(Term::Open);
+        }
+    }
+
+    fn own_values(&mut self, module: u32, at: At, out: &mut Vec<Term>) {
         let here = &self.modules[module as usize];
         let Node::Dict(from, count) = here.nodes[at as usize] else {
             return out.push(Term::Open);
@@ -700,8 +872,75 @@ impl<'p> Program<'p> {
         }
     }
 
+    /// Something of a module by its name, as in `globals()["name"]`.
+    fn by_name(
+        &mut self,
+        module: u32,
+        of: (Sym, Option<(u32, u32)>),
+        index: &Terms,
+        out: &mut Vec<Term>,
+    ) {
+        let (path, from) = of;
+        let path = self.names.text(path).to_owned();
+        let of = path.strip_suffix(".__dict__");
+        if of.is_none() && path != "builtins" && !is_table(&path) {
+            return out.push(Term::Open);
+        }
+        let args = from.map_or(&[][..], |(module, call)| {
+            &self.modules[module as usize].calls[call as usize].args
+        });
+        for term in index.iter() {
+            let name = match term {
+                Term::Text(name) => *name,
+                Term::Library { path: name, .. }
+                    if path == "sys.modules" && self.names.text(*name) == "builtins.__name__" =>
+                {
+                    out.push(Term::File(module));
+                    continue;
+                }
+                _ => {
+                    out.push(match of {
+                        Some(of) => {
+                            let path = self.names.of(&format!("{of}.*"));
+                            Term::Library { path, from: None }
+                        }
+                        None => Term::Open,
+                    });
+                    continue;
+                }
+            };
+            if !self.names.text(name).split('.').all(is_name) {
+                out.push(Term::Open);
+                continue;
+            }
+            match (path.as_str(), from, args) {
+                ("sys.modules", ..) => {
+                    let path = self.names.text(name).to_owned();
+                    self.outside(module, &path, out);
+                }
+                ("builtins.vars()", Some((module, _)), [(_, object), ..]) => {
+                    for term in self.terms(module, *object).iter() {
+                        self.attribute(module, *term, name, out);
+                    }
+                }
+                ("builtins.globals()", Some((module, _)), _) => {
+                    self.variable(module, 0, name, out);
+                }
+                (_, Some((module, call)), _) if of.is_none() => {
+                    let scope = self.modules[module as usize].calls[call as usize].scope;
+                    self.variable(module, scope, name, out);
+                }
+                _ => {
+                    let path = self.names.of(of.unwrap_or("builtins"));
+                    let object = Term::Library { path, from: None };
+                    self.attribute(module, object, name, out);
+                }
+            }
+        }
+    }
+
     /// Counts one thing out of many, of which more than enough can be there.
-    fn is_full(&mut self, out: &mut Vec<Term>) -> bool {
+    pub(super) fn is_full(&mut self, out: &mut Vec<Term>) -> bool {
         self.steps = self.steps.saturating_sub(1);
         let is_full = out.len() > 8 * MAX_TERMS || self.steps == 0;
         if is_full {
@@ -712,6 +951,20 @@ impl<'p> Program<'p> {
 
     /// What is in a list or dictionary, or in the places that are asked for.
     fn items(&mut self, module: u32, at: At, index: Option<&Terms>, out: &mut Vec<Term>) {
+        let whole = self.whole(module, at);
+        for (module, at) in whole.parts.iter().copied() {
+            self.own_items(module, at, index, out);
+            if self.is_full(out) {
+                break;
+            }
+        }
+        if !whole.is_all {
+            out.push(Term::Open);
+        }
+    }
+
+    /// Those that it is made with.
+    fn own_items(&mut self, module: u32, at: At, index: Option<&Terms>, out: &mut Vec<Term>) {
         let here = &self.modules[module as usize];
         match here.nodes[at as usize] {
             Node::List(from, count) => {
@@ -824,7 +1077,11 @@ impl<'p> Program<'p> {
         }
         self.through_stars(module, name, out);
         if out.is_empty() {
-            let path = format!("builtins.{}", self.names.text(name));
+            let path = match self.names.text(name) {
+                "__builtins__" => "builtins".to_owned(),
+                name if name.len() > MAX_PATH => return out.push(Term::Open),
+                name => format!("builtins.{name}"),
+            };
             let path = self.names.of(&path);
             out.push(Term::Library { path, from: None });
         }
@@ -943,10 +1200,37 @@ impl<'p> Program<'p> {
     }
 
     fn attribute(&mut self, module: u32, of: Term, name: Sym, out: &mut Vec<Term>) {
+        self.own_attribute(module, of, name, out);
+        if let Term::Library { path, .. } = of {
+            if libraries::is_known(self.names.text(path)) {
+                return;
+            }
+        }
+        let first = self.firsts[self.modules[module as usize].place as usize];
+        let on = match (of, owner(of, first)) {
+            // Those of a class are looked up with what it is made from.
+            (_, Some(On::Class(..))) => return,
+            // It could be anything, so only what the same file does counts.
+            (_, None) => return out.extend(self.set(On::Here(module), name).iter()),
+            (Term::File(file), Some(on)) => (on, file),
+            (_, Some(on)) => (on, module),
+        };
+        out.extend(self.set(on.0, name).iter());
+        self.set_on_any(on.1, name, out);
+    }
+
+    /// What is set on something that isn't known, and could be this one.
+    fn set_on_any(&mut self, module: u32, name: Sym, out: &mut Vec<Term>) {
+        let first = self.firsts[self.modules[module as usize].place as usize];
+        out.extend(self.set(On::Any(0), name).iter());
+        out.extend(self.set(On::Any(first), name).iter());
+    }
+
+    fn own_attribute(&mut self, module: u32, of: Term, name: Sym, out: &mut Vec<Term>) {
         match of {
             Term::Library { path, from } => {
                 let path = self.names.text(path);
-                if path.len() > MAX_PATH {
+                if path.len() + self.names.text(name).len() > MAX_PATH {
                     return out.push(Term::Open);
                 }
                 let path = format!("{path}.{}", self.names.text(name));
@@ -964,9 +1248,9 @@ impl<'p> Program<'p> {
                 }
                 // `package.file`
                 let there = &self.modules[other as usize];
-                let inner = format!("{}/{}", there.parts.join("/"), self.names.text(name));
-                match self.folders.get(&inner) {
-                    Some(inner) if there.is_package => out.push(Term::File(*inner)),
+                let inner = self.folders.inner(there.place, name);
+                match inner.and_then(|inner| self.files[inner as usize]) {
+                    Some(inner) if there.is_package => out.push(Term::File(inner)),
                     _ => out.push(Term::Open),
                 }
             }
@@ -1033,17 +1317,19 @@ impl<'p> Program<'p> {
                             Term::Function { module, scope, .. } => {
                                 let kind =
                                     &self.modules[*module as usize].scopes[*scope as usize].kind;
-                                let is_static = matches!(
-                                    kind,
+                                let bound = match kind {
                                     ScopeKind::Function {
-                                        how: How::Static,
-                                        ..
-                                    }
-                                );
+                                        how: How::Static, ..
+                                    } => false,
+                                    ScopeKind::Function {
+                                        how: How::Class, ..
+                                    } => true,
+                                    _ => made,
+                                };
                                 Term::Function {
                                     module: *module,
                                     scope: *scope,
-                                    bound: made && !is_static,
+                                    bound,
                                 }
                             }
                             term => *term,
@@ -1071,6 +1357,21 @@ impl<'p> Program<'p> {
                 );
             }
         }
+        // Functions are mostly not what is set by a name that is made.
+        if !out.iter().any(|term| matches!(term, Term::Function { .. })) {
+            for class in &seen {
+                for (module, value) in self.unnamed.get(class).cloned().unwrap_or_default() {
+                    if self.is_full(&mut out) {
+                        break;
+                    }
+                    out.extend(self.terms(module, value).iter());
+                }
+            }
+        }
+        for (module, class) in &seen {
+            out.extend(self.set(On::Class(*module, *class), name).iter());
+        }
+        self.set_on_any(module, name, &mut out);
         let mut known = HashSet::new();
         out.retain(|term| known.insert(*term));
         if out.is_empty() || open && seen.len() > MAX_TERMS {
@@ -1084,42 +1385,48 @@ impl<'p> Program<'p> {
             let path = self.names.text(path).to_owned();
             return self.outside(module, &path, out);
         }
-        let here = &self.modules[module as usize];
-        // `.` is the folder of the file, which for `__init__` is itself.
-        let up = level as usize - usize::from(here.is_package);
-        let mut parts: Vec<_> = here.parts[..here.parts.len().saturating_sub(up)].to_vec();
-        let path = self.names.text(path);
-        parts.extend(
-            path.split('.')
-                .filter(|part| !part.is_empty())
-                .map(str::to_owned),
-        );
-        if let Some(found) = self.folders.get(&parts.join("/")) {
-            return out.push(Term::File(*found));
+        let path = self.names.text(path).to_owned();
+        if let Some(found) = self.near(module, level, &path) {
+            return out.push(Term::File(found));
         }
         // A folder without a file of its own, or something that isn't here.
+        if level as usize + path.len() > MAX_PATH {
+            return out.push(Term::Open);
+        }
         let path = format!("{}{path}", ".".repeat(level as usize));
         let path = self.names.of(&path);
         out.push(Term::Library { path, from: None });
     }
 
+    /// The file by a path that begins at another one.
+    fn near(&mut self, module: u32, level: u32, path: &str) -> Option<u32> {
+        let here = &self.modules[module as usize];
+        // `.` is the folder of the file, which for `__init__` is itself.
+        let up = level as usize - usize::from(here.is_package);
+        let depth = self.folders.depth(here.place) as usize;
+        self.steps = self.steps.saturating_sub(up.min(depth) as u64);
+        let mut folder = self.folders.up(here.place, up);
+        for part in path.split('.').filter(|part| !part.is_empty()) {
+            let part = self.names.of(part);
+            folder = self.folders.inner(folder, part)?;
+        }
+        self.files[folder as usize]
+    }
+
     /// Something by its whole path: of a file here, or of a library.
     fn outside(&mut self, module: u32, path: &str, out: &mut Vec<Term>) {
-        let path = if let Some(rest) = path.strip_prefix('.') {
+        if path.len() > MAX_PATH {
+            return out.push(Term::Open);
+        }
+        if path.starts_with('.') {
             // Goes on in a folder that has no file of its own.
-            let level = path.len() - rest.trim_start_matches('.').len();
-            let here = &self.modules[module as usize];
-            let up = level - usize::from(here.is_package);
-            let mut parts: Vec<_> = here.parts[..here.parts.len().saturating_sub(up)].to_vec();
-            let inner = rest.trim_start_matches('.').split('.');
-            parts.extend(inner.filter(|part| !part.is_empty()).map(str::to_owned));
-            if let Some(found) = self.folders.get(&parts.join("/")) {
-                return out.push(Term::File(*found));
+            let rest = path.trim_start_matches('.');
+            let level = path.len() - rest.len();
+            if let Some(found) = self.near(module, level as u32, rest) {
+                return out.push(Term::File(found));
             }
-            self.names.of(path)
-        } else {
-            self.names.of(path)
-        };
+        }
+        let path = self.names.of(path);
         let found = match self.imported.get(&(module, path)) {
             Some(known) => *known,
             None => {
@@ -1137,58 +1444,64 @@ impl<'p> Program<'p> {
     /// The file that an import with this path would run, among several with that
     /// name the one that is closest.
     fn find(&mut self, module: u32, path: Sym) -> Option<u32> {
-        let parts: Vec<_> = self
-            .names
-            .text(path)
-            .split('.')
-            .map(str::to_owned)
-            .collect();
-        let here = &self.modules[module as usize];
-        let is_library = libraries::is_known(&parts[0]);
-        let last = parts.last()?.clone();
-        let candidates: Vec<u32> = match parts.len() {
-            1 => self.alone.get(&last).cloned().unwrap_or_default(),
-            count => {
-                let before = parts[count - 2].clone();
-                self.index.get(&(last, before)).cloned().unwrap_or_default()
-            }
+        let path = self.names.text(path).to_owned();
+        let is_library = libraries::is_known(&path);
+        let parts: Vec<_> = path.split('.').map(|part| self.names.of(part)).collect();
+        let candidates = match parts[..] {
+            [last] => self.alone.get(&last),
+            [.., before, last] => self.index.get(&(last, before)),
+            [] => None,
         };
-        self.steps = self.steps.saturating_sub(candidates.len() as u64);
-        let mut best: Option<(usize, u32)> = None;
-        for number in candidates {
-            let there = &self.modules[number as usize];
-            let Some(root) = there.parts.len().checked_sub(parts.len()) else {
-                continue;
-            };
-            if there.parts[root..] != parts {
-                continue;
-            }
-            let folder = &there.parts[..root];
+        let candidates = candidates.cloned()?;
+        let here = self.modules[module as usize].place;
+        let folders = self.folders;
+        let mut best: Option<(u32, u32)> = None;
+        for number in candidates.iter() {
+            let there = &self.modules[*number as usize];
+            let mut root = there.place;
+            // The first folder of the path.
+            let mut first = root;
+            let is_same = folders.depth(root) as usize >= parts.len()
+                && parts.iter().rev().all(|part| {
+                    first = root;
+                    root = folders.around(root);
+                    folders.name(first) == *part
+                });
+            self.steps = self.steps.saturating_sub(parts.len() as u64);
             // A file of a package isn't found by its own name alone.
-            if self.folders.contains_key(&folder.join("/")) {
+            if !is_same || self.files[root as usize].is_some() {
                 continue;
             }
-            let shared = |other: &[String]| {
-                let same = other.iter().zip(folder).take_while(|(a, b)| a == b);
-                same.count()
-            };
-            let common = shared(&here.parts);
+            let (common, steps) = folders.shared(here, root);
+            self.steps = self.steps.saturating_sub(steps);
+            if self.steps == 0 {
+                break;
+            }
             if is_library {
                 // The library itself is what is meant, unless the program has a
                 // file of that name where Python looks first.
-                let first = root + 1;
-                let inside =
-                    here.parts.len() >= first && here.parts[..first] == there.parts[..first];
-                if common < root || there.installed && !inside {
+                let is_inside = || {
+                    let (common, _) = folders.shared(here, first);
+                    common == folders.depth(first)
+                };
+                if common < folders.depth(root) || there.installed && !is_inside() {
                     continue;
                 }
             }
             if best.is_none_or(|(known, _)| common > known) {
-                best = Some((common, number));
+                best = Some((common, *number));
             }
         }
         best.map(|(_, number)| number)
     }
+}
+
+/// Whether it has the names of files or modules, with what they stand for.
+pub(super) fn is_table(path: &str) -> bool {
+    matches!(
+        path,
+        "sys.modules" | "builtins.globals()" | "builtins.locals()" | "builtins.vars()"
+    )
 }
 
 /// Whether it could be written as a name in a program.

@@ -8,7 +8,9 @@
 //! and so is code that a program only makes when it runs.
 
 mod ask;
+mod changes;
 mod flow;
+mod folders;
 mod lexer;
 mod libraries;
 mod module;
@@ -17,13 +19,16 @@ mod parser;
 use super::{settings, Cryptography, File, Look};
 use aho_corasick::AhoCorasick;
 use flow::Program;
+use folders::Folders;
 use module::{Builder, Module};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::LazyLock,
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// A text of a program by its number.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -59,6 +64,9 @@ impl Names {
 pub(super) struct Later {
     names: Names,
     modules: Vec<Module>,
+    folders: Option<Folders>,
+    /// There was no memory left for the last file.
+    is_full: bool,
     /// Every name in the files that are only read for what others take from
     /// them: what they call isn't known.
     loose: HashSet<Sym>,
@@ -233,16 +241,22 @@ fn sip_hash(rounds: usize, key: u64, bytes: &[u8]) -> u64 {
 /// ASCII can be a part of another letter could hide what is there.
 fn decoded(bytes: &[u8]) -> Result<String, String> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let declared = bytes.split(|byte| *byte == b'\n').take(2).find_map(|line| {
-        let line = String::from_utf8_lossy(line.trim_ascii_start());
-        let line = line.strip_prefix('#')?;
-        let after = &line[line.find("coding")? + "coding".len()..];
-        let after = after.strip_prefix([':', '='])?.trim_start();
-        let is_name = |c: &char| c.is_ascii_alphanumeric() || "-_.".contains(*c);
-        let name: String = after.chars().take_while(is_name).collect();
-        Some(name.to_ascii_lowercase().replace('_', "-"))
+    let mut declared = bytes.split(|byte| *byte == b'\n').take(2).flat_map(|line| {
+        let line = String::from_utf8_lossy(line.trim_ascii_start()).into_owned();
+        let is_comment = line.starts_with('#');
+        // The first with a name behind it counts for Python.
+        let all = line.split("coding").skip(1).filter_map(|after| {
+            let after = after
+                .strip_prefix([':', '='])?
+                .trim_start_matches([' ', '\t']);
+            let is_name = |c: &char| c.is_ascii_alphanumeric() || "-_.".contains(*c);
+            let name: String = after.chars().take_while(is_name).collect();
+            (!name.is_empty()).then(|| name.to_ascii_lowercase().replace('_', "-"))
+        });
+        let all: Vec<_> = all.filter(|_| is_comment).collect();
+        all
     });
-    let name = declared.unwrap_or_else(|| "utf-8".to_owned());
+    let name = declared.next().unwrap_or_else(|| "utf-8".to_owned());
     let text = match name.as_str() {
         "utf-8" | "utf8" | "utf-8-sig" | "u8" => std::str::from_utf8(bytes).ok().map(str::to_owned),
         "ascii" | "us-ascii" | "latin-1" | "latin1" | "l1" | "koi8-r" | "koi8-u" => {
@@ -258,16 +272,6 @@ fn decoded(bytes: &[u8]) -> Result<String, String> {
     };
     text.filter(|text| !text.contains('\0'))
         .ok_or_else(|| DAMAGED.to_owned())
-}
-
-/// Python takes some letters for others, so that a name can be `hashlib` and
-/// look like it, and still have none of its letters.
-fn has_double_letters(text: &str) -> bool {
-    text.chars().any(|letter| {
-        matches!(letter, '\u{aa}' | '\u{ba}' | '\u{17f}' | '\u{1d2c}'..='\u{1d6a}'
-            | '\u{2071}'..='\u{209c}' | '\u{2100}'..='\u{2188}' | '\u{2c7c}' | '\u{2c7d}'
-            | '\u{fb00}'..='\u{fb06}' | '\u{ff21}'..='\u{ff5a}' | '\u{1d400}'..='\u{1d7ff}')
-    })
 }
 
 /// Whether anything in it could be about cryptography, or about code that is only
@@ -362,10 +366,6 @@ fn names_cryptography(text: &str) -> bool {
                 "8000000080008008",
                 "0x77",
                 "32-byte k",
-                "exec(",
-                "exec (",
-                "eval(",
-                "eval (",
                 "__import__",
                 "import_module",
                 "__dict__",
@@ -435,61 +435,51 @@ pub(super) fn notebook(into: &mut Cryptography, file: &File) -> Look {
 }
 
 fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
+    if into.python.is_full {
+        return Err(FULL.into());
+    }
     if text.len() > MAX_SOURCE {
         return Err("is more Python in one file than is read".into());
     }
     let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
-    let mut words = tokens
-        .iter()
-        .filter(|token| token.kind == lexer::Kind::Name);
-    if !text.is_ascii()
-        && words.any(|word| has_double_letters(&text[word.start as usize..word.end as usize]))
-    {
-        into.missed(
-            file.path,
-            "has letters that Python takes for others, so a name in it may not be told",
-        );
-    }
+    let words = || {
+        let names = tokens
+            .iter()
+            .filter(|token| token.kind == lexer::Kind::Name);
+        names.map(|word| &text[word.start as usize..word.end as usize])
+    };
     let names = &mut into.python.names;
     let before = names.size + into.python.loose.len() * 2 * size_of::<Sym>();
     let body = parser::parse(text, &tokens, names).map_err(|_| DAMAGED)?;
-    let light = !names_cryptography(text);
+    let hides = |word: &str| {
+        // A name can be `hashlib` and have none of its letters.
+        !word.is_ascii() && spelled(word) != word
+            || matches!(
+                word,
+                "exec" | "eval" | "globals" | "locals" | "vars" | "modules" | "builtins"
+            )
+            || word == "__builtins__"
+    };
+    let light = !names_cryptography(text) && !words().any(hides);
     if light {
-        let words = tokens
-            .iter()
-            .filter(|token| token.kind == lexer::Kind::Name);
-        let words = words.map(|word| names.of(&text[word.start as usize..word.end as usize]));
+        let words = words().map(|word| names.of(&spelled(word)));
         into.python.loose.extend(words);
     }
     drop(tokens);
-    let mut parts: Vec<_> = file.path.split('/').map(str::to_owned).collect();
-    let last = parts.pop().unwrap_or_default();
-    let stem = last.rsplit_once('.').map_or(&*last, |(stem, _)| stem);
+    let (folders, last) = file.path.rsplit_once('/').unwrap_or(("", file.path));
+    let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
     let is_package = stem == "__init__";
-    if !is_package {
-        parts.push(stem.to_owned());
-    }
-    let is_installed = |part: &String| {
-        matches!(
-            part.as_str(),
-            "site-packages" | "dist-packages" | "_vendor" | "vendored"
-        ) || part.strip_prefix("python").is_some_and(|version| {
-            version.contains('.') && version.starts_with(|c: char| c.is_ascii_digit())
-        })
-    };
-    let known = |part: &String| {
-        !into.packages.is_empty()
-            && into
-                .packages
-                .contains(&part.to_lowercase().replace('_', "-"))
-    };
-    let folders = &parts[..parts.len().saturating_sub(usize::from(!is_package))];
-    let installed = folders.iter().any(|part| is_installed(part) || known(part));
+    let parts = folders.split('/').filter(|_| !folders.is_empty());
+    let parts = parts.chain((!is_package).then_some(stem));
+    let folders = &mut into.python.folders;
+    let folders = folders.get_or_insert_with(|| Folders::new(names));
+    let (place, new) = folders.add(parts, names);
     let module = Module {
         path: file.path.to_owned(),
-        parts,
+        place,
         is_package,
-        installed,
+        installed: false,
+        light,
         nodes: Vec::new(),
         lists: Vec::new(),
         calls: Vec::new(),
@@ -499,12 +489,14 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         imports: Vec::new(),
         mentions: Vec::new(),
         constants: Vec::new(),
-        runs: Vec::new(),
+        puts: Vec::new(),
+        sets: Vec::new(),
     };
     let module = Builder::new(module, names, light).file(body);
     let after = into.python.names.size + into.python.loose.len() * 2 * size_of::<Sym>();
-    let size = module.size() + after - before;
+    let size = module.size() + new * folders::SIZE + after - before;
     if !into.keep(size) {
+        into.python.is_full = true;
         return Err(FULL.into());
     }
     into.python.modules.push(module);
@@ -526,34 +518,72 @@ pub(super) fn finish(into: &mut Cryptography) {
     if later.modules.is_empty() && later.needs.is_empty() {
         return;
     }
-    let modules = std::mem::take(&mut later.modules);
+    let mut modules = std::mem::take(&mut later.modules);
+    let names = &mut later.names;
+    let folders = later.folders.unwrap_or_else(|| Folders::new(names));
+    // What is in one that was installed, and what is of a library.
+    let mut installed = vec![false];
+    for folder in 1..folders.count() {
+        let name = names.text(folders.name(folder));
+        let is_known = !into.packages.is_empty()
+            && into
+                .packages
+                .contains(&name.to_lowercase().replace('_', "-"));
+        let is_installed = installed[folders.around(folder) as usize];
+        installed.push(is_installed || is_known || is_for_packages(name));
+    }
     // The code of a library is mostly in files that aren't Python.
-    let packages: HashSet<&[String]> = modules
-        .iter()
-        .filter(|module| module.is_package)
-        .map(|module| &module.parts[..])
-        .collect();
-    let mut offered: BTreeMap<&str, Vec<&[String]>> = BTreeMap::new();
-    for module in &modules {
-        let Some((name, folder)) = module.parts.split_last() else {
-            continue;
+    let packages = modules.iter().filter(|module| module.is_package);
+    let packages: HashSet<u32> = packages.map(|module| module.place).collect();
+    let mut offered: BTreeSet<&str> = BTreeSet::new();
+    let mut of_library = vec![false; folders.count() as usize];
+    for module in &mut modules {
+        let around = folders.around(module.place);
+        let folder = if module.is_package {
+            module.place
+        } else {
+            around
         };
-        if module.is_package && libraries::is_library(name) && !packages.contains(folder) {
-            if !offered.contains_key(&**name) {
+        module.installed = installed[folder as usize];
+        let name = names.text(folders.name(module.place));
+        if module.is_package && libraries::is_library(name) && !packages.contains(&around) {
+            if offered.insert(name) {
                 into.missed(&module.path, super::LIBRARY);
             }
-            offered.entry(name).or_default().push(&module.parts);
+            of_library[module.place as usize] = true;
         }
     }
+    for folder in 1..folders.count() {
+        let is_inside = of_library[folders.around(folder) as usize];
+        of_library[folder as usize] |= is_inside;
+    }
     for (library, path) in &later.needs {
-        if !offered.contains_key(library) {
+        if !offered.contains(library) {
             into.missed(
                 path,
                 format!("needs the cryptography library {library}, which is not in the artifact"),
             );
         }
     }
-    let offered: Vec<_> = offered.into_values().flatten().collect();
-    let program = Program::new(&modules, &mut later.names, later.loose);
-    ask::everything(into, program, &offered);
+    let program = Program::new(&modules, &folders, &mut later.names, later.loose);
+    ask::everything(into, program, &of_library);
+}
+
+/// The folders that packages are installed to.
+fn is_for_packages(name: &str) -> bool {
+    matches!(
+        name,
+        "site-packages" | "dist-packages" | "_vendor" | "vendored"
+    ) || name.strip_prefix("python").is_some_and(|version| {
+        version.contains('.') && version.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// A name as Python reads it, which takes some letters for others.
+fn spelled(name: &str) -> Cow<'_, str> {
+    if name.is_ascii() {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.nfkc().collect())
+    }
 }

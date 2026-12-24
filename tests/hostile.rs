@@ -222,6 +222,36 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "long text, many places",
+            format!(
+                "{import}a=\"{}\"\n{}",
+                "z".repeat(3_000_000),
+                each(20_000, &|n| format!(
+                    "b{n}=a\nhashlib.new(b{n})\ngetattr(hashlib,b{n})()\n__import__(b{n})\n"
+                ))
+            ),
+        ),
+        (
+            "set from outside",
+            format!(
+                "{import}class C: pass\n{}",
+                each(20_000, &|n| format!(
+                    "def f{n}(a):\n a.x=\"{n}\"\n a.x=a.x\n hashlib.new(a.x)\n"
+                ))
+            ),
+        ),
+        (
+            "lists in lists",
+            format!(
+                "{import}a0=[\"md5\"]\n{}",
+                each(20_000, &|n| format!(
+                    "a{}=[a{n},a{n}]\na{n}.append(a{})\na0.extend(a{n})\nhashlib.new(a{n}[0])\n",
+                    n + 1,
+                    n / 2
+                ))
+            ),
+        ),
+        (
             "many reasons",
             format!(
                 "{import}{}",
@@ -259,6 +289,25 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
         .collect();
     let said = is_cheap("stars.zip", &zip(&files));
     assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn python_files_in_deep_folders_are_cheap() {
+    let deep = |number: usize| format!("{}m{number}.py", "a/".repeat(2_000));
+    let files: Vec<_> = (0..4_000)
+        .map(|n| {
+            let program = format!(
+                "import hashlib, m{0}\nfrom . import m{0} as b\nb.md5()\n",
+                n / 2
+            );
+            (deep(n), program)
+        })
+        .collect();
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&name[..], text.as_bytes()))
+        .collect();
+    is_cheap("deep.zip", &zip(&files));
 }
 
 #[test]

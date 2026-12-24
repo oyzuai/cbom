@@ -105,6 +105,7 @@ pub(super) enum Stmt {
     },
     Return(Expr),
     Global(Vec<Sym>),
+    Nonlocal(Vec<Sym>),
 }
 
 /// How deep the tree may get. Whoever goes through it does so by calling itself.
@@ -121,6 +122,8 @@ pub(super) struct Parser<'s, 'n> {
     height: u32,
     /// In the pattern of a `case`, where `as` can stand anywhere.
     pattern: bool,
+    /// The names behind `as` in it.
+    captured: Vec<Sym>,
 }
 
 type Got<T> = Result<T, Bad>;
@@ -134,6 +137,7 @@ pub(super) fn parse(text: &str, tokens: &[Token], names: &mut Names) -> Got<Vec<
         depth: 0,
         height: 0,
         pattern: false,
+        captured: Vec::new(),
     };
     let mut out = Vec::new();
     while parser.kind() != Kind::End {
@@ -204,7 +208,7 @@ impl<'s> Parser<'s, '_> {
             return Err(Bad);
         }
         self.at += 1;
-        Ok(self.names.of(text))
+        Ok(self.names.of(&super::spelled(text)))
     }
 
     fn statement(&mut self, out: &mut Vec<Stmt>) -> Got<()> {
@@ -265,7 +269,8 @@ impl<'s> Parser<'s, '_> {
                     let kinds = self.list("")?;
                     out.push(Stmt::Expr(kinds));
                     if self.eat("as") {
-                        self.name()?;
+                        let name = self.name()?;
+                        out.push(self.unknown(name));
                     }
                 }
                 self.block(out)?;
@@ -343,6 +348,12 @@ impl<'s> Parser<'s, '_> {
         self.is(end).then_some(()).ok_or(Bad)
     }
 
+    /// The name gets a value that can't be told.
+    fn unknown(&self, name: Sym) -> Stmt {
+        let target = Expr::Name(name, self.line());
+        Stmt::Assign(vec![target], Expr::Other(Vec::new()))
+    }
+
     /// `match` is only a keyword where a block of cases follows.
     fn matches(&mut self, out: &mut Vec<Stmt>) -> Got<bool> {
         let (start, depth) = (self.at, self.depth);
@@ -363,7 +374,11 @@ impl<'s> Parser<'s, '_> {
             self.pattern = true;
             let pattern = self.list("if");
             self.pattern = false;
-            out.push(Stmt::Expr(pattern?));
+            let pattern = pattern?;
+            let mut names = std::mem::take(&mut self.captured);
+            captures(&pattern, &mut names);
+            out.extend(names.into_iter().map(|name| self.unknown(name)));
+            out.push(Stmt::Expr(pattern));
             if self.eat("if") {
                 let test = self.named()?;
                 out.push(Stmt::Expr(test));
@@ -500,9 +515,10 @@ impl<'s> Parser<'s, '_> {
                 while self.eat(",") {
                     names.push(self.name()?);
                 }
-                if text == "global" {
-                    out.push(Stmt::Global(names));
-                }
+                out.push(match text {
+                    "global" => Stmt::Global(names),
+                    _ => Stmt::Nonlocal(names),
+                });
             }
             "return" => {
                 self.at += 1;
@@ -756,7 +772,8 @@ impl<'s> Parser<'s, '_> {
             value = Expr::Either(vec![value, other], Some(Box::new(test)));
         }
         if self.pattern && self.eat("as") {
-            self.name()?;
+            let name = self.name()?;
+            self.captured.push(name);
         }
         Ok(value)
     }
@@ -1203,4 +1220,18 @@ fn unescaped(text: &str, bytes: bool) -> String {
         }
     }
     out
+}
+
+/// The names that a pattern gives a part of the value to.
+fn captures(pattern: &Expr, out: &mut Vec<Sym>) {
+    match pattern {
+        Expr::Name(name, _) => out.push(*name),
+        Expr::Spread(inner) => captures(inner, out),
+        Expr::List(all) | Expr::Other(all) | Expr::Either(all, _) => {
+            all.iter().for_each(|one| captures(one, out));
+        }
+        Expr::Dict(pairs) => pairs.iter().for_each(|(_, value)| captures(value, out)),
+        Expr::Call(call) => call.args.iter().for_each(|(_, one)| captures(one, out)),
+        _ => {}
+    }
 }

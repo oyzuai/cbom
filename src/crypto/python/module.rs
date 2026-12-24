@@ -5,7 +5,7 @@ use super::{
     parser::{Call, Def, Expr, Pass, Stmt, Take},
     Names, Sym,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The place of a value among those of its file.
 pub(super) type At = u32;
@@ -69,6 +69,8 @@ pub(super) enum ScopeKind {
 pub(super) enum How {
     Plain,
     Static,
+    /// Its first parameter is the class.
+    Class,
     /// Read like a value.
     Property,
 }
@@ -88,14 +90,34 @@ pub(super) struct Mention {
     pub renamed: bool,
 }
 
+/// `into[key] = …`, or a method that does the same.
+pub(super) struct Put {
+    pub into: At,
+    /// A list or dictionary with what is new in it.
+    pub more: At,
+    pub line: u32,
+}
+
+/// `object.name = value`
+pub(super) struct Set {
+    pub object: At,
+    /// None if the name can't be told.
+    pub name: Option<Sym>,
+    pub value: At,
+    /// It is set on the first parameter of a method.
+    pub own: bool,
+}
+
 pub(super) struct Module {
     /// Where the file is.
     pub path: String,
-    /// The archive or folder it is in, and its folders and name from there on.
-    pub parts: Vec<String>,
+    /// Its folder and name, from the archive or folder it is in on.
+    pub place: u32,
     pub is_package: bool,
     /// It belongs to something that was installed beside the program.
     pub installed: bool,
+    /// Only what other files can use of it was read.
+    pub light: bool,
     pub nodes: Vec<Node>,
     pub lists: Vec<At>,
     pub calls: Vec<Asks>,
@@ -107,8 +129,10 @@ pub(super) struct Module {
     pub mentions: Vec<Mention>,
     /// Numbers and texts that are parts of an algorithm.
     pub constants: Vec<(&'static str, u32, u32)>,
-    /// Where it runs code that isn't written in it.
-    pub runs: Vec<u32>,
+    /// What is put into lists and dictionaries, wherever they come from.
+    pub puts: Vec<Put>,
+    /// What is set on objects of any class, and on files.
+    pub sets: Vec<Set>,
 }
 
 impl Module {
@@ -120,6 +144,8 @@ impl Module {
     /// About how much memory it takes.
     pub(super) fn size(&self) -> usize {
         self.path.len() * 2
+            + self.puts.len() * size_of::<Put>()
+            + self.sets.len() * size_of::<Set>()
             + self.nodes.len() * size_of::<Node>()
             + self.lists.len() * 4
             + self.calls.len() * size_of::<Asks>()
@@ -146,6 +172,7 @@ pub(super) struct Builder<'n> {
     pub module: Module,
     names: &'n mut Names,
     globals: HashSet<(u32, Sym)>,
+    nonlocals: BTreeSet<(u32, Sym)>,
     /// Only what other files can use: this one names no cryptography.
     light: bool,
     scope: u32,
@@ -159,6 +186,7 @@ impl<'n> Builder<'n> {
             module,
             names,
             globals: HashSet::new(),
+            nonlocals: BTreeSet::new(),
             light,
             scope: 0,
             line: 1,
@@ -173,7 +201,35 @@ impl<'n> Builder<'n> {
             kind: ScopeKind::File,
         });
         self.body(body);
+        self.hand_out();
         self.module
+    }
+
+    /// `nonlocal` names are those of a function around, which can get them after
+    /// this one. The inner functions come first, since they have larger numbers.
+    fn hand_out(&mut self) {
+        let module = &mut self.module;
+        for (scope, name) in std::mem::take(&mut self.nonlocals).into_iter().rev() {
+            let Some(values) = module.defs.remove(&(scope, name)) else {
+                continue;
+            };
+            let mut around = module.scopes[scope as usize].around;
+            while around != 0 {
+                let is_function = matches!(
+                    module.scopes[around as usize].kind,
+                    ScopeKind::Function { .. }
+                );
+                if is_function && module.defs.contains_key(&(around, name)) {
+                    break;
+                }
+                around = module.scopes[around as usize].around;
+            }
+            module
+                .defs
+                .entry((around, name))
+                .or_default()
+                .extend(values);
+        }
     }
 
     fn node(&mut self, node: Node) -> At {
@@ -291,6 +347,11 @@ impl<'n> Builder<'n> {
                 self.globals
                     .extend(names.into_iter().map(|name| (scope, name)));
             }
+            Stmt::Nonlocal(names) => {
+                let scope = self.scope;
+                self.nonlocals
+                    .extend(names.into_iter().map(|name| (scope, name)));
+            }
         }
     }
 
@@ -340,9 +401,13 @@ impl<'n> Builder<'n> {
                 if let Some(class) = of {
                     let values = self.module.defs.entry((class, name)).or_default();
                     values.push(value);
+                    let object = self.target(*object);
+                    self.sets(object, Some(name), value, true);
                 } else {
-                    let object = self.quietly(Expr::Attr(object, name, line));
-                    self.mention(object, line, true);
+                    let object = self.target(*object);
+                    self.sets(object, Some(name), value, false);
+                    let whole = self.node(Node::Attr(object, name));
+                    self.mention(whole, line, true);
                 }
             }
             Expr::Spread(inner) => self.assign(*inner, value),
@@ -350,16 +415,82 @@ impl<'n> Builder<'n> {
             Expr::Index(both) => {
                 let owner = self.owner(&both.0);
                 let (of, key) = *both;
-                self.quietly(of);
+                if self.is_names(&of, &key, value) {
+                    return;
+                }
+                let into = self.target(of);
+                // `names[1:] = others`
+                let is_many = matches!(key, Expr::Other(_));
                 let key = self.value(key);
-                let (from, count) = self.all(&[key, value]);
-                let one = self.node(Node::Dict(from, count));
+                let one = if is_many {
+                    value
+                } else {
+                    let (from, count) = self.all(&[key, value]);
+                    self.node(Node::Dict(from, count))
+                };
                 self.adds(owner, one, value);
+                self.puts(into, one);
             }
             other => {
                 self.value(other);
             }
         }
+    }
+
+    /// Something whose attribute or part is set.
+    fn target(&mut self, expr: Expr) -> At {
+        match expr {
+            Expr::Name(..) | Expr::Attr(..) => self.part(expr),
+            Expr::Index(both) => {
+                let (of, key) = *both;
+                let (of, key) = (self.target(of), self.value(key));
+                self.node(Node::Index(of, key))
+            }
+            other => self.value(other),
+        }
+    }
+
+    fn puts(&mut self, into: At, more: At) {
+        let line = self.line;
+        self.module.puts.push(Put { into, more, line });
+    }
+
+    fn sets(&mut self, object: At, name: Option<Sym>, value: At, own: bool) {
+        self.module.sets.push(Set {
+            object,
+            name,
+            value,
+            own,
+        });
+    }
+
+    /// `globals()["name"] = value` only sets that name, and a file can put
+    /// something in its own place.
+    fn is_names(&mut self, of: &Expr, key: &Expr, value: At) -> bool {
+        let is_own = matches!(key, Expr::Name(name, _) if self.names.text(*name) == "__name__");
+        if let Expr::Attr(object, name, _) = of {
+            let of = match &**object {
+                Expr::Name(of, _) => self.names.text(*of),
+                _ => "",
+            };
+            return is_own && of == "sys" && self.names.text(*name) == "modules";
+        }
+        let (Expr::Call(call), Expr::Text(name)) = (of, key) else {
+            return false;
+        };
+        let Expr::Name(function, _) = call.function else {
+            return false;
+        };
+        let scope = match self.names.text(function) {
+            "globals" => 0,
+            "locals" | "vars" => self.scope,
+            _ => return false,
+        };
+        if call.args.is_empty() {
+            let values = self.module.defs.entry((scope, *name)).or_default();
+            values.push(value);
+        }
+        call.args.is_empty()
     }
 
     /// Where a name is kept whose list or dictionary something is put into.
@@ -417,7 +548,8 @@ impl<'n> Builder<'n> {
             };
             match last {
                 "staticmethod" => how = How::Static,
-                "classmethod" | "abstractmethod" | "override" => {}
+                "classmethod" => how = How::Class,
+                "abstractmethod" | "override" => {}
                 "property" | "cached_property" | "lazy_property" => how = How::Property,
                 _ => is_wrapped = true,
             }
@@ -427,6 +559,11 @@ impl<'n> Builder<'n> {
             self.module.scopes[self.scope as usize].kind,
             ScopeKind::Class { .. }
         );
+        let name = self.names.text(def.name);
+        // These get the class without being told to.
+        if in_class && matches!(name, "__new__" | "__init_subclass__" | "__class_getitem__") {
+            how = How::Class;
+        }
         let scope = self.module.scopes.len() as u32;
         let params = def.params.iter().map(|param| (param.name, param.take));
         self.module.scopes.push(Scope {
@@ -444,7 +581,10 @@ impl<'n> Builder<'n> {
             let mut values: Vec<_> = default.into_iter().collect();
             values.extend(kind.map(|kind| self.node(Node::OfType(kind))));
             values.push(if index == 0 && in_class && how != How::Static {
-                self.node(Node::Made(self.scope))
+                self.node(match how {
+                    How::Class => Node::Class(self.scope),
+                    _ => Node::Made(self.scope),
+                })
             } else if is_wrapped || param.take == Take::Rest {
                 self.node(Node::Open)
             } else {
@@ -627,6 +767,15 @@ impl<'n> Builder<'n> {
         self.node(node)
     }
 
+    /// `setattr(object, name, value)`
+    fn set_by(&mut self, object: At, name: At, value: At) {
+        let name = match self.module.nodes[name as usize] {
+            Node::Text(name) => Some(name),
+            _ => None,
+        };
+        self.sets(object, name, value, false);
+    }
+
     fn constant(&mut self, name: &'static str) {
         let known = self.module.constants.iter().any(|(one, _, _)| *one == name);
         if !known {
@@ -640,8 +789,12 @@ impl<'n> Builder<'n> {
             Expr::Name(name, _) => Some(self.names.text(*name).to_owned()),
             _ => None,
         };
+        let mut attributes = false;
         let grows = match &call.function {
             Expr::Attr(object, method, _) => {
+                // `object.__dict__.update(…)`
+                attributes = matches!(&**object, Expr::Attr(_, name, _)
+                    if self.names.text(*name) == "__dict__");
                 let method = self.names.text(*method);
                 const METHODS: [&str; 7] = [
                     "append",
@@ -668,18 +821,58 @@ impl<'n> Builder<'n> {
             .map(|(pass, value)| (pass, self.value(value)))
             .collect();
         let first = args.first().map(|(_, value)| *value);
-        if let (Some((method, Some(owner))), [.., (Pass::Place, last)]) = (grows, &args[..]) {
-            let last = *last;
-            let more = match method {
-                "extend" | "update" => last,
-                "setdefault" => {
-                    let (from, count) = self.all(&[args[0].1, last]);
-                    self.node(Node::Dict(from, count))
+        let mut all = Vec::new();
+        match (grows.map(|(method, _)| method), &args[..]) {
+            (Some("extend" | "update"), args) => {
+                let mut named = Vec::new();
+                for (pass, value) in args {
+                    match pass {
+                        Pass::Name(name) => {
+                            named.push(self.node(Node::Text(*name)));
+                            named.push(*value);
+                        }
+                        _ => all.push(*value),
+                    }
                 }
-                _ => {
-                    let (from, count) = self.all(&[last]);
-                    self.node(Node::List(from, count))
+                if !named.is_empty() {
+                    let (from, count) = self.all(&named);
+                    all.push(self.node(Node::Dict(from, count)));
                 }
+            }
+            (Some("setdefault"), [(_, key), (_, value)]) => {
+                let (from, count) = self.all(&[*key, *value]);
+                all.push(self.node(Node::Dict(from, count)));
+            }
+            (Some(_), [.., (Pass::Place, last)]) => {
+                let (from, count) = self.all(&[*last]);
+                all.push(self.node(Node::List(from, count)));
+            }
+            _ => {}
+        }
+        let into = match self.module.nodes[function as usize] {
+            Node::Attr(into, _) => into,
+            _ => function,
+        };
+        for more in all {
+            let of = match self.module.nodes[into as usize] {
+                Node::Attr(of, _) if attributes => Some(of),
+                _ => None,
+            };
+            match (of, self.module.nodes[more as usize]) {
+                (Some(object), Node::Dict(from, count)) => {
+                    let pairs = self.module.part(from, count).to_vec();
+                    for pair in pairs.as_chunks::<2>().0 {
+                        self.set_by(object, pair[0], pair[1]);
+                    }
+                }
+                (Some(object), _) => {
+                    let open = self.node(Node::Open);
+                    self.sets(object, None, open, false);
+                }
+                (None, _) => self.puts(into, more),
+            }
+            let Some((_, Some(owner))) = grows else {
+                continue;
             };
             // `digest.update(data)` is no dictionary.
             let is_known = self.module.defs.contains_key(&owner);
@@ -699,12 +892,8 @@ impl<'n> Builder<'n> {
                 self.mention(value, call.line, false);
                 return value;
             }
-            // Its text would have to be read as a program too.
-            (Some("exec" | "eval"), Some(code))
-                if !matches!(self.module.nodes[code as usize], Node::Text(text)
-                    if !super::names_cryptography(self.names.text(text))) =>
-            {
-                self.module.runs.push(call.line);
+            (Some("setattr"), Some(object)) if args.len() == 3 => {
+                self.set_by(object, args[1].1, args[2].1);
             }
             _ => {}
         }

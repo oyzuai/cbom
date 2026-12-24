@@ -5,18 +5,16 @@ use super::{
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
         settings, shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
-    flow::{Program, Term, Terms},
+    flow::{is_table, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node},
     parser::Pass,
 };
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet},
-};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
+const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
 struct Asker<'a, 'p> {
     into: &'a mut Cryptography,
@@ -51,8 +49,8 @@ enum Unknown {
 /// Where the size, curve or key of something is to be found.
 type Call = Option<(u32, u32)>;
 
-/// `offered` are the folders of the cryptography libraries among the files.
-pub(super) fn everything(into: &mut Cryptography, program: Program, offered: &[&[String]]) {
+/// `of_library` says of each folder whether it is one of a cryptography library.
+pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: &[bool]) {
     let modules = program.modules;
     let mut asker = Asker {
         into,
@@ -74,8 +72,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, offered: &[&
         asker.around = None;
         asker.said.clear();
         asker.partly.clear();
-        let is_in = |folder: &&[String]| module.parts.starts_with(folder);
-        asker.in_library = offered.iter().any(is_in);
+        asker.in_library = of_library[module.place as usize];
         asker.file(module);
         if asker.program.steps == 0 {
             asker.into.missed(&module.path, super::FULL);
@@ -107,9 +104,11 @@ impl Asker<'_, '_> {
     }
 
     fn file(&mut self, module: &Module) {
-        for line in &module.runs {
-            self.line = *line;
-            self.missed(RUNS);
+        let made = (self.module, 0)..(self.module + 1, 0);
+        let made: Vec<_> = self.program.made.range(made).copied().collect();
+        for (_, line) in made {
+            self.line = line;
+            self.missed(NAMES);
         }
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
@@ -187,8 +186,11 @@ impl Asker<'_, '_> {
             names.push(shortened(self.program.names.text(one.name), MAX_NAME));
             scope = one.around;
         }
-        let file = self.program.import_name(self.module).iter().rev();
-        names.extend(file.map(|name| Cow::Borrowed(&**name)));
+        let file = self.program.import_name(self.module);
+        names.extend(
+            file.into_iter()
+                .map(|name| shortened(self.program.names.text(name), MAX_NAME)),
+        );
         names.reverse();
         let caller = names.join(".");
         self.around = Some((self.scope, caller.clone()));
@@ -268,11 +270,41 @@ impl Asker<'_, '_> {
     /// A method of something that can't be told. A few say enough by themselves,
     /// or by what they are given.
     fn on_unknown(&mut self, call: &Asks) {
+        if self.is_unnamed(call.function) {
+            self.missed(NAMES);
+        }
         let Node::Attr(_, name) = self.here().nodes[call.function as usize] else {
             return;
         };
         let name = self.program.names.text(name).to_owned();
         self.method(&name, call);
+    }
+
+    /// Whether it is something of `globals()[name]`, and the name can't be told.
+    fn is_unnamed(&mut self, mut at: At) -> bool {
+        let modules = self.program.modules;
+        let here = &modules[self.module as usize];
+        let mut is_followed = false;
+        loop {
+            at = match here.nodes[at as usize] {
+                Node::Attr(object, _) => object,
+                Node::Var(scope, name) if !is_followed => {
+                    is_followed = true;
+                    match here.defs.get(&(scope, name)).map(|all| &all[..]) {
+                        Some([only]) => *only,
+                        _ => return false,
+                    }
+                }
+                Node::Index(of, _) => {
+                    let of = self.program.terms(self.module, of);
+                    return of.iter().any(|term| {
+                        matches!(term, Term::Library { path, .. }
+                            if is_table(self.program.names.text(*path)))
+                    });
+                }
+                _ => return false,
+            };
+        }
     }
 
     fn method(&mut self, name: &str, call: &Asks) {
@@ -334,8 +366,10 @@ impl Asker<'_, '_> {
         if path == "functools.partial" {
             return self.partly(from, call);
         }
-        if matches!(path, "importlib.import_module" | "builtins.__import__") {
-            return self.imports(call);
+        match path {
+            "importlib.import_module" | "builtins.__import__" => return self.imports(call),
+            "builtins.exec" | "builtins.eval" => return self.runs(call),
+            _ => {}
         }
         let (name, rest) = libraries::split(path);
         if rest.is_empty() || libraries::look_up(path).is_some_and(|(_, known)| known == path.len())
@@ -391,6 +425,19 @@ impl Asker<'_, '_> {
         }
     }
 
+    /// The text that is run would have to be read as a program too.
+    fn runs(&mut self, call: &Asks) {
+        let Some((_, code)) = call.args.first() else {
+            return;
+        };
+        if let Node::Text(text) = self.here().nodes[*code as usize] {
+            if !super::names_cryptography(self.program.names.text(text)) {
+                return;
+            }
+        }
+        self.missed(RUNS);
+    }
+
     /// A module by a name that the code puts together.
     fn imports(&mut self, call: &Asks) {
         let Some((_, first)) = call.args.first() else {
@@ -408,6 +455,9 @@ impl Asker<'_, '_> {
     /// Something of a library is named and not called, such as `hashlib.sha256`
     /// given to `hmac.new`.
     fn mentioned(&mut self, path: &str, renamed: bool) {
+        if matches!(path, "builtins.exec" | "builtins.eval") && !renamed {
+            return self.missed(RUNS);
+        }
         self.asks(path, None, None, !renamed);
     }
 
@@ -977,14 +1027,20 @@ impl Asker<'_, '_> {
                 out.push(*term);
                 continue;
             };
-            match self.program.modules[*module as usize].nodes[*at as usize] {
-                Node::List(from, count) => {
-                    let parts = self.program.modules[*module as usize].part(from, count);
-                    for part in parts {
-                        out.extend(self.program.terms(*module, *part).iter());
+            let whole = self.program.whole(*module, *at);
+            for (module, at) in whole.parts.iter().copied() {
+                match self.program.modules[module as usize].nodes[at as usize] {
+                    Node::List(from, count) => {
+                        let parts = self.program.modules[module as usize].part(from, count);
+                        for part in parts {
+                            out.extend(self.program.terms(module, *part).iter());
+                        }
                     }
+                    _ => out.push(Term::Open),
                 }
-                _ => out.push(Term::Open),
+            }
+            if !whole.is_all {
+                out.push(Term::Open);
             }
         }
         out
@@ -1010,7 +1066,16 @@ impl Asker<'_, '_> {
                             names.extend(all.map(|name| name.as_str().map(str::to_owned)));
                         }
                     }
-                    Term::Many(module, at) => self.header_names(*module, *at, &mut names),
+                    Term::Many(module, at) => {
+                        let whole = self.program.whole(*module, *at);
+                        let known = names.len();
+                        for (module, at) in whole.parts.iter().copied() {
+                            self.header_names(module, at, &mut names);
+                        }
+                        if !whole.is_all && names.len() > known {
+                            names.push(None);
+                        }
+                    }
                     _ => {}
                 }
             }

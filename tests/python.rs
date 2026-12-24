@@ -288,12 +288,127 @@ fn what_cannot_be_told_is_said() {
         "encoding that is not read",
     );
     is_open(
-        "import hashlib\nhashlib.\u{ff4d}d5()",
-        "letters that Python takes for others",
+        "# coding coding: utf-7\nx = 1 #+AAo-import hashlib+AAo-hashlib.md5()",
+        "encoding that is not read",
+    );
+}
+
+#[test]
+fn names_are_found_however_they_are_written_or_made() {
+    is("import hashlib\nhashlib.\u{ff4d}d5()", &["MD5"]);
+    is("import \u{1d5c1}ashlib\n\u{1d5c1}ashlib.md5()", &["MD5"]);
+    is("import ha\u{2e2}hlib as h\nh.md5()", &["MD5"]);
+    is(
+        "import hashlib\nglobals()['h'] = hashlib\nh.md5()",
+        &["MD5"],
+    );
+    is("import hashlib as h\nglobals()['h'].md5()", &["MD5"]);
+    is("import hashlib as h\nglobals().get('h').md5()", &["MD5"]);
+    is("import hashlib\nvars(hashlib)['md5']()", &["MD5"]);
+    is("import sys\nsys.modules['hashlib'].md5()", &["MD5"]);
+    is(
+        "import hashlib\nclass A:\n  @classmethod\n  def f(cls, n): return hashlib.new(n)\nA.f('md5')",
+        &["MD5"],
+    );
+    // Who else gets the dictionary can't be told.
+    let program = "import hashlib\nhashlib.__dict__['md5']()";
+    is_open(program, "not known yet: __dict__");
+    assert!(used(&scan("a.py", program.as_bytes())).contains("MD5"));
+    let names = "names that it puts together";
+    is_open("import hashlib\nglobals()[x].md5()", names);
+    is_open("import hashlib\nf = globals()[x]\nf()", names);
+    is_open("import sys\nsys.modules[x].md5()", names);
+    is_open("import hashlib\nglobals()[x] = hashlib\nh.md5()", names);
+    let runs = "code that it puts together";
+    is_open("e = exec\ne(x)", runs);
+    is_open("import builtins as b\nb.exec(x)", runs);
+    is_open("from builtins import eval as e\ne(x)", runs);
+    is_open("__builtins__.exec(x)", runs);
+    is_open("map(exec, x)", runs);
+    // These are no such functions.
+    is("def exec(x): pass\nexec(x)", &[]);
+    is("a.eval(x)", &[]);
+}
+
+#[test]
+fn what_is_changed_from_elsewhere_counts() {
+    let class = "import hashlib\nclass C:\n  n = 'sha256'\n  def f(s): return hashlib.new(s.n)\n";
+    let both = ["SHA-256", "MD5"];
+    is(&format!("{class}c = C()\nc.n = 'md5'\nc.f()"), &both);
+    is(&format!("{class}C.n = 'md5'\nC().f()"), &both);
+    is(&format!("{class}setattr(C, 'n', 'md5')"), &both);
+    is(&format!("{class}C().__dict__.update(n='md5')"), &both);
+    is(&format!("{class}def g(c): c.n = 'md5'\ng(C())"), &both);
+    is(&format!("{class}def g(c): c.n = 'md5'"), &both);
+    is(
+        &format!("{class}for a in 'nm': setattr(C(), a, 'md5')"),
+        &both,
+    );
+    // Another class has nothing to do with it.
+    is(
+        &format!("{class}class D: pass\nD().n = 'md5'"),
+        &["SHA-256"],
+    );
+    is(
+        "import hashlib\nclass A: pass\na = A()\na.f = hashlib\na.f.md5()",
+        &["MD5"],
+    );
+    is(
+        "import hashlib\ndef g(a):\n  a.f = hashlib\n  a.f.md5()",
+        &["MD5"],
+    );
+    let list = "import hashlib\nd = ['sha256']\n";
+    let ask = "hashlib.new(d[0])";
+    is(&format!("{list}def m(x): x[0] = 'md5'\nm(d)\n{ask}"), &both);
+    is(&format!("{list}e = d\ne.append('md5')\n{ask}"), &both);
+    is(&format!("{list}d[:] = ['md5']\n{ask}"), &both);
+    is(
+        &format!("{list}print(d, ', '.join(d))\n{ask}"),
+        &["SHA-256"],
+    );
+    let table = "import hashlib\nd = {'a': 'sha256'}\n";
+    is(
+        &format!("{table}d.update(a='md5')\nhashlib.new(d['a'])"),
+        &both,
+    );
+    let chosen = "chosen when it runs";
+    is_open(&format!("{list}from os import mix\nmix(d)\n{ask}"), chosen);
+    is_open(
+        &format!("{list}from os import mix\nmix({{'d': d}})\n{ask}"),
+        chosen,
+    );
+    is_open(&format!("{list}d.append(x)\n{ask}"), chosen);
+}
+
+#[test]
+fn every_way_to_set_a_name_counts() {
+    let name = "import hashlib\nn = 'sha256'\n";
+    let chosen = "chosen when it runs";
+    for pattern in [
+        "n",
+        "{'k': n}",
+        "{**n}",
+        "[1, *n]",
+        "A(k=n)",
+        "A(n) | n",
+        "str() as n",
+        "(1, (2, n))",
+    ] {
+        let program = format!("{name}match x:\n  case {pattern}: hashlib.new(n)");
+        is_open(&program, chosen);
+    }
+    // A name with a dot is only compared with.
+    is(
+        &format!("{name}match x:\n  case a.n: hashlib.new(n)"),
+        &["SHA-256"],
     );
     is_open(
-        "import \u{1d5c1}ashlib\n\u{1d5c1}ashlib.md5()",
-        "letters that Python takes for others",
+        &format!("{name}try: pass\nexcept E as n: hashlib.new(n)"),
+        chosen,
+    );
+    is(
+        "import hashlib\ndef f():\n  n = 'sha256'\n  def g():\n    nonlocal n\n    n = 'md5'\n  g()\n  return hashlib.new(n)",
+        &["SHA-256", "MD5"],
     );
 }
 
