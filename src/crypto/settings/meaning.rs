@@ -390,28 +390,39 @@ impl Reader<'_, '_> {
             return true;
         }
         let mut is_left = false;
+        let mut on = Vec::new();
         for word in one.value.split([',', ' ', '|', ':', ';']) {
             let word = word.trim_matches(['"', '\'', '[', ']']);
             // Apache and OpenSSL take some away again.
-            if word.is_empty() || word.starts_with(['-', '!']) {
+            if let Some(gone) = word.strip_prefix(['-', '!']) {
+                let gone = names::version(gone, true);
+                on.retain(|on| Some(*on) != gone);
+                continue;
+            }
+            if word.is_empty() {
                 continue;
             }
             let word = word.trim_start_matches('+');
             if let Some(version) = names::version(word, true) {
-                self.tls(shown, line).versions.insert(version);
+                on.push(version);
             } else if matches!(
                 &*word.to_ascii_lowercase(),
                 "all" | "any" | "auto" | "default" | "tls" | "ssl" | "sslv23" | "tls_auto"
             ) {
                 is_left = true;
             } else if one.low.ends_with("protocol") && !is_open(word) {
+                if !on.is_empty() {
+                    self.tls(shown, line).versions.extend(on);
+                }
                 return self.protocol(one);
             } else {
                 self.missed(shown, line, reason(word));
             }
         }
+        if is_left || !on.is_empty() {
+            self.tls(shown, line).versions.extend(on);
+        }
         if is_left {
-            self.tls(shown, line);
             self.missed(shown, line, LEFT);
         }
         true
