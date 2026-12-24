@@ -2,7 +2,7 @@
 
 mod made;
 
-use made::{asks, entry, frame, gzip, line, md5, zip, Assembly, Class, END};
+use made::{asks, entry, frame, gzip, leb, line, md5, signed, zip, Assembly, Class, Dex, END};
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -68,10 +68,13 @@ impl Numbers {
 
 /// Whatever is broken, there is an answer, and soon.
 fn survives(name: &str, rounds: usize) {
-    let whole = built(name);
+    survives_in(name, &built(name), rounds);
+}
+
+fn survives_in(name: &str, whole: &[u8], rounds: usize) {
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds {
-        let mut bytes = whole.clone();
+        let mut bytes = whole.to_vec();
         if round % 4 == 0 {
             bytes.truncate(numbers.below(whole.len()));
         } else {
@@ -116,6 +119,45 @@ fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
     survives("keys.tar.gz", 500);
+}
+
+/// The files in one of the archives, by their last names.
+fn within(name: &str, file: &str) -> Vec<u8> {
+    within_bytes(&built(name), file)
+}
+
+fn within_bytes(archive: &[u8], file: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    let mut bytes = Vec::new();
+    let mut file = archive.by_name(file).unwrap();
+    file.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn damaged_android_apps() {
+    survives("android-debug.apk", 2000);
+    survives("android.aab", 2000);
+}
+
+#[test]
+fn damaged_parts_of_android_apps() {
+    for (app, file) in [
+        ("android-debug.apk", "classes.dex"),
+        ("android-release.apk", "classes.dex"),
+        ("android-debug.apk", "resources.arsc"),
+        ("android-debug.apk", "AndroidManifest.xml"),
+        ("android.aab", "base/resources.pb"),
+        ("android.aab", "base/manifest/AndroidManifest.xml"),
+        ("android-hidden.zip", "mapping.txt"),
+    ] {
+        survives_in(file, &within(app, file), 2000);
+    }
+    let apk = built("android-debug.apk");
+    let end = apk.windows(16).position(|part| part == b"APK Sig Block 42");
+    let end = end.unwrap() + 16;
+    let size = u64::from_le_bytes(apk[end - 24..end - 16].try_into().unwrap()) as usize;
+    survives_in("signature", &apk[end - size - 8..end], 2000);
 }
 
 #[test]
@@ -1490,6 +1532,406 @@ fn a_digest_that_is_not_certain_is_not_given() {
     let cut = zip(&[("layer.gz", &packed[..packed.len() - 4])]);
     let answer = scan("cut.zip", &cut, Limits::default());
     assert_ne!(answer["containers"][0]["sha256"], json!(digest(&packed)));
+}
+
+#[test]
+fn an_android_file_that_ends_early_or_late_is_not_read() {
+    let whole = within("android-debug.apk", "classes.dex");
+    is_found("classes.dex", &whole);
+    let reason = "does not end where it says it does";
+    is_reported("classes.dex", &whole[..whole.len() - 1], reason);
+    is_reported("classes.dex", &[&whole[..], b"x"].concat(), reason);
+    // The newest form has several of them in one file.
+    let mut several = whole;
+    several[0x24] = 0x78;
+    is_reported("classes.dex", &several, "several Android files in one");
+}
+
+#[test]
+fn an_app_without_the_list_of_what_its_names_were_says_so() {
+    let answer = scan("a.apk", &built("android-release.apk"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    let named = |name| {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        dex.build()
+    };
+    let bundle = built("android.aab");
+    let answer = scan("a.aab", &bundle, Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    // This is a class that Android's own tools make.
+    let answer = scan("a.dex", &named(b"La/R;"), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan("a.dex", &named(b"La/b;"), Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+    // One that is beside another app says nothing about this one.
+    let (dex, map) = (
+        within("android-release.apk", "classes.dex"),
+        b"ex.Planted -> a.a:\n" as &[u8],
+    );
+    let both = zip(&[
+        ("a/classes.dex", &dex),
+        ("b.zip", &zip(&[("mapping.txt", map)])),
+    ]);
+    let answer = scan("both.zip", &both, Limits::default());
+    assert!(unread(&answer).contains("shortened names"), "{answer}");
+}
+
+#[test]
+fn many_of_the_same_in_an_android_file_end_somewhere() {
+    let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
+    let cases = [
+        (
+            "code",
+            Dex {
+                methods: 400_000,
+                code: nothing(1_000_000),
+                ..Dex::default()
+            },
+        ),
+        (
+            "classes",
+            Dex {
+                classes: 100_000,
+                methods: 100_000,
+                ..Dex::default()
+            },
+        ),
+        (
+            "lines",
+            Dex {
+                methods: 400_000,
+                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "handlers",
+            Dex {
+                methods: 100_000,
+                code: nothing(1_000_000),
+                handled: (0..60_000).map(|at| (at, 1)).collect(),
+                handlers: [
+                    // The number of handlers, less than nothing for one more.
+                    vec![0x80, 0x80, 0x7c],
+                    vec![0; 2 * 65_536 + 1],
+                ]
+                .concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "registers",
+            Dex {
+                methods: 1_000,
+                registers: u16::MAX,
+                // Go on, or go to the next one.
+                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                ..Dex::default()
+            },
+        ),
+        (
+            "jumps",
+            Dex {
+                methods: 1_000,
+                // All of them have the same places to go to.
+                code: (0..30_000_u32)
+                    .flat_map(|at| {
+                        let to = 90_002 - at * 3;
+                        [0x2b, to as u16, (to >> 16) as u16]
+                    })
+                    .chain([0x0e, 0, 0x100, 60_000, 0, 0])
+                    .chain([3, 0].repeat(60_000))
+                    .collect(),
+                ..Dex::default()
+            },
+        ),
+    ];
+    let answer = scan("a.dex", &Dex::default().build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    for (name, dex) in cases {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains("too much work"), "{name}: {said}");
+    }
+}
+
+#[test]
+fn long_names_in_an_android_file_end_somewhere() {
+    let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
+    let types = Dex {
+        texts: vec![&long],
+        kinds: vec![vec![2; 60_000]; 60_000],
+        ..Dex::default()
+    };
+    // Each instruction takes the same text.
+    let text = Dex {
+        texts: vec![&long],
+        methods: 100,
+        code: [[0x1a, 3].repeat(1_000_000), vec![0x0e]].concat(),
+        ..Dex::default()
+    };
+    // Few of these are needed, since each takes room for the long one.
+    let back = Dex {
+        texts: vec![&long],
+        kinds: vec![Vec::new(); 3300],
+        back: 2,
+        ..Dex::default()
+    };
+    for (name, dex, why) in [
+        ("types", types, "is not an Android file"),
+        ("back", back, "is not an Android file"),
+        ("text", text, "too much work"),
+    ] {
+        let said = is_cheap(name, &zip(&[("classes.dex", &dex.build())]));
+        assert!(said.contains(why), "{name}: {said}");
+    }
+}
+
+/// An app with a library in it whose classes have other names now.
+fn hidden(map: Option<&[u8]>) -> Vec<u8> {
+    let app = within("android-hidden.zip", "app.apk");
+    let dex = within_bytes(&app, "classes.dex");
+    let mut files: Vec<(&str, &[u8])> = vec![("classes.dex", &dex)];
+    files.extend(map.map(|map| ("mapping.txt", map)));
+    zip(&files)
+}
+
+#[test]
+fn a_library_with_other_names_is_still_one() {
+    let map = within("android-hidden.zip", "mapping.txt");
+    for answer in [
+        // The list can come before the app or behind it.
+        scan("a.apk", &hidden(Some(&map)), Limits::default()),
+        scan(
+            "a.zip",
+            &zip(&[("mapping.txt", &map), ("b/a.apk", &hidden(None))]),
+            Limits::default(),
+        ),
+    ] {
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+        assert!(!said.contains("shortened names"), "{answer}");
+        for name in ["DES", "MD5"] {
+            let name = format!("\"name\":\"{name}\"");
+            assert!(answer.to_string().contains(&name), "{name}: {answer}");
+        }
+    }
+    let answer = scan("a.apk", &hidden(None), Limits::default());
+    assert!(unread(&answer).contains("no mapping file"), "{answer}");
+}
+
+#[test]
+fn a_mapping_of_something_else_is_none() {
+    let map = String::from_utf8(within("android-hidden.zip", "mapping.txt")).unwrap();
+    let id = "# pg_map_id: ";
+    // Another app, one that has classes with the same short names, and one with
+    // the same names for all but which says that it is another build.
+    let same: String = map
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let few: String = same
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .take(4)
+        .map(|line| line.to_owned() + "\n")
+        .collect();
+    let other = map.replace(id, "# pg_map_id: 0000000");
+    for map in ["other.Thing -> a:\n", &few, &other] {
+        let answer = scan("a.apk", &hidden(Some(map.as_bytes())), Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is about something else"), "{answer}");
+    }
+    // Some shrinkers give no number, and then the names have to do.
+    let answer = scan("a.apk", &hidden(Some(same.as_bytes())), Limits::default());
+    assert!(!unread(&answer).contains("shortened names"), "{answer}");
+    // A text can have any name.
+    for text in [
+        "algorithm: MD5\ncipher: DES-ECB\n",
+        "a.B -> a:\nalgorithm: MD5\n",
+    ] {
+        let file = zip(&[("mapping.txt", text.as_bytes())]);
+        let answer = scan("a.zip", &file, Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("text that names cryptography"), "{answer}");
+    }
+    let twice = zip(&[
+        ("mapping.txt", map.as_bytes()),
+        ("proguard.map", b"a.B -> a:\n"),
+    ]);
+    let answer = scan("a.zip", &twice, Limits::default());
+    assert!(unread(&answer).contains("is a second list"), "{answer}");
+}
+
+#[test]
+fn a_copy_of_a_library_under_another_name_is_one() {
+    for name in [
+        &b"Lex/shaded/org/bouncycastle/A;"[..],
+        b"Lcom/android/org/conscrypt/Native;",
+        b"Lcom/google/crypto/tink/Aead;",
+    ] {
+        let dex = Dex {
+            name,
+            ..Dex::default()
+        };
+        let answer = scan("a.dex", &dex.build(), Limits::default());
+        let said = unread(&answer);
+        assert!(said.contains("is a cryptography library"), "{answer}");
+    }
+}
+
+#[test]
+fn an_android_file_that_is_never_loaded_is_named() {
+    let dex = Dex::default().build();
+    let app = |names: &[&str]| {
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (*name, &*dex)).collect();
+        zip(&files)
+    };
+    let whole = app(&["classes.dex", "classes2.dex", "classes3.dex"]);
+    let answer = scan("a.apk", &whole, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let answer = scan(
+        "a.apk",
+        &app(&["classes.dex", "classes3.dex"]),
+        Limits::default(),
+    );
+    let said = unread(&answer);
+    assert!(said.contains("classes3.dex: is never loaded"), "{answer}");
+}
+
+#[test]
+fn names_that_are_no_proper_text_do_not_end_an_android_file() {
+    // How Android writes a letter that takes four bytes elsewhere, and a zero.
+    let dex = Dex {
+        name: b"Lex/\xed\xa0\xbd\xed\xb8\x80\xc0\x80;",
+        ..Dex::default()
+    };
+    let answer = scan("a.dex", &dex.build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let broken = Dex {
+        name: b"Lex/\xff\xe0\x80;",
+        ..Dex::default()
+    };
+    scan("a.dex", &broken.build(), Limits::default());
+    let long = [&b"L"[..], &[0xff; 60_000], b";"].concat();
+    let many = Dex {
+        texts: vec![&long; 60_000],
+        ..Dex::default()
+    };
+    // All of them are the same one there.
+    is_cheap("a.apk", &zip(&[("classes.dex", &many.build())]));
+}
+
+#[test]
+fn unknown_parts_of_a_signature_give_one_reason() {
+    let sized = |bytes: Vec<u8>| [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat();
+    let algorithms = (0x10000..0x10000 + 500_000_u32).flat_map(|id| {
+        let id = id.to_le_bytes();
+        [&[8, 0, 0, 0][..], &id, &[0; 4]].concat()
+    });
+    // No digests, certificates or attributes.
+    let signer = [sized(vec![0; 12]), sized(algorithms.collect()), vec![0; 4]].concat();
+    let signers = sized(sized(signer));
+    let dex = Dex::default().build();
+    let parts: Vec<(u32, &[u8])> = (1..500).map(|id| (id, &[][..])).collect();
+    let parts = [&[(0x7109_871a, &*signers)][..], &parts].concat();
+    let app = signed(&[("classes.dex", &dex)], &parts);
+    let said = is_cheap("a.apk", &app);
+    assert!(said.contains("0x10000, and 499999 others"), "{said}");
+    assert!(said.contains("0x1, and 498 others"), "{said}");
+    assert!(said.lines().count() < 5, "{said}");
+    // What only fills up has nothing in it.
+    for (filler, is_fine) in [(&[0; 9][..], true), (&dex, false)] {
+        let app = signed(&[("classes.dex", &dex)], &[(0x4272_6577, filler)]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn a_profile_is_one_to_its_end() {
+    let dex = Dex::default().build();
+    let profile = |data: &[u8]| {
+        let size = (data.len() as u32).to_le_bytes();
+        [b"pro\x00010\0\x01", &size[..], &size, data].concat()
+    };
+    let hides = [&b"pro\x00010\0"[..], &built("android-debug.apk")].concat();
+    for (bytes, is_fine) in [
+        (profile(b"\x78\x9c0"), true),
+        (profile(b"\x78\x9c0")[..18].to_vec(), false),
+        (profile(&dex), false),
+        (hides, false),
+    ] {
+        let app = zip(&[
+            ("classes.dex", &dex),
+            ("assets/dexopt/baseline.prof", &bytes),
+        ]);
+        let answer = scan("a.apk", &app, Limits::default());
+        assert_eq!(state(&answer) == "covered", is_fine, "{answer}");
+    }
+}
+
+#[test]
+fn many_names_of_a_shrinker_end_somewhere() {
+    let dex = within("android-release.apk", "classes.dex");
+    // One method that was a million, and a million lists of names.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for line in 0..1_000_000 {
+        map += &format!("    {line}:{line}:void n{line}():1:1 -> a\n");
+    }
+    is_cheap(
+        "map.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    // A library of a million classes, each with one that was put into it.
+    let mut map = String::from("ex.Planted -> a.a:\n");
+    for n in 0..1_000_000 {
+        map += &format!("org.conscrypt.A{n} -> b{n}:\n    void org.conscrypt.B{n}.c() -> a\n");
+    }
+    is_cheap(
+        "library.apk",
+        &zip(&[("classes.dex", &dex), ("mapping.txt", map.as_bytes())]),
+    );
+    let names: Vec<_> = (0..50_000).map(|n| format!("{n}/mapping.txt")).collect();
+    let map = b"ex.Planted -> a.a:\n" as &[u8];
+    let mut files: Vec<(&str, &[u8])> = names.iter().map(|name| (&**name, map)).collect();
+    files.push(("classes.dex", &dex));
+    is_cheap("maps.apk", &zip(&files));
+}
+
+#[test]
+fn messages_in_messages_end_somewhere() {
+    let mut bytes = [8, 1].repeat(500_000);
+    for _ in 0..200 {
+        bytes = [vec![10], leb(bytes.len()), bytes].concat();
+    }
+    is_cheap("a.aab", &zip(&[("base/resources.pb", &bytes)]));
+    // Texts that name something, more than any app has.
+    let names = [b"\x0a\x03MD5" as &[u8], b"\x0a\x04DESX"].concat();
+    is_cheap(
+        "b.aab",
+        &zip(&[("base/resources.pb", &names.repeat(1_000_000))]),
+    );
+}
+
+#[test]
+fn many_texts_of_a_page_that_are_the_same_end_somewhere() {
+    let count = 4_000_000_usize;
+    let text = [&[127, 127][..], &[b'A'; 127], &[0]].concat();
+    let start = 28 + count * 4;
+    let mut chunk = [1_u16, 28].map(u16::to_le_bytes).concat();
+    let numbers = [start + text.len(), count, 0, 0x100, start, 0];
+    chunk.extend(numbers.iter().flat_map(|n| (*n as u32).to_le_bytes()));
+    chunk.resize(start, 0);
+    chunk.extend(text);
+    let mut page = [3_u16, 8].map(u16::to_le_bytes).concat();
+    page.extend((chunk.len() as u32 + 8).to_le_bytes());
+    page.extend(chunk);
+    let said = is_cheap("a.apk", &zip(&[("res/a.xml", &page)]));
+    assert!(said.contains("not read"), "{said}");
 }
 
 #[test]

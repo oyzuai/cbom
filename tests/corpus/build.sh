@@ -7,6 +7,7 @@
 # gcc, cargo, node 22 with npm (which fetches the bundlers), python3, helm 3,
 # terraform and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
+# android.sh says what it needs for the Android apps.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -74,6 +75,8 @@ cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
+
+bash "$here/android.sh"
 
 # JavaScript as it is published, installed and bundled.
 node_src=$here/src/node

@@ -391,6 +391,22 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{name} at line {line}: {answer}");
     }
+    // One has the lines, and one has shortened names and a file that maps them.
+    for program in ["android-debug.apk", "android.aab"] {
+        let answer = scan(program);
+        for (name, method, code) in [
+            ("RC4", "ex.Planted.ciphers", "getInstance(\"RC4\")"),
+            ("SHA-1", "ex.Planted.main", "digest(\"SHA-1\")"),
+        ] {
+            let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+            let at = format!("\"ex/Planted.java:{line}\"");
+            let found = findings(&answer).iter().any(|finding| {
+                let all = finding.to_string();
+                text(&finding["name"]) == name && all.contains(&at) && all.contains(method)
+            });
+            assert!(found, "{program}, {name} at {at}: {answer}");
+        }
+    }
     let source = include_str!("corpus/src/go/planted/main.go");
     let line = 1 + source
         .lines()
@@ -687,6 +703,11 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is not recognised.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
+         - A Java method that is looked up by its name is reported if it can be one that\n\
+         \x20 gives an algorithm. If neither its name nor its class is written in the code,\n\
+         \x20 nothing is said, since many programs do that for other things.\n\
+         - Android code in the assets of an app, which the app may load by itself, is\n\
+         \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

@@ -8,12 +8,11 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, choice, curve, is_name, is_piece, parse,
+    archive, ask, asks, by_class, choice, curve, is_key_builder, is_name, is_piece, library, parse,
     parse::{Id, Node, Type, Unit},
     passes,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, CURVE, LIBRARIES, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, TEXT,
-    TEXTS,
+    says_enough, size, Asked, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, TEXT, TEXTS,
 };
 use crate::{
     crypto::{Cryptography, Evidence, Occurrence, MORE_PLACES},
@@ -50,10 +49,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         return Err(MORE_PLACES);
     }
     let unit = parse::parse(text, file.budget, &mut into.java.program)?;
-    if LIBRARIES
-        .iter()
-        .any(|library| unit.package.starts_with(library))
-    {
+    if library(&unit.package).is_some() {
         into.missed(file.path, LIBRARY);
         return Ok(());
     }
@@ -696,7 +692,8 @@ impl<'a> Follower<'a> {
                 let path = program.name(owner);
                 let is_own = path == "java/lang/String"
                     || program.name(about.name) == "getInstance"
-                    || is_builder(path) && program.name(about.name) == "append";
+                    || is_builder(path) && program.name(about.name) == "append"
+                    || is_key_builder(path) && program.name(about.name).starts_with("set");
                 if is_own {
                     Kind::Of(owner, 0)
                 } else if program.name(about.name) == "toString" {
@@ -1454,22 +1451,27 @@ impl<'a> Follower<'a> {
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // `Ed25519Sign.KeyPair.newKeyPair()`
-                let path = path.split_once('$').map_or(path, |(outer, _)| outer);
-                if let Some((algorithm, function)) = by_class(path) {
+                let outer = path.split_once('$').map_or(path, |(outer, _)| outer);
+                if let Some((algorithm, function)) = by_class(outer) {
                     let class = unit.methods[about.method as usize].class;
                     if libraries.insert((class, owner)) {
-                        let last = path.rsplit('/').next().unwrap_or(path);
+                        let last = outer.rsplit('/').next().unwrap_or(outer);
                         let place = self.seen(program, last, spot);
                         into.found(algorithm, function, place);
                     }
                     return;
                 }
-                let Some(first) = arguments.first() else {
-                    return;
+                // Only these take any number of names, one after the other.
+                let most = if is_key_builder(path) {
+                    arguments.len()
+                } else {
+                    1
                 };
-                let program = &into.java.program;
-                if let Some(asked) = asks(path, program.name(about.name), "(Ljava/lang/String;") {
-                    self.ask(into, &asked, (file, call), *first, spot);
+                let name = program.name(about.name);
+                if let Some(asked) = asks(path, name, "(Ljava/lang/String;)V", 1) {
+                    for argument in arguments.iter().take(most) {
+                        self.ask(into, &asked, (file, call), *argument, spot);
+                    }
                 }
             }
             Target::Methods(methods) => {
