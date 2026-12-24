@@ -2,8 +2,11 @@
 //! image layers and packages use, and ar, which Debian packages are. Reading
 //! them here keeps every length that a file claims under our own limits.
 
-use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
-use std::io::{self, Read};
+use aho_corasick::AhoCorasick;
+use std::{
+    io::{self, Read},
+    sync::LazyLock,
+};
 
 pub const BLOCK: usize = 512;
 pub const AR: &[u8] = b"!<arch>\n";
@@ -57,8 +60,18 @@ fn number(field: &[u8]) -> Option<u64> {
     u64::from_str_radix(text, 8).ok()
 }
 
-/// Name, why it can't be read, and the contents.
-type TarEntry<'a> = dyn FnMut(&str, Option<&'static str>, &mut dyn Read) + 'a;
+/// What there is by a name.
+pub enum Entry<'a> {
+    File(&'a mut dyn Read),
+    /// Why it can't be read.
+    Missed(&'static str),
+    /// A folder, or something else that has no contents.
+    Empty,
+    /// The path that a link leads to.
+    Link(&'a str),
+}
+
+type Each<'a> = dyn FnMut(&str, Entry) + 'a;
 
 const HOLES: &str = "is stored with holes, which is not read yet";
 const CLAIMS: &str = "is a link or folder that says it has contents";
@@ -81,11 +94,12 @@ struct About {
     name: Option<String>,
     size: Option<u64>,
     holes: bool,
+    link: Option<String>,
 }
 
 /// Everything in the input is shown, or reported: also what stands behind the
 /// empty blocks that end a tar, where some readers go on and some don't.
-pub fn tar(input: &mut dyn Read, each: &mut TarEntry) -> io::Result<()> {
+pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
     let mut about = About::default();
     let mut waiting = None;
     loop {
@@ -101,7 +115,7 @@ pub fn tar(input: &mut dyn Read, each: &mut TarEntry) -> io::Result<()> {
             continue;
         }
         if !is_tar(&block) {
-            each("(end)", Some(BEHIND), &mut io::empty());
+            each("(end)", Entry::Missed(BEHIND));
             io::copy(input, &mut io::sink())?;
             return Ok(());
         }
@@ -116,31 +130,50 @@ pub fn tar(input: &mut dyn Read, each: &mut TarEntry) -> io::Result<()> {
             input.read_exact(&mut text)?;
             skip(input, padding(stated))?;
             match kind {
-                b'L' => {
+                b'L' | b'K' => {
                     let end = text.iter().position(|byte| *byte == 0);
                     text.truncate(end.unwrap_or(text.len()));
-                    about.name = Some(String::from_utf8_lossy(&text).into_owned());
+                    let text = Some(String::from_utf8_lossy(&text).into_owned());
+                    match kind {
+                        b'L' => about.name = text,
+                        _ => about.link = text,
+                    }
                 }
                 b'x' => attributes(&text, &mut about)?,
-                // Where a link leads, and what holds for the whole archive.
+                // What holds for the whole archive.
                 _ => {}
             }
             continue;
         }
-        let About { name, size, holes } = std::mem::take(&mut about);
+        let About {
+            name,
+            size,
+            holes,
+            link,
+        } = std::mem::take(&mut about);
         let size = size.unwrap_or(stated);
         let name = name.unwrap_or_else(|| short_name(&block));
+        if matches!(kind, b'1' | b'2') {
+            let link = link.unwrap_or_else(|| self::text(&block[157..257]));
+            // The one kind leads to another entry, by its whole name.
+            let top = if kind == b'1' { "/" } else { "" };
+            each(&name, Entry::Link(&format!("{top}{link}")));
+        }
         if size == 0 {
-            // An empty file has nothing to read, but it is there.
-            if matches!(kind, b'0' | 0 | b'7') && !name.ends_with('/') {
-                each(&name, None, &mut io::empty());
+            match kind {
+                b'1' | b'2' => {}
+                // An empty file has nothing to read, but it is there.
+                b'0' | 0 | b'7' if !name.ends_with('/') => {
+                    each(&name, Entry::File(&mut io::empty()));
+                }
+                _ => each(&name, Entry::Empty),
             }
             continue;
         }
         // Links, devices and folders have no contents, and some writers give
         // them a size all the same. Whether any follow shows in what comes next.
         if matches!(kind, b'1'..=b'6') {
-            each(&name, Some(CLAIMS), &mut io::empty());
+            each(&name, Entry::Missed(CLAIMS));
             match next(input)? {
                 Some(block) if !is_tar(&block) => {
                     let left = size.saturating_sub(BLOCK as u64);
@@ -156,10 +189,12 @@ pub fn tar(input: &mut dyn Read, each: &mut TarEntry) -> io::Result<()> {
         while more {
             more = next(input)?.ok_or_else(damaged)?[504] != 0;
         }
-        let holes = (holes || kind == b'S').then_some(HOLES);
         // Any other kind is to be read as a file, says POSIX.
         let mut content = (&mut *input).take(size);
-        each(&name, holes, &mut content);
+        match holes || kind == b'S' {
+            true => each(&name, Entry::Missed(HOLES)),
+            false => each(&name, Entry::File(&mut content)),
+        }
         let rest = content.limit();
         skip(input, rest)?;
         skip(input, padding(size))?;
@@ -209,6 +244,8 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         if let Some(path) = line.strip_prefix(b"path=") {
             about.name = Some(String::from_utf8_lossy(path).into_owned());
+        } else if let Some(path) = line.strip_prefix(b"linkpath=") {
+            about.link = Some(String::from_utf8_lossy(path).into_owned());
         } else if let Some(stated) = line.strip_prefix(b"size=") {
             let stated = std::str::from_utf8(stated).ok();
             about.size = Some(stated.and_then(|s| s.parse().ok()).ok_or_else(damaged)?);
@@ -218,6 +255,91 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
         text = &text[length..];
     }
     Ok(())
+}
+
+/// The largest libraries have some ten.
+const MAX_TABLE: u64 = 64 << 20;
+
+/// This many names with an end each, and nothing but zeros after them.
+fn are_names(bytes: &[u8], count: usize) -> bool {
+    let end = match count {
+        0 => Some(0),
+        _ => zeros(bytes).nth(count - 1).map(|end| end + 1),
+    };
+    let parts = end.and_then(|end| bytes.split_at_checked(end));
+    parts.is_some_and(|(names, rest)| {
+        !names.iter().any(|byte| (1..0x20).contains(byte)) && rest.iter().all(|byte| *byte == 0)
+    })
+}
+
+fn zeros(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let ends = bytes.iter().enumerate().filter(|(_, byte)| **byte == 0);
+    ends.map(|(at, _)| at)
+}
+
+/// A count, that many places, and that many names.
+fn is_symbols(bytes: &[u8]) -> bool {
+    let count = bytes.first_chunk().map(|count| u32::from_be_bytes(*count));
+    let is_table = count.is_some_and(|count| {
+        let names = 4 + 4 * count as usize;
+        let names = bytes.get(names..);
+        names.is_some_and(|names| are_names(names, count as usize))
+    });
+    is_table || is_second(bytes)
+}
+
+fn is_long_symbols(bytes: &[u8]) -> bool {
+    let count = bytes.first_chunk().map(|count| u64::from_be_bytes(*count));
+    let count = count.and_then(|count| usize::try_from(count).ok());
+    count.is_some_and(|count| {
+        let names = count.checked_mul(8).and_then(|size| size.checked_add(8));
+        let names = names.and_then(|names| bytes.get(names..));
+        names.is_some_and(|names| are_names(names, count))
+    })
+}
+
+/// Windows has a second table: the places of all files, and which of them has each
+/// of the names.
+fn is_second(bytes: &[u8]) -> bool {
+    let long = |at: usize| {
+        let field = bytes.get(at..at.checked_add(4)?)?.first_chunk()?;
+        usize::try_from(u32::from_le_bytes(*field)).ok()
+    };
+    let names = || {
+        let count = 4 + long(0)?.checked_mul(4)?;
+        let names = long(count)?;
+        Some((bytes.get(count + 4 + names.checked_mul(2)?..)?, names))
+    };
+    names().is_some_and(|(names, count)| are_names(names, count))
+}
+
+/// The size of the places, two numbers for each, and the size of the names.
+fn is_apple_symbols(bytes: &[u8]) -> bool {
+    let long = |at: usize| {
+        let field = bytes.get(at..at.checked_add(4)?)?.first_chunk()?;
+        usize::try_from(u32::from_le_bytes(*field)).ok()
+    };
+    let names = || {
+        let places = long(0).filter(|size| size % 8 == 0)?;
+        let size = long(places + 4)?;
+        let names = bytes.get(places + 8..)?;
+        (size <= names.len()).then_some((names, places / 8))
+    };
+    names().is_some_and(|(names, count)| are_names(names, count))
+}
+
+/// Each name has an end: in Unix a slash and a new line, in Windows a zero.
+fn is_names(bytes: &[u8]) -> bool {
+    let is_name = |name: &[u8]| match name.strip_suffix(b"\n") {
+        Some(name) => name.ends_with(b"/") || name.is_empty(),
+        None => false,
+    };
+    let text = bytes.strip_suffix(b"\0").unwrap_or(bytes);
+    let mut lines = text.split_inclusive(|byte| *byte == b'\n');
+    let has_other = bytes
+        .iter()
+        .any(|byte| (1..0x20).contains(byte) && *byte != b'\n');
+    !has_other && (lines.all(is_name) || !bytes.contains(&b'\n') && bytes.ends_with(b"\0"))
 }
 
 pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io::Result<()> {
@@ -238,9 +360,24 @@ pub fn ar(input: &mut dyn Read, each: &mut dyn FnMut(&str, &mut dyn Read)) -> io
         let name = String::from_utf8_lossy(&header[..16]);
         let name = name.trim_end();
         let mut content = (&mut *input).take(size);
-        // The list of symbols and the table of long names.
-        if !matches!(name, "/" | "//" | "/SYM64/" | "__.SYMDEF") {
-            each(name.trim_end_matches('/'), &mut content);
+        type Is = fn(&[u8]) -> bool;
+        let table: Option<(Is, &str)> = match name {
+            "/" => Some((is_symbols, "(symbols)")),
+            "/SYM64/" => Some((is_long_symbols, "(symbols)")),
+            "__.SYMDEF" => Some((is_apple_symbols, "(symbols)")),
+            "//" => Some((is_names, "(names)")),
+            _ => None,
+        };
+        match table {
+            None => each(name.trim_end_matches('/'), &mut content),
+            Some((is_table, name)) => {
+                let mut bytes = Vec::new();
+                (&mut content).take(MAX_TABLE).read_to_end(&mut bytes)?;
+                // Anything can be called that, and nobody else would look at it.
+                if content.limit() > 0 || !is_table(&bytes) {
+                    each(name, &mut io::Cursor::new(bytes).chain(&mut content));
+                }
+            }
         }
         let rest = content.limit();
         skip(input, rest)?;
@@ -267,8 +404,10 @@ pub fn ends(bytes: &[u8]) -> Vec<usize> {
         long(at + 16).is_some()
             && (starts(20, b"PK\x06\x07") || list > 0 && starts(list, b"PK\x01\x02"))
     };
-    let search = aho_corasick::AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark");
-    let found = search.find_iter(bytes).map(|found| found.start());
+    // Every file is looked through, and there can be a million.
+    static END: LazyLock<AhoCorasick> =
+        LazyLock::new(|| AhoCorasick::new([b"PK\x05\x06"]).expect("one fixed mark"));
+    let found = END.find_iter(bytes).map(|found| found.start());
     found.filter(is_right).collect()
 }
 
@@ -329,77 +468,4 @@ pub fn has_more(bytes: &[u8], from: usize, mut known: Vec<(usize, usize)>) -> bo
         at = at.max(end);
     }
     false
-}
-
-pub fn is_zstandard(head: &[u8]) -> bool {
-    head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) || is_skippable(head)
-}
-
-fn is_skippable(head: &[u8]) -> bool {
-    matches!(head, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..])
-}
-
-type Given<R> = io::Chain<io::Cursor<Vec<u8>>, R>;
-
-/// A Zstandard file is a row of frames, and image layers often have one for
-/// each file. Between them can be some that hold something else.
-pub struct Frames<R: Read> {
-    between: Option<R>,
-    within: Option<Box<StreamingDecoder<Given<R>, FrameDecoder>>>,
-}
-
-impl<R: Read> Frames<R> {
-    pub fn new(input: R) -> Self {
-        Self {
-            between: Some(input),
-            within: None,
-        }
-    }
-
-    /// Go on to the next frame. `false` at the end of the last one.
-    fn next(&mut self) -> io::Result<bool> {
-        let Some(mut input) = self.between.take() else {
-            return Ok(false);
-        };
-        loop {
-            let mut mark = Vec::with_capacity(4);
-            (&mut input).take(4).read_to_end(&mut mark)?;
-            if mark.is_empty() {
-                return Ok(false);
-            }
-            if is_skippable(&mark) {
-                let mut size = [0; 4];
-                input.read_exact(&mut size)?;
-                skip(&mut input, u32::from_le_bytes(size).into())?;
-                continue;
-            }
-            // The mark is part of the frame, so it is given back.
-            let frame = io::Cursor::new(mark).chain(input);
-            let decoder = StreamingDecoder::new(frame).map_err(|_| damaged())?;
-            self.within = Some(Box::new(decoder));
-            return Ok(true);
-        }
-    }
-}
-
-impl<R: Read> Read for Frames<R> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if into.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            if let Some(frame) = &mut self.within {
-                let count = frame.read(into)?;
-                if count > 0 {
-                    return Ok(count);
-                }
-            }
-            if let Some(frame) = self.within.take() {
-                self.between = Some(frame.into_inner().into_inner().1);
-            }
-            if !self.next()? {
-                return Ok(0);
-            }
-        }
-    }
 }

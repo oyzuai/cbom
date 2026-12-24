@@ -38,19 +38,24 @@ pub trait Out {
     fn file(&mut self, name: &str, content: &mut dyn Read);
     /// A file in it that can't be read, and why.
     fn missed(&mut self, name: &str, reason: &str);
+    /// A folder, or something else that is there and has nothing to read.
+    fn empty(&mut self, name: &str);
+    /// A link, and the path that it leads to.
+    fn link(&mut self, name: &str, to: &str);
     /// The same file goes on as something else, such as an archive behind a header.
     fn same(&mut self, content: &mut dyn Read) -> io::Result<()>;
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
-    fn pay(&mut self, work: usize) -> io::Result<()> {
-        self.meter().pay(work)
-    }
+    fn pay(&mut self, work: usize) -> io::Result<()>;
     /// This much memory is taken until the end of the package. It fails if that is
     /// more than there may be.
     fn hold(&mut self, bytes: u64) -> io::Result<()>;
     /// How much more may be taken.
     fn memory(&self) -> u64;
 }
+
+/// What stands behind the end of something, which is a file by itself.
+pub const BEHIND: &str = "(behind the end)";
 
 pub fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged archive")
@@ -71,8 +76,23 @@ pub fn unknown(head: &[u8]) -> Option<&'static str> {
         (b"ADB.", APK),
     ];
     const APK: &str = "is a package of Alpine in its third form, which is not read yet";
+    if is_microcode(head) {
+        return Some("is microcode, which only the maker of the processor can read");
+    }
     let known = KNOWN.iter().find(|(mark, _)| head.starts_with(mark));
     known.map(|(_, reason)| *reason)
+}
+
+/// Updates for processors of Intel and AMD, which most systems start with.
+fn is_microcode(head: &[u8]) -> bool {
+    let long = |at: usize| {
+        let field = head.get(at..at + 4).and_then(|field| field.first_chunk());
+        field.map_or(0, |field| u32::from_le_bytes(*field))
+    };
+    // Two versions that never changed, and a date between them that begins with the
+    // year, in digits of four bits.
+    let is_intel = long(0) == 1 && long(20) == 1 && long(8) as u16 >> 8 == 0x20;
+    is_intel || head.starts_with(b"DMA\0") && long(4) == 0
 }
 
 /// The contents of a link are the path it leads to, and longer than this is none.
@@ -85,6 +105,9 @@ pub fn link(name: &str, content: &mut dyn Read, out: &mut dyn Out) -> io::Result
     (&mut *content).take(MAX_LINK).read_to_end(&mut leads)?;
     if !is_path(&leads) || leads.len() as u64 == MAX_LINK {
         out.file(name, &mut io::Cursor::new(leads).chain(content));
+    } else {
+        let leads = String::from_utf8_lossy(&leads);
+        out.link(name, leads.trim_end_matches('\0'));
     }
     Ok(())
 }

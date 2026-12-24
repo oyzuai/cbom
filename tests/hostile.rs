@@ -324,8 +324,10 @@ fn every_frame_of_a_compressed_file_is_read() {
     let skipped = [&[0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0][..], b"abc"].concat();
     let whole = [skipped.clone(), frame(&first), skipped, frame(&second)].concat();
     is_found("layer.tar.zst", &whole);
-    let more = [&frame(&tar(&[("c.txt", b'0', b"hello")]))[..], b"more"].concat();
-    is_reported("layer.tar.zst", &more, "damaged");
+    let first = frame(&tar(&[("c.txt", b'0', b"hello")]));
+    is_found("layer.tar.zst", &[&first[..], &md5()].concat());
+    let more = [&first[..], &[7; 9]].concat();
+    is_reported("layer.tar.zst", &more, "(behind the end)");
 }
 
 #[test]

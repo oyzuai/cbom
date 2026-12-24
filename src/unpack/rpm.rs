@@ -3,8 +3,9 @@
 
 use super::{compress, cpio, damaged, exactly, skip, Out};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
+    ops::Range,
 };
 
 const LEAD: u64 = 96;
@@ -28,14 +29,25 @@ mod tag {
     pub const LONG_FILE_SIZES: u32 = 5008;
 }
 
-/// Signatures in the first header.
-const SIGNATURES: [(u32, &str); 5] = [
+/// What the first header has besides signatures: where it is, sizes and lengths, room
+/// for more, and sums. Whatever isn't listed here is shown.
+const NO_SIGNATURES: [u32; 18] = [
+    62, 63, 257, 258, 260, 261, 264, 265, 269, 270, 271, 273, 275, 277, 1000, 1004, 1007, 1008,
+];
+/// Signatures and keys, from the same file.
+const SIGNATURES: [(u32, &str); 9] = [
+    (266, "keys"),
     (267, "dsa"),
     (268, "rsa"),
+    (274, "files"),
+    (276, "verity"),
     (278, "openpgp"),
     (1002, "pgp"),
     (1005, "gpg"),
+    (1006, "pgp5"),
 ];
+/// The second header can have those of the files, in two ways.
+const FILE_SIGNATURES: [(u32, &str); 2] = [(276, "verity"), (5090, "files")];
 
 /// Scripts that run when the package is installed or removed, or when others are,
 /// each with the tag of the program that runs it.
@@ -59,8 +71,8 @@ pub fn is_rpm(head: &[u8]) -> bool {
 }
 
 struct Header {
-    /// By tag: the kind of the value, where it starts and how many there are.
-    tags: HashMap<u32, (u32, usize, usize)>,
+    /// By tag: the kind of the value, and where it is.
+    tags: BTreeMap<u32, (u32, Range<usize>)>,
     store: Vec<u8>,
 }
 
@@ -82,40 +94,79 @@ impl Header {
         out.hold(u64::from(count) * 64 + 3 * u64::from(size))?;
         let index = exactly(input, u64::from(count) * 16)?;
         let store = exactly(input, size.into())?;
-        let tags = index.as_chunks::<16>().0.iter().map(|entry| {
-            let field = |at: usize| big(&entry[at..at + 4]) as u32;
-            (field(0), (field(4), field(8) as usize, field(12) as usize))
-        });
-        let header = Self {
-            tags: tags.collect(),
-            store,
-        };
+        let mut tags = BTreeMap::new();
+        for entry in index.as_chunks::<16>().0 {
+            let field = |at: usize| big(&entry[at..at + 4]) as usize;
+            let (kind, at, count) = (field(4) as u32, field(8), field(12));
+            let rest = store.get(at..).ok_or_else(damaged)?;
+            let size = match kind {
+                0 => 0,
+                1 | 2 | 7 => count,
+                3 => count.saturating_mul(2),
+                4 => count.saturating_mul(4),
+                5 => count.saturating_mul(8),
+                6 | 8 | 9 => {
+                    let ends = rest.iter().enumerate().filter(|(_, byte)| **byte == 0);
+                    let mut ends = ends.map(|(end, _)| end + 1);
+                    // Many can be at the same place, and each has to be gone through.
+                    let size = match count {
+                        0 => 0,
+                        _ => ends.nth(count - 1).unwrap_or(usize::MAX),
+                    };
+                    out.pay(size.min(rest.len()))?;
+                    size
+                }
+                _ => return Err(damaged()),
+            };
+            // No program that installs it takes one that isn't all there, and none
+            // agrees with another on which of two to take.
+            let is_there = size <= rest.len();
+            if !is_there
+                || tags
+                    .insert(field(0) as u32, (kind, at..at + size))
+                    .is_some()
+            {
+                return Err(damaged());
+            }
+        }
+        let header = Self { tags, store };
         Ok((header, 16 + u64::from(count) * 16 + u64::from(size)))
     }
 
-    fn bytes(&self, tag: u32) -> Option<&[u8]> {
-        let (kind, at, count) = *self.tags.get(&tag)?;
-        (kind == 7).then(|| self.store.get(at..at.checked_add(count)?))?
+    /// The kind of a value, and all of its bytes.
+    fn value(&self, tag: u32) -> (u32, &[u8]) {
+        let value = self.tags.get(&tag);
+        value.map_or((0, &[]), |(kind, place)| {
+            (*kind, self.store.get(place.clone()).unwrap_or_default())
+        })
     }
 
     fn texts(&self, tag: u32) -> Vec<&[u8]> {
-        let Some((6 | 8 | 9, at, count)) = self.tags.get(&tag).copied() else {
+        let (6 | 8 | 9, bytes) = self.value(tag) else {
             return Vec::new();
         };
-        let rest = self.store.get(at..).unwrap_or_default();
-        rest.split(|byte| *byte == 0)
-            .take(count.min(MAX_FILES))
-            .collect()
+        let texts = bytes.split_inclusive(|byte| *byte == 0);
+        let texts = texts.map(|text| text.strip_suffix(b"\0").unwrap_or(text));
+        texts.take(MAX_FILES).collect()
     }
 
     fn numbers(&self, tag: u32) -> Vec<u64> {
-        let Some((kind @ 2..=5, at, count)) = self.tags.get(&tag).copied() else {
+        let (kind @ 2..=5, bytes) = self.value(tag) else {
             return Vec::new();
         };
-        let size = 1 << (kind - 2);
-        let rest = self.store.get(at..).unwrap_or_default();
-        let values = rest.chunks_exact(size).take(count.min(MAX_FILES));
+        let values = bytes.chunks_exact(1 << (kind - 2)).take(MAX_FILES);
         values.map(big).collect()
+    }
+
+    /// One file for each, whatever is in it. A list of them is one too.
+    fn signature(&self, tag: u32, name: &str, out: &mut dyn Out) -> io::Result<()> {
+        let (_, bytes) = self.value(tag);
+        out.pay(bytes.len() + 1)?;
+        if !bytes.is_empty() {
+            let name = format!("(signature)/{name}");
+            out.missed(&name, "is a signature, which is not read yet");
+        }
+        Ok(())
     }
 }
 
@@ -123,16 +174,17 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
     skip(input, LEAD, out)?;
     let (signature, size) = Header::read(input, out)?;
     skip(input, (8 - size % 8) % 8, out)?;
-    for (tag, name) in SIGNATURES {
-        let name = format!("(signature)/{name}");
-        if let Some(bytes) = signature.bytes(tag) {
-            out.file(&name, &mut &*bytes);
-        }
-        for text in signature.texts(tag) {
-            out.file(&name, &mut &*text);
+    for tag in signature.tags.keys() {
+        if !NO_SIGNATURES.contains(tag) {
+            let known = SIGNATURES.iter().find(|(known, _)| known == tag);
+            let name = known.map_or_else(|| tag.to_string(), |(_, name)| (*name).to_owned());
+            signature.signature(*tag, &name, out)?;
         }
     }
     let (header, _) = Header::read(input, out)?;
+    for (tag, name) in FILE_SIGNATURES {
+        header.signature(tag, name, out)?;
+    }
     for (tag, program, name) in SCRIPTS {
         let programs = header.texts(program);
         for (index, script) in header.texts(tag).into_iter().enumerate() {
@@ -160,24 +212,29 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
     let mut head = Vec::new();
     (&mut *input).take(512).read_to_end(&mut head)?;
     let whole = io::Cursor::new(head.clone()).chain(input);
-    let mut files: Box<dyn Read> = match compress::kind(&head) {
-        None => Box::new(whole),
-        Some(kind) => {
-            let Some(files) = compress::open(kind, &head, whole, out.memory(), &out.meter())?
-            else {
-                out.missed("(files)", compress::TOO_MUCH);
-                return Ok(());
-            };
-            out.hold(compress::needs(kind, &head))?;
-            files
-        }
+    let Some(kind) = compress::kind(&head) else {
+        return payload(&header, whole, out);
     };
+    let files = compress::open(kind, &head, whole, out.memory(), &out.meter());
+    let Some(mut files) = files else {
+        out.missed("(files)", compress::TOO_MUCH);
+        return Ok(());
+    };
+    out.hold(compress::needs(kind, &head))?;
+    payload(&header, &mut files, out)?;
+    if let Some(mut rest) = files.rest()? {
+        out.file(super::BEHIND, &mut rest);
+    }
+    Ok(())
+}
+
+fn payload(header: &Header, mut files: impl Read, out: &mut dyn Out) -> io::Result<()> {
     let mut mark = Vec::new();
     (&mut files).take(6).read_to_end(&mut mark)?;
     let is_short = mark == b"07070X";
     let mut files = io::Cursor::new(mark).chain(files);
     if is_short {
-        short(&header, &mut files, out)
+        short(header, &mut files, out)
     } else {
         out.same(&mut files)
     }

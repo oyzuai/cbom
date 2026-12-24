@@ -18,6 +18,17 @@ are shown as files of their own: `a.rpm!/(scripts)/postin.sh`. Compressed files 
 opened by libraries, which get no more memory than the header asks for, and nothing
 at all if that is too much.
 
+Whatever stands behind the end of something is a file too, called `(behind the end)`.
+No decoder decides that the rest doesn't matter: each reads one stream, and the walk
+goes on with what is left. A member of an `ar` archive that calls itself a table of
+names is only passed over if it is one.
+
+**Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
+link to something that is in it says nothing new. One that leads out of it is reported,
+since nobody has seen what is there. The layers of an image count as one here, and so
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
+because the system makes what is in those.
+
 ![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a

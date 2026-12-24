@@ -2,7 +2,7 @@
 //! starts from. In its three forms that write numbers as text: `new`, the same with
 //! a sum, and `odc`.
 
-use super::{damaged, exactly, link, skip, Out, MAX_LINK};
+use super::{damaged, exactly, link, skip, Out, BEHIND, MAX_LINK};
 use std::io::{self, Read};
 
 const MAX_NAME: u64 = 64 << 10;
@@ -11,7 +11,6 @@ const LAST: &str = "TRAILER!!!";
 const ENTRY: usize = 256;
 
 const KIND: u64 = 0o170_000;
-const FOLDER: u64 = 0o040_000;
 const FILE: u64 = 0o100_000;
 const LINK: u64 = 0o120_000;
 
@@ -98,7 +97,7 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
         let known = matches!(&mark, b"070701" | b"070702" | b"070707");
         if ended && !known {
             let mut rest = io::Cursor::new(mark[..length].to_vec()).chain(input);
-            out.file("(behind the end)", &mut rest);
+            out.file(BEHIND, &mut rest);
             return Ok(());
         }
         let entry = entry(input, mark)?;
@@ -134,9 +133,8 @@ pub fn one(
     match mode & KIND {
         FILE => out.file(name, content),
         LINK if size < MAX_LINK => link(name, content, out)?,
-        FOLDER | LINK if size == 0 => {}
-        // Devices, and whatever else, are no files as long as they are empty.
-        _ if size == 0 => {}
+        // Folders, devices, and whatever else, are no files as long as they are empty.
+        _ if size == 0 => out.empty(name),
         _ => out.file(name, content),
     }
     Ok(())
