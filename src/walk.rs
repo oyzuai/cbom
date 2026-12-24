@@ -71,6 +71,7 @@ const WORK_PER_BYTE: u64 = 1 << 10;
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
+const CHANGED: &str = "changed while it was read";
 const TWICE: &str = "is an archive with more than one file of the same name, and only one was read";
 const UNLISTED: &str = "is an archive with files that its list of files leaves out";
 const MORE: &str = "is an archive with something between or behind its files that it does not list";
@@ -397,19 +398,25 @@ impl Walk<'_, '_> {
             }
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
+            let before = state(&file)?;
             self.allow(file.metadata()?.len());
             self.guarded(name, DAMAGED, |walk| {
                 let mut head = Vec::new();
                 (&mut file).take(HEAD).read_to_end(&mut head)?;
-                let before = walk.contents.inside;
+                let inside = walk.contents.inside;
                 // The image of a disk can be larger than memory.
                 if !is_stream(&head) && walk.image(name, &OnDisk::new(file.try_clone()?)?, 0)? {
                     // The digest of the artifact itself is known already.
-                    if walk.contents.inside > before && !root.is_file() {
+                    let mut digest = None;
+                    if walk.contents.inside > inside && !root.is_file() {
                         file.seek(io::SeekFrom::Start(0))?;
-                        if let Some(digest) = Hashed::new(&mut file).finish() {
-                            walk.contents.add(name, Content::new(digest, false));
-                        }
+                        digest = Hashed::new(&mut file).finish();
+                    }
+                    // Both have to be about the same bytes.
+                    if state(&file)? != before {
+                        walk.unread(name, CHANGED);
+                    } else if let Some(digest) = digest {
+                        walk.contents.add(name, Content::new(digest, false));
                     }
                     return Ok(());
                 }
@@ -717,6 +724,20 @@ impl Walk<'_, '_> {
         }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
     }
+}
+
+/// What changes with the contents of a file. Unix also has the time of the last
+/// change that nobody can set back.
+fn state(file: &std::fs::File) -> io::Result<impl PartialEq> {
+    let about = file.metadata()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (about.ctime(), about.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = ();
+    Ok((about.len(), about.modified()?, changed))
 }
 
 /// All of it, without taking twice the memory for something that is very large.

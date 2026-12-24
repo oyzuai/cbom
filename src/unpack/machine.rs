@@ -3,7 +3,7 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Part},
+    disk::{self, array, bytes, has, u16_at, u32_at, u64_at, Disk, Part, Runs},
     Meter, Out,
 };
 use std::{
@@ -18,6 +18,8 @@ const KEPT: usize = 32;
 /// Of a disk that is read, however little of it is there.
 const MAX_SIZE: u64 = 1 << 46;
 const MAX_TABLE: u64 = 64 << 20;
+/// Of the text about a disk.
+const MAX_TEXT: u64 = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -49,34 +51,125 @@ pub fn kind(disk: &dyn Disk) -> Option<Kind> {
 }
 
 pub fn read(kind: Kind, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
-    let done = show(kind, disk, out);
+    if kind == Kind::Fixed {
+        out.disk("", &Part::new(disk, 0, disk.size() - 512));
+        return Ok(());
+    }
+    let mut used = Used::new(disk.size(), out)?;
+    let shown = show(kind, disk, &mut used, out);
     if let Some(start) = zip_behind(disk, &out.meter())? {
         super::behind(disk, start, out)?;
+        used.mark(start, disk.size() - start, &out.meter())?;
     }
-    done
+    // Where the tables can't be read, nobody knows what they leave out.
+    match shown? {
+        true => used.rest(disk, out),
+        false => Ok(()),
+    }
 }
 
-fn show(kind: Kind, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
+/// `false` if it can't be read.
+fn show(kind: Kind, disk: &dyn Disk, used: &mut Used, out: &mut dyn Out) -> io::Result<bool> {
     let opened = match kind {
-        Kind::Fixed => {
-            out.disk("", &Part::new(disk, 0, disk.size() - 512));
-            return Ok(());
-        }
-        Kind::Qemu => qemu(disk, out)?,
-        Kind::Vmware => vmware(disk, out)?,
-        Kind::VirtualBox => virtual_box(disk, out)?,
-        Kind::New => new(disk, out)?,
-        Kind::Dynamic => dynamic(disk, out)?,
+        Kind::Qemu => qemu(disk, used, out)?,
+        Kind::Vmware => vmware(disk, used, out)?,
+        Kind::VirtualBox => virtual_box(disk, used, out)?,
+        Kind::New => new(disk, used, out)?,
+        Kind::Dynamic | Kind::Fixed => dynamic(disk, used, out)?,
     };
-    match opened {
-        Ok(pieces) => out.disk("", &pieces),
-        Err(reason) => out.missed("(disk)", reason),
+    let pieces = match opened {
+        Ok(pieces) => pieces,
+        Err(reason) => {
+            out.missed("(disk)", reason);
+            return Ok(false);
+        }
+    };
+    out.disk("", &pieces);
+    pieces.mark(used)?;
+    if kind == Kind::Qemu {
+        snapshots(disk, used, out)?;
     }
-    Ok(())
+    Ok(true)
 }
 
-/// What nothing in the image points to is not looked at, but a zip that ends with the
-/// file can be opened as it is, by those who look for one from its end.
+/// Which parts of the file something in it points to, in sectors.
+struct Used {
+    sectors: Vec<u64>,
+    size: u64,
+}
+
+impl Used {
+    const SECTOR: u64 = 512;
+
+    fn new(size: u64, out: &mut dyn Out) -> io::Result<Self> {
+        let words = size.div_ceil(Self::SECTOR).div_ceil(64);
+        out.hold(8 * words + Runs::MEMORY)?;
+        out.pay(words as usize)?;
+        let sectors = vec![0; words as usize];
+        Ok(Self { sectors, size })
+    }
+
+    fn mark(&mut self, at: u64, size: u64, meter: &Meter) -> io::Result<()> {
+        let end = at.saturating_add(size).min(self.size);
+        let (mut at, end) = (at / Self::SECTOR, end.div_ceil(Self::SECTOR));
+        meter.pay((end.saturating_sub(at) / 64) as usize + 16)?;
+        while at < end {
+            let count = (64 - at % 64).min(end - at);
+            self.sectors[(at / 64) as usize] |= u64::MAX >> (64 - count) << (at % 64);
+            at += count;
+        }
+        Ok(())
+    }
+
+    /// The first sector from here on that is marked, or that isn't.
+    fn next(&self, at: u64, is_marked: bool) -> u64 {
+        let mut at = at;
+        while let Some(word) = self.sectors.get((at / 64) as usize) {
+            let word = if is_marked { *word } else { !*word };
+            let word = word >> (at % 64);
+            if word != 0 {
+                return at + u64::from(word.trailing_zeros());
+            }
+            at = (at / 64 + 1) * 64;
+        }
+        u64::MAX
+    }
+
+    /// Show what nothing points to: what stands behind the end, and what is left of
+    /// something that was deleted or hidden.
+    fn rest(&self, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
+        let meter = out.meter();
+        meter.pay(self.sectors.len())?;
+        let mut between = Runs::default();
+        let mut at = self.next(0, false);
+        while at.saturating_mul(Self::SECTOR) < self.size {
+            let mut start = at * Self::SECTOR;
+            let end = self.next(at, true);
+            if end == u64::MAX {
+                // This kind says at its end again what it is.
+                if has(disk, start, b"conectix") {
+                    start += Self::SECTOR;
+                }
+                super::behind(disk, start, out)?;
+                break;
+            }
+            let gap = Part::new(disk, start, (end - at) * Self::SECTOR);
+            meter.pay(64)?;
+            if super::has_content(&gap, 0, &meter)? {
+                between.add(Some(start), gap.size())?;
+            }
+            at = self.next(end, false);
+        }
+        let size = between.size();
+        if size > 0 {
+            out.file("(unused)", &mut disk::Pieces::new(disk, between, size));
+        }
+        Ok(())
+    }
+}
+
+/// A zip that ends with the file can be opened as it is, by those who look for one from
+/// its end.
 fn zip_behind(disk: &dyn Disk, meter: &Meter) -> io::Result<Option<u64>> {
     let size = disk.size().min(22 + u64::from(u16::MAX));
     let start = disk.size() - size;
@@ -94,11 +187,12 @@ fn zip_behind(disk: &dyn Disk, meter: &Meter) -> io::Result<Option<u64>> {
 
 const BASED: &str = "is only what changed since another image, which is not here";
 const LOCKED: &str = "is encrypted";
+const PARTIAL: &str = "is only in part in this file";
 const FORM: &str = "is a form of disk image that is not read yet";
 
 enum Place {
-    /// Never written, so zeros.
-    Nowhere,
+    /// Never written, so zeros, and so are the ones behind it, up to this many.
+    Nowhere(u64),
     Plain(u64),
     Packed {
         at: u64,
@@ -147,6 +241,32 @@ impl<'a> Pieces<'a> {
             kept: RefCell::default(),
             tables: RefCell::default(),
         })
+    }
+
+    /// Where all of them are.
+    fn mark(&self, used: &mut Used) -> io::Result<()> {
+        let mut index = 0;
+        while index < self.size.div_ceil(self.piece) {
+            self.meter.pay(64)?;
+            match (self.find)(self, index)? {
+                Place::Nowhere(count) => {
+                    index += count.max(1);
+                    continue;
+                }
+                Place::Plain(at) => used.mark(at, self.piece, &self.meter)?,
+                Place::Packed { at, size, how } => {
+                    let size = match how {
+                        Packing::Grain => {
+                            12 + u64::from(u32::from_le_bytes(array(self.disk, at + 8)?))
+                        }
+                        _ => size,
+                    };
+                    used.mark(at, size, &self.meter)?;
+                }
+            }
+            index += 1;
+        }
+        Ok(())
     }
 
     /// Part of a table, which is read again for each piece.
@@ -229,7 +349,7 @@ impl Disk for Pieces<'_> {
             let count = (self.piece - from).min(into.len() as u64);
             let (now, rest) = into.split_at_mut(count as usize);
             match (self.find)(self, index)? {
-                Place::Nowhere => now.fill(0),
+                Place::Nowhere(_) => now.fill(0),
                 Place::Plain(place) => {
                     let place = place.checked_add(from).ok_or_else(damaged)?;
                     // The last one can end where the file does.
@@ -252,7 +372,7 @@ impl Disk for Pieces<'_> {
     fn hole(&self, at: u64) -> io::Result<u64> {
         self.meter.pay(64)?;
         Ok(match (self.find)(self, at / self.piece)? {
-            Place::Nowhere => self.piece - at % self.piece,
+            Place::Nowhere(count) => count.max(1).saturating_mul(self.piece) - at % self.piece,
             _ => 0,
         })
     }
@@ -268,50 +388,105 @@ fn big64(bytes: &[u8], at: usize) -> u64 {
     u64_at(bytes, at).swap_bytes()
 }
 
-fn qemu<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
-    let head: [u8; 105] = array(disk, 0)?;
-    let (version, bits) = (big32(&head, 4), big32(&head, 20));
-    if !(9..=21).contains(&bits) {
+/// What all disks in one image of QEMU have in common.
+#[derive(Clone, Copy)]
+struct Shape {
+    version: u32,
+    bits: u32,
+    how: Packing,
+}
+
+impl Shape {
+    fn of(disk: &dyn Disk) -> io::Result<Result<Self, &'static str>> {
+        let head: [u8; 105] = array(disk, 0)?;
+        let (version, bits) = (big32(&head, 4), big32(&head, 20));
+        if !(9..=21).contains(&bits) {
+            return Err(damaged());
+        }
+        if big64(&head, 8) != 0 {
+            return Ok(Err(BASED));
+        }
+        if big32(&head, 32) != 0 {
+            return Ok(Err(LOCKED));
+        }
+        let mut how = Packing::Deflate;
+        match version {
+            2 => {}
+            3 => {
+                let form = big64(&head, 72);
+                // Dirty, damaged, another way to compress, and nothing else.
+                if form & !0b1011 != 0 {
+                    return Ok(Err(FORM));
+                }
+                if form & 8 != 0 {
+                    how = match head[104] {
+                        0 => Packing::Deflate,
+                        1 => Packing::Zstandard,
+                        _ => return Ok(Err(FORM)),
+                    };
+                }
+            }
+            _ => return Ok(Err(FORM)),
+        }
+        Ok(Ok(Self { version, bits, how }))
+    }
+}
+
+fn qemu<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
+    let shape = match Shape::of(disk)? {
+        Ok(shape) => shape,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let head: [u8; 64] = array(disk, 0)?;
+    let piece = 1 << shape.bits;
+    out.hold(KEPT as u64 * 2 * piece)?;
+    // The first piece, and how often each piece is in use.
+    let meter = out.meter();
+    used.mark(0, piece, &meter)?;
+    let counts = (big64(&head, 48), u64::from(big32(&head, 56)) * piece);
+    if counts.1 > MAX_TABLE {
         return Err(damaged());
     }
-    if big64(&head, 8) != 0 {
-        return Ok(Err(BASED));
-    }
-    if big32(&head, 32) != 0 {
-        return Ok(Err(LOCKED));
-    }
-    let mut how = Packing::Deflate;
-    match version {
-        2 => {}
-        3 => {
-            let form = big64(&head, 72);
-            // Dirty, damaged, another way to compress, and nothing else.
-            if form & !0b1011 != 0 {
-                return Ok(Err(FORM));
-            }
-            if form & 8 != 0 {
-                how = match head[104] {
-                    0 => Packing::Deflate,
-                    1 => Packing::Zstandard,
-                    _ => return Ok(Err(FORM)),
-                };
-            }
+    used.mark(counts.0, counts.1, &meter)?;
+    for entry in bytes(disk, counts.0, counts.1, &meter)?.as_chunks::<8>().0 {
+        match u64::from_be_bytes(*entry) & !0x1ff {
+            0 => {}
+            at => used.mark(at, piece, &meter)?,
         }
-        _ => return Ok(Err(FORM)),
     }
-    let (size, piece) = (big64(&head, 24), 1 << bits);
-    let (count, first) = (u64::from(big32(&head, 36)), big64(&head, 40));
+    let first = (big64(&head, 40), u64::from(big32(&head, 36)));
+    mapped(disk, shape, (big64(&head, 24), first), used, out)
+}
+
+/// A disk by its first table, of which there is one for each snapshot too.
+fn mapped<'a>(
+    disk: &'a dyn Disk,
+    shape: Shape,
+    (size, (first, count)): (u64, (u64, u64)),
+    used: &mut Used,
+    out: &mut dyn Out,
+) -> Opened<'a> {
+    let Shape { version, bits, how } = shape;
+    let piece = 1 << bits;
     if count * 8 > MAX_TABLE {
         return Err(damaged());
     }
-    out.hold(count * 8 + KEPT as u64 * 2 * piece)?;
-    let first = bytes(disk, first, count * 8, &out.meter())?;
+    out.hold(count * 8)?;
+    let meter = out.meter();
+    used.mark(first, count * 8, &meter)?;
+    let first = bytes(disk, first, count * 8, &meter)?;
+    for entry in first.as_chunks::<8>().0 {
+        match u64::from_be_bytes(*entry) & 0x00ff_ffff_ffff_fe00 {
+            0 => {}
+            at => used.mark(at, piece, &meter)?,
+        }
+    }
     let each = piece / 8;
     let find = move |pieces: &Pieces, index: u64| {
         let at = usize::try_from(index / each).map_err(|_| damaged())?;
         let table = big64(first.get(8 * at..).ok_or_else(damaged)?, 0) & 0x00ff_ffff_ffff_fe00;
         if table == 0 {
-            return Ok(Place::Nowhere);
+            return Ok(Place::Nowhere(each - index % each));
         }
         let table = pieces.table(table, piece)?;
         let entry = big64(&table, 8 * (index % each) as usize);
@@ -319,7 +494,7 @@ fn qemu<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
             let at = entry & 0x00ff_ffff_ffff_fe00;
             // The last bit says that it reads as zeros.
             return Ok(match at == 0 || version == 3 && entry & 1 == 1 {
-                true => Place::Nowhere,
+                true => Place::Nowhere(1),
                 false => Place::Plain(at),
             });
         }
@@ -335,8 +510,91 @@ fn qemu<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
     Pieces::new(disk, out, (size, piece), Box::new(find)).map(Ok)
 }
 
-fn vmware<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
+/// The disk as it was at other times. One can go back to each of them.
+fn snapshots(disk: &dyn Disk, used: &mut Used, out: &mut dyn Out) -> io::Result<()> {
+    const MOST: u32 = 1024;
+    let (head, shape) = (array::<105>(disk, 0)?, Shape::of(disk)?);
+    let (Ok(shape), count) = (shape, big32(&head, 60)) else {
+        return Ok(());
+    };
+    if count > MOST {
+        out.missed("(snapshots)", "are more than are read");
+        return Ok(());
+    }
+    let meter = out.meter();
+    let mut at = big64(&head, 64);
+    for index in 1..=count {
+        let head: [u8; 40] = array(disk, at)?;
+        let [id, name] = [12, 14].map(|at| u64::from(u16_at(&head, at).swap_bytes()));
+        let more = u64::from(big32(&head, 36));
+        let length = 40 + more + id + name;
+        used.mark(at, length, &meter)?;
+        let more = bytes(disk, at + 40, more.min(16), &meter)?;
+        let memory = big64(&more, 0).max(big32(&head, 32).into());
+        // Before the third version it could not have another size.
+        let size = match more.len() {
+            16 => big64(&more, 8),
+            _ => big64(&array::<105>(disk, 0)?, 24),
+        };
+        let name = format!("(snapshot {index})");
+        if memory > 0 {
+            let reason = "has the memory of the machine, which is not read yet";
+            out.missed(&name, reason);
+        }
+        let first = (big64(&head, 0), u64::from(big32(&head, 8)));
+        match mapped(disk, shape, (size, first), used, out) {
+            Ok(Ok(pieces)) => {
+                out.disk(&name, &pieces);
+                pieces.mark(used)?;
+            }
+            Ok(Err(reason)) => out.missed(&name, reason),
+            Err(error) => {
+                meter.pay(1).map_err(|_| error)?;
+                out.missed(&name, super::tree::BROKEN);
+            }
+        }
+        at = at
+            .checked_add(length)
+            .ok_or_else(damaged)?
+            .next_multiple_of(8);
+    }
+    Ok(())
+}
+
+/// Whether the text about a disk says that it is all in this file, and if not, what it
+/// lacks. Every line counts, also one that is only a remark: not everyone who reads it
+/// passes over those.
+fn about(text: &[u8], sectors: u64) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(text);
+    let mut extents = 0;
+    let mut covered = 0_u64;
+    let mut is_elsewhere = false;
+    for line in text.split(['\n', '\r', '\0']) {
+        let line = line.trim_start_matches(['#', ' ', '\t']);
+        if let Some((key, value)) = line.split_once('=') {
+            let (key, value) = (key.trim(), value.trim());
+            if key.eq_ignore_ascii_case("parentFileNameHint")
+                || key.eq_ignore_ascii_case("parentCID") && !value.eq_ignore_ascii_case("ffffffff")
+            {
+                return Some(BASED);
+            }
+        }
+        let mut words = line.split_whitespace();
+        let access = words.next().unwrap_or_default();
+        if ["RW", "RDONLY", "NOACCESS"].contains(&access) {
+            let size = words.next().and_then(|size| size.parse::<u64>().ok());
+            covered = covered.saturating_add(size.unwrap_or(u64::MAX));
+            extents += 1;
+            is_elsewhere |= words.next() != Some("SPARSE");
+        }
+    }
+    (extents > 1 || is_elsewhere || covered > sectors).then_some(PARTIAL)
+}
+
+fn vmware<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
+    let meter = out.meter();
     let mut head: [u8; 512] = array(disk, 0)?;
+    used.mark(0, 512, &meter)?;
     // One that was written in one go has its table at the end, and says so there.
     if u64_at(&head, 56) == u64::MAX {
         let at = disk.size().checked_sub(1024).ok_or_else(damaged)?;
@@ -344,6 +602,8 @@ fn vmware<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         if !head.starts_with(b"KDMV") {
             return Err(damaged());
         }
+        // Between two marks.
+        used.mark(at - 512, 3 * 512, &meter)?;
     }
     let form = u32_at(&head, 8);
     let is_packed = form & (1 << 16) != 0;
@@ -357,13 +617,17 @@ fn vmware<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
     }
     // It is described in text, which names another image if it is based on one.
     let text = (u64_at(&head, 28), u64_at(&head, 36));
-    if text.0 != 0 && text.1 <= 256 {
+    if text.0 != 0 {
         let at = text.0.checked_mul(512).ok_or_else(damaged)?;
-        let about = bytes(disk, at, text.1 * 512, &out.meter())?;
-        let about = String::from_utf8_lossy(&about);
-        let parent = about.split("parentCID=").nth(1);
-        if parent.is_some_and(|parent| !parent.starts_with("ffffffff")) {
-            return Ok(Err(BASED));
+        if text.1 > MAX_TEXT / 512 {
+            return Ok(Err("is described at such length that it is not read"));
+        }
+        let text = bytes(disk, at, text.1 * 512, &meter)?;
+        used.mark(at, text.len() as u64, &meter)?;
+        match about(&text, sectors) {
+            Some(PARTIAL) => out.missed("(disk)", PARTIAL),
+            Some(reason) => return Ok(Err(reason)),
+            None => {}
         }
     }
     let size = sectors.checked_mul(512).ok_or_else(damaged)?;
@@ -372,18 +636,35 @@ fn vmware<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         return Err(damaged());
     }
     out.hold(tables + KEPT as u64 * (4 * each + 512 * grain))?;
-    let first = u64_at(&head, 56).checked_mul(512).ok_or_else(damaged)?;
-    let first = bytes(disk, first, tables, &out.meter())?;
+    // There can be a second one that says the same. Before each in a packed one is a
+    // sector that says what comes.
+    let before = if is_packed { 512 } else { 0 };
+    let mut read = |place: u64| {
+        let at = place.checked_mul(512).ok_or_else(damaged)?;
+        let first = bytes(disk, at, tables, &meter)?;
+        used.mark(at.saturating_sub(before), tables + before, &meter)?;
+        for entry in first.as_chunks::<4>().0 {
+            let at = u64::from(u32::from_le_bytes(*entry)) * 512;
+            if at != 0 {
+                used.mark(at.saturating_sub(before), 4 * each + before, &meter)?;
+            }
+        }
+        io::Result::Ok(first)
+    };
+    let first = read(u64_at(&head, 56))?;
+    if form & 2 != 0 {
+        read(u64_at(&head, 48))?;
+    }
     let find = move |pieces: &Pieces, index: u64| {
         let table = u64::from(u32_at(&first, 4 * (index / each) as usize));
         if table == 0 {
-            return Ok(Place::Nowhere);
+            return Ok(Place::Nowhere(each - index % each));
         }
         let table = pieces.table(table * 512, 4 * each)?;
         let at = u64::from(u32_at(&table, 4 * (index % each) as usize)) * 512;
         Ok(match at {
             // The second one stands for zeros that were written.
-            0 | 512 => Place::Nowhere,
+            0 | 512 => Place::Nowhere(1),
             _ if is_packed => Place::Packed {
                 at,
                 size: 0,
@@ -395,7 +676,7 @@ fn vmware<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
     Pieces::new(disk, out, (size, 512 * grain), Box::new(find)).map(Ok)
 }
 
-fn virtual_box<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
+fn virtual_box<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
     let head: [u8; 388] = array(disk, 0)?;
     match (u16_at(&head, 70), u32_at(&head, 76)) {
         (1, 1 | 2) => {}
@@ -409,7 +690,10 @@ fn virtual_box<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         return Err(damaged());
     }
     out.hold(count)?;
-    let table = bytes(disk, table, count, &out.meter())?;
+    let meter = out.meter();
+    used.mark(0, 512, &meter)?;
+    used.mark(table, count, &meter)?;
+    let table = bytes(disk, table, count, &meter)?;
     let find = move |_: &Pieces, index: u64| {
         let entry = usize::try_from(index)
             .ok()
@@ -417,14 +701,14 @@ fn virtual_box<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         let entry = u32_at(entry.ok_or_else(damaged)?, 0);
         Ok(match entry {
             // Never written, and thrown away.
-            u32::MAX | 0xffff_fffe => Place::Nowhere,
+            u32::MAX | 0xffff_fffe => Place::Nowhere(1),
             _ => Place::Plain(start + u64::from(entry) * piece),
         })
     };
     Pieces::new(disk, out, (size, piece), Box::new(find)).map(Ok)
 }
 
-fn dynamic<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
+fn dynamic<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
     let foot: [u8; 512] = array(disk, 0)?;
     match big32(&foot, 60) {
         3 => {}
@@ -441,15 +725,29 @@ fn dynamic<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         return Err(damaged());
     }
     out.hold(count)?;
-    let table = bytes(disk, big64(&head, 16), count, &out.meter())?;
+    let meter = out.meter();
+    for (at, size) in [
+        (0, 512),
+        (big64(&foot, 16), 1024),
+        (big64(&head, 16), count),
+    ] {
+        used.mark(at, size, &meter)?;
+    }
+    let table = bytes(disk, big64(&head, 16), count, &meter)?;
     // Which of its sectors were written stands before each. The others are zeros.
     let written = (piece / 512 / 8).next_multiple_of(512);
+    for entry in table.as_chunks::<4>().0 {
+        match u32::from_be_bytes(*entry) {
+            u32::MAX => {}
+            sector => used.mark(u64::from(sector) * 512, written, &meter)?,
+        }
+    }
     let find = move |_: &Pieces, index: u64| {
         let entry = usize::try_from(index)
             .ok()
             .and_then(|at| table.get(4 * at..));
         Ok(match entry.map(|entry| big32(entry, 0)) {
-            None | Some(u32::MAX) => Place::Nowhere,
+            None | Some(u32::MAX) => Place::Nowhere(1),
             Some(sector) => Place::Plain(u64::from(sector) * 512 + written),
         })
     };
@@ -480,7 +778,7 @@ mod guid {
     ];
 }
 
-fn new<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
+fn new<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {
     let meter = out.meter();
     // Of the two heads the one with the higher number counts.
     let heads = [64 << 10, 128 << 10].map(|at| array::<80>(disk, at));
@@ -494,6 +792,21 @@ fn new<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
     let regions = bytes(disk, 192 << 10, 64 << 10, &meter)?;
     if !regions.starts_with(b"regi") {
         return Err(damaged());
+    }
+    // Its name, both heads, both tables, and what was noted before it was written.
+    let noted = (u64_at(head, 72), u64::from(u32_at(head, 68)));
+    let heads = [(0, 520), (64 << 10, 4 << 10), (128 << 10, 4 << 10)];
+    for (at, size) in heads.into_iter().chain([(192 << 10, 128 << 10), noted]) {
+        used.mark(at, size, &meter)?;
+    }
+    for entry in regions[16..].as_chunks::<32>().0 {
+        let known = [guid::TABLE, guid::ABOUT];
+        if known.iter().any(|known| entry[..16] == *known) {
+            used.mark(u64_at(entry, 16), u32_at(entry, 24).into(), &meter)?;
+        } else if u32_at(entry, 28) & 1 != 0 && entry[..16] != [0; 16] {
+            // Nobody may open it who doesn't know what this is.
+            return Ok(Err(FORM));
+        }
     }
     let region = |wanted: [u8; 16]| {
         let mut all = regions[16..].as_chunks::<32>().0.iter();
@@ -535,7 +848,7 @@ fn new<'a>(disk: &'a dyn Disk, out: &mut dyn Out) -> Opened<'a> {
         let at = usize::try_from(index + index / ratio).map_err(|_| damaged())?;
         let entry = u64_at(table.get(8 * at..).ok_or_else(damaged)?, 0);
         match entry & 7 {
-            0..=3 => Ok(Place::Nowhere),
+            0..=3 => Ok(Place::Nowhere(1)),
             6 => Ok(Place::Plain(entry >> 20 << 20)),
             _ => Err(damaged()),
         }

@@ -164,7 +164,7 @@ impl Header {
         out.pay(bytes.len() + 1)?;
         if !bytes.is_empty() {
             let name = format!("(signature)/{name}");
-            out.missed(&name, "is a signature, which is not read yet");
+            out.missed(&name, super::SIGNATURE);
         }
         Ok(())
     }

@@ -6,7 +6,7 @@
 use super::{
     compress::{self, Kind},
     damaged,
-    disk::{array, bytes, has, Disk, Pieces},
+    disk::{array, bytes, has, Disk, Pieces, Runs},
     Meter, Out,
 };
 use std::{
@@ -171,12 +171,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             let number: usize = number.parse().map_err(|_| damaged())?;
             packed.insert(number, value.part(0, end)?);
         } else if key.contains("gpg") || key.contains("sign") {
-            let mut keys = Pieces::new(disk, vec![(Some(value.at), value.size)], value.size);
+            let mut keys = Pieces::new(disk, Runs::one(value.at, value.size), value.size);
             out.file(&format!("({key})"), &mut keys);
         }
     }
 
     // A folder can come after the files in it, so all of them are read first.
+    out.hold(Runs::MEMORY)?;
     let mut held = 0;
     let mut parts = parts.list(8, &meter)?.into_iter().enumerate();
     let parts: Vec<_> = parts.try_fold(Vec::new(), |mut parts, (index, about)| {
@@ -186,31 +187,39 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         io::Result::Ok(parts)
     })?;
     let mut folders = HashMap::new();
+    let mut has_attributes = false;
     for (packed, objects) in &parts {
         let part = unpacked(packed, &mut held, out)?;
         each(&part, objects, &meter, &mut |object| {
-            if let Object::Folder(digest, content) = object {
-                out.hold(content.len() as u64 + 64)?;
-                folders.insert(digest, content.to_vec());
+            match object {
+                Object::Folder(digest, content) => {
+                    out.hold(content.len() as u64 + 64)?;
+                    folders.insert(digest, content.to_vec());
+                }
+                Object::Attributes => has_attributes = true,
+                _ => {}
             }
             Ok(())
         })?;
+    }
+    if has_attributes {
+        out.missed("(attributes)", super::ATTRIBUTES);
     }
     let mut names = names(root, &folders, out)?;
     for (packed, objects) in &parts {
         let part = unpacked(packed, &mut held, out)?;
         each(&part, objects, &meter, &mut |object| {
             match object {
-                Object::Folder(..) => {}
+                Object::Folder(..) | Object::Attributes => {}
                 Object::Link(digest, content, pieces) => {
-                    let size = pieces.iter().map(|(_, size)| size).sum();
+                    let size = pieces.size();
                     for name in names.remove(&digest).unwrap_or_default() {
                         let mut to = Pieces::new(&content, pieces.clone(), size);
                         super::link(&name, &mut to, out)?;
                     }
                 }
                 Object::File(digest, content, pieces) => {
-                    let size = pieces.iter().map(|(_, size)| size).sum();
+                    let size = pieces.size();
                     let unnamed = || vec![String::from("(file without a name)")];
                     for name in names.remove(&digest).unwrap_or_else(unnamed) {
                         let mut file = Pieces::new(&content, pieces.clone(), size);
@@ -243,7 +252,7 @@ fn unpacked(packed: &Value, held: &mut u64, out: &mut dyn Out) -> io::Result<Vec
     }
     let input = Pieces::new(
         content.disk,
-        vec![(Some(content.at), content.size)],
+        Runs::one(content.at, content.size),
         content.size,
     );
     let room = out.memory() + *held;
@@ -273,12 +282,12 @@ fn unpacked(packed: &Value, held: &mut u64, out: &mut dyn Out) -> io::Result<Vec
     Ok(part)
 }
 
-type Runs = Vec<(Option<u64>, u64)>;
-
 enum Object<'a> {
     Folder(Digest, &'a [u8]),
     Link(Digest, &'a [u8], Runs),
     File(Digest, &'a [u8], Runs),
+    /// Something has extended attributes.
+    Attributes,
 }
 
 /// The next number of an operation, seven bits in each byte.
@@ -304,8 +313,11 @@ fn each(
 ) -> io::Result<()> {
     let slice = |value: Value| &part[value.at as usize..(value.at + value.size) as usize];
     let whole: &dyn Disk = &part;
-    let [modes, _, content, steps] =
+    let [modes, attributes, content, steps] =
         Value::new(whole).tuple([Open(4), Open(1), Open(1), Open(1)])?;
+    if attributes.list(1, meter)?.iter().any(|set| set.size != 0) {
+        done(Object::Attributes)?;
+    }
     let (modes, content, mut steps) = (slice(modes), slice(content), slice(steps));
     let mut objects = objects.as_chunks::<33>().0.iter();
     let mut open: Option<(bool, Runs)> = None;
@@ -330,14 +342,17 @@ fn each(
                     let end = at.checked_add(size).ok_or_else(damaged)?;
                     let object = content.get(at as usize..end as usize);
                     let object = object.ok_or_else(damaged)?;
-                    if kind == 2 {
-                        done(Object::Folder(digest, object))?;
+                    match kind {
+                        2 => done(Object::Folder(digest, object))?,
+                        // Whose a folder is, and who may use it, and then those.
+                        3 if object.len() > 12 => done(Object::Attributes)?,
+                        _ => {}
                     }
                     continue;
                 }
                 let (mode, _) = (number(&mut steps)?, number(&mut steps)?);
                 let (size, at) = (number(&mut steps)?, number(&mut steps)?);
-                let runs = vec![(Some(at), size)];
+                let runs = Runs::one(at, size);
                 done(match is_file(mode)? {
                     true => Object::File(digest, content, runs),
                     false => Object::Link(digest, content, runs),
@@ -349,12 +364,12 @@ fn each(
                     number(&mut steps)?,
                     number(&mut steps)?,
                 );
-                open = Some((is_file(mode)?, Vec::new()));
+                open = Some((is_file(mode)?, Runs::default()));
             }
             b'w' => {
                 let (size, at) = (number(&mut steps)?, number(&mut steps)?);
                 let (_, runs) = open.as_mut().ok_or_else(damaged)?;
-                runs.push((Some(at), size));
+                runs.add(Some(at), size)?;
             }
             b'c' => {
                 let (_, digest) = next()?;

@@ -69,6 +69,58 @@ pub trait Out {
     fn memory(&self) -> u64;
 }
 
+const ATTRIBUTES: &str = "are extended attributes, which are not read yet";
+
+fn attribute_name(file: &str, name: &str) -> String {
+    match (file, name) {
+        ("", name) => format!("(attribute {name})"),
+        (file, "") => format!("{file} (attributes)"),
+        (file, name) => format!("{file} (attribute {name})"),
+    }
+}
+
+/// An extended attribute of a file or a folder, by its whole name. Linux keeps the
+/// signatures of files in them, and programs whatever they like.
+fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
+    // How each of the first two begins says whether it is a signature or a sum. The
+    // others say who may do what, if they are no longer than for that.
+    match (name, &value[..]) {
+        ("security.ima", [3 | 6, ..]) | ("security.evm", [3 | 5, ..]) => {
+            tree::Node::Unread(SIGNATURE)
+        }
+        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => tree::Node::Nothing,
+        ("security.evm", [2, ..]) if value.len() == 1 + 20 => tree::Node::Nothing,
+        ("security.capability", _) if value.len() <= 24 => tree::Node::Nothing,
+        ("system.posix_acl_access" | "system.posix_acl_default", list) if is_access_list(list) => {
+            tree::Node::Nothing
+        }
+        _ => tree::Node::Bytes(value),
+    }
+}
+
+/// Its version, and then who (one of six kinds), what they may do, and their number.
+fn is_access_list(bytes: &[u8]) -> bool {
+    let rows = match disk::u32_at(bytes, 0) {
+        1 | 2 => bytes.get(4..).unwrap_or_default(),
+        _ => return false,
+    };
+    let mut at = 0;
+    while at < rows.len() {
+        let kind = disk::u16_at(rows, at);
+        if !matches!(kind, 1 | 2 | 4 | 8 | 16 | 32) || disk::u16_at(rows, at + 2) > 7 {
+            return false;
+        }
+        // On disk those that are about nobody in particular have no number.
+        at += match (disk::u32_at(bytes, 0), kind) {
+            (1, 1 | 4 | 16 | 32) => 4,
+            _ => 8,
+        };
+    }
+    at == rows.len()
+}
+
+pub const SIGNATURE: &str = "is a signature, which is not read yet";
+
 /// What stands behind the end of something, which is a file by itself.
 pub const BEHIND: &str = "(behind the end)";
 
@@ -112,11 +164,11 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
     if iso::is_iso(disk) {
         // It can be written to a stick too, and then has more parts.
         return Some(Box::new(|disk, out| {
-            let mut end = iso::read(disk, out)?;
-            if parts::is_divided(disk) {
-                end = end.max(parts::read(disk, out)?);
+            let end = iso::read(disk, out)?;
+            match parts::is_divided(disk) {
+                true => parts::read(disk, end, out),
+                false => behind(disk, end, out),
             }
-            behind(disk, end, out)
         }));
     }
     let kinds: [Kind; 5] = [
@@ -124,10 +176,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
         (ext::is_ext, ext::read),
-        (parts::is_divided, |disk, out| {
-            let end = parts::read(disk, out)?;
-            behind(disk, end, out)
-        }),
+        (parts::is_divided, |disk, out| parts::read(disk, 0, out)),
     ];
     if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
         return Some(Box::new(read));
@@ -221,7 +270,8 @@ fn before(disk: &dyn Disk, end: u64, out: &mut dyn Out) -> io::Result<()> {
 
 /// Whether there is anything but zeros from here on.
 fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> {
-    let mut buffer = vec![0; 64 << 10];
+    let size = disk.size().saturating_sub(at).min(64 << 10);
+    let mut buffer = vec![0; size as usize];
     while at < disk.size() {
         let hole = disk.hole(at)?;
         if hole > 0 {

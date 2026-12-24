@@ -42,7 +42,7 @@
   <text class="small" x="790" y="154" text-anchor="middle">memory, depth, work</text>
   <rect x="480" y="260" width="180" height="60" rx="6"/>
   <text x="570" y="286" text-anchor="middle">Parts of a disk</text>
-  <text class="small" x="570" y="306" text-anchor="middle">(partition 1)</text>
+  <text class="small" x="570" y="306" text-anchor="middle">(partition 1), (unused)</text>
   <rect x="720" y="352" width="140" height="60" rx="6"/>
   <text x="790" y="378" text-anchor="middle">Not read</text>
   <text class="small" x="790" y="398" text-anchor="middle">with the reason</text>

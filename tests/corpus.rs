@@ -734,11 +734,10 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files and in the headers of packages are not checked, so a\n\
+         - The sums in LZ4 files, packages and vhdx disks are not checked, so a\n\
          \x20 change there isn't noticed. What is in them is read as it is.\n\
-         - What was deleted from a file system, what stands between the parts of a disk,\n\
-         \x20 and what a file system keeps beside a file (extended attributes) is not\n\
-         \x20 looked at.\n\
+         - What was deleted from a file system, and the extended attributes that a tar\n\
+         \x20 has of its files, are not looked at.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed.\n\
          - Frames that LZ4 and Zstandard tell every reader to skip are skipped without\n\

@@ -230,11 +230,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 files and in the headers of packages are not checked, so a
+- The sums in LZ4 files, packages and vhdx disks are not checked, so a
   change there isn't noticed. What is in them is read as it is.
-- What was deleted from a file system, what stands between the parts of a disk,
-  and what a file system keeps beside a file (extended attributes) is not
-  looked at.
+- What was deleted from a file system, and the extended attributes that a tar
+  has of its files, are not looked at.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed.
 - Frames that LZ4 and Zstandard tell every reader to skip are skipped without

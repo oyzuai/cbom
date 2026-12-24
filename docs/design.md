@@ -29,13 +29,18 @@ bytes at a place: a file on the disk of this machine, one in memory, a part of
 another, or the image of a virtual machine, which unpacks its pieces as they are
 asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
 say so if one is inside itself. What stands before the first and behind the last
-block of an image is shown as a file too, because a jar put there still opens.
+block of an image is shown as a file too, because a jar put there still opens. So is
+whatever stands between the partitions of a disk, what no table of a virtual disk
+leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
+where Linux keeps signatures. An image that changes while it is read is reported, and
+gets no digest.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
-do the two parts of a Debian package. Links to `/dev`, `/proc`, `/run` and `/sys` are left
-out, because what is in those is made while the system runs.
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left
+out, because what is in those is made while the system runs. `/run` is too, but a
+container gets its keys there, so only a few places in it are left out.
 
 ![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 

@@ -1,6 +1,8 @@
 """Writes what no common tool makes alone: disk.py mbr|gpt OUT PART..., which divides
-a disk, and disk.py elf OUT, a program that a file system can be put behind."""
+a disk, disk.py elf OUT, a program that a file system can be put behind, and
+disk.py attributes FOLDER CERTIFICATE, which gives the files there attributes."""
 
+import os
 import struct
 import sys
 import zlib
@@ -65,7 +67,24 @@ def elf() -> bytes:
     return head + names + bytes(64) + struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, 64, 11, 0, 0, 1, 0)
 
 
+def attributes(folder: Path, certificate: bytes) -> None:
+    """One value is there twice, which SquashFS keeps in one place."""
+    file = folder / "lib/a.txt"
+    for path, name, value in [
+        (folder / "lib", "user.cert", certificate),
+        (folder / "lib/link", "trusted.cert", certificate),
+        (file, "trusted.cert", certificate),
+        (file, "security.ima", b"\3\2\4" + bytes(128)),
+        (file, "security.evm", b"\2" + bytes(20)),
+        (file, "security.capability", struct.pack("<IIIII", 0x02000001, 0x400, 0, 0, 0)),
+    ]:
+        os.setxattr(path, name, value, follow_symlinks=False)
+
+
 def main(kind: str, out: str, *parts: str) -> None:
+    if kind == "attributes":
+        attributes(Path(out), Path(parts[0]).read_bytes())
+        return
     images = [Path(part).read_bytes() for part in parts]
     Path(out).write_bytes({"mbr": mbr, "gpt": gpt}[kind](images) if images else elf())
 
