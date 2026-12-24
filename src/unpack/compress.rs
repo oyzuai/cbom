@@ -1,9 +1,10 @@
 //! Compressed files, told by how they begin. The decoders are libraries, and what
 //! they may take of memory is known from the header before they start.
 
-use super::damaged;
+use super::{damaged, Meter};
 use crate::archive;
-use std::io::{self, Read};
+use bzip2::bufread::BzDecoder;
+use std::io::{self, BufRead, Read};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -112,6 +113,7 @@ pub fn open<'a>(
     head: &[u8],
     input: impl Read + 'a,
     memory: u64,
+    meter: &Meter,
 ) -> io::Result<Option<Box<dyn Read + 'a>>> {
     let needs = needs(kind, head);
     if needs > memory.min(MOST) {
@@ -125,9 +127,40 @@ pub fn open<'a>(
         Kind::Lzma => Box::new(
             lzma_rust2::LzmaReader::new_mem_limit(input, kib, None).map_err(|_| damaged())?,
         ),
-        Kind::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
+        Kind::Bzip2 => Box::new(Bzip2 {
+            streams: Some(BzDecoder::new(io::BufReader::new(input))),
+            meter: meter.clone(),
+        }),
         Kind::Lz4 => Box::new(Lz4::new(input)),
     }))
+}
+
+/// What it costs to make the tables of bzip2, which are the same for any size.
+const TABLES: usize = 256 << 10;
+
+/// The streams of bzip2, one after the other.
+struct Bzip2<R: Read> {
+    streams: Option<BzDecoder<io::BufReader<R>>>,
+    meter: Meter,
+}
+
+impl<R: Read> Read for Bzip2<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while let Some(stream) = &mut self.streams {
+            let count = stream.read(into)?;
+            if count > 0 || into.is_empty() {
+                return Ok(count);
+            }
+            let Some(mut input) = self.streams.take().map(BzDecoder::into_inner) else {
+                break;
+            };
+            if !input.fill_buf()?.is_empty() {
+                self.meter.pay(TABLES)?;
+                self.streams = Some(BzDecoder::new(input));
+            }
+        }
+        Ok(0)
+    }
 }
 
 /// The frames of LZ4, one after the other, in today's form and in the first one,

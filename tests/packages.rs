@@ -278,6 +278,8 @@ fn small_files_cannot_ask_for_much() {
     // Files with nothing in them, each of which takes its time to begin.
     let empty = bzip2(b"").repeat(200_000);
     is_cheap("empty.bz2", &empty);
+    let small = bzip2(&[0; 512]).repeat(100_000);
+    assert!(is_cheap("small.bz2", &small).contains("too much work"));
     let blocks = [lz4(&vec![&b""[..]; 200_000]), lz4(&[]).repeat(200_000)].concat();
     is_cheap("empty.lz4", &blocks);
     is_cheap("empty.xz", &xz(b"").repeat(50_000));

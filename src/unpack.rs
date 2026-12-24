@@ -10,7 +10,27 @@ pub mod compress;
 pub mod cpio;
 pub mod rpm;
 
-use std::io::{self, Read};
+use crate::{Budget, SPENT};
+use std::{
+    io::{self, Read},
+    rc::Rc,
+};
+
+/// What the scan may still do, for those who do something while they are read from.
+#[derive(Clone)]
+pub struct Meter(Rc<Budget>);
+
+impl Meter {
+    pub fn new(budget: &Rc<Budget>) -> Self {
+        Self(budget.clone())
+    }
+
+    /// It fails once that is too much.
+    pub fn pay(&self, work: usize) -> io::Result<()> {
+        let left = self.0.unpack(work);
+        left.ok_or_else(|| io::Error::other(SPENT))
+    }
+}
 
 /// Where the files of a package go.
 pub trait Out {
@@ -20,9 +40,11 @@ pub trait Out {
     fn missed(&mut self, name: &str, reason: &str);
     /// The same file goes on as something else, such as an archive behind a header.
     fn same(&mut self, content: &mut dyn Read) -> io::Result<()>;
-    /// Something other than handing out a file was done, this many times. It fails
-    /// once that is too much.
-    fn pay(&mut self, work: usize) -> io::Result<()>;
+    fn meter(&self) -> Meter;
+    /// Something other than handing out a file was done, this many times.
+    fn pay(&mut self, work: usize) -> io::Result<()> {
+        self.meter().pay(work)
+    }
     /// This much memory is taken until the end of the package. It fails if that is
     /// more than there may be.
     fn hold(&mut self, bytes: u64) -> io::Result<()>;

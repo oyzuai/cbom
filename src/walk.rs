@@ -7,7 +7,7 @@
 
 use crate::{
     archive, bundle, shortened,
-    unpack::{self, compress, cpio, rpm},
+    unpack::{self, compress, cpio, rpm, Meter},
     Budget, Detector, File, State, SPENT,
 };
 use serde_json::{json, Value};
@@ -16,6 +16,7 @@ use std::{
     io::{self, Cursor, Read},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
+    rc::Rc,
 };
 
 /// How much of one artifact is read.
@@ -113,7 +114,7 @@ fn run(
         left: &left,
         held: 0,
         files: 0,
-        budget: Budget::new(limits.work.min(FIRST_WORK)),
+        budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
     };
     for detector in walk.detectors.iter_mut() {
@@ -130,7 +131,7 @@ struct Walk<'a, 'b> {
     left: &'a Cell<u64>,
     held: u64,
     files: usize,
-    budget: Budget,
+    budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
     size: u64,
 }
@@ -195,8 +196,8 @@ impl unpack::Out for Files<'_, '_, '_> {
         self.walk.stream(self.path, content, self.depth + 1)
     }
 
-    fn pay(&mut self, work: usize) -> io::Result<()> {
-        self.walk.budget.unpack(work).ok_or_else(over)
+    fn meter(&self) -> Meter {
+        Meter::new(&self.walk.budget)
     }
 
     fn hold(&mut self, bytes: u64) -> io::Result<()> {
@@ -327,7 +328,8 @@ impl Walk<'_, '_> {
         let mut whole = Cursor::new(head.clone()).chain(input);
         if let Some(kind) = compress::kind(&head) {
             let memory = self.limits.held.saturating_sub(self.held);
-            let Some(mut inner) = compress::open(kind, &head, whole, memory)? else {
+            let meter = Meter::new(&self.budget);
+            let Some(mut inner) = compress::open(kind, &head, whole, memory, &meter)? else {
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
