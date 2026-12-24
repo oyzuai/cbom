@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -108,6 +108,13 @@ fn damaged_programs() {
 fn damaged_programs_that_can_be_placed_anywhere() {
     survives("go-darwin-arm64.zst", 40);
     survives("go-pie.zst", 40);
+}
+
+#[test]
+fn damaged_rust_programs() {
+    survives("rust-linux-amd64.zst", 60);
+    survives("rust-darwin-arm64.zst", 60);
+    survives("rust-windows-amd64.exe.zst", 60);
 }
 
 #[test]
@@ -1529,6 +1536,267 @@ fn many_generators_before_many_sizes_end_somewhere() {
     assert!(said.contains("not read"), "{said}");
 }
 
+/// A name in which each type holds the one before it twice.
+fn long_name() -> String {
+    let start = "INvC1a1f";
+    let mut inner = "NtC4sha26Sha256".to_owned();
+    for depth in 0..24 {
+        // The innermost of them begins this far behind the start.
+        let place = start.len() + 24 - depth;
+        let place = match place - 1 {
+            digit @ 0..=9 => (b'0' + digit as u8) as char,
+            letter => (b'a' + (letter - 10) as u8) as char,
+        };
+        inner = format!("T{inner}B{place}_E");
+    }
+    format!("_R{start}{inner}E")
+}
+
+#[test]
+fn calls_in_a_rust_program_belong_to_its_functions() {
+    // call Sha256, ret; and Sha256 itself.
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let program = made::rust(
+        &code,
+        &[
+            (0, "_RNvC7planted4main"),
+            (8, "_RNvMC4sha2NtB2_6Sha2563new"),
+        ],
+    );
+    let answer = scan("planted", &program, Limits::default());
+    let text = answer["findings"]["cryptography"].to_string();
+    assert!(text.contains("\"caller\":\"planted::main\""), "{answer}");
+    assert!(text.contains("own-call"), "{answer}");
+}
+
+#[test]
+fn many_functions_with_long_names_end_somewhere() {
+    const COUNT: usize = 200_000;
+    let name = long_name();
+    let mut code = Vec::new();
+    let mut symbols = vec![(0, "_RNvMC4sha2NtB2_6Sha2563new")];
+    code.resize(16, 0xc3);
+    for index in 0..COUNT {
+        symbols.push((code.len() as u64, [&*name, "_RNvC7planted4main"][index % 2]));
+        let distance = -(code.len() as i32 + 5);
+        code.push(0xe8);
+        code.extend(distance.to_le_bytes());
+        code.extend([0xc3; 3]);
+    }
+    let said = is_cheap("program", &made::rust(&code, &symbols));
+    assert!(said.contains("too much work"), "{said}");
+}
+
+/// One text among many that programs share, and which differ only at the end.
+fn long_names(start: &str, piece: &str, end: &str) -> [String; 2] {
+    ["a", "b"].map(|last| format!("{start}{}{last}{end}", piece.repeat(500_000)))
+}
+
+#[test]
+fn many_symbols_of_rust_with_one_long_name_end_somewhere() {
+    const COUNT: usize = 100_000;
+    let code = vec![0xc3; COUNT];
+    for (names, apart) in [
+        // One that isn't a name of Rust, one that is, and many at one place.
+        (long_names("_ZN", "1a", "X"), 1),
+        (long_names("_ZN", "1a", "E"), 1),
+        (long_names("_ZN", "xx", ""), 0),
+    ] {
+        let symbols: Vec<_> = (0..COUNT)
+            .map(|index| ((index * apart) as u64, &*names[index % 2]))
+            .collect();
+        let mut program = made::rust(&code, &symbols);
+        for padding in [0, 50 << 20] {
+            program.resize(program.len() + padding, 0);
+            let start = Instant::now();
+            let answer = scan("program", &program, Limits::default());
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(20), "{took:?}");
+            assert_eq!(state(&answer), "partial", "{answer}");
+            assert!(!unread(&answer).contains("has no names"), "{answer}");
+        }
+    }
+}
+
+#[test]
+fn many_symbols_with_a_name_that_has_no_end_end_somewhere() {
+    const COUNT: usize = 300_000;
+    let long = "x".repeat(4 << 20);
+    let mut symbols = vec![(0, "_RNvC7planted4main")];
+    symbols.resize(COUNT, (1, &*long));
+    let mut program = made::rust(&[0xc3; 16], &symbols);
+    // The zero behind it, which is the last of all names.
+    let end = program.windows(9).rposition(|text| text == b"xxxxxxxx\0");
+    program[end.unwrap() + 8] = b'x';
+    for padding in [0, 50 << 20] {
+        program.resize(program.len() + padding, 0);
+        let start = Instant::now();
+        let answer = scan("planted", &program, Limits::default());
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(unread(&answer).contains("too much work"), "{answer}");
+    }
+}
+
+#[test]
+fn many_sections_with_one_long_name_end_somewhere() {
+    const COUNT: usize = 65_000;
+    let mut program = made::rust(&[0xc3; 16], &[(0, "_RNvC7planted4main")]);
+    let number = |at: usize| u64::from_le_bytes(program[at..at + 8].try_into().unwrap());
+    let old = number(40) as usize;
+    let mut headers = program[old..].to_vec();
+    // The last section has the names of all of them.
+    let names = headers.len() - 64;
+    let place = program.len() as u64;
+    program.resize(program.len() + (8 << 20), b'x');
+    program.push(0);
+    let size = program.len() as u64 - place;
+    headers[names + 24..names + 32].copy_from_slice(&place.to_le_bytes());
+    headers[names + 32..names + 40].copy_from_slice(&size.to_le_bytes());
+    for _ in 0..COUNT {
+        headers.extend([0; 64]);
+    }
+    let start = program.len() as u64;
+    program.extend(&headers);
+    program[40..48].copy_from_slice(&start.to_le_bytes());
+    program[60..62].copy_from_slice(&((headers.len() / 64) as u16).to_le_bytes());
+    let start = Instant::now();
+    let answer = scan("planted", &program, Limits::default());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+fn zlib(text: &str) -> Vec<u8> {
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(text.as_bytes()).unwrap();
+    out.finish().unwrap()
+}
+
+#[test]
+fn a_list_of_packages_doesnt_make_a_rust_program_read() {
+    let symbols = [(0, "_RNvC7planted3rc4"), (8, "_RNvC7planted4main")];
+    for list in [
+        r#"{"packages":[]}"#,
+        r#"{"packages":[{"name":"planted","source":"local"}]}"#,
+    ] {
+        let program = made::rust_with(&[0xc3; 16], &symbols, &zlib(list));
+        let answer = scan("planted", &program, Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn code_in_c_of_a_program_with_rust_in_it_is_read() {
+    for name in ["c-linux-names.zst", "c-windows-amd64.exe.zst"] {
+        let mut program = built(name);
+        let names = |answer: &Value| {
+            let all = answer["findings"]["cryptography"].as_array().unwrap();
+            let all = all.iter().map(|find| find["name"].to_string());
+            all.collect::<Vec<_>>()
+        };
+        let alone = scan("planted", &program, Limits::default());
+        program.extend(b"/library/core/src/\0");
+        let answer = scan("planted", &program, Limits::default());
+        assert!(!names(&alone).is_empty(), "{alone}");
+        assert_eq!(names(&alone), names(&answer), "{answer}");
+        assert!(unread(&answer).contains("has code of its own"), "{answer}");
+    }
+}
+
+#[test]
+fn programs_for_many_processors_are_not_left_out() {
+    let clean = made::rust(&[0xc3; 16], &[]);
+    let planted = made::rust(&[0xc3; 16], &[(0, "_ZN4sha26Sha2563newE")]);
+    for count in [17, 33] {
+        let size = planted.len().next_multiple_of(4096);
+        let mut file = [0xcafe_babe_u32, count as u32]
+            .map(u32::to_be_bytes)
+            .concat();
+        let all = (1..=count).map(|index| if index == count { &planted } else { &clean });
+        for (index, part) in all.clone().enumerate() {
+            let start = 4096 + index * size;
+            let arch = [0x0100_0007, 3, start as u32, part.len() as u32, 12];
+            file.extend(arch.map(u32::to_be_bytes).as_flattened());
+        }
+        for (index, part) in all.enumerate() {
+            file.resize(4096 + index * size, 0);
+            file.extend(part);
+        }
+        let answer = scan("planted", &file, Limits::default());
+        // More than there are in any real file are not read, and that is said.
+        assert_eq!(finds(&answer, "SHA-256"), count == 17, "{answer}");
+        assert_ne!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn a_cipher_by_itself_is_told_beside_one_made_of_it() {
+    let called = [
+        "_ZN3des3Des3newE",
+        "_ZN3des8TdesEde33newE",
+        "_ZN8chacha208ChaCha203newE",
+        "_ZN16chacha20poly130516ChaCha20Poly13053newE",
+    ];
+    let mut code = vec![0xc3; 64];
+    let mut symbols: Vec<_> = (0..).step_by(16).zip(called).collect();
+    symbols.push((64, "_ZN7planted4mainE"));
+    for index in 0..called.len() {
+        let distance = index as i32 * 16 - (code.len() as i32 + 5);
+        code.push(0xe8);
+        code.extend(distance.to_le_bytes());
+    }
+    let answer = scan("planted", &made::rust(&code, &symbols), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names: Vec<_> = found.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    for name in ["DES", "3DES", "ChaCha", "ChaCha20-Poly1305"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+}
+
+#[test]
+fn names_in_a_rust_program_cant_change_how_a_text_is_shown() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [
+        (0, "_ZN7planted18x$u202e$y$u2066$zz4mainE"),
+        (8, "_ZN4sha26Sha2563newE"),
+    ];
+    let list = zlib("{\"packages\":[{\"name\":\"\u{202e}\\u001b[2J_crypto\"}]}");
+    let program = made::rust_with(&code, &symbols, &list);
+    let answer = scan("planted", &program, Limits::default()).to_string();
+    assert!(answer.contains("own-call"), "{answer}");
+    assert!(answer.contains("_crypto"), "{answer}");
+    for letter in ['\u{202e}', '\u{2066}', '\u{1b}'] {
+        assert!(!answer.contains(letter), "{answer}");
+    }
+}
+
+#[test]
+fn a_rust_program_with_one_of_go_in_it_is_read() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC7planted4main"), (8, "_ZN4sha26Sha2563newE")];
+    let mut program = made::rust(&code, &symbols);
+    program.extend(b"\xff Go buildinf:");
+    program.extend([0; 64]);
+    let answer = scan("planted", &program, Limits::default());
+    assert!(answer.to_string().contains("SHA-256"), "{answer}");
+    assert!(
+        unread(&answer).contains("has a Go program in it"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_source_files_in_a_rust_program_end_somewhere() {
+    let mut files = b"/library/core/src/".to_vec();
+    for index in 0..1_000_000 {
+        files.extend(format!("/a{index}-1.0.0/src/a{index}.rs").bytes());
+    }
+    is_cheap("program", &made::rust(&files, &[]));
+    is_cheap("program", &made::rust(&b"/src/".repeat(4 << 20), &[]));
+}
+
 #[test]
 fn what_a_checkout_has_is_not_said_to_be_used() {
     let mut detector = Cryptography::of_source([]);
@@ -1695,6 +1963,68 @@ fn java_source_says_what_it_does_not_follow() {
         "package io.jsonwebtoken.lang; import io.jsonwebtoken.Claims; class A { }",
     ] {
         assert_eq!(state(&java_source(text)), "covered", "{text}");
+    }
+}
+
+/// Nothing in these names TLS but the address.
+#[test]
+fn addresses_that_java_source_opens_say_whether_by_tls() {
+    let program = |body: &str| {
+        let answer = java_source(&format!(
+            "package a;
+             import java.net.*;
+             import java.net.http.*;
+             import okhttp3.Request;
+             import org.springframework.web.client.RestTemplate;
+             import com.android.volley.toolbox.StringRequest;
+             import org.apache.commons.io.IOUtils;
+             class A {{
+               static final String BASE = \"https://example.com\"; String set; RestTemplate rest;
+               void set(String to) {{ set = to; }}
+               Object f(String host, java.io.File file, java.io.InputStream in) {{ {body} }}
+             }}"
+        ));
+        let is_open = answer.to_string().contains("connects to an address");
+        assert_eq!(state(&answer) == "partial", is_open, "{body}");
+        (!used(&answer).is_empty(), is_open)
+    };
+    for body in [
+        r#"return new URL("https://example.com").openStream();"#,
+        r#"URL u = new URL(BASE + "/" + host); print(u); return u.openConnection();"#,
+        r#"return new URL("https", host, "/").openStream();"#,
+        r#"return new URL(new URL(BASE), "x").getContent();"#,
+        r#"return URI.create("https://" + host).toURL().openStream();"#,
+        r#"return HttpRequest.newBuilder().header("a", "b").uri(new URI(BASE)).build();"#,
+        r#"return new Request.Builder().url(String.format("https://%s/", host)).build();"#,
+        r#"return rest.getForObject(BASE + "/{id}", String.class, 1);"#,
+        r#"return new StringRequest(1, BASE, null, null);"#,
+        r#"return IOUtils.toString(new URL(BASE), "UTF-8");"#,
+        r#"return new Request.Builder().url(okhttp3.HttpUrl.parse(BASE).newBuilder().build()).build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("https").host(host).build()).build();"#,
+    ] {
+        assert_eq!(program(body), (true, false), "{body}");
+    }
+    for body in [
+        r#"return new URL("http://" + host + "?to=https://example.com").openStream();"#,
+        r#"return new Request.Builder().url("http://example.com").build();"#,
+        r#"return new Request.Builder()
+            .url(new okhttp3.HttpUrl.Builder().scheme("http").host(host).build()).build();"#,
+        r#"return URI.create("https://example.com/only-a-name");"#,
+        r#"return A.class.getResource("a").openStream();"#,
+        r#"return file.toURI().toURL().openStream();"#,
+        r#"return IOUtils.toString(in, "UTF-8");"#,
+    ] {
+        assert_eq!(program(body), (false, false), "{body}");
+    }
+    for body in [
+        "return new URL(host).openStream();",
+        "return new URL(set).openStream();",
+        r#"return new Request.Builder().url(host + "/a").build();"#,
+        r#"return rest.getForObject("/a", String.class);"#,
+        r#"return new URL(host == null ? "http://example.com" : host).openStream();"#,
+    ] {
+        assert_eq!(program(body), (false, true), "{body}");
     }
 }
 
@@ -3663,7 +3993,11 @@ fn a_script_that_is_not_understood_says_so() {
         ("eval(a)", "puts together"),
         ("new Function('a', b)", "puts together"),
         ("eval('(')", "could not be read"),
-        ("a = 'AGFzbQEAAAA'", "WebAssembly"),
+        ("a = 'AGFzbQEAAAA*'", "a form that could not be read"),
+        ("a = 'AGFzbQEAAAACBw=='", "could not be read to its end"),
+        ("a = '\\0asm\\u0100'", "a form that could not be read"),
+        ("a = 'data:application/wasm,a'", "a form that could not be read"),
+        ("WebAssembly.instantiate(a(b))", "where that comes from"),
         (
             "require('tls').connect({ciphers: 'RC4'})",
             "what TLS may use",
@@ -4634,7 +4968,13 @@ fn the_list_of_a_program_is_paid_for_once() {
 
 #[test]
 fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    let whole = built("c-linux-names.zst");
+    looks_like_notes(built("c-linux-names.zst"));
+    // Rust in it changes nothing about that.
+    let rust = b"/library/core/src/\0".to_vec();
+    looks_like_notes([built("c-linux-names.zst"), rust].concat());
+}
+
+fn looks_like_notes(whole: Vec<u8>) {
     let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
     without_sections(&mut bytes);
     let [_, segments] = linux(&bytes);
@@ -5045,5 +5385,186 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         [&names[..], &names[55..].repeat(1 << 20)].concat(),
     ] {
         is_cheap("app", &program);
+    }
+}
+
+/// A part of a module or a component: what it is, its length and what is in it.
+fn wasm_section(kind: u8, content: &[u8]) -> Vec<u8> {
+    let (mut section, mut length) = (vec![kind], content.len());
+    while length > 0x7f {
+        section.push((length & 0x7f) as u8 | 0x80);
+        length >>= 7;
+    }
+    section.push(length as u8);
+    section.extend(content);
+    section
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let mut value = [0; 4];
+        value[1..=three.len()].copy_from_slice(three);
+        let value = u32::from_be_bytes(value);
+        for digit in 0..4 {
+            let at = (value >> (18 - 6 * digit) & 63) as usize;
+            text.push(if digit > three.len() {
+                '='
+            } else {
+                DIGITS[at].into()
+            });
+        }
+    }
+    text
+}
+
+const WASM_MODULE: &[u8] = b"\0asm\x01\0\0\0";
+const WASM_COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+
+fn wasm_names(answer: &Value) -> Vec<&str> {
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    let names = found.iter().map(|found| found["name"].as_str().unwrap());
+    names.collect()
+}
+
+#[test]
+fn damaged_webassembly_is_survived() {
+    for name in [
+        "wasm-named.wasm",
+        "wasm-component.wasm",
+        "planted-wasm-1.0.0.tgz",
+    ] {
+        survives(name, 300);
+    }
+}
+
+#[test]
+fn webassembly_that_ends_too_early_is_reported() {
+    let whole = built("wasm-named.wasm");
+    for end in [4, 7, 9, whole.len() / 2, whole.len() - 1] {
+        let answer = scan("a.wasm", &whole[..end], Limits::default());
+        assert_ne!(state(&answer), "covered", "{end}");
+        let missed = unread(&answer);
+        assert!(
+            missed.contains("could not be read to its end"),
+            "{end}: {missed}"
+        );
+    }
+    // What was in it before that is still told.
+    let answer = scan("a.wasm", &whole[..whole.len() - 1], Limits::default());
+    assert!(wasm_names(&answer).contains(&"SHA-256"));
+}
+
+#[test]
+fn webassembly_is_read_however_a_script_packs_it() {
+    let module = built("wasm-named.wasm");
+    let expected = ["AES-GCM-256", "MD5", "SHA-256"].map(str::to_owned);
+    let list = |form: fn(&u8) -> String| module.iter().map(form).collect::<Vec<_>>();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut zlib, &module).unwrap();
+    let zlib = base64(&zlib.finish().unwrap());
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gzip, &module).unwrap();
+    let gzip = base64(&gzip.finish().unwrap());
+    let packed = base64(&module);
+    for code in [
+        format!("a = '{packed}'"),
+        format!("a = 'data:application/wasm;base64,{packed}'"),
+        format!("a = 'data:application/octet-stream;base64,{packed}'"),
+        format!("a = '{}'", list(|byte| format!("{byte:02x}")).concat()),
+        format!("a = '{}'", list(|byte| format!("\\x{byte:02x}")).concat()),
+        format!("a = new Uint8Array([{}])", list(u8::to_string).join(", ")),
+        format!("a = [{}]", list(|byte| format!("0x{byte:x}")).join(",")),
+        format!("a = '{zlib}'"),
+        format!("a = '{gzip}'"),
+    ] {
+        let start = &code[..code.len().min(60)];
+        let (found, missed) = script("a.js", &code);
+        assert_eq!(found, expected, "{start}: {missed}");
+        assert!(missed.contains("code of its own"), "{start}: {missed}");
+    }
+    // The bytes themselves, with every letter that needs it written as another.
+    let raw: String = module
+        .iter()
+        .map(|byte| match byte {
+            b'\n' => "\\n".to_owned(),
+            b'\r' => "\\r".to_owned(),
+            8 => "\\b".to_owned(),
+            b'\'' | b'\\' => format!("\\{}", char::from(*byte)),
+            byte => char::from(*byte).to_string(),
+        })
+        .collect();
+    assert_eq!(script("a.js", &format!("a = '{raw}'")).0, expected);
+}
+
+#[test]
+fn code_that_only_asks_for_webassembly_is_not_reported() {
+    for code in [
+        // Whether something is supported.
+        "WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))",
+        "a.unshift(0, 97, 115, 109, 1, 0, 0, 0, 1)",
+        "typeof WebAssembly === 'object'",
+        // What is in a file is read there.
+        "WebAssembly.instantiateStreaming(a('./b.wasm'))",
+    ] {
+        assert_eq!(script("a.js", code), (vec![], "null".to_owned()), "{code}");
+    }
+}
+
+#[test]
+fn a_component_in_too_many_others_is_reported() {
+    let within = |count: usize| {
+        let mut bytes = built("wasm-named.wasm");
+        for depth in 0..count {
+            let kind = if depth == 0 { 1 } else { 4 };
+            bytes = [WASM_COMPONENT, &wasm_section(kind, &bytes)].concat();
+        }
+        scan("a.wasm", &bytes, Limits::default())
+    };
+    let answer = within(10);
+    assert_eq!(wasm_names(&answer), ["AES-GCM-256", "MD5", "SHA-256"]);
+    assert!(!unread(&answer).contains("to its end"));
+    assert!(unread(&within(100_000 / 20)).contains("to its end"));
+}
+
+#[test]
+fn webassembly_that_leaves_cryptography_to_its_host_is_reported() {
+    let import = b"\x01\x1fwasi_ephemeral_crypto_symmetric\x01a\0\0";
+    let bytes = [WASM_MODULE, &wasm_section(2, import)].concat();
+    let missed = unread(&scan("a.wasm", &bytes, Limits::default()));
+    assert!(missed.contains("asks what runs it"), "{missed}");
+}
+
+#[test]
+fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
+    let count = 1_000_000_u32;
+    let mut names = b"\x04name\x01".to_vec();
+    let mut all = vec![0xc0, 0x84, 0x3d];
+    for index in 0..count {
+        let name = format!("sha256_init_{index:x}");
+        all.extend([0, name.len() as u8]);
+        all.extend(name.as_bytes());
+    }
+    // The length of the names, without the byte before it.
+    names.extend(&wasm_section(1, &all)[1..]);
+    let named = [WASM_MODULE, &wasm_section(0, &names)].concat();
+    let numbers = [WASM_MODULE, &wasm_section(10, &vec![0x42; 20 << 20])].concat();
+    let packed = format!("a = [{}]", "'AGFzbQEAAAA',".repeat(500_000));
+    let module = [WASM_MODULE, &vec![0; 50 << 20]].concat();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut zlib, &module).unwrap();
+    let bomb = format!("'{}',", base64(&zlib.finish().unwrap()));
+    let bombs = format!("a = [{}]", bomb.repeat(100));
+    for (name, bytes) in [
+        ("names.wasm", &named[..]),
+        ("numbers.wasm", &numbers),
+        ("packed.js", packed.as_bytes()),
+        ("bombs.js", bombs.as_bytes()),
+    ] {
+        let start = Instant::now();
+        let answer = scan(name, bytes, Limits::default());
+        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+        assert_ne!(state(&answer), "covered", "{name}");
     }
 }

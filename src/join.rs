@@ -6,7 +6,7 @@
 //!
 //! Both answers should name every place, see [`crate::crypto::Cryptography::naming_all`].
 
-use crate::cyclonedx::record;
+use crate::{crypto::ADDRESS, cyclonedx::record};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -127,9 +127,17 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
             && !place.package().is_some_and(|package| own.contains(package))
     };
     let mut unexplained = Unexplained::default();
-    let mut complete = true;
+    let (mut complete, mut any_tls) = (true, false);
     for (name, artifact) in artifacts.iter_mut() {
-        complete &= record(artifact)["state"] == "covered";
+        let record = record(artifact);
+        if record["state"] != "covered" {
+            let parts = record["parts"].as_array().map_or(&[][..], Vec::as_slice);
+            let is_address =
+                |part: &Value| part.as_str().is_some_and(|part| part.ends_with(ADDRESS));
+            // An address that isn't known can only hide a use of TLS.
+            any_tls = true;
+            complete &= !parts.is_empty() && parts.iter().all(is_address);
+        }
         let built = places(artifact, false, &mut texts);
         let matching = Matching {
             source,
@@ -163,7 +171,7 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
     // Some use in what ships that nothing explains could be this one.
     let could_be: Vec<bool> = findings(source)
         .iter()
-        .map(|finding| unexplained.could_be(finding, &work))
+        .map(|finding| unexplained.could_be(finding, &work) || any_tls && finding["name"] == "TLS")
         .collect();
     let complete = complete && !work.is_spent();
     write(source, &written, &found, |finding, place| {
@@ -896,6 +904,19 @@ mod tests {
         };
         assert_eq!(joined(source(), built("covered")).0, ["not-found"]);
         assert_eq!(joined(source(), built("partial")).0, ["unknown"]);
+        // What an address hides can only be TLS.
+        let with = |mut built: Value, parts: &[&str]| {
+            let parts = parts.iter().map(|part| format!("app: {part}"));
+            built["detectors"][0]["parts"] = parts.collect();
+            built
+        };
+        let address = with(built("partial"), &[ADDRESS]);
+        assert_eq!(joined(source(), address.clone()).0, ["not-found"]);
+        let mut tls = source();
+        tls["findings"]["cryptography"][0]["name"] = json!("TLS");
+        assert_eq!(joined(tls, address).0, ["unknown"]);
+        let others = with(built("partial"), &[ADDRESS, "is encrypted"]);
+        assert_eq!(joined(source(), others).0, ["unknown"]);
         let mut number = source();
         number["findings"]["cryptography"][0]["occurrences"][0]["symbol"] = json!("crypto.SHA1");
         assert_eq!(joined(number, built("covered")).0, ["unknown"]);

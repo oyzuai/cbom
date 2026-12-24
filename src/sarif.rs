@@ -4,7 +4,7 @@
 //! what it didn't do.
 
 use crate::{
-    cyclonedx::{findings, record, shipping, shown, Artifact},
+    cyclonedx::{checking, findings, record, shipping, shown, Artifact},
     image::Layers,
     TOOL,
 };
@@ -34,6 +34,9 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                 if let Some(layer) = layer {
                     by = format!("{by}, {layer}");
                 }
+                if let Some(checks) = checking(place) {
+                    by = format!("{by}; {checks}");
+                }
                 if let Some(answer) = shipping(place) {
                     by = format!("{by}; {answer}");
                 }
@@ -43,7 +46,7 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                     at["physicalLocation"]["region"] = json!({"startLine": line});
                 }
                 let mut properties = json!({"evidence": evidence});
-                for key in ["ships", "matched_by", "counterpart"] {
+                for key in ["certificate_check", "ships", "matched_by", "counterpart"] {
                     if let Some(value) = place[key].as_str() {
                         properties[key] = json!(value);
                     }

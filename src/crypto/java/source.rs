@@ -8,15 +8,16 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, choice, chosen, curve, is_key_builder, is_name, is_piece,
-    library, parse,
+    archive, ask, asks, by_class, choice, chosen, curve, is_inside, is_key_builder, is_name,
+    is_piece, is_text, library, names, opened, parse,
     parse::{Id, Node, Type, Unit},
-    passes,
+    passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, TEXT, TEXTS,
+    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH,
+    MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
-    crypto::{Cryptography, Evidence, Occurrence, MORE_PLACES},
+    crypto::{algorithms::tls, Cryptography, Evidence, Occurrence, MORE_PLACES},
     Budget, File, SPENT,
 };
 use std::{
@@ -218,7 +219,15 @@ const LANGUAGE: &[&str] = &[
 /// `import java.security.*`.
 const PLATFORM: &[&str] = &[
     "java/io/Closeable",
+    "java/io/File",
     "java/io/Serializable",
+    "java/net/URI",
+    "java/net/URL",
+    "java/net/http/HttpClient",
+    "java/net/http/HttpRequest",
+    "java/net/http/HttpRequest$Builder",
+    "java/net/http/WebSocket$Builder",
+    "java/nio/file/Path",
     "java/security/AlgorithmParameterGenerator",
     "java/security/AlgorithmParameters",
     "java/security/KeyFactory",
@@ -230,26 +239,86 @@ const PLATFORM: &[&str] = &[
     "java/security/spec/ECGenParameterSpec",
     "java/security/spec/NamedParameterSpec",
     "java/security/spec/RSAKeyGenParameterSpec",
+    "java/util/Enumeration",
     "java/util/Iterator",
     "java/util/Map",
     "java/util/Objects",
     "java/util/Properties",
     "java/util/concurrent/Callable",
     "javax/crypto/Cipher",
+    "javax/crypto/KDF",
     "javax/crypto/KEM",
     "javax/crypto/KeyAgreement",
     "javax/crypto/KeyGenerator",
     "javax/crypto/Mac",
     "javax/crypto/SecretKeyFactory",
+    "javax/net/ssl/HttpsURLConnection",
     "javax/net/ssl/SSLContext",
     "javax/net/ssl/SSLEngine",
     "javax/net/ssl/SSLParameters",
     "javax/net/ssl/SSLServerSocket",
+    "javax/net/ssl/SSLServerSocketFactory",
     "javax/net/ssl/SSLSocket",
+    "javax/net/ssl/SSLSocketFactory",
 ];
 
 fn is_builder(owner: &str) -> bool {
     matches!(owner, "java/lang/StringBuilder" | "java/lang/StringBuffer")
+}
+
+const TEXT_CLASS: &str = "java/lang/String";
+const URI_BUILDER: &str = "org/apache/http/client/utils/URIBuilder";
+const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
+const WEB_CLIENT: &str = "org/springframework/web/reactive/function/client/WebClient";
+
+/// The class of what a call on the way to an address gives back.
+fn made_by(owner: &str, name: &str) -> Option<&'static str> {
+    Some(match (owner, name) {
+        ("java/net/URI", "create" | "normalize" | "resolve" | "relativize")
+        | ("java/net/URL", "toURI") => "java/net/URI",
+        ("java/net/URI", "toURL") => "java/net/URL",
+        ("java/net/http/HttpRequest", "newBuilder") => "java/net/http/HttpRequest$Builder",
+        ("java/net/http/HttpClient", "newHttpClient") => "java/net/http/HttpClient",
+        ("java/net/http/HttpClient", "newWebSocketBuilder") => "java/net/http/WebSocket$Builder",
+        ("feign/Feign", "builder") => "feign/Feign$Builder",
+        ("org/springframework/web/client/RestClient", "builder" | "mutate") => {
+            "org/springframework/web/client/RestClient$Builder"
+        }
+        (WEB_CLIENT, "builder" | "mutate") => {
+            "org/springframework/web/reactive/function/client/WebClient$Builder"
+        }
+        (WEB_CLIENT, "create") => WEB_CLIENT,
+        (
+            WEB_CLIENT,
+            "get" | "head" | "post" | "put" | "patch" | "delete" | "options" | "method",
+        ) => "org/springframework/web/reactive/function/client/WebClient$UriSpec",
+        (
+            "org/springframework/web/client/RestClient",
+            "get" | "head" | "post" | "put" | "patch" | "delete" | "options" | "method",
+        ) => "org/springframework/web/client/RestClient$UriSpec",
+        ("okhttp3/HttpUrl", "get" | "parse" | "resolve") => "okhttp3/HttpUrl",
+        ("okhttp3/HttpUrl", "newBuilder") => "okhttp3/HttpUrl$Builder",
+        ("okhttp3/HttpUrl$Builder", "build") => "okhttp3/HttpUrl",
+        ("android/net/Uri", "parse") => "android/net/Uri",
+        ("android/net/Uri", "buildUpon") => "android/net/Uri$Builder",
+        ("android/net/Uri$Builder", "build") => "android/net/Uri",
+        ("org/springframework/web/util/UriComponentsBuilder", "build" | "buildAndExpand") => {
+            "org/springframework/web/util/UriComponents"
+        }
+        ("org/springframework/web/util/UriComponentsBuilder", "toUriString") => TEXT_CLASS,
+        ("org/springframework/web/util/UriComponents", "toUri") => "java/net/URI",
+        ("org/springframework/web/util/UriComponents", "toUriString") => TEXT_CLASS,
+        (URI_BUILDER | URI_BUILDER_5, "build") => "java/net/URI",
+        _ if ADDRESS_BUILDERS.contains(&owner) => {
+            ADDRESS_BUILDERS.iter().find(|class| **class == owner)?
+        }
+        // Each of their methods gives back the builder, except for the last.
+        (_, "build" | "buildAsync" | "target") => return None,
+        _ => OPEN
+            .iter()
+            .map(|(class, ..)| *class)
+            .find(|class| *class == owner && class.ends_with("$Builder"))?,
+    })
 }
 
 /// `T`, `KEY`: what stands for any type.
@@ -667,7 +736,13 @@ impl<'a> Follower<'a> {
         match self.resolve(program, at, kind.name) {
             Some(path) => matches!(
                 program.name(path),
-                "java/lang/String" | "java/lang/CharSequence" | "java/lang/Object"
+                "java/lang/String"
+                    | "java/lang/CharSequence"
+                    | "java/lang/Object"
+                    | "android/net/Uri"
+                    | "java/net/URI"
+                    | "okhttp3/HttpUrl"
+                    | "java/net/URL"
             ),
             None => is_variable(program.name(kind.name)),
         }
@@ -866,6 +941,8 @@ impl<'a> Follower<'a> {
                     || is_key_builder(path) && program.name(about.name).starts_with("set");
                 if is_own {
                     Kind::Of(owner, 0)
+                } else if let Some(class) = made_by(path, program.name(about.name)) {
+                    Kind::Of(program.number(class), 0)
                 } else if program.name(about.name) == "toString" {
                     Kind::Of(program.number("java/lang/String"), 0)
                 } else {
@@ -1244,6 +1321,22 @@ impl<'a> Follower<'a> {
                                 }
                                 None => true,
                             };
+                            if is_inside(program.name(owner), program.name(name)) {
+                                continue;
+                            }
+                            if program.name(owner) == "java/lang/String" {
+                                let list = unit.list(about.arguments);
+                                let format = match program.name(name) {
+                                    // Behind a language, if there is one.
+                                    "format" => list.iter().take(2).copied().collect(),
+                                    "formatted" => Vec::from_iter(about.on),
+                                    _ => Vec::new(),
+                                };
+                                if let Some(start) = self.scheme(program, file, &format) {
+                                    from.texts.insert(start);
+                                    continue;
+                                }
+                            }
                             let all = count + usize::from(!is_static);
                             let given = passes(program.name(owner), program.name(name), all);
                             let Some((index, open)) = given else {
@@ -1251,6 +1344,9 @@ impl<'a> Follower<'a> {
                                 continue;
                             };
                             from.open |= open;
+                            // The start can be in what it is added to.
+                            let is_added = program.name(owner) == "java/net/URL" && index == 1;
+                            waiting.extend(unit.list(about.arguments).first().filter(|_| is_added));
                             waiting.push(match (is_static, index) {
                                 (true, _) => unit.list(about.arguments)[index],
                                 (false, 0) => about.on?,
@@ -1326,6 +1422,11 @@ impl<'a> Follower<'a> {
         from: &mut Origins,
     ) -> Option<()> {
         self.budget.spend(pieces.len())?;
+        // The rest of an address doesn't change how to get to it.
+        if let Some(start) = self.scheme(program, file, &pieces[..pieces.len().min(1)]) {
+            from.texts.insert(start);
+            return Some(());
+        }
         let unit = self.unit(file);
         let texts = pieces.iter().filter_map(|id| match unit.node(*id) {
             Node::Text(text) => Some(text),
@@ -1463,6 +1564,14 @@ impl<'a> Follower<'a> {
         }
         let mut open = from.open;
         for text in from.texts {
+            let name = into.java.program.name(text);
+            let start = names::start(name);
+            let text = if start.len() < name.len() {
+                let start = start.to_owned();
+                into.java.program.number(&start)
+            } else {
+                text
+            };
             let name = into.java.program.name(text);
             if !is_name(name) && !is_piece(name) {
                 open = true;
@@ -1674,6 +1783,22 @@ impl<'a> Follower<'a> {
                     1
                 };
                 let name = program.name(about.name);
+                if let Some((index, symbol)) = opened(path, name) {
+                    if let Some(address) = self.address(program, path, (file, call), index) {
+                        let asked = Asked {
+                            on: CONNECTION,
+                            argument: index,
+                            symbol,
+                        };
+                        self.ask(into, &asked, (file, call), address, spot);
+                    }
+                    return;
+                }
+                if let Some(symbol) = plain_tls(path, name) {
+                    let place = self.seen(program, symbol, spot);
+                    into.found(tls(), None, place);
+                    return;
+                }
                 if let Some(asked) = asks(path, name, TAKES, 1) {
                     for argument in arguments.iter().take(most) {
                         self.ask(into, &asked, (file, call), *argument, spot);
@@ -1758,6 +1883,59 @@ impl<'a> Follower<'a> {
         let at = self.seen(&into.java.program, asked.symbol, spot);
         let places = from.places.into_iter().collect();
         ask(into, asked, (&texts, places, from.open), parameters, &at);
+    }
+
+    /// How to get to the address that the first text of these starts.
+    fn scheme(&self, program: &mut Program, file: usize, pieces: &[Id]) -> Option<Name> {
+        let mut pieces = pieces.iter();
+        let text =
+            pieces.find_map(
+                |id| match self.constant(program, (file, *id), MAX_CONSTANTS) {
+                    Some(Constant::Text(text)) => Some(text),
+                    _ => None,
+                },
+            )?;
+        Some(program.number(names::scheme(&text)?))
+    }
+
+    /// The argument of a call that can be an address, counted with the object
+    /// itself as the first.
+    fn address(
+        &self,
+        program: &Program,
+        owner: &str,
+        (file, call): (usize, u32),
+        index: usize,
+    ) -> Option<Id> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let kinds = &self.known[file].kinds;
+        let on = about
+            .on
+            .filter(|on| !matches!(kinds[*on as usize], Kind::Class(_)));
+        let own = usize::from(on.is_some() || about.made.is_some());
+        let list = unit.list(about.arguments);
+        let mut id = match index.checked_sub(own) {
+            Some(index) => *list.get(index)?,
+            None => on?,
+        };
+        let class = |id: Id| match kinds[id as usize] {
+            Kind::Of(class, 0) => program.name(class),
+            _ => "",
+        };
+        if owner.starts_with("com/android/volley/") && class(id) != "java/lang/String" {
+            // The kind of request can be in front.
+            id = *list.get(1)?;
+        }
+        if owner.starts_with("org/apache/commons/io/") && !class(id).starts_with("java/net/UR") {
+            // The same names are for files and streams as well.
+            return None;
+        }
+        match kinds[id as usize] {
+            // A request, or something else that has the address in it.
+            Kind::Of(owner, _) if !is_text(&format!("L{};", program.name(owner))) => None,
+            _ => Some(id),
+        }
     }
 
     /// Whether something of an unknown type is asked for what has the name of an

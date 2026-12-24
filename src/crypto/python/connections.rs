@@ -90,7 +90,7 @@ pub(super) fn opens(path: &str) -> Option<Place> {
 }
 
 /// The library itself, or what keeps its connections.
-fn is_client(path: &str) -> bool {
+pub(super) fn is_client(path: &str) -> bool {
     matches!(
         path,
         "requests"
