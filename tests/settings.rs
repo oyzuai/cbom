@@ -144,6 +144,15 @@ fn a_secret_is_never_repeated() {
         ("haproxy.cfg", "userlist a\n user b password SECRET\n user c insecure-password SECRET\n user d password $6$SECRET\n"),
         ("haproxy.cfg", "global\n ssl-default-bind-ciphers SECRET\n setenv TLS_KEY SECRET\n tune.ssl.default-dh-param SECRET\n ssl-x SECRET\n"),
         ("haproxy.cfg", "frontend a\n bind :1 ssl ca-sign-pass SECRET ciphers SECRET\n http-request deny if { x,hmac(sha256,SECRET) }\n http-request deny if { x,hmac(SECRET,SECRET),sha2(SECRET) \"SECRET\n"),
+        ("haproxy.cfg", "acme a\n account-key SECRET\n keytype SECRET\nacme b\n bits SECRET\n curves SECRET\ncrt-store\n load crt SECRET bits SECRET keytype rsa\n"),
+        ("httpd.conf", "<If \"md5('SECRET') == 'SECRET'\">\nRequestHeader set A \"%{sha1:SECRET}\"\nMDomain SECRET\n"),
+        ("htpasswd", "SECRET:SECRET\nSECRET:{SHA}SECRET\nSECRET:$2y$05$SECRET\nSECRET:{SECRET}SECRETSECRETSECRET\n"),
+        ("shadow", "SECRET:$6$SECRET$SECRET:1::\nSECRET:$SECRET$SECRET:1::\n"),
+        ("a.yaml", "users:\n  inline_string: \"SECRET:{SHA}SECRETSECRETSECRET\"\n\"@type\": SECRET.DownstreamTlsContext\n"),
+        ("a.yaml", "cipher_suites: [\"[SECRET|AES128-SHA]\"]\npath_config_source: {path: /SECRET/}\n"),
+        ("a.yaml", "Resources:\n  A:\n    Type: AWS::RDS::DBInstance\n    Properties:\n      MasterUserPassword: SECRET\n      TlsKey: !Sub \"${A}SECRET\"\n      KeySpec: !Join [SECRET, [SECRET, !Ref SECRET]]\n"),
+        ("a.yaml", "Resources:\n  A:\n    Type: AWS::EC2::Instance\n    UserData: !Base64 |\n      #!/bin/sh\n      openssl enc -aes-256-cbc -k SECRET\n      export TLS=SECRET\n"),
+        ("a.json", "{\"Resources\": {\"A\": {\"Type\": \"A::B\", \"Cipher\": {\"Fn::Sub\": [\"SECRET${B}\", {\"B\": \"SECRET\"}]}, \"Tls\": {\"Fn::Tls\": \"SECRET\"}}}}"),
         ("a.cnf", "default_md = SECRET\ninput_password = SECRET\nCipherString = SECRET\nSECRET\nSECRET md5 aes\n"),
         (".env", "TLS_KEY=SECRET\nTLS_TEXT=\"one\nSECRET\"\nCIPHER=SECRET\n"),
         ("sshd_config", "Ciphers SECRET\nMACs SECRET\nKexAlgorithms SECRET,SECRET\nFingerprintHash SECRET\n"),
@@ -528,6 +537,22 @@ fn a_text_cannot_take_long() {
             format!("<a><add key='a' value='{value}'/></a>"),
         ));
     }
+    // A long text between many short ones would be far more than the file.
+    let resource = "{\"Resources\": {\"A\": {\"Type\": \"A::B\", \"Tls\": {\"Fn::Join\": [";
+    texts.push((
+        "a.json",
+        format!(
+            "{resource}\"{}\", [{}\"a\"]]}}}}}}}}",
+            many("md5 "),
+            many("\"a\","),
+        ),
+    ));
+    texts.push((
+        "a.yaml",
+        format!("Resources:\n A:\n  Type: A::B\n  Tls: {}a\n", many("!Sub ")),
+    ));
+    texts.push(("a.cfg", many("acme a\n keytype RSA\n bits 2048\n")));
+    texts.push(("a.conf", format!("<If \"{}\">\n", many("md5( "))));
     let many_attributes = many("a='1' ");
     texts.push(("web.config", format!("<a {many_attributes}/>")));
     // One value alone.
@@ -1011,6 +1036,60 @@ fn what_apache_and_haproxy_have_of_their_own() {
             "not known",
         ),
         ("setup.cfg", "[metadata]\nname = a\n", vec![], ""),
+        (
+            "httpd.conf",
+            "<If \"md5(%{REQUEST_URI}) == 'x'\">\nRequestHeader set A \"%{sha1:x}\"\n</If>\n",
+            vec!["MD5", "SHA-1"],
+            "",
+        ),
+        (
+            "httpd.conf",
+            "RewriteCond %{REQUEST_URI} ^/md5(a|b)\n",
+            vec![],
+            "",
+        ),
+        (
+            "ssl.conf",
+            "NSSEngine on\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "ssl.conf",
+            "MDomain a.example\n",
+            vec![],
+            "its own default decides which",
+        ),
+        (
+            "ssl.conf",
+            "<MDomainSet a.example>\nMDPrivateKeys secp384r1\n",
+            vec!["EC-P-384"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "acme a\n keytype RSA\n bits 3072\n curves P-256\nacme b\n keytype ECDSA\n curves P-384\n",
+            vec!["EC-P-384", "RSA-3072"],
+            "",
+        ),
+        (
+            "haproxy.cfg",
+            "acme a\n directory https://a.example\nfrontend b\n bits 2048\n",
+            vec![],
+            "its own default decides which",
+        ),
+        (
+            "haproxy.cfg",
+            "acme a\n curves \"${A}\"\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "haproxy.cfg",
+            "crt-store\n load crt a.pem\n load crt b.pem keytype RSA bits 4096\n",
+            vec!["RSA-4096"],
+            "",
+        ),
     ] {
         let answer = scan(name, text);
         let mut named = names(&answer);
@@ -1040,5 +1119,149 @@ fn versions_that_apache_takes_away_are_off() {
         );
         let versions = &answer["findings"]["cryptography"][0]["versions"];
         assert_eq!(versions.to_string(), expected, "{value}");
+    }
+}
+
+#[test]
+fn what_envoy_and_cloudformation_have_of_their_own() {
+    for (name, text, expected, reason) in [
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::ElasticLoadBalancingV2::Listener\n    Properties:\n      SslPolicy: !If [New, ELBSecurityPolicy-TLS13-1-2-2021-06, b]\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::KMS::Key\n    Properties: {KeySpec: !FindInMap [Sizes, a, KeySpec]}\nMappings: {Sizes: {a: {KeySpec: RSA_4096}}}\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::KMS::ReplicaKey\n",
+            vec!["AES-GCM-256"],
+            "",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::CertificateManager::Certificate\n",
+            vec![],
+            "its own default decides which",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::RDS::DBInstance\n    Properties:\n      StorageEncrypted: !Ref Yes\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::RDS::DBInstance\n    Properties:\n      StorageEncrypted: false\n",
+            vec![],
+            "",
+        ),
+        (
+            "a.yaml",
+            "Resources:\n  A:\n    Type: AWS::CloudFormation::Stack\n    Properties:\n      TemplateURL: ./b.yaml\n",
+            vec![],
+            "settings that are not there",
+        ),
+        (
+            "a.json",
+            "{\"Resources\": {\"A\": {\"Type\": \"AWS::EC2::Volume\", \"Properties\": {\"Encrypted\": \"true\"}}}}",
+            vec!["AES-256"],
+            "",
+        ),
+        (
+            "a.json",
+            "{\"Resources\": {\"A\": {\"Type\": \"AWS::EC2::Volume\", \"Properties\": {\"Encrypted\": {\"Ref\": \"B\"}}}}}",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "a.json",
+            "{\"Resources\": {\"A\": {\"Type\": \"AWS::EC2::Instance\", \"UserData\": {\"Fn::Base64\": {\"Fn::Join\": [\"\\n\", [\"#!/bin/sh\", \"openssl dgst -sha384 a\", {\"Fn::Sub\": \"openssl enc -aes-${Size}-cbc\"}]]}}}}}",
+            vec!["SHA-384"],
+            "a variable or template",
+        ),
+        (
+            "a.yaml",
+            "tls:\n  min_version: !secret version\n  ciphers: !!str TLS_AES_128_GCM_SHA256\n",
+            vec!["AES-GCM-128", "SHA-256", "TLS"],
+            "a variable or template",
+        ),
+        (
+            "a.yaml",
+            "a:\n  cipher_suites: [\"[ECDHE-RSA-CHACHA20-POLY1305|SECRET]\"]\n",
+            vec!["ChaCha20-Poly1305", "ECDH", "RSA", "SHA-256", "TLS"],
+            "not known",
+        ),
+        (
+            "a.yaml",
+            "a:\n  \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.quic.v3.QuicUpstreamTransport\n",
+            vec!["TLS"],
+            "",
+        ),
+        (
+            "a.yaml",
+            "a:\n  \"@type\": type.googleapis.com/envoy.extensions.filters.http.oauth2.v3.OAuth2\n",
+            vec![],
+            "its own default decides which",
+        ),
+        (
+            "a.yaml",
+            "dynamic_resources:\n  ads_config: {api_type: GRPC}\n",
+            vec![],
+            "another program",
+        ),
+        (
+            "a.yaml",
+            "lds_config:\n  path_config_source: {path: /etc/envoy/lds.yaml}\n",
+            vec![],
+            "settings that are not there",
+        ),
+        (
+            "a.tf",
+            "resource \"aws_db_instance\" \"a\" {\n  storage_encrypted = var.a\n}\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            "a.tf",
+            "resource \"a\" \"a\" {\n  encryption {\n    enabled = var.a\n  }\n}\n",
+            vec![],
+            "a variable or template",
+        ),
+        (
+            ".htpasswd",
+            "a:$2y$05$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuuabcdefgh\nb:{SHA}aHVudGVyMmh1bnRlcjJodW50ZXIy\n",
+            vec!["SHA-1", "bcrypt"],
+            "",
+        ),
+        (
+            ".htpasswd",
+            "a:rl0Yp3SLVwNzE\n",
+            vec![],
+            "not known",
+        ),
+        (
+            "shadow",
+            "root:*:1::::::\na:!:1::::::\nb:!$6$abc$abcdefghijklmnopqrstuvabcdef:1::\n",
+            vec!["SHA-512"],
+            "",
+        ),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+        let said = unread(&answer);
+        assert!(said.contains(reason), "{text}: {said}");
+        assert_eq!(
+            state(&answer) == "covered",
+            reason.is_empty(),
+            "{text}: {said}"
+        );
     }
 }

@@ -2,11 +2,19 @@
 //! own, and values that go through functions such as `,sha2(256)`.
 
 use super::{
-    meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, OPEN, UNKNOWN},
+    meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, UNKNOWN},
     names,
 };
 
-const SECTIONS: &[&str] = &["backend", "frontend", "listen", "peers", "userlist"];
+const SECTIONS: &[&str] = &[
+    "acme",
+    "backend",
+    "crt-store",
+    "frontend",
+    "listen",
+    "peers",
+    "userlist",
+];
 
 pub(super) fn is_haproxy(text: &str) -> bool {
     text.lines().any(|line| {
@@ -14,7 +22,7 @@ pub(super) fn is_haproxy(text: &str) -> bool {
         let (first, second) = (words.next().unwrap_or_default(), words.next());
         let is_alone = second.is_none_or(|word| word.starts_with('#'));
         !line.starts_with([' ', '\t'])
-            && (is_alone && matches!(first, "global" | "defaults")
+            && (is_alone && matches!(first, "crt-store" | "global" | "defaults")
                 || !is_alone && SECTIONS.contains(&first))
     })
 }
@@ -57,15 +65,109 @@ const WITH_VALUE: &[&str] = &[
     "verifyhost",
 ];
 
+/// The key that HAProxy makes for a certificate.
+#[derive(Default)]
+struct NewKey {
+    line: u32,
+    /// What `keytype`, `bits` and `curves` say, and where.
+    said: [Option<(String, u32)>; 3],
+}
+
+impl NewKey {
+    fn options(&mut self, words: &[String], line: u32) {
+        let names = ["keytype", "bits", "curves"];
+        for pair in words.windows(2) {
+            if let Some(at) = names.iter().position(|name| *name == pair[0]) {
+                self.said[at] = Some((pair[1].clone(), line));
+            }
+        }
+    }
+
+    /// `is_made` when there is one even if nothing says which.
+    fn tell(self, reader: &mut Reader, is_made: bool) {
+        let [kind, bits, curves] = self.said;
+        if !is_made && kind.is_none() && bits.is_none() && curves.is_none() {
+            return;
+        }
+        let is_rsa = match &kind {
+            Some((kind, line)) if is_open(kind) => return reader.missed("keytype", *line, CHOSEN),
+            Some((kind, _)) if kind.eq_ignore_ascii_case("rsa") => true,
+            Some((kind, _)) if kind.eq_ignore_ascii_case("ecdsa") => false,
+            Some((_, line)) => return reader.missed("keytype", *line, UNKNOWN),
+            // Then it is ECDSA, and what is for the other one isn't used.
+            None => false,
+        };
+        let (name, size) = match is_rsa {
+            true => ("bits", bits),
+            false => ("curves", curves),
+        };
+        let Some((size, line)) = size else {
+            let line = kind.map_or(self.line, |(_, line)| line);
+            return reader.missed("keytype", line, KEYED);
+        };
+        let found = match is_rsa {
+            true => names::algorithms(&format!("RSA{size}")),
+            false => names::algorithms(&size),
+        };
+        match found {
+            Some(algorithms) => reader.set(&algorithms, name, line),
+            None if is_open(&size) => reader.missed(name, line, CHOSEN),
+            None => reader.missed(name, line, UNKNOWN),
+        }
+    }
+}
+
+/// The first words of all sections.
+fn is_section(word: &str) -> bool {
+    const REST: &[&str] = &[
+        "cache",
+        "defaults",
+        "dynamic-update",
+        "fcgi-app",
+        "global",
+        "http-errors",
+        "log-forward",
+        "log-profile",
+        "mailers",
+        "program",
+        "resolvers",
+        "ring",
+        "traces",
+    ];
+    SECTIONS.contains(&word) || REST.contains(&word)
+}
+
 pub(super) fn read(reader: &mut Reader, text: &str) {
+    let mut section = String::new();
+    let mut key: Option<NewKey> = None;
     for (line, row) in (1..).zip(text.lines()) {
         let Some(words) = words(row) else {
             reader.missed("", line, BROKEN);
             continue;
         };
-        if let Some((name, values)) = words.split_first() {
-            directive(reader, name, values, line);
+        let Some((name, values)) = words.split_first() else {
+            continue;
+        };
+        if is_section(name) {
+            if let Some(key) = key.take() {
+                key.tell(reader, true);
+            }
+            section.clone_from(name);
+            key = (name == "acme").then(|| NewKey {
+                line,
+                ..NewKey::default()
+            });
+        } else if let Some(key) = &mut key {
+            key.options(&words, line);
+        } else if section == "crt-store" && name == "load" {
+            let mut key = NewKey::default();
+            key.options(values, line);
+            key.tell(reader, false);
         }
+        directive(reader, name, values, line);
+    }
+    if let Some(key) = key {
+        key.tell(reader, true);
     }
 }
 

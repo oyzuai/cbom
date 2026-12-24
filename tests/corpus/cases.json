@@ -1580,6 +1580,100 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "envoy": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
+    ],
+    "cloudformation": [
+      {
+        "name": "AES-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -2356,6 +2450,15 @@
       "coverage": "covered"
     },
     {
+      "artifact": "envoy.yaml",
+      "stack": "Server settings",
+      "shape": "Envoy",
+      "planted": [
+        "envoy"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "keys.sh",
       "stack": "Shell",
       "shape": "Script for Bash",
@@ -2409,6 +2512,18 @@
       "unread": [
         "before version 4.5",
         "in a way that is not known"
+      ]
+    },
+    {
+      "artifact": "cloudformation.yaml",
+      "stack": "CloudFormation",
+      "shape": "Template",
+      "planted": [
+        "cloudformation"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "a variable or template chooses"
       ]
     }
   ],

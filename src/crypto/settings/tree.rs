@@ -2,6 +2,10 @@
 //! come down to. Each reader fills one of these, and what the settings mean is
 //! told in one place.
 
+mod cloudformation;
+
+pub(super) use cloudformation::function;
+
 use super::{
     meaning::{self, low, names_any, Reader, Setting, BESIDE, KEYED, OPEN, OPEN_NAMED, UNKNOWN},
     names, word, Format,
@@ -44,6 +48,8 @@ struct Level {
     is_label: bool,
     /// What belongs together: a resource, or a document.
     thing: usize,
+    /// How many settings were before it.
+    start: usize,
 }
 
 struct Leaf {
@@ -84,6 +90,7 @@ impl Tree {
                 named: false,
                 is_label: false,
                 thing: 0,
+                start: 0,
             }],
             leaves: Vec::new(),
             things: vec![Thing::default()],
@@ -111,6 +118,7 @@ impl Tree {
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
+            start: self.leaves.len(),
         });
         Some(self.levels.len() - 1)
     }
@@ -274,7 +282,7 @@ impl Tree {
         let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
         for leaf in &self.leaves {
             let low = low(&leaf.name);
-            if BESIDE.iter().any(|names| names.contains(&&*low)) {
+            if BESIDE.iter().any(|names| names.contains(&&*low)) || FILES.contains(&&*low) {
                 beside
                     .entry((leaf.level, low))
                     .or_insert_with(|| cut(&leaf.value));
@@ -352,6 +360,29 @@ impl Tree {
             return;
         }
         let low = low(name);
+        let level = &self.levels[leaf.level];
+        match (setting.kind, &*low, &*level.name) {
+            ("AWS::CloudFormation::Stack", "templateurl", _)
+            | ("AWS::Serverless::Application", "location", _)
+            // Envoy watches these.
+            | (_, "path", "path_config_source") => return reader.includes(value, line),
+            (_, "apitype", "ads_config") => {
+                return reader.missed("ads_config", line, REMOTE);
+            }
+            (_, "apitype", "api_config_source")
+                if matches!(
+                    &*self.levels[level.up].name,
+                    "cds_config" | "config_source" | "lds_config"
+                ) =>
+            {
+                return reader.missed("api_config_source", line, REMOTE);
+            }
+            _ => {}
+        }
+        // The name of the file that it goes into says more.
+        let file = (setting.beside)(FILES).unwrap_or(&level.name);
+        let is_file = low == "content" && file.contains(['.', '/']);
+        let name = if is_file { file } else { name };
         let is_script = matches!(&*low, "run" | "script" | "beforescript" | "afterscript");
         if is_script || value.trim_end().contains('\n') {
             let format = is_script.then_some(Format::Shell);
@@ -392,6 +423,10 @@ impl Tree {
         false
     }
 }
+
+const REMOTE: &str = "takes settings from another program when it runs";
+/// Where the content beside one of these goes.
+const FILES: &[&str] = &["path", "dest", "filename"];
 
 fn is_flag(name: &str) -> bool {
     let rest = name.strip_prefix("--").unwrap_or_default();
@@ -434,6 +469,11 @@ impl Thing {
                 reader.set(&algorithms, &self.kind, line);
             }
             // The issuer makes a key, and its default says of which kind.
+            "AWS::KMS::Key" | "AWS::KMS::ReplicaKey" => {
+                let algorithms = names::algorithms("SYMMETRIC_DEFAULT").unwrap_or_default();
+                reader.set(&algorithms, &self.kind, line);
+            }
+            "AWS::CertificateManager::Certificate" => reader.missed(&self.kind, line, KEYED),
             "Certificate" | "aws_acm_certificate" | "google_kms_crypto_key" => {
                 reader.missed(&self.kind, line, KEYED);
             }
