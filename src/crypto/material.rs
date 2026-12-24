@@ -780,7 +780,7 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
     }
 }
 
-fn base64(body: &[u8]) -> Option<Vec<u8>> {
+pub fn base64(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(body.len() / 4 * 3);
     let (mut value, mut count) = (0_u32, 0);
     let mut bytes = body.iter().copied().peekable();

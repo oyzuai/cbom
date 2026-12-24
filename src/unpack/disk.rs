@@ -209,3 +209,52 @@ impl Read for Pieces<'_> {
         Ok(into.len())
     }
 }
+
+/// The same pieces, to be read here and there.
+pub struct Spread<'a> {
+    disk: &'a dyn Disk,
+    /// Where each starts in the file, and where it is.
+    runs: Vec<(u64, u64)>,
+    size: u64,
+}
+
+impl<'a> Spread<'a> {
+    pub fn new(disk: &'a dyn Disk, places: Vec<(u64, u64)>, size: u64) -> Self {
+        let mut at = 0_u64;
+        let mut runs = Vec::new();
+        for (place, size) in places.into_iter().filter(|(_, size)| *size > 0) {
+            runs.push((at, place));
+            at = at.saturating_add(size);
+        }
+        Self {
+            disk,
+            runs,
+            size: size.min(at),
+        }
+    }
+}
+
+impl Disk for Spread<'_> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, mut at: u64, mut into: &mut [u8]) -> io::Result<()> {
+        let end = at.checked_add(into.len() as u64);
+        if end.is_none_or(|end| end > self.size) {
+            return Err(damaged());
+        }
+        while !into.is_empty() {
+            let run = self.runs.partition_point(|(start, _)| *start <= at) - 1;
+            let (start, place) = self.runs[run];
+            let next = self.runs.get(run + 1).map_or(self.size, |next| next.0);
+            let count = (next.min(self.size) - at).min(into.len() as u64);
+            let (now, rest) = into.split_at_mut(count as usize);
+            let place = place.checked_add(at - start).ok_or_else(damaged)?;
+            self.disk.read_at(place, now)?;
+            at += count;
+            into = rest;
+        }
+        Ok(())
+    }
+}

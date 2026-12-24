@@ -4,7 +4,7 @@
 use super::{
     damaged,
     disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Part},
-    Meter, Out,
+    dmg, Meter, Out,
 };
 use std::{
     cell::RefCell,
@@ -27,6 +27,7 @@ pub enum Kind {
     Fixed,
     Dynamic,
     New,
+    Mac,
 }
 
 pub fn kind(disk: &dyn Disk) -> Option<Kind> {
@@ -43,6 +44,8 @@ pub fn kind(disk: &dyn Disk) -> Option<Kind> {
         Some(Kind::Dynamic)
     } else if last.is_some_and(|at| has(disk, at, b"conectix")) {
         Some(Kind::Fixed)
+    } else if dmg::is_dmg(disk) {
+        Some(Kind::Mac)
     } else {
         None
     }
@@ -62,6 +65,7 @@ fn show(kind: Kind, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             out.disk("", &Part::new(disk, 0, disk.size() - 512));
             return Ok(());
         }
+        Kind::Mac => return dmg::read(disk, out),
         Kind::Qemu => qemu(disk, out)?,
         Kind::Vmware => vmware(disk, out)?,
         Kind::VirtualBox => virtual_box(disk, out)?,

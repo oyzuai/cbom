@@ -16,6 +16,7 @@ mod dotnet;
 mod go;
 mod java;
 mod material;
+pub(crate) use material::base64;
 mod node;
 mod settings;
 

@@ -13,6 +13,7 @@ pub enum Kind {
     Lzma,
     Bzip2,
     Lz4,
+    Pbzx,
 }
 
 /// Chrome's package for Debian asks for 256 MiB, which is the most seen so far.
@@ -28,6 +29,7 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
         [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, ..]
         | [b'B', b'Z', b'h', b'1'..=b'9', 0x17, 0x72, 0x45, 0x38, 0x50, 0x90, ..] => Kind::Bzip2,
         [0x04, 0x22, 0x4d, 0x18, ..] | [0x02, 0x21, 0x4c, 0x18, ..] => Kind::Lz4,
+        [b'p', b'b', b'z', b'x', 0, 0, 0, 0, ..] => Kind::Pbzx,
         _ if archive::is_zstandard(head) => Kind::Zstandard,
         _ if is_lzma(head) => Kind::Lzma,
         _ => return None,
@@ -61,6 +63,7 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
             Kind::Zstandard => 0,
             Kind::Bzip2 => 8 << 20,
             Kind::Lz4 => 16 << 20,
+            Kind::Pbzx => 2 * MAX_CHUNK + CHUNK_DICTIONARY,
             Kind::Lzma => head.get(1..5).map_or(u64::MAX >> 1, |size| {
                 u32::from_le_bytes([size[0], size[1], size[2], size[3]]).into()
             }),
@@ -127,7 +130,71 @@ pub fn open<'a>(
         ),
         Kind::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
         Kind::Lz4 => Box::new(Lz4::new(input)),
+        Kind::Pbzx => Box::new(Pbzx::new(input)),
     }))
+}
+
+/// Apple's programs make chunks of 16 MiB.
+const MAX_CHUNK: u64 = 32 << 20;
+const CHUNK_DICTIONARY: u64 = 64 << 20;
+
+/// What macOS packs the files of its installers with: chunks that are xz each, or as
+/// they are if that made them no smaller.
+struct Pbzx<R> {
+    input: R,
+    begun: bool,
+    chunk: io::Cursor<Vec<u8>>,
+}
+
+impl<R: Read> Pbzx<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input,
+            begun: false,
+            chunk: io::Cursor::default(),
+        }
+    }
+
+    /// Whether there was another one.
+    fn next(&mut self) -> io::Result<bool> {
+        if !self.begun {
+            super::exactly(&mut self.input, 12)?;
+            self.begun = true;
+        }
+        let mut head = Vec::new();
+        (&mut self.input).take(16).read_to_end(&mut head)?;
+        if head.is_empty() {
+            return Ok(false);
+        }
+        let (Some(size), Some(packed)) = (head.first_chunk(), head.last_chunk()) else {
+            return Err(damaged());
+        };
+        let (size, packed) = (u64::from_be_bytes(*size), u64::from_be_bytes(*packed));
+        if head.len() < 16 || size > MAX_CHUNK || packed > MAX_CHUNK {
+            return Err(damaged());
+        }
+        let bytes = super::exactly(&mut self.input, packed)?;
+        let chunk = if packed == size {
+            bytes
+        } else {
+            let kib = (CHUNK_DICTIONARY >> 10) as u32;
+            let mut reader = lzma_rust2::XzReader::new_mem_limit(&bytes[..], true, kib);
+            super::exactly(&mut reader, size)?
+        };
+        self.chunk = io::Cursor::new(chunk);
+        Ok(true)
+    }
+}
+
+impl<R: Read> Read for Pbzx<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let count = self.chunk.read(into)?;
+            if count > 0 || into.is_empty() || !self.next()? {
+                return Ok(count);
+            }
+        }
+    }
 }
 
 /// The frames of LZ4, one after the other, in today's form and in the first one,

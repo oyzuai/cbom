@@ -6,14 +6,18 @@
 //! Nothing that can't be read is passed over. Links, folders and devices have
 //! nothing to read, and are the only entries that are left out.
 
+mod apple;
 mod cab;
 pub mod compress;
 pub mod cpio;
 pub mod disk;
+mod dmg;
 mod ext;
 mod fat;
 mod flatpak;
+mod hfs;
 mod iso;
+mod lzfse;
 mod lzo;
 mod machine;
 mod msi;
@@ -25,6 +29,8 @@ pub mod rpm;
 mod sevenz;
 mod squashfs;
 mod tree;
+mod xar;
+mod xml;
 
 use crate::{Budget, SPENT};
 use disk::{Disk, Part, Pieces};
@@ -93,17 +99,25 @@ pub fn damaged() -> io::Error {
 /// What is known by how it begins, and can't be read.
 pub fn unknown(head: &[u8]) -> Option<&'static str> {
     const PACKED: &str = "is compressed in a way that is not read yet";
-    const KNOWN: [(&[u8], &str); 8] = [
+    const KNOWN: [(&[u8], &str); 14] = [
         // compress, pack, lzop, lzip and lrzip.
         (b"\x1f\x9d", PACKED),
         (b"\x1f\x1e", PACKED),
         (b"\x89LZO\0\r\n\x1a\n", PACKED),
         (b"LZIP", PACKED),
         (b"LRZI", PACKED),
+        // LZFSE, and archives of Apple with it.
+        (b"bvx2", PACKED),
+        (b"bvxn", PACKED),
+        (b"pbze", PACKED),
+        (b"AA01", ARCHIVE),
+        (b"YAA1", ARCHIVE),
+        (b"AEA1", ARCHIVE),
         (b"ADBd", APK),
         (b"ADBc", APK),
         (b"ADB.", APK),
     ];
+    const ARCHIVE: &str = "is an archive of Apple in its new form, which is not read yet";
     const APK: &str = "is a package of Alpine in its third form, which is not read yet";
     let known = KNOWN.iter().find(|(mark, _)| head.starts_with(mark));
     known.map(|(_, reason)| *reason)
@@ -130,7 +144,11 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             behind(disk, end, out)
         }));
     }
-    let kinds: [Kind; 9] = [
+    let kinds: [Kind; 11] = [
+        (xar::is_xar, |disk, out| {
+            let end = xar::read(disk, out)?;
+            behind(disk, end, out)
+        }),
         (cab::is_cab, |disk, out| {
             let end = cab::read(disk, &mut Default::default(), out)?;
             behind(disk, end, out)
@@ -151,6 +169,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
         (ext::is_ext, ext::read),
+        (hfs::is_hfs, hfs::read),
         (parts::is_divided, |disk, out| {
             let end = parts::read(disk, out)?;
             behind(disk, end, out)
@@ -172,7 +191,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 16] = [
+const UNREAD: [(u64, &[u8], &str); 14] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -211,16 +230,6 @@ const UNREAD: [(u64, &[u8], &str); 16] = [
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
     (32, b"NXSB", "is an APFS file system, which is not read yet"),
-    (
-        1024,
-        b"H+\0\x04",
-        "is an HFS+ file system, which is not read yet",
-    ),
-    (
-        1024,
-        b"HX\0\x05",
-        "is an HFS+ file system, which is not read yet",
-    ),
     (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,

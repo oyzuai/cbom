@@ -11,7 +11,15 @@ use std::io;
 const MAX_PARTS: u32 = 1024;
 
 pub fn is_divided(disk: &dyn Disk) -> bool {
-    has(disk, 512, b"EFI PART") || has(disk, 4096, b"EFI PART") || !old(disk).is_empty()
+    has(disk, 512, b"EFI PART")
+        || has(disk, 4096, b"EFI PART")
+        || is_apple(disk)
+        || !old(disk).is_empty()
+}
+
+/// That of old Macs, which many disk images still have.
+fn is_apple(disk: &dyn Disk) -> bool {
+    has(disk, 0, b"ER") && has(disk, 512, b"PM\0\0")
 }
 
 /// Kind, start and size of each part, in sectors, if this is a table.
@@ -65,6 +73,25 @@ fn find(disk: &dyn Disk, meter: &Meter, parts: &mut Places) -> io::Result<u64> {
                 .zip(size.and_then(|s| s.checked_mul(sector)));
             // One that can't be is told apart by not being there.
             parts.push(place.unwrap_or((u64::MAX, 0)));
+        }
+    } else if is_apple(disk) {
+        let big = |entry: &[u8], at| u64::from(u32_at(entry, at).swap_bytes());
+        let first: [u8; 512] = array(disk, 512)?;
+        let count = big(&first, 4);
+        if count > MAX_PARTS.into() {
+            return Err(damaged());
+        }
+        for index in 0..count {
+            let entry: [u8; 512] = array(disk, 512 * (index + 1))?;
+            if !entry.starts_with(b"PM") {
+                return Err(damaged());
+            }
+            let kind = entry[48..80].split(|byte| *byte == 0).next();
+            // The table itself, and what is free.
+            if !matches!(kind, Some(b"Apple_partition_map" | b"Apple_Free")) {
+                parts.push((512 * big(&entry, 8), 512 * big(&entry, 12)));
+            }
+            end = end.max(512 * (big(&entry, 8) + big(&entry, 12)));
         }
     } else {
         for (kind, start, size) in old(disk) {

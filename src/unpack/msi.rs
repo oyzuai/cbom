@@ -5,7 +5,7 @@
 use super::{
     cab::{self, Names},
     damaged,
-    disk::{u16_at, u32_at, Disk, Pieces},
+    disk::{u16_at, u32_at, Disk, Pieces, Spread},
     ole::{Ole, Stream},
     Out,
 };
@@ -52,7 +52,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         if name == "\u{5}SummaryInformation" {
             continue;
         }
-        let content = Spread::new(&ole, stream)?;
+        let content = Spread::new(ole.disk, ole.runs(stream)?, stream.size);
         if cab::is_cab(&content) {
             cab::read(&content, &mut names, out)?;
             continue;
@@ -70,54 +70,6 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         }
     }
     Ok(ole.end())
-}
-
-/// A stream, to be read here and there.
-struct Spread<'a> {
-    disk: &'a dyn Disk,
-    /// Where each run starts in the stream, and where it is.
-    runs: Vec<(u64, u64)>,
-    size: u64,
-}
-
-impl<'a> Spread<'a> {
-    fn new(ole: &Ole<'a>, stream: &Stream) -> io::Result<Self> {
-        let mut at = 0;
-        let mut runs = Vec::new();
-        for (place, size) in ole.runs(stream)? {
-            runs.push((at, place));
-            at += size;
-        }
-        Ok(Self {
-            disk: ole.disk,
-            runs,
-            size: stream.size.min(at),
-        })
-    }
-}
-
-impl Disk for Spread<'_> {
-    fn size(&self) -> u64 {
-        self.size
-    }
-
-    fn read_at(&self, mut at: u64, mut into: &mut [u8]) -> io::Result<()> {
-        let end = at.checked_add(into.len() as u64);
-        if end.is_none_or(|end| end > self.size) {
-            return Err(damaged());
-        }
-        while !into.is_empty() {
-            let run = self.runs.partition_point(|(start, _)| *start <= at) - 1;
-            let (start, place) = self.runs[run];
-            let next = self.runs.get(run + 1).map_or(self.size, |next| next.0);
-            let count = (next - at).min(into.len() as u64);
-            let (now, rest) = into.split_at_mut(count as usize);
-            self.disk.read_at(place + at - start, now)?;
-            at += count;
-            into = rest;
-        }
-        Ok(())
-    }
 }
 
 /// What the name of a table begins with once it is decoded.
