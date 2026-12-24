@@ -268,6 +268,53 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "a long command, many times",
+            format!(
+                "import os\na=\"{}\"\n{}",
+                "openssl md5 x;".repeat(200_000),
+                "os.system(a)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "many words, many times",
+            format!(
+                "import os,subprocess\na=[{}]\n{}",
+                "\"openssl\",".repeat(60_000),
+                "subprocess.run(a)\nsubprocess.run(a+a)\n".repeat(20_000)
+            ),
+        ),
+        (
+            "commands of commands",
+            format!(
+                "import os\na0=\"md5sum \"\n{}{}",
+                each(30, &|n| format!(
+                    "a{}={}x\n",
+                    n + 1,
+                    format!("a{n}+").repeat(100)
+                )),
+                "os.system(a30+x)\nos.system(f\"{a8}{x}\")\n".repeat(20_000)
+            ),
+        ),
+        (
+            "every word can be many",
+            format!(
+                "import subprocess\n{}{}",
+                each(16, &|n| format!("a=\"md{n}\"\n")),
+                format!("subprocess.run([{}])\n", "a,".repeat(50)).repeat(20_000)
+            ),
+        ),
+        (
+            "lists that add each other",
+            format!(
+                "import subprocess\n{}subprocess.run(a0)\n",
+                each(3_000, &|n| format!(
+                    "a{n}=[\"openssl\"]\na{n}+=a{}\na{n}.extend(a{})\nsubprocess.run(a{n})\n",
+                    (n + 1) % 3_000,
+                    n * 7 % 3_000
+                ))
+            ),
+        ),
+        (
             "many reasons",
             format!(
                 "{import}{}",
@@ -539,8 +586,10 @@ fn every_frame_of_a_compressed_file_is_read() {
     let skipped = [&[0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0][..], b"abc"].concat();
     let whole = [skipped.clone(), frame(&first), skipped, frame(&second)].concat();
     is_found("layer.tar.zst", &whole);
-    let more = [&frame(&tar(&[("c.txt", b'0', b"hello")]))[..], b"more"].concat();
-    is_reported("layer.tar.zst", &more, "damaged");
+    let first = frame(&tar(&[("c.txt", b'0', b"hello")]));
+    is_found("layer.tar.zst", &[&first[..], &md5()].concat());
+    let more = [&first[..], &[7; 9]].concat();
+    is_reported("layer.tar.zst", &more, "(behind the end)");
 }
 
 #[test]
@@ -2759,6 +2808,18 @@ fn a_layer_is_told_as_every_image_has_it() {
     }
 }
 
+/// A link has no contents, and is there instead of what it takes the place of.
+#[test]
+fn a_link_in_a_layer_replaces_a_file_or_its_folder() {
+    let app = tar(&[("app/A.class", b'0', &md5())]);
+    for (name, is_replaced) in [("app/A.class", true), ("app", true), ("ap", false)] {
+        let link = tar(&[(name, b'2', b"")]);
+        let images: [(&str, &[&[u8]]); 1] = [("amd64", &[&app, &link])];
+        let text = told(&packed(&layout(&images, &json!([]))));
+        assert_eq!(text.contains("replaced in layer 2"), is_replaced, "{text}");
+    }
+}
+
 #[test]
 fn a_part_of_an_image_is_what_its_digest_says_or_is_reported() {
     let app = tar(&[("app/A.class", b'0', &md5())]);
@@ -2991,6 +3052,59 @@ fn many_symbols_with_one_long_name_end_somewhere() {
         names[1..size - 2].fill(b'a');
         let parts = [(3, 0, &names[..], 0, 0), (11, 2, &symbols[..], 1, 24)];
         is_cheap("tool", &library(62, &parts));
+    }
+}
+
+/// Sixteen processors with the same bytes, which have millions of symbols.
+#[test]
+fn processors_that_share_their_bytes_end_somewhere() {
+    let count = 2_000_000_u32;
+    let names = 4096 + 16 * count;
+    let numbers = [
+        0xfeed_facf,
+        0x0100_0007,
+        3,
+        2,
+        1,
+        24,
+        0,
+        0,
+        2,
+        24,
+        4096,
+        count,
+        names,
+        1 << 20,
+    ];
+    let mut own: Vec<u8> = numbers
+        .iter()
+        .flat_map(|number: &u32| number.to_le_bytes())
+        .collect();
+    own.resize(4096, 0);
+    for is_same in [true, false] {
+        let mut own = own.clone();
+        for index in 0..count {
+            // Defined in the first part, and seen by others.
+            let name = if is_same { 1 } else { 1 + index % (1 << 20) };
+            own.extend(name.to_le_bytes());
+            own.extend([0x0f, 1, 0, 0]);
+            own.extend(u64::from(index).to_le_bytes());
+        }
+        let mut texts = b"\0".to_vec();
+        texts.extend(b"_a_name\0".iter().cycle().take((1 << 20) - 2));
+        texts.push(0);
+        own.extend(texts);
+        let mut fat = [0xcafe_babe_u32, 16].map(u32::to_be_bytes).concat();
+        for index in 0..16 {
+            let row = [0x0100_0007, 3 + index, 4096, own.len() as u32, 12];
+            fat.extend(row.map(u32::to_be_bytes).concat());
+        }
+        fat.resize(4096, 0);
+        fat.extend(&own);
+        let start = Instant::now();
+        let answer = is_cheap("tool", &fat);
+        assert!(!answer.contains("\"covered\""), "{answer:.300}");
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }
 

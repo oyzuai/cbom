@@ -77,7 +77,9 @@ struct Layer {
 impl Layer {
     /// What this one does to a file of a layer below it.
     fn hides(&self, file: &Place) -> Option<&'static str> {
-        if self.has.contains(&file.path) {
+        // A link or file can also be put where one of its folders was.
+        let has = |path: &Path| self.has.contains(path);
+        if has(&file.path) || file.folders[1..].iter().any(has) {
             return Some("replaced");
         }
         let deletes = |path: &Path| self.deletes.contains(path);
@@ -193,7 +195,7 @@ pub(crate) fn is_blob(path: &str) -> bool {
 }
 
 impl Images {
-    /// A file of an archive.
+    /// A file or link of an archive.
     pub(crate) fn entry(&mut self, archive: &str, name: &str) {
         if !is_blob(archive) {
             return;
@@ -941,7 +943,7 @@ mod tests {
             ("opt/app", Some("replaced")),
             ("opt/other/file", Some("deleted")),
             ("usr/bin/other", None),
-            ("usr/bin/new/file", None),
+            ("usr/bin/new/file", Some("replaced")),
         ] {
             assert_eq!(layer.hides(&Place::of(path)), expected, "{path}");
         }

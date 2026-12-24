@@ -36,6 +36,12 @@ the lists under the table say what is known to go wrong.
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
+| Linux packages | deb | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | rpm | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | rpm compressed with bzip2 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | apk | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Linux packages | Arch package | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – |
@@ -83,6 +89,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
 | .NET Framework settings | machine.config | In part, and it says so | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | CloudFormation | Template | In part, and it says so | 2 of 2 | 1 of 1 | 3 of 3 | – | – | 1 of 1 | – | – |
+| Ansible | Playbook and templates | In part, and it says so | 1 of 1 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | 2 of 2 | – | – |
 | PHP | Composer package | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
 | PHP | Phar with compressed files | In part, and it says so | 5 of 5 | 6 of 6 | 5 of 5 | 1 of 1 | 4 of 4 | 1 of 1 | – | – |
@@ -173,7 +180,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Container images | Docker and OCI archives | **Started** | – |
-| Linux packages | deb, rpm, apk, Arch | Not yet | – |
+| Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | Not yet | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
 | Mac apps | app, dmg, pkg | Not yet | – |
@@ -181,7 +188,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | iOS apps | ipa, xcframework | Not yet | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
-| Disk images and firmware | iso, squashfs, qcow2, UEFI | Not yet | – |
+| Disk images and firmware | iso, squashfs, qcow2, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
 ### Settings and keys
@@ -193,7 +200,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |
 | Pulumi, Bicep | Templates | Not yet | Not yet |
-| Ansible, Chef, Puppet | – | – | Not yet |
+| Ansible | Playbooks, roles, vaults | **Started** | **Started** |
+| Chef, Puppet | – | – | Not yet |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
@@ -226,9 +234,14 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   known, and only the names that are given inside the artifact are listed.
 - Python that opens a TLS connection without saying so, such as `requests` does
   for an `https` address, is not listed as using TLS.
-- What Python asks other programs for, as with `subprocess`, is reported and not read.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
+- The sums in LZ4 files and in the headers of packages are not checked, so a
+  change there isn't noticed. What is in them is read as it is.
+- The sums that packages keep of their files, such as `md5sums` in a deb and the
+  digests in the headers of an rpm, are cryptography in use that isn't listed.
+- Frames that LZ4 and Zstandard tell every reader to skip are skipped without
+  saying so.

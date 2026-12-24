@@ -101,10 +101,15 @@ def measure(library, version, program, cache, before, decided):
 def work(arguments):
     libraries, decided = load("libraries.toml"), load("decided.toml")
     chosen = arguments.library or list(libraries)
-    todo = []
+    todo, broken = [], 0
     for library in chosen:
         settings = libraries[library]
-        versions = arguments.version or releases.listed(library, settings)
+        try:
+            versions = arguments.version or releases.listed(library, settings)
+        except Exception as error:  # A publisher that can't be reached must not hide the others.
+            print(f"the releases of {library} could not be listed: {error}", file=sys.stderr)
+            broken += 1
+            continue
         for version in versions:
             before = read(state(library, version, settings))
             if arguments.again or not before or before["version"] != version:
@@ -117,7 +122,6 @@ def work(arguments):
         except Exception as error:  # One that breaks must not hide the others.
             return f"{library} {version} could not be measured: {type(error).__name__}: {error}"
 
-    broken = 0
     MEASURED.mkdir(exist_ok=True)
     with ThreadPoolExecutor(2) as pool:
         for task, result in zip(todo, pool.map(one, todo)):
