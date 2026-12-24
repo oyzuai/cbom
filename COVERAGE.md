@@ -108,7 +108,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | C#, F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework (C#, Visual Basic, ASP.NET) | Assemblies, programs, web.config | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | Not yet |
+| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | Not yet | Not yet |
 | Rust | Programs, libraries, crates | Not yet | Not yet |
 | C, C++ | Programs, libraries, archives | Not yet | Not yet |
