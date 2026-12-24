@@ -12,6 +12,7 @@ use super::{
         ENCRYPTS, KEYED, LEFT, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
+    tree::cut,
     xml::{Attribute, Event, Xml},
 };
 
@@ -147,7 +148,8 @@ fn open(
     attributes: &[Attribute],
     line: u32,
 ) -> Level {
-    let name = low(local(name));
+    // Each text in it uses them again.
+    let name = low(&cut(local(name)));
     let get = |wanted: &str| {
         let own = |of: &&Attribute| of.name.eq_ignore_ascii_case(wanted);
         attributes.iter().find(own)
@@ -176,6 +178,9 @@ fn open(
         level.skipped = true;
         return level;
     }
+    if let Some(of) = get("type") {
+        provider(reader, &get, of);
+    }
     // The rest of it is in another file.
     let file = get("file").filter(|_| level.name == "appsettings");
     for of in get("configSource").into_iter().chain(file) {
@@ -184,7 +189,7 @@ fn open(
         }
     }
     let key = get("key").or_else(|| get("name"));
-    level.key = key.map(|key| key.value.clone());
+    level.key = key.map(|key| cut(&key.value).into_owned());
     // Those that were read here, and mean nothing by their names alone.
     let mut told: &[&str] = &[];
     match &*level.name {
@@ -282,6 +287,11 @@ fn open(
                     of.line,
                 );
             }
+            // With what cipher is written where the encrypted text is.
+            "configprotectionprovider" if of.value == "RsaProtectedConfigurationProvider" => {
+                let rsa: Vec<_> = named("RSA").into_iter().collect();
+                reader.set(&rsa, "configProtectionProvider", of.line);
+            }
             _ if NAMES_OF_CODE.contains(&&*own) => {}
             "value" => {
                 let name = level.key.as_deref().unwrap_or(&level.name);
@@ -300,6 +310,48 @@ fn open(
         }
     }
     level
+}
+
+/// What protects sections of the settings, by its class. The defaults are those
+/// in Microsoft's source: 3DES, unless `useFIPS` asks for AES, with a key that
+/// RSA encrypts.
+fn provider<'a>(
+    reader: &mut Reader,
+    get: &dyn Fn(&str) -> Option<&'a Attribute<'a>>,
+    of: &Attribute,
+) {
+    let class = of.value.split(',').next().unwrap_or_default().trim();
+    match class.rsplit('.').next().unwrap_or(class) {
+        "RsaProtectedConfigurationProvider" => {
+            for (option, off, on) in [
+                ("useOAEP", "RSAES-PKCS1", "RSAES-OAEP"),
+                ("useFIPS", "3DES", "AES"),
+            ] {
+                let given = get(option);
+                let line = given.map_or(of.line, |given| given.line);
+                let value = given.map_or("false", |given| given.value.trim());
+                let algorithm = match &*low(value) {
+                    "false" => named(off),
+                    "true" => named(on),
+                    _ if is_open(&variables(value)) => {
+                        reader.missed(option, line, CHOSEN);
+                        continue;
+                    }
+                    _ => {
+                        reader.missed(option, line, UNKNOWN);
+                        continue;
+                    }
+                };
+                let algorithm: Vec<_> = algorithm.into_iter().collect();
+                reader.set(&algorithm, "RsaProtectedConfigurationProvider", line);
+            }
+        }
+        "DpapiProtectedConfigurationProvider" => {
+            let dpapi: Vec<_> = named("DPAPI").into_iter().collect();
+            reader.set(&dpapi, "DpapiProtectedConfigurationProvider", of.line);
+        }
+        _ => {}
+    }
 }
 
 /// A setting for the table of all, unless its value has a form of its own.

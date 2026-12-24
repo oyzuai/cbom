@@ -110,7 +110,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
             let is_near = path.contains("nginx/") || name.starts_with("nginx");
             let is_nginx = || {
                 let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
-                nginx::is_nginx(&text)
+                nginx::is_nginx(&text, is_near)
             };
             (!extension.is_empty() || is_near)
                 .then(is_nginx)?

@@ -89,6 +89,11 @@ so new syntax seldom gets in the way. A library bundled into an app loses its na
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 
+A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
+the file, line and function it was written in, and tells the program's own calls from
+those of a library in the bundle. Only the places of finds are looked up. A map is
+taken at its word, so it changes what is said about a find and never removes one.
+
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.

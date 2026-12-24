@@ -778,6 +778,16 @@ fn settings_that_are_not_there_are_said() {
     let cases = [
         ("nginx.conf", nginx("/etc/nginx/ssl.conf"), "ssl.conf"),
         ("nginx.conf", nginx("conf.d/*.conf"), "conf.d/a.conf"),
+        (
+            "nginx.conf",
+            "http { include conf.d/*.conf; }\n".to_owned(),
+            "conf.d/b.conf",
+        ),
+        (
+            "nginx.conf",
+            "include conf.d/*.conf;\n".to_owned(),
+            "conf.d/b.conf",
+        ),
         ("nginx.conf", nginx("\"sites/$host.conf\""), ""),
         (
             "sshd_config",
@@ -820,4 +830,49 @@ fn settings_that_are_not_there_are_said() {
     }
     let said = unread(&scan("nginx.conf", &nginx("mime.types")));
     assert!(!said.contains(GONE), "{said}");
+}
+
+#[test]
+fn what_protects_sections_of_net_settings_is_named() {
+    let provider = |more: &str| {
+        format!("<configuration><configProtectedData><providers><add name=\"p\" type=\"System.Configuration.{more}/></providers></configProtectedData></configuration>")
+    };
+    for (text, expected) in [
+        (provider("RsaProtectedConfigurationProvider\""), vec!["3DES", "RSAES-PKCS1"]),
+        (
+            provider("RsaProtectedConfigurationProvider, System.Configuration\" useOAEP=\"true\" useFIPS=\"true\""),
+            vec!["AES", "RSAES-OAEP"],
+        ),
+        (provider("DpapiProtectedConfigurationProvider\""), vec!["DPAPI"]),
+        (
+            "<a><connectionStrings configProtectionProvider=\"RsaProtectedConfigurationProvider\"/></a>".to_owned(),
+            vec!["RSA"],
+        ),
+    ] {
+        let answer = scan("web.config", &text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        assert_eq!(named, expected, "{text}");
+    }
+    let open = provider("RsaProtectedConfigurationProvider\" useFIPS=\"#{Fips}\"");
+    let said = unread(&scan("web.config", &open));
+    assert!(said.contains("a variable or template chooses"), "{said}");
+}
+
+/// Each text in an element uses its name again.
+#[test]
+fn a_long_name_in_net_settings_is_not_used_again_and_again() {
+    let long = "x".repeat(2 << 20);
+    let started = Instant::now();
+    for text in [
+        format!(
+            "<a><b name=\"{long}\">{}</b></a>",
+            "<value>ssl</value>".repeat(100_000)
+        ),
+        format!("<{long}>{}</{long}>", "t<a/>".repeat(200_000)),
+    ] {
+        assert!(written("web.config", &text).len() < 4 << 20);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
 }
