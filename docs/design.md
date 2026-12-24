@@ -116,6 +116,9 @@ at nothing in the artifact is open, as in Java.
 - A name is compared as Python does it, in its plain letters. A module or function
   that is asked for by a text (`globals()["name"]`, `sys.modules["name"]`) is
   followed, and one asked for by anything else is reported.
+- A program that Python starts (`subprocess`, `os.system`) is put together word by
+  word (`commands.rs`), with a mark for what can't be told, and read by the reader
+  for shell scripts.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
 - A checkout and a wheel give the same finds: callers are spelled by the name a

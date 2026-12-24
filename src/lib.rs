@@ -65,6 +65,14 @@ impl Budget {
         }
     }
 
+    /// For what is read after all files, and belongs to none of them.
+    fn of(work: usize) -> Self {
+        Self {
+            file: Cell::new(work as u64),
+            scan: Cell::new(work as u64),
+        }
+    }
+
     fn begin(&self, bytes: usize) {
         let more = (bytes as u64).saturating_mul(WORK_PER_BYTE);
         self.file.set(more.saturating_add(WORK_PER_FILE));

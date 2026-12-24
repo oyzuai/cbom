@@ -190,7 +190,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   known, and only the names that are given inside the artifact are listed.
 - Python that opens a TLS connection without saying so, such as `requests` does
   for an `https` address, is not listed as using TLS.
-- What Python asks other programs for, as with `subprocess`, is reported and not read.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.

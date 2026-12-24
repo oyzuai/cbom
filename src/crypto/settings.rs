@@ -20,7 +20,9 @@ mod xml;
 mod yaml;
 
 use super::{material, Cryptography, Evidence, File, Occurrence};
+use crate::Budget;
 use aho_corasick::AhoCorasick;
+pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -138,9 +140,53 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         flat: false,
         caller: None,
         depth: 0,
+        installed: false,
         said: 0,
     };
     of(&mut reader, &text, format);
+}
+
+/// A program that code starts, as far as that is known.
+pub(super) enum Start {
+    /// As it is written for a shell.
+    Line(String),
+    /// Word by word, and whether these are all.
+    Words(Vec<String>, bool),
+}
+
+/// Where a program is started.
+pub(super) struct Place<'a> {
+    pub path: &'a str,
+    pub line: u32,
+    pub caller: &'a str,
+    /// It is in a package that others made.
+    pub installed: bool,
+    /// It is given something to read.
+    pub is_fed: bool,
+}
+
+/// A command in code of another language, which has a mark for each value that
+/// isn't known.
+pub(super) fn started(into: &mut Cryptography, budget: &Budget, place: &Place, start: Start) {
+    let file = File {
+        path: place.path,
+        bytes: &[],
+        budget,
+    };
+    let mut reader = Reader {
+        into,
+        file: &file,
+        before: place.line.saturating_sub(1),
+        flat: true,
+        caller: Some(place.caller.to_owned()),
+        depth: 0,
+        installed: place.installed,
+        said: 0,
+    };
+    match start {
+        Start::Line(text) => shell::read(&mut reader, &text),
+        Start::Words(words, is_all) => shell::started(&mut reader, words, is_all, place.is_fed),
+    }
 }
 
 fn of(reader: &mut Reader, text: &str, format: Format) {
@@ -185,6 +231,7 @@ fn embedded(
         flat: flat || reader.flat,
         caller: reader.caller.clone(),
         depth: reader.depth + 1,
+        installed: reader.installed,
         said: 0,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));

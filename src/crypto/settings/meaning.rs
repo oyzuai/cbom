@@ -16,9 +16,9 @@ use super::{
 use crate::shortened;
 
 /// Stands for what a variable or a template puts there. No text has these.
-pub(super) const OPEN: char = '\0';
+pub(in crate::crypto) const OPEN: char = '\0';
 /// The same, when its name is about cryptography.
-pub(super) const OPEN_NAMED: char = '\u{1}';
+pub(in crate::crypto) const OPEN_NAMED: char = '\u{1}';
 
 pub(super) const CHOSEN: &str =
     "names cryptography, and a variable or template chooses which when it is used";
@@ -47,7 +47,7 @@ pub(super) fn names_any(text: &str) -> bool {
 
 /// Whether a name is about cryptography. The `sha` of a commit or an image is a
 /// hash itself, and says nothing about what is used.
-pub(super) fn is_crypto(name: &str) -> bool {
+pub(in crate::crypto) fn is_crypto(name: &str) -> bool {
     let found = word(name.as_bytes());
     if found.is_some() && name.contains("@sha256") {
         return is_crypto(&name.replace("@sha256", ""));
@@ -93,6 +93,8 @@ pub(super) struct Reader<'a, 'f> {
     pub caller: Option<String>,
     /// Texts in texts.
     pub depth: u8,
+    /// It is a part of a package that others made.
+    pub installed: bool,
     /// How much was said so far.
     pub said: usize,
 }
@@ -125,6 +127,10 @@ impl Reader<'_, '_> {
         evidence: Evidence,
     ) -> &mut Finding {
         self.said += 1;
+        let evidence = match evidence {
+            Evidence::OwnCall if self.installed => Evidence::DependencyCall,
+            evidence => evidence,
+        };
         let place = Occurrence {
             evidence,
             location: self.file.path.to_owned(),
