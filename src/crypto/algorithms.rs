@@ -69,6 +69,7 @@ impl Algorithm {
             "hash" => Some("digest"),
             "mac" => Some("tag"),
             "kdf" => Some("keyderive"),
+            "drbg" => Some("generate"),
             _ => None,
         }
     }
@@ -120,6 +121,7 @@ const ALGORITHMS: &[Row] = &[
     ("DH", "key-agree", Some("FFDH"), None),
     // Of Windows, which chooses the algorithms.
     ("DPAPI", "other", None, None),
+    ("DRBG", "drbg", None, None),
     ("DSA", "signature", Some("DSA"), None),
     ("EC", "other", None, None),
     ("ECDH", "key-agree", Some("ECDH"), None),
@@ -182,6 +184,7 @@ const ALGORITHMS: &[Row] = &[
     ("SHA-512", "hash", Some("SHA-2"), Some("512")),
     ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
     ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    ("SHA1PRNG", "drbg", None, None),
     // Which of them can't always be told.
     ("SHA-3", "hash", Some("SHA-3"), None),
     ("SHA3-224", "hash", Some("SHA-3"), Some("224")),

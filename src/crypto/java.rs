@@ -15,7 +15,7 @@ mod source;
 pub(super) use source::read as source;
 
 use super::{
-    algorithms::{bouncy_castle, curve, named, size, tink, Algorithm},
+    algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
     MORE_PLACES,
 };
@@ -474,6 +474,7 @@ fn gives_factory(kind: &str) -> bool {
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
+        ("javax/crypto/KDF", "KDF", "KDF.getInstance"),
         ("javax/crypto/KEM", "KEM", "KEM.getInstance"),
         (
             "javax/crypto/KeyAgreement",
@@ -497,6 +498,16 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "SSLContext.getInstance",
         ),
         (
+            "java/security/AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator",
+            "AlgorithmParameterGenerator.getInstance",
+        ),
+        (
+            "java/security/AlgorithmParameters",
+            "AlgorithmParameters",
+            "AlgorithmParameters.getInstance",
+        ),
+        (
             "java/security/KeyFactory",
             "KeyFactory",
             "KeyFactory.getInstance",
@@ -510,6 +521,11 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "java/security/MessageDigest",
             "MessageDigest",
             "MessageDigest.getInstance",
+        ),
+        (
+            "java/security/SecureRandom",
+            "SecureRandom",
+            "SecureRandom.getInstance",
         ),
         (
             "java/security/Signature",
@@ -607,6 +623,21 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
         // Behind the object itself, if there is one.
         argument: arguments - types(kind)?.0.len(),
         symbol,
+    })
+}
+
+/// A call that uses TLS as the platform has it, without a name for it.
+fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
+    Some(match (owner, name) {
+        ("javax/net/ssl/SSLContext", "getDefault") => "SSLContext.getDefault",
+        ("javax/net/ssl/SSLSocketFactory", "getDefault") => "SSLSocketFactory.getDefault",
+        ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
+            "SSLServerSocketFactory.getDefault"
+        }
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
+        ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
+        _ => return None,
     })
 }
 
@@ -1411,6 +1442,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                     let path = self.file.path.to_owned();
                     into.java.inherited.insert((class, path));
                 }
+            }
+            if let Some(symbol) = plain_tls(&owner, called) {
+                into.found(tls(), None, self.seen(symbol, line(*at)));
             }
             if let Some(mut asked) = asks(&owner, called, call.kind, call.arguments.len()) {
                 let mut others = Vec::new();
