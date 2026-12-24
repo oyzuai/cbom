@@ -17,8 +17,8 @@ pub(super) enum Constant<'a> {
     NameAndType(u16, u16),
     /// A method or field that is passed on as a value, by its member's index.
     Handle(u16),
-    /// The name and type's index of a call that is only bound when it runs.
-    Dynamic(u16),
+    /// What binds a call when it runs, and the name and type's index.
+    Dynamic(u16, u16),
     Other,
 }
 
@@ -60,6 +60,8 @@ pub(super) struct Class<'a> {
     pub above: Vec<&'a str>,
     pub fields: Vec<Member<'a>>,
     pub methods: Vec<Member<'a>>,
+    /// What each way to bind a call is given, by the indexes of constants.
+    bindings: Vec<Vec<u16>>,
 }
 
 /// A field or method of the class itself.
@@ -108,6 +110,7 @@ impl<'a> Class<'a> {
             above: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            bindings: Vec::new(),
         };
         reader.take(2)?;
         class.name = class.class(reader.u2()?)?;
@@ -121,7 +124,41 @@ impl<'a> Class<'a> {
         }
         class.fields = class.members(&mut reader)?;
         class.methods = class.members(&mut reader)?;
+        // What a call is given is only a help, and a class is read without it.
+        class.bindings = class.bindings(&mut reader).unwrap_or_default();
         Some(class)
+    }
+
+    fn bindings(&self, reader: &mut Reader<'a>) -> Option<Vec<Vec<u16>>> {
+        for _ in 0..reader.u2()? {
+            let name = self.text(reader.u2()?);
+            let length = reader.u4()? as usize;
+            let mut content = Reader::new(reader.take(length)?);
+            if name != Some("BootstrapMethods") {
+                continue;
+            }
+            let mut all = Vec::new();
+            for _ in 0..content.u2()? {
+                content.take(2)?;
+                let mut given = Vec::new();
+                for _ in 0..content.u2()? {
+                    given.push(content.u2()?);
+                }
+                all.push(given);
+            }
+            return Some(all);
+        }
+        None
+    }
+
+    /// What a call that is only bound when it runs is given for that.
+    pub(super) fn binding(&self, index: u16) -> Option<&[u16]> {
+        match self.get(index) {
+            Constant::Dynamic(binding, _) => {
+                self.bindings.get(usize::from(binding)).map(Vec::as_slice)
+            }
+            _ => None,
+        }
     }
 
     fn members(&self, reader: &mut Reader<'a>) -> Option<Vec<Member<'a>>> {
@@ -223,7 +260,7 @@ impl<'a> Class<'a> {
     /// The name and descriptor of a call that is only bound when it runs.
     pub(super) fn dynamic(&self, index: u16) -> Option<(&'a str, &'a str)> {
         match self.get(index) {
-            Constant::Dynamic(member) => self.name_and_type(member),
+            Constant::Dynamic(_, member) => self.name_and_type(member),
             _ => None,
         }
     }
@@ -264,10 +301,7 @@ fn constants<'a>(reader: &mut Reader<'a>) -> Option<Vec<Constant<'a>>> {
                 reader.take(1)?;
                 Constant::Handle(reader.u2()?)
             }
-            17 | 18 => {
-                reader.take(2)?;
-                Constant::Dynamic(reader.u2()?)
-            }
+            17 | 18 => Constant::Dynamic(reader.u2()?, reader.u2()?),
             16 | 19 | 20 => {
                 reader.take(2)?;
                 Constant::Other

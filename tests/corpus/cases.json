@@ -291,6 +291,104 @@
         "kind": "protocol"
       }
     ],
+    "classic": [
+      {
+        "name": "3DES-ECB",
+        "kind": "cipher"
+      },
+      {
+        "name": "AES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "DES",
+        "kind": "cipher"
+      },
+      {
+        "name": "RC2",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-OAEP",
+        "kind": "cipher"
+      },
+      {
+        "name": "RSAES-PKCS1",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-MAC",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "DSA",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-1024",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature"
+      },
+      {
+        "name": "PBKDF1",
+        "kind": "password"
+      },
+      {
+        "name": "PBKDF2-SHA-1",
+        "kind": "password"
+      }
+    ],
+    "newer": [
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
+    "basic": [
+      {
+        "name": "AES-ECB",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "Twofish",
+        "kind": "cipher"
+      }
+    ],
     "keys": [
       {
         "name": "CN=rsa.example",
@@ -375,6 +473,32 @@
       {
         "name": "SHA-256",
         "kind": "digest"
+      }
+    ],
+    "pieces": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "Twofish-CTR",
+        "kind": "cipher"
+      },
+      {
+        "name": "Serpent-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "key exchange"
       }
     ],
     "node": [
@@ -727,11 +851,36 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "which is not a known algorithm"
       ],
       "also": {
         "AES": "A helper with a choice of classes gets the name",
         "RSA": "A helper with a choice of classes gets the name"
+      }
+    },
+    {
+      "artifact": "pieces.jar",
+      "stack": "Java",
+      "shape": "Jar that puts names together",
+      "planted": [
+        "pieces"
+      ],
+      "coverage": "covered",
+      "also": {
+        "EC": "The call that makes the keys, without the curve"
+      }
+    },
+    {
+      "artifact": "pieces-8.jar",
+      "stack": "Java",
+      "shape": "Jar that puts names together, for Java 8",
+      "planted": [
+        "pieces"
+      ],
+      "coverage": "covered",
+      "also": {
+        "EC": "The call that makes the keys, without the curve"
       }
     },
     {
@@ -786,6 +935,48 @@
       "shape": "Assembly without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "classic-net20.exe",
+      "stack": ".NET Framework",
+      "shape": "Program for .NET Framework 2.0",
+      "planted": [
+        "classic"
+      ],
+      "coverage": "covered",
+      "also": {
+        "AES": "The call beside the choice of CBC",
+        "3DES": "The call beside the choice of ECB"
+      }
+    },
+    {
+      "artifact": "classic-net48.exe",
+      "stack": ".NET Framework",
+      "shape": "Program for .NET Framework 4.8",
+      "planted": [
+        "classic",
+        "newer"
+      ],
+      "coverage": "covered",
+      "also": {
+        "AES": "The call beside the choice of CBC",
+        "3DES": "The call beside the choice of ECB"
+      }
+    },
+    {
+      "artifact": "Basic.dll",
+      "stack": ".NET Framework",
+      "shape": "Library in Visual Basic, with a cipher of its own",
+      "planted": [
+        "basic"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has cryptography of its own"
+      ],
+      "also": {
+        "AES": "The call beside the choice of ECB"
+      }
     },
     {
       "artifact": "keys.tar.gz",
@@ -1024,6 +1215,13 @@
       "misses": {
         "MD5": "Native code is not read yet"
       }
+    }
+  ],
+  "joined": [
+    {
+      "stack": "Go",
+      "source": "go",
+      "artifact": "go-joined.zst"
     }
   ]
 }
