@@ -130,6 +130,17 @@ the file, line and function it was written in, and tells the program's own calls
 those of a library in the bundle. Only the places of finds are looked up. A map is
 taken at its word, so it changes what is said about a find and never removes one.
 
+![Electron keeps sizes, a list and the files. Bun keeps the files, a list and a mark at the end. Deno keeps two marks with everything in between. Node keeps a start, the script and other files](packed.svg)
+
+An app in one file (`src/packed.rs`) is opened by the walk, so that every reader gets
+what is in it: the archive of an Electron app, and programs that Bun, Deno and Node
+make from scripts. Each has a list of its files and keeps them as they are. The files
+are handed on while the list is read, so that a long list needs no memory. These
+layouts change between versions, so a list that stops making sense is reported as
+scripts that could not be taken out, whatever came before that. Where there is both
+the source and the script made from it, the script is read, because it is what runs,
+and the source map leads back.
+
 ![A script is split into tokens, the names in it are followed, and a call is looked up in a table](scripts.svg)
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
