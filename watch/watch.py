@@ -5,7 +5,7 @@ but its own folder.
 
     watch.py releases           which releases there are, and which were measured
     watch.py run                measures the ones that weren't, and writes WATCHED.md
-    watch.py report             writes WATCHED.md again
+    watch.py report             writes WATCHED.md and knowledge/checked.json again
 """
 
 import argparse
@@ -24,11 +24,23 @@ import stacks
 
 HERE = Path(__file__).parent
 MEASURED = HERE / "measured"
+KNOWLEDGE = HERE.parent / "knowledge"
 CACHE = Path.home() / ".cache/oyzu-cbom-watch"
 
 
 def load(name):
     return tomllib.loads((HERE / name).read_text())
+
+
+def decisions():
+    """By library, the names that need nothing from us, and why. The knowledge of the
+    program has them for the libraries that moved there."""
+    decided = load("decided.toml")
+    for path in KNOWLEDGE.glob("*.json"):
+        nothing = json.loads(path.read_text()).get("nothing", {}) if path.name != "checked.json" else {}
+        if nothing:
+            decided[path.stem] = {"nothing": {name: why for why, names in nothing.items() for name in names}}
+    return decided
 
 
 def state(library, version, settings):
@@ -61,6 +73,8 @@ def gaps(result, before, decided):
         elif set(offer["reader"]) != set(offer["groups"]):
             wrong = ", ".join(sorted(set(offer["reader"]) ^ set(offer["groups"])))
             found.append(f"wrong about what TLS offers with {setting} set: {wrong}")
+    if not result["names"]:
+        found.append("it has no names, so something went wrong")
     if before:
         lost = set(before["names"]) - set(result["names"])
         found += [f"{name} was there in {before['version']}" for name in sorted(lost) if not reason(gone, name)]
@@ -99,7 +113,7 @@ def measure(library, version, program, cache, before, decided):
 
 
 def work(arguments):
-    libraries, decided = load("libraries.toml"), load("decided.toml")
+    libraries, decided = load("libraries.toml"), decisions()
     chosen = arguments.library or list(libraries)
     todo, broken = [], 0
     for library in chosen:
@@ -138,9 +152,20 @@ def work(arguments):
 
 def write(libraries):
     results = [read(path) for path in MEASURED.glob("*.json")]
+    decided = decisions()
+    for one in results:
+        # What was decided since then counts too. What went away can't be seen in one release.
+        mine = decided.get(one["library"], {})
+        gone = [gap for gap in one["gaps"] if (name := gap.partition(" was there in "))[1] and not reason(mine.get("gone", {}), name[0])]
+        one["gaps"] = gaps(one, None, mine) + gone
     results.sort(key=lambda one: releases.key(one["version"]), reverse=True)
     results.sort(key=lambda one: list(libraries).index(one["library"]))
     (HERE.parent / "WATCHED.md").write_text(report.text(libraries, results))
+    checked = {}
+    for one in results:
+        if not one["gaps"]:
+            checked.setdefault(one["library"], []).append(one["version"])
+    (KNOWLEDGE / "checked.json").write_text(json.dumps(checked, indent=1) + "\n")
 
 
 def show(libraries):

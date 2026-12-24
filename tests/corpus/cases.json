@@ -2573,6 +2573,103 @@
         "kind": "digest",
         "evidence": "linked"
       }
+    ],
+    "java-settings": [
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "EC",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-1",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBES2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2-SHA-512",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -3110,9 +3207,136 @@
       }
     },
     {
+      "artifact": "planted.AppImage",
+      "stack": "Linux apps",
+      "shape": "AppImage",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "has code of its own"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.snap",
+      "stack": "Linux apps",
+      "shape": "Snap",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.flatpak",
+      "stack": "Linux apps",
+      "shape": "Flatpak in one file",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
       "artifact": "initrd.img",
       "stack": "Disk images and firmware",
       "shape": "What Linux starts from (initramfs)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.iso",
+      "stack": "Disk images and firmware",
+      "shape": "CD image (iso)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.qcow2",
+      "stack": "Disk images and firmware",
+      "shape": "Disk of a virtual machine (qcow2), with FAT and ext4",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.vmdk",
+      "stack": "Disk images and firmware",
+      "shape": "Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS",
       "planted": [
         "java@app.jar",
         "dotnet@Planted.dll",
@@ -4381,6 +4605,15 @@
         "has code of its own, and of the",
         "has no names for functions that were built into others"
       ]
+    },
+    {
+      "artifact": "java-settings.tar.gz",
+      "stack": "Java settings",
+      "shape": "Spring, java.security and Tomcat",
+      "planted": [
+        "java-settings"
+      ],
+      "coverage": "covered"
     },
     {
       "artifact": "wasm-named.wasm",

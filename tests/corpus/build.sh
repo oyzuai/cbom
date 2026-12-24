@@ -232,6 +232,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz" -C "$settings/windows" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
 (cd "$work/terraform" && terraform init -input=false > /dev/null \

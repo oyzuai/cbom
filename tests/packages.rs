@@ -13,7 +13,6 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use packs::{built, is_cheap, is_covered, is_found, is_reported, survives};
-use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
@@ -312,6 +311,7 @@ fn links_that_lead_out_are_named() {
                 ("in", "fd/0"),
                 ("cpu", "/proc/cpuinfo"),
             ],
+            &[("a", "/run/lock/b"), ("b", "/run/systemd/resolve/c")],
         ] {
             is_covered("a", &archive(inside));
         }
@@ -328,6 +328,9 @@ fn links_that_lead_out_are_named() {
             &[("a", "/proc/self/root/../etc/key.pem")],
             &[("a", "/proc/self"), ("b", "a/root/../../usr")],
             &[("a", "/proc/self/exe")],
+            // Where the keys of a container are.
+            &[("a", "/run/secrets/key.pem")],
+            &[("run", "usr"), ("a", "/run/systemd/key.pem")],
             &[("a", "/dev/fd/3")],
             // Nothing to be seen by going around in circles.
             &[("a", "a")],
@@ -644,11 +647,6 @@ fn small_packages_cannot_ask_for_much() {
 /// found.
 #[test]
 fn what_is_in_a_package_has_its_digest() {
-    let digest = |bytes: &[u8]| -> String {
-        let digest = Sha256::digest(bytes);
-        digest.iter().map(|byte| format!("{byte:02x}")).collect()
-    };
-    let jar = digest(&built("planted.jar"));
     for name in [
         "planted.deb",
         "planted.rpm",
@@ -656,12 +654,6 @@ fn what_is_in_a_package_has_its_digest() {
         "planted.pkg.tar.zst",
         "initrd.img",
     ] {
-        let answer = packs::scan(name, &built(name));
-        let mut inside = answer["containers"].as_array().unwrap().iter();
-        assert!(
-            inside.any(|one| one["sha256"] == jar.as_str()
-                && one["path"].as_str().unwrap().ends_with("/app.jar")),
-            "{name}: {answer}"
-        );
+        packs::knows_what_is_inside(&packs::scan(name, &built(name)));
     }
 }
