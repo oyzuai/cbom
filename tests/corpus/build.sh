@@ -4,8 +4,8 @@
 # running it, update cases.json for whatever was planted.
 #
 # It needs go 1.27, a JDK, dotnet 10, openssl and its headers,
-# gcc, zig 0.17, cargo, node 22 with npm (which fetches the bundlers, bun and deno),
-# python3, helm 3, terraform, php, ruby and bcprov.jar
+# gcc, clang with wasm-ld, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
+# the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
 set -euo pipefail
@@ -91,6 +91,9 @@ cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
+cp -r "$here/src/joined/csharp/src" "$work/dotnet-joined"
+(cd "$work/dotnet-joined" && dotnet build -v q --nologo -c Release -o "$work/joined-dll")
+cp "$work/joined-dll/Shop.dll" "$out/joined.dll"
 
 bash "$here/android.sh"
 # C. Zig is a compiler for other systems with all they need, except OpenSSL: a
@@ -117,6 +120,31 @@ printf 'NAME="Planted"\n' > base/etc/os-release
 cp server app/app
 python3 -I "$here/layers.py" base app usr/bin/tool image-layers.tar
 pack image-layers.tar image-layers.tar
+cd "$here"
+
+# WebAssembly, with names, as part of a package without them, and as a component.
+# A component that only holds a module is a header, a 1 and that with its length.
+mkdir -p "$work/wasm/package" && cd "$work/wasm"
+wasm() { # name of the output, more flags
+  clang --target=wasm32 -nostdlib -ffreestanding -fno-builtin -O2 -Wl,--no-entry \
+    "${@:2}" "$here/src/wasm/planted.c" -o "$1"
+}
+wasm wasm-named.wasm -Wl,--allow-undefined -DOPENSSL '-DSHA256="sha256_transform"' '-DMD5="md5_transform"'
+wasm wasm-clean.wasm -Wl,-s -DCLEAN
+wasm package/digests.wasm -Wl,-s '-DSHA256="b"' '-DMD5="c"'
+wasm sponge.wasm -Wl,-s '-DKECCAK="d"'
+cp "$here/src/wasm/package/"* package
+printf 'module.exports = "%s";\n' "$(base64 -w0 sponge.wasm)" > package/packed.js
+node -e '
+  const module = require("fs").readFileSync("sponge.wasm");
+  let [length, rest] = [[], module.length];
+  do length.push((rest & 127) | (rest > 127 ? 128 : 0)); while ((rest >>= 7));
+  const head = [0, 97, 115, 109, 13, 0, 1, 0, 1, ...length];
+  require("fs").writeFileSync("wasm-component.wasm", Buffer.concat([Buffer.from(head), module]));
+'
+cp wasm-*.wasm "$out"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=u+rw,go+r \
+  -czf "$out/planted-wasm-1.0.0.tgz" package
 cd "$here"
 
 # JavaScript as it is published, installed and bundled.
@@ -174,10 +202,25 @@ python3 -I "$here/cut.py" "$work/shipped/app.blob" "$work/node" "$out/node-sea"
 # `src/python/run.py` runs what is planted against the real libraries.
 python3 -I "$here/python.py" "$here/src/python" "$out"
 
+rust_program() { # program, target or nothing, profile, name
+  local folder=$work/rust-$4 build=build
+  if [ -n "$2" ]; then build=zigbuild; fi
+  (cd "$here/src/rust" && CARGO_TARGET_DIR=$folder \
+    cargo $build -q --locked --profile "$3" -p "$1" ${2:+--target "$2"})
+  local built=$folder/$2/$3/$1
+  if [ -e "$built.exe" ]; then built=$built.exe; fi
+  pack "$built" "$4"
+}
+# Those of zig have no names, as most programs that are given to others.
+rust_program planted "" release rust-linux-amd64
+rust_program planted "" small rust-small
+rust_program planted aarch64-unknown-linux-gnu release rust-linux-arm64
+rust_program planted x86_64-pc-windows-gnu release rust-windows-amd64.exe
+rust_program planted aarch64-apple-darwin release rust-darwin-arm64
+rust_program tls "" release rust-tls
+rust_program clean "" release rust-clean
+
 # What is not read yet.
-cp -r "$here/src/rust" "$work/rust"
-(cd "$work/rust" && cargo build -q --release)
-pack "$work/rust/target/release/planted" rust-linux-amd64
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings

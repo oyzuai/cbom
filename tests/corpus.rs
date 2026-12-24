@@ -96,6 +96,10 @@ struct Case {
     /// It is a checkout, and not something that was built.
     #[serde(default)]
     source: bool,
+    /// Whether the program has no names, so that nothing in it says who uses
+    /// what. Then what is merely there counts too, and is found in part.
+    #[serde(default)]
+    nameless: bool,
     /// Part of what the tool has to say it didn't read, in any order.
     #[serde(default)]
     unread: Vec<String>,
@@ -215,8 +219,12 @@ fn text(value: &Value) -> &str {
 }
 
 /// The names of what is said to be in use, each with how and where.
-/// What is only there counts where just that was planted.
-fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
+/// What is only there counts where just that was planted, and with `linked` always.
+fn used<'a>(
+    answer: &'a Value,
+    all: &[Planted],
+    linked: bool,
+) -> BTreeMap<&'a str, BTreeSet<(&'a str, &'a str)>> {
     let mut used: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for finding in findings(answer) {
         for place in finding["occurrences"].as_array().unwrap() {
@@ -226,7 +234,7 @@ fn used<'a>(answer: &'a Value, all: &[Planted]) -> BTreeMap<&'a str, BTreeSet<(&
                 let mut all = all.iter().filter(|one| one.evidence() == evidence);
                 all.any(|one| one.name == text(&finding["name"]))
             };
-            if !matches!(evidence, "library-name" | "linked") || is_planted() {
+            if linked || !matches!(evidence, "library-name" | "linked") || is_planted() {
                 let places = used.entry(text(&finding["name"])).or_default();
                 places.insert((evidence, text(&place["location"])));
             }
@@ -258,7 +266,7 @@ fn planted(case: &Case) -> Vec<Planted> {
 fn differences(case: &Case, answer: &Value) -> Vec<String> {
     let mut wrong = Vec::new();
     let all = planted(case);
-    let used = used(answer, &all);
+    let used = used(answer, &all, case.nameless);
     let mut expected: BTreeSet<&str> = BTreeSet::new();
     let mut known: BTreeSet<String> = BTreeSet::new();
     let is_found = |name: &str, planted: &Planted, evidence: Option<&str>| {
@@ -737,13 +745,18 @@ fn planned(out: &mut String) {
                 (true, _) => "**Started**",
                 (false, _) => "Not yet",
             };
-            let mut joined = CORPUS.joined.iter();
+            let is_joined = |of: Option<&str>| {
+                CORPUS
+                    .joined
+                    .iter()
+                    .any(|joined| Some(&*joined.stack) == of)
+            };
             let source = match &planned.source {
                 Source::Read(of) => {
                     started.insert(of);
-                    is_read(of)
+                    is_read(of) || is_joined(Some(of))
                 }
-                Source::Meant(_) => joined.any(|joined| Some(&*joined.stack) == of),
+                Source::Meant(_) => is_joined(of),
             };
             let source = match (source, &planned.source) {
                 (true, _) => "**Started**",
@@ -882,6 +895,11 @@ the lists under the table say what is known to go wrong.
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
+         - Of WebAssembly only names, fixed numbers and tables are told, and always that\n\
+         \x20 there can be more. The crates that a module of Rust was made from are not\n\
+         \x20 told yet. A module in a script is found in base64, hex, a list of numbers or\n\
+         \x20 the bytes themselves, also compressed as zlib or gzip. One that was packed in\n\
+         \x20 another way is only told by the code that runs it.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
@@ -892,6 +910,11 @@ the lists under the table say what is known to go wrong.
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
          \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
          \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
+         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         - C# source is read as a current .NET builds it, with every other choice of an\n\
+         \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\
          \x20 says, or its classes with their methods. One that was changed by hand, or an app\n\
          \x20 that moved a library below a name of its own, can hide the library.\n\

@@ -2447,6 +2447,138 @@
         "kind": "digest",
         "evidence": "own-call"
       }
+    ],
+    "rust": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "3DES-CBC",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest"
+      },
+      {
+        "name": "BLAKE3",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      },
+      {
+        "name": "RSASSA-PSS",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "ML-KEM-768",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "Argon2",
+        "kind": "password"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      }
+    ],
+    "rust-tls": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "wasm": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "wasm-package": [
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "SHA-3",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "wasm-component": [
+      {
+        "name": "SHA-3",
+        "kind": "digest",
+        "evidence": "linked"
+      }
     ]
   },
   "cases": [
@@ -3322,14 +3454,27 @@
       "stack": "Rust",
       "shape": "Program for Linux on x86-64",
       "planted": [
-        "sha256"
+        "rust"
       ],
       "coverage": "partial",
       "unread": [
-        "has code of its own"
+        "has code of its own, and of the",
+        "calls the code of AES, and whether only for",
+        "calls the code of DES, and whether only for",
+        "has no names for functions that were built into others"
       ],
+      "partly": {
+        "SHA3-256": [
+          "SHA-3",
+          "Which size of it, or which digest it is used with, was built into its caller"
+        ],
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Which size of it, or which digest it is used with, was built into its caller"
+        ]
+      },
       "misses": {
-        "SHA-256": "Only that it is there is told, and not who uses it"
+        "PBKDF2": "It was built into the code that uses it, and its name is gone"
       }
     },
     {
@@ -3959,9 +4104,391 @@
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
       }
+    },
+    {
+      "artifact": "rust-darwin-arm64.zst",
+      "stack": "Rust",
+      "shape": "Program for macOS on ARM",
+      "planted": [
+        "rust"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own, and of the",
+        "calls the code of DES, and whether only for",
+        "has no names for functions that were built into others"
+      ],
+      "partly": {
+        "SHA3-256": [
+          "SHA-3",
+          "Which size of it, or which digest it is used with, was built into its caller"
+        ],
+        "AES-GCM-256": [
+          "AES-GCM",
+          "Which size of it, or which digest it is used with, was built into its caller"
+        ]
+      },
+      "misses": {
+        "PBKDF2": "It was built into the code that uses it, and its name is gone"
+      }
+    },
+    {
+      "artifact": "rust-linux-arm64.zst",
+      "stack": "Rust",
+      "shape": "Program for Linux on ARM, without its names",
+      "planted": [
+        "rust"
+      ],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [
+        "has code of its own, and of the",
+        "has no names of its functions",
+        "whether once or as 3DES",
+        "whether for a key exchange (X25519)"
+      ],
+      "partly": {
+        "AES-GCM-256": [
+          "AES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "ChaCha20-Poly1305": [
+          "ChaCha",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "3DES-CBC": [
+          "DES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "MD5": [
+          "MD5",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-1": [
+          "SHA-1",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-256": [
+          "SHA-256",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA3-256": [
+          "SHA-3",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "BLAKE3": [
+          "BLAKE3",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "Ed25519": [
+          "Ed25519",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ECDSA-P-256": [
+          "ECDSA",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSA-2048": [
+          "RSASSA-PSS",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSASSA-PSS": [
+          "RSASSA-PSS",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ML-KEM-768": [
+          "ML-KEM",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "PBKDF2": [
+          "PBKDF2",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "Argon2": [
+          "Argon2",
+          "Only that it is there, since no names are left to say who uses it"
+        ]
+      },
+      "misses": {
+        "X25519": "Nothing that is left tells whether Curve25519 is used for this too, and the answer says so",
+        "HKDF": "Nothing that is left tells it"
+      },
+      "also": {
+        "EC-P-256": "The curve of ECDSA",
+        "SHA-512": "Ed25519 uses it",
+        "BLAKE2": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "rust-windows-amd64.exe.zst",
+      "stack": "Rust",
+      "shape": "Program for Windows, without its names",
+      "planted": [
+        "rust"
+      ],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [
+        "has code of its own, and of the",
+        "has no names of its functions",
+        "whether once or as 3DES",
+        "whether for a key exchange (X25519)"
+      ],
+      "partly": {
+        "AES-GCM-256": [
+          "AES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "ChaCha20-Poly1305": [
+          "ChaCha20-Poly1305",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "3DES-CBC": [
+          "DES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "MD5": [
+          "MD5",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-1": [
+          "SHA-1",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-256": [
+          "SHA-256",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA3-256": [
+          "SHA-3",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "BLAKE3": [
+          "BLAKE3",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "Ed25519": [
+          "Ed25519",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ECDSA-P-256": [
+          "ECDSA",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSA-2048": [
+          "RSASSA-PSS",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSASSA-PSS": [
+          "RSASSA-PSS",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ML-KEM-768": [
+          "ML-KEM",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "Argon2": [
+          "Argon2",
+          "Only that it is there, since no names are left to say who uses it"
+        ]
+      },
+      "misses": {
+        "X25519": "Nothing that is left tells whether Curve25519 is used for this too, and the answer says so",
+        "HKDF": "Nothing that is left tells it",
+        "PBKDF2": "Nothing that is left tells it"
+      },
+      "also": {
+        "EC-P-256": "The curve of ECDSA",
+        "SHA-512": "Ed25519 uses it",
+        "BLAKE2": "Argon2 uses it"
+      }
+    },
+    {
+      "artifact": "rust-small.zst",
+      "stack": "Rust",
+      "shape": "Program made as small as it can be, without its names",
+      "planted": [
+        "rust"
+      ],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [
+        "has code of its own, and of the",
+        "has no names of its functions",
+        "whether once or as 3DES",
+        "whether for a key exchange (X25519)"
+      ],
+      "partly": {
+        "AES-GCM-256": [
+          "AES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "ChaCha20-Poly1305": [
+          "ChaCha20-Poly1305",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "3DES-CBC": [
+          "DES",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "MD5": [
+          "MD5",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-1": [
+          "SHA-1",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA-256": [
+          "SHA-256",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "SHA3-256": [
+          "SHA-3",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "BLAKE3": [
+          "BLAKE3",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "HMAC-SHA-256": [
+          "HMAC",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "Ed25519": [
+          "Ed25519",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ECDSA-P-256": [
+          "ECDSA",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSA-2048": [
+          "RSASSA-PSS",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "RSASSA-PSS": [
+          "RSASSA-PSS",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "ML-KEM-768": [
+          "ML-KEM",
+          "Only that it is there, and not in which size or mode, since no names are left"
+        ],
+        "PBKDF2": [
+          "PBKDF2",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "Argon2": [
+          "Argon2",
+          "Only that it is there, since no names are left to say who uses it"
+        ],
+        "HKDF": [
+          "HKDF",
+          "Only that it is there, since no names are left to say who uses it"
+        ]
+      },
+      "misses": {
+        "X25519": "Nothing that is left tells whether Curve25519 is used for this too, and the answer says so"
+      },
+      "also": {
+        "EC-P-256": "The curve of ECDSA",
+        "SHA-512": "Ed25519 uses it"
+      }
+    },
+    {
+      "artifact": "rust-tls.zst",
+      "stack": "Rust",
+      "shape": "Program that uses ring and rustls",
+      "planted": [
+        "rust-tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own, and of the",
+        "has no names for functions that were built into others"
+      ],
+      "also": {
+        "ChaCha20-Poly1305": "rustls uses it",
+        "ECDSA-P-256": "rustls uses it",
+        "ECDSA-P-384": "rustls uses it",
+        "HKDF": "rustls uses it",
+        "HMAC": "rustls uses it",
+        "RSASSA-PKCS1": "rustls uses it"
+      }
+    },
+    {
+      "artifact": "rust-clean.zst",
+      "stack": "Rust",
+      "shape": "Program without cryptography",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own, and of the",
+        "has no names for functions that were built into others"
+      ]
+    },
+    {
+      "artifact": "wasm-named.wasm",
+      "stack": "WebAssembly",
+      "shape": "Module with the names of its functions, linked to OpenSSL",
+      "planted": [
+        "wasm"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "planted-wasm-1.0.0.tgz",
+      "stack": "WebAssembly",
+      "shape": "npm package with a module without names, and one packed into a text",
+      "planted": [
+        "wasm-package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "wasm-component.wasm",
+      "stack": "WebAssembly",
+      "shape": "Component without names",
+      "planted": [
+        "wasm-component"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
+    },
+    {
+      "artifact": "wasm-clean.wasm",
+      "stack": "WebAssembly",
+      "shape": "Module without cryptography",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "has WebAssembly with code of its own"
+      ]
     }
   ],
   "joined": [
+    {
+      "stack": "C#",
+      "source": "csharp",
+      "artifact": "joined.dll"
+    },
     {
       "stack": "Go",
       "source": "go",

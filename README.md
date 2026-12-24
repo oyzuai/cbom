@@ -1,10 +1,10 @@
 # oyzu-cbom
 
-Finds the cryptography inside built software and its settings: which algorithms a program, jar,
-.NET assembly, Android app, Python package or container image asks for, with their
-modes, key sizes and curves, who asks for them, and which certificates and keys lie
-among the files. It writes a cryptography bill of materials (CBOM) in CycloneDX 1.7, or
-SARIF 2.1.0.
+Finds the cryptography inside built software and its settings: which algorithms a
+program, jar, .NET assembly, Rust program, Android app, Python package or container
+image asks for, with their modes, key sizes and curves, who asks for them, and which
+certificates and keys lie among the files. It writes a cryptography bill of materials
+(CBOM) in CycloneDX 1.7, or SARIF 2.1.0.
 
 ```
 oyzu-cbom scan app.jar > cbom.json

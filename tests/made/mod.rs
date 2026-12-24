@@ -472,6 +472,66 @@ pub const MARK: [u8; 32] = [
     0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
 ];
 
+/// A Rust program for Linux on x86-64: its code, and for each of its symbols
+/// the address in that and the name.
+pub fn rust(code: &[u8], symbols: &[(u64, &str)]) -> Vec<u8> {
+    rust_with(code, symbols, &[])
+}
+
+/// The same with the list that `cargo auditable` writes, packed with zlib.
+pub fn rust_with(code: &[u8], symbols: &[(u64, &str)], list: &[u8]) -> Vec<u8> {
+    const SIGN: &[u8] = b"/library/core/src/\0";
+    const BASE: u64 = 0x1000;
+    let mut names = vec![0];
+    let mut places = std::collections::BTreeMap::new();
+    let mut table = vec![0; 24];
+    for (address, name) in symbols {
+        let place = *places.entry(*name).or_insert_with(|| {
+            let place = names.len() as u32;
+            names.extend(name.as_bytes());
+            names.push(0);
+            place
+        });
+        table.extend(place.to_le_bytes());
+        // A function that others can see, in the first section.
+        table.extend([0x12, 0, 1, 0]);
+        table.extend((BASE + address).to_le_bytes());
+        table.extend([0; 8]);
+    }
+    let titles = b"\0.text\0.symtab\0.strtab\0.dep-v0\0";
+    // What each section is called, is and allows, and which one it goes with.
+    let parts: [(u32, u32, u64, u32, &[u8]); 4] = [
+        (1, 1, 6, 0, code),
+        (7, 2, 0, 3, &table),
+        (15, 3, 0, 0, &names),
+        (23, 1, 0, 0, list),
+    ];
+    let mut out = elf(&[], &[]);
+    out.extend(SIGN);
+    let mut headers = vec![0; 64];
+    let mut header = |numbers: (u32, u32, u64, u32), address: u64, start: usize, size: usize| {
+        headers.extend([numbers.0, numbers.1].map(u32::to_le_bytes).as_flattened());
+        for value in [numbers.2, address, start as u64, size as u64] {
+            headers.extend(value.to_le_bytes());
+        }
+        headers.extend([numbers.3, 1].map(u32::to_le_bytes).as_flattened());
+        let entry = if numbers.1 == 2 { 24_u64 } else { 0 };
+        headers.extend([1, entry].map(u64::to_le_bytes).as_flattened());
+    };
+    for (name, kind, flags, link, bytes) in parts {
+        let address = if name == 1 { BASE } else { 0 };
+        header((name, kind, flags, link), address, out.len(), bytes.len());
+        out.extend(bytes);
+    }
+    header((0, 3, 0, 0), 0, out.len(), titles.len());
+    out.extend(titles);
+    let start = out.len() as u64;
+    out.extend(headers);
+    out[40..48].copy_from_slice(&start.to_le_bytes());
+    out[58..64].copy_from_slice(&[64, 0, 6, 0, 5, 0]);
+    out
+}
+
 /// An Android file whose classes are all the same one, and whose methods
 /// all have the same name and code.
 pub struct Dex<'a> {

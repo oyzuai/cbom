@@ -1,0 +1,2737 @@
+//! C# source. Code there says neither whose a method is nor what it takes, so
+//! the types of all values are told first, as far as the checkout and what .NET
+//! offers for cryptography say them. Each method is then gone through in the
+//! order that a compiler puts its calls in, and handed to the same reader as the
+//! instructions of an assembly.
+
+use super::{
+    api::{self, Constant, Overload, API},
+    cipher,
+    declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
+    implements,
+    tokens::*,
+    Member, Reader, CRYPTOGRAPHY, OWN,
+};
+use crate::{
+    crypto::{
+        algorithms::Algorithm, name as short, Cryptography, Evidence, File, Occurrence, LIBRARY,
+        MORE_PLACES,
+    },
+    join::within,
+    Budget, SPENT,
+};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+};
+
+/// How deep expressions may go. People write a tenth of it.
+const MAX_DEPTH: usize = 150;
+/// How many types can be above each other, and how deep constants can be made
+/// of others.
+const MAX_LINE: usize = 64;
+const MAX_CONSTANTS: usize = 8;
+/// What all files may take once they are known, beside what their size allows.
+const WORK: u64 = 1 << 27;
+const WORK_PER_BYTE: u64 = 8;
+
+/// The namespaces of libraries that use cryptography for who calls them, or are
+/// for nothing else. Source that only names them doesn't say what they do.
+const LIBRARIES: &[&str] = &[
+    "Amazon.KeyManagementService",
+    "Azure.Security.KeyVault",
+    "BCrypt.Net",
+    "CryptSharp",
+    "HashLib",
+    "Isopoh.Cryptography",
+    "JWT",
+    "Jose",
+    "Konscious.Security.Cryptography",
+    "Microsoft.AspNetCore.Authentication.JwtBearer",
+    "Microsoft.AspNetCore.Cryptography",
+    "Microsoft.AspNetCore.DataProtection",
+    "Microsoft.IdentityModel.JsonWebTokens",
+    "Microsoft.IdentityModel.Tokens",
+    "MimeKit.Cryptography",
+    "NSec.Cryptography",
+    "Renci.SshNet",
+    "Scrypt",
+    "Sodium",
+    "System.IdentityModel.Tokens",
+];
+
+/// What was read of a checkout until all of it is known.
+#[derive(Default)]
+pub(in crate::crypto) struct Files {
+    words: Words,
+    sources: Vec<Source>,
+    /// The folders that have a project in them.
+    projects: BTreeSet<String>,
+    /// What holds for all files below a folder.
+    globals: Vec<(String, Using)>,
+}
+
+struct Source {
+    path: String,
+    unit: Unit,
+}
+
+pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let text = decoded(file.bytes).ok_or("is not text that can be read")?;
+    let before = into.dotnet.words.kept;
+    let unit = declared(&text, &mut into.dotnet.words, file.budget)?;
+    let words = &into.dotnet.words;
+    let kept = words.kept - before;
+    let is_library = unit.kinds.iter().any(|kind| {
+        let mut path = kind.path.iter().map(|word| words.text(*word));
+        path.next() == Some("Org") && path.next() == Some("BouncyCastle")
+    });
+    let native = unit.native.iter().map(|word| words.text(*word));
+    let native: BTreeSet<String> = native
+        .filter(|name| super::is_native(name))
+        .take(8)
+        .map(str::to_owned)
+        .collect();
+    if is_library {
+        into.missed(file.path, LIBRARY);
+        return Ok(());
+    }
+    if !native.is_empty() {
+        let names: Vec<_> = native.into_iter().collect();
+        into.missed(file.path, super::calls_native(&names.join(", ")));
+    }
+    if let Some(reason) = unit.left_out {
+        into.missed(file.path, reason);
+    }
+    if !into.keep(file.path.len() + kept + unit.size()) {
+        return Err(MORE_PLACES);
+    }
+    into.dotnet.sources.push(Source {
+        path: file.path.to_owned(),
+        unit,
+    });
+    Ok(())
+}
+
+/// The text of a file, which older editors wrote in many ways. All of them have
+/// the letters that code is written in.
+fn decoded(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    let units = |start: usize, read: fn([u8; 2]) -> u16| {
+        let units = bytes[start..].as_chunks::<2>().0.iter();
+        let text = char::decode_utf16(units.map(|unit| read(*unit)));
+        text.collect::<Result<String, _>>().ok().map(Cow::Owned)
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => units(2, u16::from_le_bytes),
+        [0xfe, 0xff, ..] => units(2, u16::from_be_bytes),
+        _ if bytes.contains(&0) => None,
+        _ => Some(match std::str::from_utf8(bytes) {
+            Ok(text) => text.into(),
+            Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
+        }),
+    }
+}
+
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// A project says which files belong together, and can have usings for all.
+pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) {
+    let Ok(text) = std::str::from_utf8(file.bytes) else {
+        return;
+    };
+    let folder = folder(file.path);
+    if file.name().ends_with(".csproj") && into.keep(folder.len()) {
+        into.dotnet.projects.insert(folder.to_owned());
+    }
+    for (at, start) in text.match_indices("<Using ") {
+        let rest = &text[at + start.len()..];
+        let rest = rest.split('>').next().unwrap_or_default();
+        if rest.len() > 1 << 10 || !into.keep(folder.len() + 64) {
+            continue;
+        }
+        let value = |name: &str| {
+            let at = rest.find(&format!("{name}=\""))? + name.len() + 2;
+            rest[at..].split('"').next()
+        };
+        let Some(path) = value("Include") else {
+            continue;
+        };
+        let words = &mut into.dotnet.words;
+        let path: Vec<Word> = path
+            .split('.')
+            .map(|part| words.number(part.trim()))
+            .collect();
+        let written = Written {
+            path: path.clone(),
+            ..Written::default()
+        };
+        let using = match value("Alias") {
+            Some(alias) => Using::Alias(words.number(alias), written),
+            None if value("Static").is_some_and(|is| is.eq_ignore_ascii_case("true")) => {
+                Using::Static(written)
+            }
+            None => Using::Space(path),
+        };
+        into.dotnet.globals.push((folder.to_owned(), using));
+    }
+}
+
+/// A namespace or type, by its number.
+type Node = u32;
+const ROOT: Node = 0;
+
+/// Something in a file, by its number there.
+type At = (usize, usize);
+
+#[derive(Default)]
+struct Place {
+    up: Node,
+    /// The type of .NET that it is.
+    known: Option<usize>,
+    /// Where the checkout declares it, which can be in several files.
+    kinds: Vec<At>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Is {
+    Unknown,
+    Known(usize),
+    Own(Node),
+    /// Neither in the checkout nor of interest, by its last name.
+    Outside(Word),
+}
+
+/// The type of a value.
+#[derive(Clone, PartialEq, Debug)]
+struct Type {
+    is: Is,
+    arguments: Rc<[Type]>,
+    arrays: u8,
+}
+
+impl Type {
+    fn of(is: Is) -> Self {
+        thread_local! {
+            static NONE: Rc<[Type]> = Rc::new([]);
+        }
+        Self {
+            is,
+            arguments: NONE.with(Rc::clone),
+            arrays: 0,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self::of(Is::Unknown)
+    }
+
+    fn known(self) -> Option<usize> {
+        match self.is {
+            Is::Known(at) if self.arrays == 0 => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Of a list, or anything else that is made for others.
+    fn element(&self) -> Self {
+        if self.arrays > 0 {
+            return Self {
+                arrays: self.arrays - 1,
+                ..self.clone()
+            };
+        }
+        self.arguments.last().cloned().unwrap_or_else(Self::unknown)
+    }
+}
+
+/// Where a value is put, for one that is changed.
+#[derive(Clone)]
+struct Slot {
+    owner: Type,
+    name: Word,
+    line: u32,
+}
+
+#[derive(Clone)]
+struct Value {
+    of: Type,
+    number: Option<i64>,
+    is_choice: bool,
+    text: Option<Word>,
+    /// The bits that can be set in it.
+    bits: i32,
+    /// It is the type itself, or a namespace.
+    is_type: bool,
+    space: Option<Node>,
+    slot: Option<Slot>,
+    local: Option<Word>,
+}
+
+impl Value {
+    fn of(of: Type) -> Self {
+        Self {
+            of,
+            number: None,
+            is_choice: false,
+            text: None,
+            bits: 0,
+            is_type: false,
+            space: None,
+            slot: None,
+            local: None,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self::of(Type::unknown())
+    }
+
+    fn number(number: i64, of: Type) -> Self {
+        Self {
+            number: Some(number),
+            bits: number as i32,
+            ..Self::of(of)
+        }
+    }
+}
+
+struct Follower<'a> {
+    files: &'a [Source],
+    words: &'a Words,
+    places: Vec<Place>,
+    below: HashMap<(Node, Word), Node>,
+    /// The node of each type, by file.
+    nodes: Vec<Vec<Node>>,
+    /// The usings of each file.
+    usings: Vec<Vec<&'a Using>>,
+    fields: HashMap<(Node, Word), At>,
+    methods: HashMap<(Node, Word), Vec<At>>,
+    extensions: HashMap<Word, Vec<At>>,
+    budget: Budget,
+    above: RefCell<HashMap<Node, Rc<[Type]>>>,
+    /// The names of types that take others, as they are declared.
+    generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
+    constants: RefCell<HashMap<At, Value>>,
+    depth: Cell<usize>,
+    is_deep: Cell<bool>,
+    /// Methods that make one kind of cipher and give it back.
+    made: HashMap<(Node, Word), Option<Algorithm>>,
+}
+
+pub(in crate::crypto) fn follow(into: &mut Cryptography) {
+    let mut all = std::mem::take(&mut into.dotnet);
+    if all.sources.is_empty() {
+        return;
+    }
+    let mut places = vec![Place::default()];
+    let mut below = HashMap::new();
+    for (at, known) in API.types.iter().enumerate() {
+        let mut node = ROOT;
+        for part in known.path.split('.') {
+            let word = all.words.number(part);
+            node = place(&mut places, &mut below, node, word);
+        }
+        places[node as usize].known = Some(at);
+    }
+    // Names that are put together when they are looked for.
+    let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
+    let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
+    let mut follower = Follower {
+        files: &all.sources,
+        words: &all.words,
+        places,
+        below,
+        nodes: Vec::new(),
+        usings: Vec::new(),
+        fields: HashMap::new(),
+        methods: HashMap::new(),
+        extensions: HashMap::new(),
+        budget: Budget::new(work.saturating_add(WORK)),
+        above: RefCell::default(),
+        generic: RefCell::default(),
+        constants: RefCell::default(),
+        depth: Cell::new(0),
+        is_deep: Cell::new(false),
+        made: HashMap::new(),
+    };
+    follower.declare(&all.projects, &all.globals);
+    let mut is_spent = vec![false; all.sources.len()];
+    follower.libraries(into);
+    for step in [Follower::ciphers, Follower::uses] {
+        for (at, source) in all.sources.iter().enumerate() {
+            follower.budget.begin(source.unit.size());
+            follower.is_deep.set(false);
+            step(&mut follower, into, at);
+            if follower.is_deep.get() {
+                into.missed(&source.path, "has code that goes too deep to be read");
+            }
+            if follower.budget.is_spent() && !std::mem::replace(&mut is_spent[at], true) {
+                into.missed(&source.path, SPENT);
+            }
+        }
+    }
+}
+
+fn place(
+    places: &mut Vec<Place>,
+    below: &mut HashMap<(Node, Word), Node>,
+    up: Node,
+    word: Word,
+) -> Node {
+    *below.entry((up, word)).or_insert_with(|| {
+        places.push(Place {
+            up,
+            ..Place::default()
+        });
+        places.len() as Node - 1
+    })
+}
+
+impl<'a> Follower<'a> {
+    /// Say which files use a library that isn't in the checkout.
+    fn libraries(&self, into: &mut Cryptography) {
+        let mut all = HashMap::new();
+        for library in LIBRARIES {
+            let path: Option<Vec<Word>> = library
+                .split('.')
+                .map(|part| self.words.find(part))
+                .collect();
+            let Some(path) = path else { continue };
+            let node = path
+                .iter()
+                .try_fold(ROOT, |node, word| self.below.get(&(node, *word)).copied());
+            if node.is_none() {
+                all.entry(path[0])
+                    .or_insert_with(Vec::new)
+                    .push((path, library));
+            }
+        }
+        for source in self.files {
+            for using in &source.unit.usings {
+                let path = match using {
+                    Using::Space(path) => path,
+                    Using::Static(written) | Using::Alias(_, written) => &written.path,
+                };
+                let first = path.first().and_then(|first| all.get(first));
+                for (library, name) in first.into_iter().flatten() {
+                    if path.starts_with(library) {
+                        let reason =
+                            format!("uses {name}, and what that does is not told from source yet");
+                        into.missed(&source.path, reason);
+                    }
+                }
+            }
+        }
+    }
+
+    fn unit(&self, file: usize) -> &'a Unit {
+        &self.files[file].unit
+    }
+
+    /// Give everything that is declared its place.
+    fn declare(&mut self, projects: &BTreeSet<String>, globals: &'a [(String, Using)]) {
+        let project = |path: &str| {
+            let mut at = folder(path);
+            while !projects.contains(at) {
+                if at.is_empty() {
+                    return String::new();
+                }
+                at = folder(at);
+            }
+            at.to_owned()
+        };
+        let mut shared: BTreeMap<String, Vec<&'a Using>> = BTreeMap::new();
+        for (folder, using) in globals {
+            shared.entry(folder.clone()).or_default().push(using);
+        }
+        for source in self.files {
+            if !source.unit.globals.is_empty() {
+                let all = shared.entry(project(&source.path)).or_default();
+                all.extend(&source.unit.globals);
+            }
+        }
+        for (file, source) in self.files.iter().enumerate() {
+            let unit = &source.unit;
+            self.budget.begin(unit.size());
+            let mut usings: Vec<&Using> = unit.usings.iter().collect();
+            let mut at = folder(&source.path);
+            loop {
+                let all = shared.get(at).map_or(&[][..], Vec::as_slice);
+                if self.budget.spend(8 + all.len()).is_none() {
+                    break;
+                }
+                usings.extend(all);
+                if at.is_empty() {
+                    break;
+                }
+                at = folder(at);
+            }
+            self.usings.push(usings);
+            let mut nodes = Vec::new();
+            for (number, kind) in unit.kinds.iter().enumerate() {
+                let mut node = ROOT;
+                self.budget.spend(kind.path.len() * 4);
+                for word in &kind.path {
+                    node = place(&mut self.places, &mut self.below, node, *word);
+                }
+                self.places[node as usize].kinds.push((file, number));
+                nodes.push(node);
+            }
+            for (number, field) in unit.fields.iter().enumerate() {
+                let node = nodes[field.kind as usize];
+                self.fields
+                    .entry((node, field.name))
+                    .or_insert((file, number));
+            }
+            for (number, method) in unit.methods.iter().enumerate() {
+                let node = nodes[method.kind as usize];
+                let all = self.methods.entry((node, method.name)).or_default();
+                all.push((file, number));
+                if method.extends {
+                    let all = self.extensions.entry(method.name).or_default();
+                    all.push((file, number));
+                }
+            }
+            self.nodes.push(nodes);
+        }
+    }
+
+    fn below(&self, node: Node, word: Word, count: usize) -> Option<Node> {
+        if count > 0 {
+            let mut generic = self.generic.borrow_mut();
+            let named = generic.entry((word, count)).or_insert_with(|| {
+                let name = format!("{}`{count}", self.words.text(word));
+                self.words.find(&name)
+            });
+            let found = named.and_then(|word| self.below.get(&(node, word)));
+            if let Some(found) = found {
+                return Some(*found);
+            }
+        }
+        self.below.get(&(node, word)).copied()
+    }
+
+    fn is_type(&self, node: Node) -> bool {
+        let place = &self.places[node as usize];
+        place.known.is_some() || !place.kinds.is_empty()
+    }
+
+    fn type_of(&self, node: Node) -> Type {
+        let place = &self.places[node as usize];
+        match place.known {
+            Some(known) => Type::of(Is::Known(known)),
+            None => Type::of(Is::Own(node)),
+        }
+    }
+
+    /// The namespace or type that a name stands for in a type.
+    fn find(
+        &self,
+        file: usize,
+        node: Node,
+        name: Word,
+        count: usize,
+        depth: usize,
+    ) -> Option<Node> {
+        self.budget.spend(8)?;
+        let mut at = node;
+        loop {
+            if let Some(found) = self.below(at, name, count) {
+                return Some(found);
+            }
+            if !self.places[at as usize].kinds.is_empty() && depth == 0 {
+                for above in self.line(at).iter() {
+                    self.budget.spend(4)?;
+                    if let Is::Own(above) = above.is {
+                        if let Some(found) = self.below(above, name, count) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            if at == ROOT {
+                break;
+            }
+            self.budget.spend(4)?;
+            at = self.places[at as usize].up;
+        }
+        for using in &self.usings[file] {
+            self.budget.spend(8)?;
+            let found = match using {
+                Using::Alias(alias, written) if *alias == name && depth < 4 => {
+                    self.walk(file, ROOT, written, depth + 1)
+                }
+                Using::Alias(..) => None,
+                Using::Space(path) => {
+                    let space = self.space(node, path)?;
+                    space
+                        .and_then(|space| self.below(space, name, count))
+                        .filter(|found| self.is_type(*found))
+                }
+                Using::Static(written) if depth < 4 => {
+                    let owner = self.walk(file, ROOT, written, depth + 1);
+                    owner.and_then(|owner| self.below(owner, name, count))
+                }
+                Using::Static(_) => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// A namespace by its whole name, or by what is behind the one around it.
+    #[allow(clippy::option_option)]
+    fn space(&self, node: Node, path: &[Word]) -> Option<Option<Node>> {
+        let mut at = Some(ROOT);
+        let mut is_first = true;
+        loop {
+            let start = at?;
+            self.budget.spend(4 * path.len())?;
+            let mut found = Some(start);
+            for word in path {
+                found = found.and_then(|node| self.below.get(&(node, *word)).copied());
+            }
+            if found.is_some() {
+                return Some(found);
+            }
+            at = match std::mem::take(&mut is_first) {
+                true => Some(node),
+                false => Some(self.places[start as usize].up),
+            };
+            if at == Some(ROOT) {
+                return Some(None);
+            }
+        }
+    }
+
+    fn walk(&self, file: usize, node: Node, written: &Written, depth: usize) -> Option<Node> {
+        let (first, rest) = written.path.split_first()?;
+        let count = |at: usize| match at + 1 == written.path.len() {
+            true => written.arguments.len(),
+            false => 0,
+        };
+        let mut found = self.find(file, node, *first, count(0), depth)?;
+        for (at, word) in (1..).zip(rest) {
+            self.budget.spend(4)?;
+            found = self.below(found, *word, count(at))?;
+        }
+        Some(found)
+    }
+
+    fn resolve(&self, file: usize, node: Node, written: &Written) -> Type {
+        let Some(last) = written.path.last() else {
+            return Type::unknown();
+        };
+        if self.budget.spend(4 + written.arguments.len()).is_none() {
+            return Type::unknown();
+        }
+        let found = match is_built_in(*last) {
+            true => None,
+            false => self.walk(file, node, written, 0),
+        };
+        let found = found.filter(|found| self.is_type(*found));
+        let mut out = match found {
+            Some(found) => self.type_of(found),
+            None => {
+                // What is called so without saying where it is from.
+                Type::of(Is::Outside(*last))
+            }
+        };
+        // `global using Key = System.Security.Cryptography.RSA;`
+        if !written.arguments.is_empty() {
+            let arguments = written.arguments.iter();
+            out.arguments = arguments.map(|w| self.resolve(file, node, w)).collect();
+        }
+        out.arrays = written.arrays;
+        out
+    }
+
+    /// What a type of the checkout is made from, all of it, nearest first.
+    fn line(&self, node: Node) -> Rc<[Type]> {
+        if let Some(line) = self.above.borrow().get(&node) {
+            return line.clone();
+        }
+        // Whoever asks while it is told gets nothing.
+        self.above.borrow_mut().insert(node, Rc::new([]));
+        let mut out: Vec<Type> = Vec::new();
+        let mut waiting = vec![node];
+        let mut at = 0;
+        while let Some(node) = waiting.get(at).copied() {
+            at += 1;
+            for (file, kind) in &self.places[node as usize].kinds {
+                let kind = &self.unit(*file).kinds[*kind];
+                for base in &kind.bases {
+                    if out.len() >= MAX_LINE || self.budget.spend(16 + out.len()).is_none() {
+                        break;
+                    }
+                    // What it is made from is told from outside of it.
+                    let up = self.places[node as usize].up;
+                    let base = self.resolve(*file, up, base);
+                    if out.contains(&base) {
+                        continue;
+                    }
+                    if let Is::Own(node) = base.is {
+                        waiting.push(node);
+                    }
+                    out.push(base);
+                }
+            }
+        }
+        let line: Rc<[Type]> = out.into();
+        self.above.borrow_mut().insert(node, line.clone());
+        line
+    }
+
+    /// The type of .NET that a type is made from.
+    fn known(&self, of: &Type) -> Option<usize> {
+        match of.is {
+            _ if of.arrays > 0 => None,
+            Is::Known(known) => Some(known),
+            Is::Own(node) => self
+                .line(node)
+                .iter()
+                .find_map(|above| above.clone().known()),
+            _ => None,
+        }
+    }
+
+    fn own(&self, of: &Type) -> Option<Node> {
+        match of.is {
+            Is::Own(node) if of.arrays == 0 => Some(node),
+            _ => None,
+        }
+    }
+
+    /// A field or property of a type or one above it.
+    fn field(&self, node: Node, name: Word) -> Option<At> {
+        self.budget.spend(4)?;
+        if let Some(found) = self.fields.get(&(node, name)) {
+            return Some(*found);
+        }
+        self.line(node).iter().find_map(|above| {
+            self.budget.spend(4)?;
+            let node = self.own(above)?;
+            self.fields.get(&(node, name)).copied()
+        })
+    }
+
+    fn type_of_field(&self, (file, field): At) -> Type {
+        let field = &self.unit(file).fields[field];
+        let node = self.nodes[file][field.kind as usize];
+        self.resolve(file, node, &field.of)
+    }
+
+    /// The methods of a type or the nearest one above it that has any.
+    fn methods(&self, node: Node, name: Word) -> Option<(Node, &[At])> {
+        self.budget.spend(4)?;
+        if let Some(found) = self.methods.get(&(node, name)) {
+            return Some((node, found));
+        }
+        self.line(node).iter().find_map(|above| {
+            self.budget.spend(4)?;
+            let node = self.own(above)?;
+            let found = self.methods.get(&(node, name))?;
+            Some((node, found.as_slice()))
+        })
+    }
+
+    fn method(&self, (file, method): At) -> &'a Method {
+        &self.unit(file).methods[method]
+    }
+
+    /// The one of several that takes this many.
+    fn fitting(&self, methods: &[At], count: usize) -> Option<At> {
+        self.budget.spend(methods.len())?;
+        let mut fits = methods.iter().filter(|at| {
+            let method = self.method(**at);
+            count >= method.least && (method.is_open || count <= method.takes.len())
+        });
+        fits.next().or(methods.first()).copied()
+    }
+
+    /// The type of a method's part, where the method is declared.
+    fn part(&self, at: At, written: &Written) -> Type {
+        let node = self.nodes[at.0][self.method(at).kind as usize];
+        self.resolve(at.0, node, written)
+    }
+
+    /// What a constant is.
+    fn constant(&self, at: At, span: Span) -> Value {
+        if let Some(known) = self.constants.borrow().get(&at) {
+            return known.clone();
+        }
+        let of = self.type_of_field(at);
+        if self.depth.get() >= MAX_CONSTANTS {
+            return Value::of(of);
+        }
+        // One that is made of itself is nothing.
+        self.constants
+            .borrow_mut()
+            .insert(at, Value::of(of.clone()));
+        self.depth.set(self.depth.get() + 1);
+        let kind = self.unit(at.0).fields[at.1].kind;
+        let mut walker = Walker::new(self, at.0, kind, span);
+        let value = walker.expression(Some(&of));
+        self.depth.set(self.depth.get() - 1);
+        let value = Value {
+            number: value.number,
+            is_choice: value.is_choice,
+            text: value.text,
+            bits: value.bits,
+            ..Value::of(of)
+        };
+        self.constants.borrow_mut().insert(at, value.clone());
+        value
+    }
+
+    /// Which methods make one kind of cipher and give it back.
+    fn ciphers(&mut self, _: &mut Cryptography, file: usize) {
+        for body in &self.unit(file).bodies {
+            if self.budget.spend(4).is_none() {
+                return;
+            }
+            let gives = self.resolve(file, self.nodes[file][body.kind as usize], &body.gives);
+            let gives = gives.known().map(|known| &API.types[known]);
+            let is_cipher = gives.is_some_and(|gives| {
+                gives.space == CRYPTOGRAPHY
+                    && (gives.name == "SymmetricAlgorithm" || cipher(gives.name).is_some())
+            });
+            if !is_cipher || body.makes.is_some() || body.name == CTOR {
+                continue;
+            }
+            let mut walker = Walker::new(self, file, body.kind, body.code);
+            walker.body(body);
+            let mut made = walker.made.into_iter();
+            let first = made.next();
+            let only = first.filter(|first| made.all(|other| other == *first));
+            let only = only.or(gives.and_then(|gives| cipher(gives.name)));
+            let node = self.nodes[file][body.kind as usize];
+            let known = self.made.entry((node, body.name)).or_insert(only);
+            if *known != only {
+                *known = None;
+            }
+        }
+    }
+
+    /// The name of a type as an assembly has it.
+    fn symbol(&self, file: usize, kind: u32) -> String {
+        let kind = &self.unit(file).kinds[kind as usize];
+        let mut out = String::new();
+        for (at, word) in kind.path.iter().enumerate() {
+            if at > 0 {
+                out.push(if at > kind.space { '+' } else { '.' });
+            }
+            out.push_str(self.words.text(*word));
+        }
+        short(&out)
+    }
+
+    fn algorithm(&self, node: Node) -> Option<Algorithm> {
+        let (file, kind) = *self.places[node as usize].kinds.first()?;
+        let kind = &self.unit(file).kinds[kind];
+        let is_made = match kind.form {
+            Form::Class => true,
+            Form::Struct => kind.has_constructor,
+            _ => false,
+        };
+        implements(self.words.text(*kind.path.last()?)).filter(|_| is_made)
+    }
+
+    /// What the methods of a file use.
+    fn uses(&mut self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        let path = &self.files[file].path;
+        let code = &unit.code;
+        let mut has_own = false;
+        for (kind, node) in (0..).zip(&self.nodes[file]) {
+            if self.places[*node as usize].kinds.first() != Some(&(file, kind as usize)) {
+                continue;
+            }
+            if let Some(algorithm) = self.algorithm(*node) {
+                has_own = true;
+                let place = Occurrence {
+                    evidence: Evidence::LibraryName,
+                    location: path.clone(),
+                    line: None,
+                    symbol: self.symbol(file, kind),
+                    caller: None,
+                    source: None,
+                };
+                into.found(algorithm, None, place);
+            }
+        }
+        if has_own {
+            into.missed(path, OWN);
+        }
+        for body in &unit.bodies {
+            let symbol = self.symbol(file, body.kind);
+            if self.budget.spend(16 + symbol.len()).is_none() {
+                return;
+            }
+            let name = within(self.words.text(body.name));
+            let caller = short(&format!("{symbol}.{name}"));
+            let mut reader = Reader {
+                into,
+                place: Occurrence {
+                    evidence: Evidence::OwnCall,
+                    location: path.clone(),
+                    line: Some(code.line(body.code.0 as usize)),
+                    symbol: String::new(),
+                    caller: Some(caller),
+                    source: None,
+                },
+                curve: None,
+                digest: None,
+                cipher: None,
+            };
+            let mut walker = Walker::new(self, file, body.kind, body.code);
+            walker.reader = Some(&mut reader);
+            walker.body(body);
+        }
+        // A class without a constructor has one that makes what is above it.
+        for (number, kind) in (0..).zip(&unit.kinds) {
+            if kind.form != Form::Class || kind.has_constructor || kind.bases.is_empty() {
+                continue;
+            }
+            let body = Body {
+                kind: number,
+                name: CTOR,
+                takes: Vec::new(),
+                gives: Written::default(),
+                code: (0, 0),
+                is_value: false,
+                makes: Some(Made::Plain),
+            };
+            let mut reader = Reader {
+                into,
+                place: Occurrence {
+                    evidence: Evidence::OwnCall,
+                    location: path.clone(),
+                    line: None,
+                    symbol: String::new(),
+                    caller: Some(short(&format!("{}..ctor", self.symbol(file, number)))),
+                    source: None,
+                },
+                curve: None,
+                digest: None,
+                cipher: None,
+            };
+            let mut walker = Walker::new(self, file, number, (0, 0));
+            walker.reader = Some(&mut reader);
+            walker.body(&body);
+        }
+    }
+}
+
+/// What a call is given.
+struct Given {
+    values: Vec<Value>,
+}
+
+/// Goes through some code in the order that it runs.
+struct Walker<'a, 'b, 'c> {
+    all: &'b Follower<'a>,
+    code: &'a Code,
+    file: usize,
+    node: Node,
+    at: usize,
+    end: usize,
+    depth: usize,
+    locals: HashMap<Word, Value>,
+    /// Methods inside of this one, by what they give back.
+    inner: HashMap<Word, Type>,
+    gives: Option<Type>,
+    /// What a function in here was seen to give back.
+    given: Type,
+    /// Finds are only noted with one.
+    reader: Option<&'b mut Reader<'c>>,
+    /// The ciphers that are made.
+    made: Vec<Algorithm>,
+}
+
+impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
+    fn new(all: &'b Follower<'a>, file: usize, kind: u32, (from, to): Span) -> Self {
+        Self {
+            all,
+            code: &all.unit(file).code,
+            file,
+            node: all.nodes[file][kind as usize],
+            at: from as usize,
+            end: to as usize,
+            depth: 0,
+            locals: HashMap::new(),
+            inner: HashMap::new(),
+            gives: None,
+            given: Type::unknown(),
+            reader: None,
+            made: Vec::new(),
+        }
+    }
+
+    fn what(&self) -> What {
+        self.ahead(0)
+    }
+
+    fn ahead(&self, count: usize) -> What {
+        match self.at + count < self.end {
+            true => self.code.what(self.at + count),
+            false => What::End,
+        }
+    }
+
+    fn is(&self, sign: u8) -> bool {
+        self.what() == What::Sign(sign)
+    }
+
+    fn is_word(&self, word: Word) -> bool {
+        self.what() == What::Name(word)
+    }
+
+    fn takes(&mut self, sign: u8) -> bool {
+        let is = self.is(sign);
+        self.at += usize::from(is);
+        is
+    }
+
+    fn line(&self) -> u32 {
+        self.code.line(self.at)
+    }
+
+    /// Where the bracket that is here ends.
+    fn close(&self) -> usize {
+        self.code.close(self.at).min(self.end)
+    }
+
+    fn resolve(&self, written: &Written) -> Type {
+        self.all.resolve(self.file, self.node, written)
+    }
+
+    fn written(&self, is_whole: bool) -> Option<(Written, usize)> {
+        let found = self.code.written(self.at, is_whole, &self.all.budget)?;
+        (found.1 <= self.end).then_some(found)
+    }
+
+    fn body(&mut self, body: &Body) {
+        for (name, of) in &body.takes {
+            let of = self.resolve(of);
+            self.locals.insert(*name, Value::of(of));
+        }
+        let gives = self.resolve(&body.gives);
+        if let Some(made) = body.makes {
+            self.makes(made);
+        }
+        self.functions();
+        if body.is_value {
+            self.expression(Some(&gives));
+        }
+        self.gives = Some(gives);
+        self.statements();
+    }
+
+    /// What the type above is made with, before the code of its own.
+    fn makes(&mut self, made: Made) {
+        let above = self.all.line(self.node);
+        let above = above.first().and_then(|above| above.clone().known());
+        let line = match made {
+            Made::This => return,
+            Made::Base((from, _)) => self.code.line(from as usize),
+            Made::Plain => self.code.line(self.at),
+        };
+        let given = match made {
+            Made::Base((from, to)) => {
+                let back = (self.at, self.end);
+                (self.at, self.end) = (from as usize, to as usize);
+                let given = self.arguments(&[]);
+                (self.at, self.end) = back;
+                given
+            }
+            _ => Given { values: Vec::new() },
+        };
+        if let Some(above) = above {
+            self.known(above, ".ctor", &given, line);
+        }
+    }
+
+    /// Methods in this one can be called before they are written.
+    fn functions(&mut self) {
+        for at in self.at + 1..self.end {
+            if !self.code.is(at, b'(') || self.code.name(at - 1).is_none() {
+                continue;
+            }
+            let close = self.code.close(at);
+            let is_function = self.code.is(close + 1, b'{') || self.code.is(close + 1, ARROW);
+            if !is_function || self.all.budget.spend(16).is_none() {
+                continue;
+            }
+            // The type before it ends where the name is.
+            for start in (at.saturating_sub(12).max(self.at)..at - 1).rev() {
+                let Some((written, end)) = self.code.written(start, true, &self.all.budget) else {
+                    continue;
+                };
+                let is_whole = start == self.at
+                    || !matches!(
+                        self.code.what(start - 1),
+                        What::Sign(b'.' | b'<' | b',' | SCOPE)
+                    );
+                if end == at - 1 && is_whole {
+                    let of = self.resolve(&written);
+                    if let Some(name) = self.code.name(at - 1) {
+                        self.inner.insert(name, of);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn statements(&mut self) {
+        while self.at < self.end {
+            let before = self.at;
+            if self.all.budget.spend(8).is_none() {
+                self.at = self.end;
+                return;
+            }
+            self.statement();
+            if self.at == before {
+                self.at += 1;
+            }
+        }
+    }
+
+    fn statement(&mut self) {
+        match self.what() {
+            What::Sign(b'{' | b'}' | b')' | b';' | b',' | b':' | ARROW) => self.at += 1,
+            What::Name(RETURN) => {
+                self.at += 1;
+                let gives = self.gives.clone();
+                let value = self.expression(gives.as_ref());
+                if self.given.is == Is::Unknown {
+                    self.given = value.of;
+                }
+            }
+            What::Name(FOREACH) => {
+                self.at += 1;
+                self.takes(b'(');
+                self.each();
+            }
+            // What is in the brackets is read like any other code.
+            What::Name(IF | WHILE | FOR | USING | LOCK | SWITCH | CATCH | FIXED | WHEN) => {
+                self.at += 1;
+                self.at += usize::from(self.is_word(VAR) && self.ahead(1) == What::Sign(b'('));
+                if self.takes(b'(') {
+                    self.statement();
+                }
+            }
+            What::Name(CASE) => {
+                self.at += 1;
+                self.pattern();
+            }
+            What::Name(GOTO) => self.at += 2,
+            What::Name(DEFAULT) if self.ahead(1) == What::Sign(b':') => self.at += 2,
+            What::Name(
+                ELSE | DO | TRY | FINALLY | BREAK | CONTINUE | UNSAFE | CONST | THROW | EXTERN,
+            ) => self.at += 1,
+            What::Name(YIELD) if matches!(self.ahead(1), What::Name(_)) => self.at += 1,
+            What::Name(CHECKED | UNCHECKED) if self.ahead(1) == What::Sign(b'{') => self.at += 2,
+            _ => {
+                if !self.declaration() {
+                    self.expression(None);
+                }
+            }
+        }
+    }
+
+    /// `var key in keys`, `RSA key in keys`, `key in keys`, `var (a, b) in keys`.
+    fn each(&mut self) -> bool {
+        if self.ahead(1) == What::Name(IN) {
+            let Some(name) = self.code.name(self.at) else {
+                return false;
+            };
+            self.at += 2;
+            let of = one_of(&self.binary(2, None).of);
+            self.locals.insert(name, Value::of(of));
+            return true;
+        }
+        if self.is_word(VAR) && self.ahead(1) == What::Sign(b'(') {
+            let (from, close) = (self.at + 2, self.code.close(self.at + 1).min(self.end));
+            if !self.code.is_word(close + 1, IN) {
+                return false;
+            }
+            self.at = close + 2;
+            let of = self.expression(None).of;
+            let names = (from..close).filter_map(|at| self.code.name(at));
+            for (at, name) in names.enumerate() {
+                let of = of.arguments.get(at).cloned();
+                let of = of.unwrap_or_else(Type::unknown);
+                self.locals.insert(name, Value::of(of));
+            }
+            return true;
+        }
+        let Some((written, end)) = self.written(true) else {
+            return false;
+        };
+        let name = self
+            .code
+            .name(end)
+            .filter(|_| self.code.is_word(end + 1, IN));
+        let Some(name) = name else { return false };
+        self.at = end + 2;
+        let all = self.binary(2, None);
+        let of = match written.path == [VAR] {
+            true => one_of(&all.of),
+            false => self.resolve(&written),
+        };
+        self.locals.insert(name, Value::of(of));
+        true
+    }
+
+    /// `from key in keys where key.KeySize > 1024 select key.SignData(data)`
+    fn query(&mut self) -> Option<Value> {
+        let start = self.at;
+        self.at += 1;
+        if !self.each() {
+            self.at = start;
+            return None;
+        }
+        let mut of = Type::unknown();
+        while self.at < self.end && self.all.budget.spend(8).is_some() {
+            let What::Name(word) = self.what() else {
+                if !self.takes(b',') {
+                    break;
+                }
+                self.expression(None);
+                continue;
+            };
+            let is_order = matches!(self.all.words.text(word), "ascending" | "descending");
+            if !is_order && !is_query(word) {
+                break;
+            }
+            self.at += 1;
+            match word {
+                FROM | JOIN => {
+                    self.each();
+                }
+                LET | INTO => {
+                    let name = self.code.name(self.at);
+                    self.at += 1;
+                    let value = match self.takes(b'=') {
+                        true => self.expression(None).of,
+                        false => of.clone(),
+                    };
+                    if let Some(name) = name {
+                        self.locals.insert(name, Value::of(value));
+                    }
+                }
+                SELECT => of = self.expression(None).of,
+                _ if is_order => {}
+                _ => {
+                    self.expression(None);
+                }
+            }
+        }
+        Some(Value::of(holding(of)))
+    }
+
+    /// `RSA one = RSA.Create(), two;`, `var (a, b) = …`, `RSA Make() {…}`.
+    fn declaration(&mut self) -> bool {
+        while matches!(
+            self.what(),
+            What::Name(REF | READONLY | SCOPED | STATIC | ASYNC)
+        ) && matches!(self.ahead(1), What::Name(_))
+        {
+            self.at += 1;
+        }
+        if self.is_word(VAR) && self.ahead(1) == What::Sign(b'(') {
+            let close = self.code.close(self.at + 1).min(self.end);
+            if self.code.is(close + 1, b'=') {
+                for at in self.at + 2..close {
+                    if let Some(name) = self.code.name(at) {
+                        self.locals.insert(name, Value::unknown());
+                    }
+                }
+                self.all.budget.spend(close - self.at);
+                self.at = close + 2;
+                self.expression(None);
+                return true;
+            }
+        }
+        let Some((written, end)) = self.written(true) else {
+            return false;
+        };
+        let Some(name) = self.code.name(end).filter(|_| end < self.end) else {
+            return false;
+        };
+        // `from key in keys`, `select key`, `x is Key or Other`.
+        let first = written.path.first().copied().unwrap_or(EMPTY);
+        if matches!(name, AND | OR | WHEN | WITH) || is_query(first) {
+            return false;
+        }
+        let behind = match end + 1 < self.end {
+            true => self.code.what(end + 1),
+            false => What::End,
+        };
+        match behind {
+            What::Sign(b'(') => {
+                let close = self.code.close(end + 1);
+                let is_function = self.code.is(close + 1, b'{')
+                    || self.code.is(close + 1, ARROW)
+                    || self.code.is_word(close + 1, WHERE);
+                if !is_function {
+                    return false;
+                }
+                let of = self.resolve(&written);
+                self.inner.insert(name, of);
+                self.at = end + 1;
+                self.parameters(None);
+                true
+            }
+            What::Sign(b'=' | b';' | b',' | b')' | b']' | b'}' | ARROW)
+            | What::Name(IN)
+            | What::End => {
+                let is_open = written.path == [VAR];
+                let of = self.resolve(&written);
+                let mut name = name;
+                self.at = end + 1;
+                loop {
+                    let value = match self.takes(b'=') {
+                        true => self.expression((!is_open).then_some(&of)),
+                        false => Value::unknown(),
+                    };
+                    let of = if is_open {
+                        value.of.clone()
+                    } else {
+                        of.clone()
+                    };
+                    let value = Value {
+                        slot: None,
+                        is_type: false,
+                        space: None,
+                        local: None,
+                        of,
+                        ..value
+                    };
+                    self.locals.insert(name, value);
+                    let next = self.code.name(self.at + 1).filter(|_| self.is(b','));
+                    let next =
+                        next.filter(|_| matches!(self.ahead(2), What::Sign(b'=' | b';' | b',')));
+                    let Some(next) = next else { return true };
+                    name = next;
+                    self.at += 2;
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// `(RSA key, int size)` of a function in here, from its bracket on.
+    /// `for_them` are the types that they have if they don't say one.
+    fn parameters(&mut self, for_them: Option<&Type>) {
+        let for_them = for_them.map(|of| self.asks(of)).unwrap_or_default();
+        let close = self.close();
+        self.at += 1;
+        let mut number = 0;
+        while self.at < close {
+            self.all.budget.spend(2);
+            while matches!(
+                self.what(),
+                What::Name(REF | OUT | IN | PARAMS | SCOPED | READONLY | THIS)
+            ) {
+                self.at += 1;
+            }
+            let written = self.written(true);
+            let named = written.and_then(|(written, end)| {
+                let name = self.code.name(end).filter(|_| end < close)?;
+                Some((name, self.resolve(&written)))
+            });
+            let named = named.or_else(|| {
+                let of = for_them.get(number).cloned();
+                let name = self.code.name(self.at)?;
+                Some((name, of.unwrap_or_else(Type::unknown)))
+            });
+            if let Some((name, of)) = named {
+                self.locals.insert(name, Value::of(of));
+            }
+            while self.at < close && !self.is(b',') {
+                self.at = match self.what() {
+                    What::Sign(b'(' | b'[' | b'{') => self.close() + 1,
+                    _ => self.at + 1,
+                };
+            }
+            self.at += 1;
+            number += 1;
+        }
+        self.at = close + 1;
+    }
+
+    /// What a function of this type takes.
+    fn asks(&self, of: &Type) -> Vec<Type> {
+        let delegate = self.all.own(of);
+        let delegate = delegate.and_then(|node| self.all.methods.get(&(node, INVOKE)));
+        let Some(at) = delegate.and_then(|methods| methods.first()) else {
+            return of.arguments.to_vec();
+        };
+        let takes = self.all.method(*at).takes.iter();
+        takes.map(|written| self.all.part(*at, written)).collect()
+    }
+
+    fn expression(&mut self, wanted: Option<&Type>) -> Value {
+        self.binary(0, wanted)
+    }
+
+    /// Whether code can go on this deep. If not, it is left out.
+    fn enter(&mut self) -> bool {
+        if self.depth >= MAX_DEPTH || self.all.budget.spend(8).is_none() {
+            if self.depth >= MAX_DEPTH {
+                self.all.is_deep.set(true);
+            }
+            self.at = match self.what() {
+                What::Sign(b'(' | b'[' | b'{') => self.close() + 1,
+                _ => self.at + 1,
+            };
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    /// Everything that binds at least this strongly.
+    fn binary(&mut self, least: u8, wanted: Option<&Type>) -> Value {
+        if !self.enter() {
+            return Value::unknown();
+        }
+        let mut left = self.operand(wanted);
+        while self.at < self.end {
+            if self.all.budget.spend(4).is_none() {
+                break;
+            }
+            let sign = match self.what() {
+                What::Sign(sign) => sign,
+                What::Name(IS) => {
+                    self.at += 1;
+                    self.pattern();
+                    left = Value::unknown();
+                    continue;
+                }
+                What::Name(AS) => {
+                    self.at += 1;
+                    let Some((written, end)) = self.written(false) else {
+                        break;
+                    };
+                    self.at = end;
+                    left = Value::of(self.resolve(&written));
+                    continue;
+                }
+                What::Name(SWITCH) if self.ahead(1) == What::Sign(b'{') => {
+                    self.at += 1;
+                    left = self.choices(wanted);
+                    continue;
+                }
+                What::Name(WITH) if self.ahead(1) == What::Sign(b'{') => {
+                    self.at += 1;
+                    let of = left.of.clone();
+                    self.filled(&of);
+                    continue;
+                }
+                _ => break,
+            };
+            let strength = match sign {
+                b'=' | ADDS | CHANGES => 1,
+                b'?' => 2,
+                OTHERWISE => 3,
+                EITHER => 4,
+                BOTH => 5,
+                b'|' => 6,
+                b'^' => 7,
+                b'&' => 8,
+                SAME | OTHER => 9,
+                b'<' | b'>' | LESS | MORE => 10,
+                SHIFT => 11,
+                b'+' | b'-' => 12,
+                b'*' | b'/' | b'%' => 13,
+                RANGE => 14,
+                _ => break,
+            };
+            if strength < least {
+                break;
+            }
+            self.at += 1;
+            match sign {
+                b'=' | ADDS | CHANGES => {
+                    let of = left.of.clone();
+                    let right = self.binary(1, Some(&of));
+                    self.set(&left, &right, sign);
+                    left = Value {
+                        slot: None,
+                        local: None,
+                        ..right
+                    };
+                }
+                b'?' => {
+                    let one = self.binary(1, wanted);
+                    self.takes(b':');
+                    let other = self.binary(1, wanted);
+                    left = either(one, other);
+                }
+                OTHERWISE => {
+                    let of = left.of.clone();
+                    let other = self.binary(3, Some(&of));
+                    left = either(left, other);
+                }
+                // Two of these are one that moves to the right.
+                b'>' if self.is(b'>') => {
+                    self.at += 1;
+                    self.binary(12, None);
+                    left = Value::unknown();
+                }
+                _ => {
+                    let right = self.binary(strength + 1, None);
+                    left = self.together(sign, left, right);
+                }
+            }
+        }
+        self.depth -= 1;
+        left
+    }
+
+    fn together(&self, sign: u8, left: Value, right: Value) -> Value {
+        if let (b'+', Some(one), Some(other)) = (sign, left.text, right.text) {
+            let words = self.all.words;
+            let whole = format!("{}{}", words.text(one), words.text(other));
+            // One that nothing else says is no name of an algorithm either.
+            return Value {
+                text: words.find(&whole),
+                ..Value::of(Type::of(Is::Outside(STRING)))
+            };
+        }
+        let of = match left.of.is {
+            Is::Unknown => right.of.clone(),
+            _ => left.of.clone(),
+        };
+        let bits = match sign {
+            b'|' => left.bits | right.bits,
+            b'&' => left.bits & right.bits,
+            _ => 0,
+        };
+        let number = left.number.zip(right.number).and_then(|(a, b)| match sign {
+            b'|' => Some(a | b),
+            b'&' => Some(a & b),
+            b'^' => Some(a ^ b),
+            b'+' => a.checked_add(b),
+            b'-' => a.checked_sub(b),
+            b'*' => a.checked_mul(b),
+            b'/' => a.checked_div(b),
+            b'%' => a.checked_rem(b),
+            SHIFT => a.checked_shl(u32::try_from(b).ok()?),
+            _ => None,
+        });
+        Value {
+            bits: number.map_or(bits, |number| number as i32),
+            number,
+            ..Value::of(match sign {
+                b'|' | b'&' | b'^' => of,
+                b'+' | b'-' | b'*' | b'/' | b'%' | SHIFT if number.is_some() => {
+                    Type::of(Is::Outside(INT))
+                }
+                _ => Type::unknown(),
+            })
+        }
+    }
+
+    /// Something gets another value.
+    fn set(&mut self, left: &Value, right: &Value, sign: u8) {
+        if let Some(name) = left.local {
+            if let Some(local) = self.locals.get_mut(&name) {
+                local.bits |= right.bits;
+                // It isn't what it started with any more.
+                (local.number, local.text) = (None, None);
+                if local.of.is == Is::Unknown && sign == b'=' {
+                    local.of = right.of.clone();
+                }
+            }
+        }
+        let Some(slot) = &left.slot else { return };
+        let mut value = right.clone();
+        if sign == ADDS {
+            (value.bits, value.number) = (left.bits | right.bits, None);
+        }
+        self.set_member(&slot.owner, slot.name, value, slot.line);
+    }
+
+    fn set_member(&mut self, owner: &Type, name: Word, value: Value, line: u32) {
+        let own = self
+            .all
+            .own(owner)
+            .and_then(|node| self.all.field(node, name));
+        if own.is_some() {
+            return;
+        }
+        let Some(known) = self.all.known(owner) else {
+            return;
+        };
+        let name = format!("set_{}", self.all.words.text(name));
+        let given = Given {
+            values: vec![value],
+        };
+        // The mode is that of this cipher, and not of the last one made.
+        let of = &API.types[known];
+        if let (Some(cipher), Some(reader)) = (cipher(of.name), &mut self.reader) {
+            if of.space == CRYPTOGRAPHY {
+                reader.cipher = Some(cipher);
+            }
+        }
+        self.known(known, &name, &given, line);
+    }
+
+    /// `x switch { RSA key => …, _ => … }`, from the bracket on.
+    fn choices(&mut self, wanted: Option<&Type>) -> Value {
+        let close = self.close();
+        let mut all: Option<Value> = None;
+        self.at += 1;
+        while self.at < close {
+            let before = self.at;
+            self.pattern();
+            if self.is_word(WHEN) {
+                self.at += 1;
+                self.expression(None);
+            }
+            if self.takes(ARROW) {
+                let value = self.expression(wanted);
+                all = Some(match all {
+                    Some(all) => either(all, value),
+                    None => value,
+                });
+            }
+            self.takes(b',');
+            if self.at == before {
+                self.at += 1;
+            }
+        }
+        self.at = close + 1;
+        all.unwrap_or_else(Value::unknown)
+    }
+
+    /// What a value is compared with: `not null`, `RSA { KeySize: > 2048 } key`.
+    fn pattern(&mut self) {
+        if !self.enter() {
+            return;
+        }
+        loop {
+            while self.is_word(NOT) {
+                self.at += 1;
+            }
+            match self.what() {
+                What::Sign(b'(' | b'[' | b'{') => self.patterns(),
+                What::Sign(b'<' | b'>' | LESS | MORE | RANGE) => {
+                    self.at += 1;
+                    self.binary(11, None);
+                }
+                _ => match self.written(false) {
+                    Some((written, end)) => {
+                        let name = self
+                            .code
+                            .name(end)
+                            .filter(|name| end < self.end && !matches!(*name, AND | OR | WHEN));
+                        self.at = end;
+                        let of = self.resolve(&written);
+                        if let Some(name) = name {
+                            self.locals.insert(name, Value::of(of.clone()));
+                            self.at += 1;
+                        }
+                        if matches!(self.what(), What::Sign(b'(' | b'{')) {
+                            self.patterns();
+                            let name = self.code.name(self.at);
+                            let name = name.filter(|name| !matches!(*name, AND | OR | WHEN));
+                            if let Some(name) = name.filter(|_| self.at < self.end) {
+                                self.locals.insert(name, Value::of(of));
+                                self.at += 1;
+                            }
+                        }
+                    }
+                    None => {
+                        self.binary(11, None);
+                    }
+                },
+            }
+            if !(self.is_word(AND) || self.is_word(OR)) {
+                break;
+            }
+            self.at += 1;
+            if self.all.budget.spend(4).is_none() {
+                break;
+            }
+        }
+        self.depth -= 1;
+    }
+
+    /// Those in brackets, of which some say what they are for.
+    fn patterns(&mut self) {
+        let close = self.close();
+        self.at += 1;
+        while self.at < close {
+            let before = self.at;
+            let mut names = self.at;
+            while self.code.name(names).is_some() && self.code.is(names + 1, b'.') {
+                names += 2;
+            }
+            if self.code.name(names).is_some() && self.code.is(names + 1, b':') {
+                self.at = names + 2;
+            }
+            self.pattern();
+            self.takes(b',');
+            if self.at == before {
+                self.at += 1;
+            }
+        }
+        self.at = close + 1;
+    }
+
+    /// A value and all that is asked of it.
+    fn operand(&mut self, wanted: Option<&Type>) -> Value {
+        let mut is_less = false;
+        let mut waits = false;
+        loop {
+            match self.what() {
+                What::Sign(b'-') => is_less = !is_less,
+                What::Sign(b'!' | b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
+                What::Name(AWAIT) if !matches!(self.ahead(1), What::Sign(b'=' | b';' | b')')) => {
+                    waits = true;
+                }
+                What::Name(REF | OUT) => {
+                    let local = self.code.name(self.at + 1);
+                    if let Some(local) = local.and_then(|name| self.locals.get_mut(&name)) {
+                        (local.number, local.text) = (None, None);
+                    }
+                }
+                What::Name(IN | THROW | STACKALLOC | CONST | SCOPED) => {}
+                What::Name(STATIC | ASYNC)
+                    if matches!(self.ahead(1), What::Name(_) | What::Sign(b'(')) => {}
+                _ => break,
+            }
+            self.at += 1;
+        }
+        // `out var key`, or `RSA key` where a value can only be a new name.
+        if matches!(self.what(), What::Name(_))
+            && matches!(
+                self.ahead(1),
+                What::Name(_) | What::Sign(b'<' | b'.' | b'[' | b'?')
+            )
+        {
+            let start = self.at;
+            if !self.is_word(NEW) && self.declaration() {
+                return Value::unknown();
+            }
+            self.at = start;
+        }
+        let first = self.primary(wanted);
+        let mut value = self.asked(first);
+        if waits {
+            // `await key.LoadAsync()`
+            if let Some(inner) = value.of.arguments.first() {
+                value = Value::of(inner.clone());
+            }
+        }
+        if is_less {
+            value.number = value.number.and_then(i64::checked_neg);
+        }
+        value
+    }
+
+    fn primary(&mut self, wanted: Option<&Type>) -> Value {
+        let line = self.line();
+        let what = self.what();
+        match what {
+            What::Text(word) => {
+                self.at += 1;
+                self.says(word, line);
+                Value {
+                    text: Some(word),
+                    ..Value::of(Type::of(Is::Outside(STRING)))
+                }
+            }
+            What::Number(number) => {
+                self.at += 1;
+                Value::number(number, Type::of(Is::Outside(INT)))
+            }
+            What::Name(word @ (TRUE | FALSE)) => {
+                self.at += 1;
+                Value {
+                    is_choice: true,
+                    ..Value::number(i64::from(word == TRUE), Type::of(Is::Outside(BOOL)))
+                }
+            }
+            What::Name(NULL) => {
+                self.at += 1;
+                Value::unknown()
+            }
+            What::Name(NEW) => self.new_one(wanted),
+            What::Name(THIS) => {
+                self.at += 1;
+                Value::of(self.all.type_of(self.node))
+            }
+            What::Name(BASE) => {
+                self.at += 1;
+                let line = self.all.line(self.node);
+                Value::of(line.first().cloned().unwrap_or_else(Type::unknown))
+            }
+            What::Name(TYPEOF | SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
+                self.at += 1;
+                self.at = self.close() + 1;
+                Value::unknown()
+            }
+            What::Name(DEFAULT) => {
+                self.at += 1;
+                if self.is(b'(') {
+                    self.at = self.close() + 1;
+                }
+                Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+            }
+            What::Name(CHECKED | UNCHECKED) if self.ahead(1) == What::Sign(b'(') => {
+                self.at += 1;
+                self.primary(wanted)
+            }
+            What::Name(DELEGATE) => {
+                self.at += 1;
+                if self.is(b'(') {
+                    self.parameters(wanted);
+                }
+                self.function()
+            }
+            What::Name(GLOBAL) if self.ahead(1) == What::Sign(SCOPE) => {
+                self.at += 1;
+                Value {
+                    space: Some(ROOT),
+                    ..Value::unknown()
+                }
+            }
+            What::Name(word) => {
+                if self.ahead(1) == What::Sign(ARROW) {
+                    // `key => key.SignData(…)`
+                    let of = wanted.and_then(|wanted| self.asks(wanted).into_iter().next());
+                    let of = of.unwrap_or_else(Type::unknown);
+                    self.locals.insert(word, Value::of(of));
+                    self.at += 1;
+                    return self.function();
+                }
+                if word == FROM && matches!(self.ahead(1), What::Name(_)) {
+                    if let Some(all) = self.query() {
+                        return all;
+                    }
+                }
+                self.at += 1;
+                self.named(word, line)
+            }
+            What::Sign(b'(') => self.brackets(wanted),
+            What::Sign(b'[') => {
+                let of = wanted.map(Type::element);
+                self.arguments_for(|_| of.clone());
+                Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+            }
+            What::Sign(b'{') => {
+                let of = wanted.map(Type::element);
+                self.listed(of.as_ref());
+                Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+            }
+            What::Literal => {
+                self.at += 1;
+                Value::unknown()
+            }
+            _ => Value::unknown(),
+        }
+    }
+
+    /// The code of a function that is a value, from its arrow or bracket on.
+    fn function(&mut self) -> Value {
+        self.takes(ARROW);
+        let gives = self.gives.take();
+        let given = std::mem::replace(&mut self.given, Type::unknown());
+        if self.is(b'{') {
+            if self.enter() {
+                let (close, end) = (self.close(), self.end);
+                self.at += 1;
+                self.end = close;
+                self.statements();
+                self.end = end;
+                self.at = close + 1;
+                self.depth -= 1;
+            }
+        } else {
+            self.given = self.expression(None).of;
+        }
+        self.gives = gives;
+        let given = std::mem::replace(&mut self.given, given);
+        let mut of = Type::of(Is::Outside(DELEGATE));
+        of.arguments = Rc::new([given]);
+        Value::of(of)
+    }
+
+    /// `(a + b)`, `(RSA) key`, `(key, size) => …`, `(a, b)`.
+    fn brackets(&mut self, wanted: Option<&Type>) -> Value {
+        let close = self.close();
+        if self.code.is(close + 1, ARROW) && close + 1 < self.end {
+            self.parameters(wanted);
+            return self.function();
+        }
+        let start = self.at;
+        self.at += 1;
+        if let Some((written, end)) = self.written(true) {
+            let is_behind = close + 1 < self.end
+                && match self.code.what(close + 1) {
+                    What::Text(_) | What::Number(_) | What::Literal => true,
+                    What::Sign(sign) => matches!(sign, b'(' | b'!' | b'~'),
+                    What::Name(word) => {
+                        !matches!(word, IS | AS | SWITCH | WITH | AND | OR | WHEN | IN)
+                    }
+                    What::End => false,
+                };
+            // `(int)-1`
+            let is_built_in = written.path.last().is_some_and(|word| is_built_in(*word))
+                && written.path.len() == 1;
+            if end == close && (is_behind || is_built_in) {
+                self.at = close + 1;
+                let of = self.resolve(&written);
+                if !self.enter() {
+                    return Value::of(of);
+                }
+                let value = self.operand(Some(&of));
+                self.depth -= 1;
+                return Value {
+                    of,
+                    slot: None,
+                    local: None,
+                    is_type: false,
+                    space: None,
+                    ..value
+                };
+            }
+        }
+        self.at = start;
+        let mut given = self.arguments(&[]);
+        match given.values.len() {
+            1 => given.values.remove(0),
+            _ => Value::unknown(),
+        }
+    }
+
+    /// `new RSACryptoServiceProvider(2048) { … }`, `new()`, `new[] {…}`.
+    fn new_one(&mut self, wanted: Option<&Type>) -> Value {
+        let line = self.line();
+        self.at += 1;
+        let of = match self.what() {
+            What::Sign(b'(') => wanted.cloned().unwrap_or_else(Type::unknown),
+            What::Sign(b'{') => Type::unknown(),
+            What::Sign(b'[') => {
+                self.at = self.close() + 1;
+                let of = wanted.map(Type::element);
+                if self.is(b'{') {
+                    self.listed(of.as_ref());
+                }
+                return Value::of(wanted.cloned().unwrap_or_else(Type::unknown));
+            }
+            _ => {
+                let Some((written, end)) = self.written(false) else {
+                    return Value::unknown();
+                };
+                self.at = end;
+                self.resolve(&written)
+            }
+        };
+        if self.is(b'[') {
+            // `new byte[32]`, which could have been `new RSA[] {…}` before.
+            self.arguments(&[]);
+            let mut of = of;
+            of.arrays += 1;
+            if self.is(b'{') {
+                self.listed(Some(&of.element()));
+            }
+            return Value::of(of);
+        }
+        if of.arrays > 0 {
+            if self.is(b'{') {
+                self.listed(Some(&of.element()));
+            }
+            return Value::of(of);
+        }
+        let methods = self
+            .all
+            .own(&of)
+            .and_then(|node| self.all.methods.get(&(node, CTOR)));
+        let given = match self.is(b'(') {
+            true => self.arguments(methods.map_or(&[], Vec::as_slice)),
+            false => Given { values: Vec::new() },
+        };
+        match of.is {
+            Is::Known(known) => {
+                self.known(known, ".ctor", &given, line);
+            }
+            Is::Own(node) => self.own_algorithm(node, line),
+            _ => {}
+        }
+        if self.is(b'{') {
+            self.filled(&of);
+        }
+        Value::of(of)
+    }
+
+    /// One that is made of a type that is an algorithm by its name.
+    fn own_algorithm(&mut self, node: Node, line: u32) {
+        let Some(algorithm) = self.all.algorithm(node) else {
+            return;
+        };
+        // One algorithm that is made of another is still one.
+        if self.all.algorithm(self.node).is_some() {
+            return;
+        }
+        let (file, kind) = self.all.places[node as usize].kinds[0];
+        let symbol = self.all.symbol(file, kind as u32);
+        if let Some(reader) = &mut self.reader {
+            let mut place = reader.place.clone();
+            (place.symbol, place.line) = (symbol, Some(line));
+            reader.into.found(algorithm, None, place);
+        }
+    }
+
+    /// `{ Mode = CipherMode.CBC, Key = key }`, from the bracket on.
+    fn filled(&mut self, of: &Type) {
+        if !self.enter() {
+            return;
+        }
+        let close = self.close();
+        self.at += 1;
+        while self.at < close {
+            let before = self.at;
+            let name = self.code.name(self.at);
+            let line = self.line();
+            match name.filter(|_| self.ahead(1) == What::Sign(b'=')) {
+                Some(name) => {
+                    self.at += 2;
+                    let wanted = self.type_of_member(of, name);
+                    if self.is(b'{') {
+                        self.filled(&wanted);
+                    } else {
+                        let value = self.expression(Some(&wanted));
+                        self.set_member(of, name, value, line);
+                    }
+                }
+                None if self.is(b'{') => self.listed(None),
+                None => {
+                    self.expression(Some(&of.element()));
+                }
+            }
+            self.takes(b',');
+            if self.at == before {
+                self.at += 1;
+            }
+        }
+        self.at = close + 1;
+        self.depth -= 1;
+    }
+
+    /// The values of a list, from the bracket on.
+    fn listed(&mut self, of: Option<&Type>) {
+        self.arguments_for(|_| of.cloned());
+    }
+
+    /// The type of a field or property, without asking for it.
+    fn type_of_member(&self, of: &Type, name: Word) -> Type {
+        if let Some(field) = self.all.own(of).and_then(|node| self.all.field(node, name)) {
+            return self.all.type_of_field(field);
+        }
+        let Some(known) = self.all.known(of) else {
+            return Type::unknown();
+        };
+        let name = format!("get_{}", self.all.words.text(name));
+        let mut line = API.line(known);
+        let found = line.find_map(|at| API.types[at].members.get(&*name)?.first());
+        found.map_or_else(Type::unknown, |found| given_back(found.gives))
+    }
+
+    /// What is in the brackets here, for one of these methods.
+    fn arguments(&mut self, methods: &[At]) -> Given {
+        let of = self.all.budget.spend(methods.len()).and_then(|()| {
+            let [only] = methods else { return None };
+            Some(*only)
+        });
+        let all = self.all;
+        self.arguments_for(|number| {
+            let of = of?;
+            let written = all.method(of).takes.get(number)?;
+            Some(all.part(of, written))
+        })
+    }
+
+    fn arguments_for(&mut self, wanted: impl Fn(usize) -> Option<Type>) -> Given {
+        let mut given = Given { values: Vec::new() };
+        if !self.enter() {
+            return given;
+        }
+        let (close, end) = (self.close(), self.end);
+        self.at += 1;
+        self.end = close;
+        while self.at < close {
+            let before = self.at;
+            // `size: 2048`
+            if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
+                self.at += 2;
+            }
+            let of = wanted(given.values.len());
+            let value = self.expression(of.as_ref());
+            if given.values.len() < 256 {
+                given.values.push(value);
+            }
+            while self.at < close && !self.is(b',') {
+                // Something that isn't understood, but could be code.
+                let before = self.at;
+                self.statement();
+                if self.at == before || self.all.budget.spend(8).is_none() {
+                    self.at += 1;
+                }
+            }
+            self.at += 1;
+            if self.at == before {
+                self.at += 1;
+            }
+        }
+        self.end = end;
+        self.at = close + 1;
+        self.depth -= 1;
+        given
+    }
+
+    /// A text can be an address that stands for an algorithm.
+    fn says(&mut self, word: Word, line: u32) {
+        if let Some(reader) = &mut self.reader {
+            reader.place.line = Some(line);
+            reader.says(self.all.words.text(word));
+        }
+    }
+
+    /// A name with nothing before it.
+    fn named(&mut self, name: Word, line: u32) -> Value {
+        let mut arguments = Vec::new();
+        if self.is(b'<') {
+            if let Some((all, end)) = self.types() {
+                (arguments, self.at) = (all, end);
+            }
+        }
+        if self.is(b'(') {
+            return self.called(name, &arguments, line);
+        }
+        if let Some(local) = self.locals.get(&name) {
+            return Value {
+                local: Some(name),
+                ..local.clone()
+            };
+        }
+        // Its own fields, and those of the types around it.
+        let mut node = self.node;
+        while node != ROOT && !self.all.places[node as usize].kinds.is_empty() {
+            if let Some(field) = self.all.field(node, name) {
+                let owner = self.all.type_of(node);
+                return self.field_value(field, owner, name, line);
+            }
+            let own = Type::of(Is::Own(node));
+            if let Some(known) = self.all.known(&own) {
+                if self.has(known, name) {
+                    return self.member_of(&own, name, line, false);
+                }
+            }
+            node = self.all.places[node as usize].up;
+        }
+        let count = arguments.len();
+        if let Some(found) = self.all.find(self.file, self.node, name, count, 0) {
+            return self.at_node(found);
+        }
+        for using in &self.all.usings[self.file] {
+            let Using::Static(written) = using else {
+                continue;
+            };
+            let of = self.all.resolve(self.file, ROOT, written);
+            let has = match of.is {
+                Is::Known(known) => self.has(known, name),
+                Is::Own(node) => self.all.field(node, name).is_some(),
+                _ => false,
+            };
+            if has {
+                return self.member_of(&of, name, line, true);
+            }
+        }
+        Value {
+            // A type that isn't known, or a name of the namespace it is in.
+            of: Type::of(Is::Outside(name)),
+            is_type: true,
+            ..Value::unknown()
+        }
+    }
+
+    /// Whether a type of .NET has a property or constant by this name.
+    fn has(&self, known: usize, name: Word) -> bool {
+        let name = self.all.words.text(name);
+        self.all.budget.spend(16);
+        API.line(known).any(|at| {
+            let of = &API.types[at];
+            let gets = |name: &str| of.members.contains_key(name);
+            of.constants.contains_key(name)
+                || gets(&format!("get_{name}"))
+                || gets(&format!("set_{name}"))
+        })
+    }
+
+    fn at_node(&self, node: Node) -> Value {
+        match self.all.is_type(node) {
+            true => Value {
+                is_type: true,
+                // It can have others in it.
+                space: Some(node),
+                ..Value::of(self.all.type_of(node))
+            },
+            false => Value {
+                space: Some(node),
+                ..Value::unknown()
+            },
+        }
+    }
+
+    fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
+        let about = &self.all.unit(field.0).fields[field.1];
+        if let Some(constant) = about.constant {
+            let value = self.all.constant(field, constant);
+            if let Some(text) = value.text {
+                self.says(text, line);
+            }
+            return value;
+        }
+        // A property can make a cipher too.
+        if !self.is_set() {
+            self.makes_cipher(self.all.nodes[field.0][about.kind as usize], name, true);
+        }
+        Value {
+            slot: Some(Slot { owner, name, line }),
+            ..Value::of(self.all.type_of_field(field))
+        }
+    }
+
+    fn makes_cipher(&mut self, node: Node, name: Word, is_property: bool) {
+        let name = match is_property {
+            true => {
+                let name = format!("get_{}", self.all.words.text(name));
+                self.all.words.find(&name)
+            }
+            false => Some(name),
+        };
+        let made = name.and_then(|name| self.all.made.get(&(node, name)));
+        if let (Some(Some(cipher)), Some(reader)) = (made, &mut self.reader) {
+            reader.cipher = Some(*cipher);
+        }
+    }
+
+    /// Whether the value here is only put somewhere.
+    fn is_set(&self) -> bool {
+        self.is(b'=')
+    }
+
+    /// `<RSA, string>` where that can be nothing else.
+    fn types(&self) -> Option<(Vec<Type>, usize)> {
+        let (written, end) = self.code.arguments(self.at, &self.all.budget, 0)?;
+        let is_end = end >= self.end
+            || matches!(
+                self.code.what(end),
+                What::Sign(
+                    b'(' | b')'
+                        | b']'
+                        | b'}'
+                        | b':'
+                        | b';'
+                        | b','
+                        | b'.'
+                        | b'?'
+                        | b'{'
+                        | b'['
+                        | b'>'
+                        | b'|'
+                        | b'^'
+                        | b'&'
+                        | b'!'
+                        | SAME
+                        | OTHER
+                        | BOTH
+                        | EITHER
+                        | MAYBE
+                )
+            );
+        let types = written.iter().map(|written| self.resolve(written));
+        is_end.then(|| (types.collect(), end))
+    }
+
+    /// A method that is called without saying whose it is.
+    fn called(&mut self, name: Word, types: &[Type], line: u32) -> Value {
+        if let Some(of) = self.inner.get(&name).cloned() {
+            self.arguments(&[]);
+            return Value::of(of);
+        }
+        if let Some(local) = self.locals.get(&name).cloned() {
+            // `Func<HashAlgorithm> make`
+            self.arguments(&[]);
+            return Value::of(self.invoked(&local.of));
+        }
+        let mut node = self.node;
+        while node != ROOT && !self.all.places[node as usize].kinds.is_empty() {
+            let own = Type::of(Is::Own(node));
+            if self.all.methods(node, name).is_some() {
+                return self.call(&own, name, types, line);
+            }
+            if let Some(field) = self.all.field(node, name) {
+                self.arguments(&[]);
+                return Value::of(self.invoked(&self.all.type_of_field(field)));
+            }
+            if let Some(known) = self.all.known(&own) {
+                let name = self.all.words.text(name);
+                if API
+                    .line(known)
+                    .any(|at| API.types[at].members.contains_key(name))
+                {
+                    let given = self.arguments(&[]);
+                    return Value::of(self.known(known, name, &given, line));
+                }
+            }
+            node = self.all.places[node as usize].up;
+        }
+        for using in &self.all.usings[self.file] {
+            let Using::Static(written) = using else {
+                continue;
+            };
+            let of = self.all.resolve(self.file, ROOT, written);
+            let text = self.all.words.text(name);
+            let has = match of.is {
+                Is::Known(known) => API.types[known].members.contains_key(text),
+                Is::Own(node) => self.all.methods(node, name).is_some(),
+                _ => false,
+            };
+            if has {
+                return self.call(&of, name, types, line);
+            }
+        }
+        self.arguments(&[]);
+        Value::unknown()
+    }
+
+    /// What a value gives back when it is called itself.
+    fn invoked(&self, of: &Type) -> Type {
+        let delegate = self.all.own(of);
+        let delegate = delegate.and_then(|node| self.all.methods.get(&(node, INVOKE)));
+        if let Some(method) = delegate.and_then(|methods| methods.first()) {
+            return self.all.part(*method, &self.all.method(*method).gives);
+        }
+        of.element()
+    }
+
+    /// Everything behind a value: `.Name`, `(…)`, `[…]`, `!`.
+    fn asked(&mut self, first: Value) -> Value {
+        let mut value = first;
+        while self.at < self.end {
+            if self.all.budget.spend(4).is_none() {
+                break;
+            }
+            match self.what() {
+                What::Sign(b'.' | MAYBE | POINTS | SCOPE) => {
+                    let What::Name(name) = self.ahead(1) else {
+                        break;
+                    };
+                    let line = self.code.line(self.at + 1);
+                    self.at += 2;
+                    value = self.member(value, name, line);
+                }
+                What::Sign(b'(') => {
+                    self.arguments(&[]);
+                    value = Value::of(self.invoked(&value.of));
+                }
+                What::Sign(b'[') => {
+                    self.arguments(&[]);
+                    let own = self.all.own(&value.of);
+                    let item = self.all.words.find("Item");
+                    let own = own.zip(item);
+                    let own = own.and_then(|(node, item)| self.all.field(node, item));
+                    value = Value::of(match own {
+                        Some(field) => self.all.type_of_field(field),
+                        None => value.of.element(),
+                    });
+                }
+                // `key!`, and `keys?[0]`.
+                What::Sign(b'!') => self.at += 1,
+                What::Sign(b'?') if self.is_index() => self.at += 1,
+                What::Sign(STEP) => self.at += 1,
+                _ => break,
+            }
+        }
+        value
+    }
+
+    /// Whether a `?` belongs to the bracket behind it: `a?[0]` and not
+    /// `a ? [0] : [1]`.
+    fn is_index(&self) -> bool {
+        self.ahead(1) == What::Sign(b'[') && !self.code.is(self.code.close(self.at + 1) + 1, b':')
+    }
+
+    /// `value.name`, whatever follows it.
+    fn member(&mut self, value: Value, name: Word, line: u32) -> Value {
+        let mut types = Vec::new();
+        if self.is(b'<') {
+            if let Some((all, end)) = self.types() {
+                (types, self.at) = (all, end);
+            }
+        }
+        let is_call = self.is(b'(');
+        if let Some(space) = value.space.filter(|_| !is_call) {
+            if let Some(node) = self.all.below(space, name, types.len()) {
+                return self.at_node(node);
+            }
+            if !value.is_type {
+                return Value::unknown();
+            }
+        }
+        if !is_call {
+            return self.member_of(&value.of, name, line, value.is_type);
+        }
+        // `Aes Aes { get; }`, where `Aes.Create()` is that of the type.
+        self.call(&value.of, name, &types, line)
+    }
+
+    /// A field, property or constant, or a method that is handed on.
+    fn member_of(&mut self, of: &Type, name: Word, line: u32, is_type: bool) -> Value {
+        if let Some(node) = self.all.own(of) {
+            if let Some(field) = self.all.field(node, name) {
+                return self.field_value(field, of.clone(), name, line);
+            }
+        }
+        let text = self.all.words.text(name);
+        let Some(known) = self.all.known(of) else {
+            return Value::of(match (of.is, text) {
+                // `Lazy<RSA>`, `RSA?`, `Task<RSA>`
+                (Is::Outside(_), "Value" | "Result" | "Current" | "Target") if !is_type => {
+                    of.element()
+                }
+                (Is::Outside(_), "Values") if !is_type => holding(of.element()),
+                (Is::Outside(_), "Key") if of.arguments.len() == 2 => of.arguments[0].clone(),
+                (Is::Outside(_), "Keys") if of.arguments.len() == 2 => {
+                    holding(of.arguments[0].clone())
+                }
+                _ => Type::unknown(),
+            });
+        };
+        let line_of = || API.line(known).map(|at| &API.types[at]);
+        if let Some(constant) = line_of().find_map(|of| of.constants.get(text)) {
+            return match constant {
+                Constant::Number(number) => Value::number(*number, of.clone()),
+                Constant::Text(constant) => {
+                    if let Some(reader) = &mut self.reader {
+                        reader.place.line = Some(line);
+                        reader.says(constant);
+                    }
+                    Value {
+                        text: self.all.words.find(constant),
+                        ..Value::of(Type::of(Is::Outside(STRING)))
+                    }
+                }
+            };
+        }
+        let slot = Some(Slot {
+            owner: of.clone(),
+            name,
+            line,
+        });
+        if self.is_set() {
+            return Value {
+                slot,
+                ..Value::of(self.type_of_member(of, name))
+            };
+        }
+        let given = Given { values: Vec::new() };
+        let gets = format!("get_{text}");
+        let is_method = line_of().any(|of| of.members.contains_key(text));
+        let gives = match is_method {
+            // `keys.Select(SHA256.HashData)`
+            true => {
+                self.known(known, text, &given, line);
+                Type::unknown()
+            }
+            false => self.known(known, &gets, &given, line),
+        };
+        Value {
+            slot,
+            ..Value::of(gives)
+        }
+    }
+
+    /// `of.name(…)`, from the bracket on.
+    fn call(&mut self, of: &Type, name: Word, types: &[Type], line: u32) -> Value {
+        let all = self.all;
+        let text = all.words.text(name);
+        if let Some(node) = all.own(of) {
+            if let Some((node, methods)) = all.methods(node, name) {
+                let given = self.arguments(methods);
+                self.makes_cipher(node, name, false);
+                let method = all.fitting(methods, given.values.len());
+                return Value::of(method.map_or_else(Type::unknown, |method| {
+                    all.part(method, &all.method(method).gives)
+                }));
+            }
+            if let Some(field) = all.field(node, name) {
+                self.arguments(&[]);
+                return Value::of(self.invoked(&all.type_of_field(field)));
+            }
+        }
+        if let Some(known) = all.known(of) {
+            let has = API
+                .line(known)
+                .any(|at| API.types[at].members.contains_key(text));
+            if has {
+                let given = self.arguments(&[]);
+                return Value::of(self.known(known, text, &given, line));
+            }
+        }
+        // `certificate.GetRSAPrivateKey()`
+        if let Some(extends) = all.extensions.get(&name) {
+            let given = self.arguments(&[]);
+            let method = all.fitting(extends, given.values.len() + 1);
+            return Value::of(method.map_or_else(Type::unknown, |method| {
+                self.makes_cipher(
+                    all.nodes[method.0][all.method(method).kind as usize],
+                    name,
+                    false,
+                );
+                all.part(method, &all.method(method).gives)
+            }));
+        }
+        if let Some(extends) = API.extensions.get(text) {
+            let given = self.arguments(&[]);
+            return Value::of(self.known(*extends, text, &given, line));
+        }
+        // `keys.Select(key => key.SignData(…))`
+        let element = one_of(of);
+        let mut function = Type::of(Is::Outside(DELEGATE));
+        function.arguments = Rc::new([element.clone(), element]);
+        let given = self.arguments_for(|_| Some(function.clone()));
+        if of.arguments.is_empty() {
+            self.untold(of, text, line);
+        }
+        let element = || of.element();
+        Value::of(match text {
+            "Select" | "SelectMany" | "ConvertAll" | "Run" | "FromResult" | "StartNew"
+            | "ContinueWith" | "ToDictionary" | "AsTask" => {
+                let last = given.values.last().map(|value| value.of.clone());
+                let last = last.unwrap_or_else(Type::unknown);
+                holding(match last.is {
+                    Is::Outside(DELEGATE) => last.element(),
+                    _ => last,
+                })
+            }
+            "ConfigureAwait" | "GetAwaiter" | "ToList" | "ToArray" | "Where" | "OrderBy"
+            | "AsReadOnly" | "Reverse" | "Take" | "Skip" | "Concat" | "WaitAsync" => of.clone(),
+            "GetResult" | "First" | "FirstOrDefault" | "Single" | "SingleOrDefault" | "Last"
+            | "LastOrDefault" | "Invoke" | "Rent" | "Peek" | "Pop" | "Dequeue" | "GetOrAdd"
+            | "GetValueOrDefault" | "ElementAt" | "Find" | "Get" => element(),
+            "GetService" | "GetRequiredService" | "CreateInstance" | "Resolve" | "Cast"
+            | "OfType" => match types {
+                [only] => only.clone(),
+                _ => Type::unknown(),
+            },
+            _ => Type::unknown(),
+        })
+    }
+
+    /// Something is asked to sign, and nothing says what it is.
+    fn untold(&mut self, of: &Type, name: &str, line: u32) {
+        let is_telling = api::TELLING.contains(&name);
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        reader.place.line = Some(line);
+        let words = self.all.words;
+        let path = &reader.place.location;
+        match of.is {
+            // `SHA256.HashData(data)` without a using that explains it.
+            Is::Outside(word) if super::algorithm(words.text(word), "").is_some() => {
+                let kind = short(words.text(word));
+                let reason = format!("uses {kind} without saying where it is from");
+                reader.into.missed(path, reason);
+            }
+            Is::Outside(word) if is_telling => {
+                let kind = short(words.text(word));
+                let reason = format!("calls {name} of {kind}, and what that is isn't told");
+                reader.into.missed(path, reason);
+            }
+            Is::Unknown if is_telling => {
+                let reason = format!("calls {name} of something that isn't told");
+                reader.into.missed(path, reason);
+            }
+            _ => {}
+        }
+    }
+
+    /// Uses a member of .NET. Gives the type that it gives back.
+    fn known(&mut self, of: usize, name: &str, given: &Given, line: u32) -> Type {
+        let mut kinds = API
+            .line(of)
+            .take(if name == ".ctor" { 1 } else { MAX_LINE });
+        self.all.budget.spend(16);
+        let count = given.values.len();
+        let mut any: Option<(usize, &Overload)> = None;
+        let mut best: Option<(usize, &Overload)> = None;
+        for at in kinds.by_ref() {
+            let Some(all) = API.types[at].members.get(name) else {
+                continue;
+            };
+            self.all.budget.spend(all.len());
+            any = any.or(all.first().map(|first| (at, first)));
+            let fits = all.iter().filter(|overload| {
+                overload.takes.len() == count + usize::from(overload.extends)
+                    // Handed on, and not called.
+                    || count == 0 && !name.starts_with("get_") && name != ".ctor" && all.len() == 1
+            });
+            let mut score = i32::MIN;
+            for overload in fits {
+                let takes = overload.takes.iter().skip(usize::from(overload.extends));
+                let each = takes
+                    .zip(&given.values)
+                    .map(|(take, value)| fit(take, value));
+                let sum = each.sum();
+                if sum > score {
+                    score = sum;
+                    best = Some((at, overload));
+                }
+            }
+            if score > i32::MIN {
+                break;
+            }
+        }
+        let Some((at, overload)) = best.or(any) else {
+            return Type::unknown();
+        };
+        let of = &API.types[at];
+        if of.space == CRYPTOGRAPHY && matches!(name, "Create" | ".ctor") {
+            self.made.extend(cipher(of.name));
+        }
+        let member = Member {
+            namespace: of.space.to_owned(),
+            kind: of.name.to_owned(),
+            name: name.to_owned(),
+            arguments: Some(count),
+            ends_with_choice: overload.takes.last() == Some(&"bool"),
+            takes_value_type: overload.has_value,
+        };
+        if let Some(reader) = &mut self.reader {
+            reader.place.line = Some(line);
+            let last = given.values.last();
+            let number = last.and_then(|last| i32::try_from(last.number?).ok());
+            let text = given.values.iter().rev().find_map(|value| value.text);
+            let text = text.map(|text| self.all.words.shared(text));
+            let bits = last.map_or(0, |last| last.bits);
+            reader.member(&member, number, bits, text.as_deref());
+        }
+        given_back(overload.gives)
+    }
+}
+
+/// What goes through all of something gets this of it.
+fn one_of(all: &Type) -> Type {
+    // `KeyValuePair<string, RSA>`, whose value is the last too.
+    match all.arrays == 0 && all.arguments.len() == 2 {
+        true => all.clone(),
+        false => all.element(),
+    }
+}
+
+/// A list or task, or anything else that has this.
+fn holding(of: Type) -> Type {
+    let mut out = Type::of(Is::Outside(EMPTY));
+    out.arguments = Rc::new([of]);
+    out
+}
+
+/// Words of queries: `from key in keys where … select key`.
+fn is_query(word: Word) -> bool {
+    matches!(
+        word,
+        FROM | SELECT | WHERE | LET | ORDERBY | JOIN | GROUP | BY | ON | EQUALS | INTO
+    )
+}
+
+fn either(one: Value, other: Value) -> Value {
+    let of = match (one.of.is, other.of.is) {
+        (Is::Unknown | Is::Outside(_), Is::Known(_) | Is::Own(_)) | (Is::Unknown, _) => other.of,
+        _ => one.of,
+    };
+    Value {
+        bits: one.bits | other.bits,
+        ..Value::of(of)
+    }
+}
+
+/// How well a value suits what a method takes.
+fn fit(take: &str, value: &Value) -> i32 {
+    let is_number = value.number.is_some() && !value.is_choice;
+    let takes = |is: bool| if is { 2 } else { -5 };
+    match take {
+        "bool" => match value.of.is {
+            Is::Outside(BOOL) => 2,
+            Is::Unknown => 0,
+            _ => -5,
+        },
+        "string" => match value.of.is {
+            Is::Outside(STRING) => 2,
+            Is::Unknown => 0,
+            _ => takes(value.text.is_some()),
+        },
+        "int" => match value.of.is {
+            Is::Outside(INT) => 2,
+            Is::Known(_) | Is::Own(_) => -5,
+            _ if value.is_choice || value.text.is_some() || value.of.arrays > 0 => -5,
+            _ => i32::from(is_number),
+        },
+        "byte[]" => match value.of.is {
+            Is::Outside(BYTE) if value.of.arrays == 1 => 2,
+            Is::Unknown => 1,
+            Is::Outside(BOOL | INT | STRING) | Is::Known(_) => -5,
+            _ => 0,
+        },
+        "?" => 0,
+        _ => match &value.of {
+            Type {
+                is: Is::Known(known),
+                arrays: 0,
+                ..
+            } => {
+                let path = api::whole(take);
+                takes(API.line(*known).any(|at| API.types[at].path == path))
+            }
+            Type {
+                is: Is::Unknown, ..
+            } => 0,
+            _ => -2,
+        },
+    }
+}
+
+/// The type of what a member of .NET gives back.
+fn given_back(name: &str) -> Type {
+    let built_in = |word: Word| Type::of(Is::Outside(word));
+    match name {
+        "" | "?" => Type::unknown(),
+        "bool" => built_in(BOOL),
+        "string" => built_in(STRING),
+        "int" => built_in(INT),
+        "byte[]" => Type {
+            arrays: 1,
+            ..built_in(BYTE)
+        },
+        _ => match API.by_path.get(&api::whole(name)) {
+            Some(known) => Type::of(Is::Known(*known)),
+            None => Type::unknown(),
+        },
+    }
+}
