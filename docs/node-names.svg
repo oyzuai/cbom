@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="250"/>
+  <rect x="20" y="30" width="180" height="70" rx="6"/>
+  <text x="110" y="60" text-anchor="middle">require("crypto")</text>
+  <text class="small" x="110" y="82" text-anchor="middle">module 7 of the bundle</text>
+  <rect x="250" y="30" width="160" height="70" rx="6"/>
+  <text x="330" y="60" text-anchor="middle">n(7)</text>
+  <text class="small" x="330" y="82" text-anchor="middle">a bundler's own call</text>
+  <rect x="460" y="30" width="160" height="70" rx="6"/>
+  <text x="540" y="60" text-anchor="middle">const {createHash: r}</text>
+  <text class="small" x="540" y="82" text-anchor="middle">a short name</text>
+  <rect x="680" y="85" width="180" height="70" rx="6"/>
+  <text x="770" y="115" text-anchor="middle">r(e)</text>
+  <text class="small" x="770" y="137" text-anchor="middle">SHA-256 is used</text>
+  <rect x="20" y="145" width="180" height="70" rx="6"/>
+  <text x="110" y="175" text-anchor="middle">"sha256"</text>
+  <text class="small" x="110" y="197" text-anchor="middle">a text in the same file</text>
+  <rect x="250" y="145" width="160" height="70" rx="6"/>
+  <text x="330" y="175" text-anchor="middle">t("sha256")</text>
+  <text class="small" x="330" y="197" text-anchor="middle">given to a function</text>
+  <rect x="460" y="145" width="160" height="70" rx="6"/>
+  <text x="540" y="175" text-anchor="middle">e</text>
+  <text class="small" x="540" y="197" text-anchor="middle">its parameter</text>
+  <path d="M200 65H248"/><path d="M410 65H458"/><path d="M620 65L678 105"/>
+  <path d="M200 180H248"/><path d="M410 180H458"/><path d="M620 180L678 137"/>
+  <text class="small" x="770" y="182" text-anchor="middle">also given something unknown:</text>
+  <text class="small" x="770" y="199" text-anchor="middle">reported as chosen when it runs</text>
+</svg>
