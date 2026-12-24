@@ -41,6 +41,8 @@ pub(super) enum Format {
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Ssh,
+    /// `name:hash` in lines.
+    Passwords,
     Shell,
     Sql,
     /// XML for the classic .NET Framework.
@@ -86,6 +88,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }
+    let is_passwords = [".htpasswd", "htpasswd", "shadow", "shadow-"].contains(&name);
+    if is_passwords && bytes.contains(&b':') {
+        return Some(Format::Passwords);
+    }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
     if is_ssh(name)
         || path.contains("sshd_config.d/")
@@ -110,6 +116,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
         "sql" | "psql" | "ddl" | "pgsql" => Some(Format::Sql),
+        "htpasswd" => Some(Format::Passwords),
         "cnf" | "properties" | "ini" | "env" => Some(Format::Lines),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
@@ -202,6 +209,30 @@ pub(super) fn started(into: &mut Cryptography, budget: &Budget, place: &Place, s
     }
 }
 
+/// A command in a program of another language, which has it in this line.
+pub(super) fn command(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
+    line: u32,
+    caller: Option<String>,
+) {
+    let mut reader = Reader {
+        into,
+        file,
+        before: line.saturating_sub(1),
+        flat: true,
+        caller,
+        depth: 1,
+        installed: false,
+        said: 0,
+    };
+    if file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    of(&mut reader, text, Format::Shell);
+}
+
 fn of(reader: &mut Reader, text: &str, format: Format) {
     // Windows ends its lines with two letters.
     let text = match text.contains('\r') {
@@ -216,6 +247,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
+        Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
         Format::Sql => sql::read(reader, &text),

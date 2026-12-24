@@ -419,10 +419,13 @@ fn the_number_of_files_has_an_end() {
 fn a_name_that_leads_out_of_the_archive_is_only_a_name() {
     let answer = scan(
         "odd.zip",
-        &zip(&[("../../etc/evil.rb", b"require 'openssl'")]),
+        &zip(&[("../../etc/evil.swift", b"import CryptoKit")]),
         Limits::default(),
     );
-    assert!(unread(&answer).contains("Ruby is not read yet"), "{answer}");
+    assert!(
+        unread(&answer).contains("source code is not read yet"),
+        "{answer}"
+    );
 }
 
 #[test]
@@ -835,7 +838,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         is_reported("a.conf", text.as_bytes(), "names cryptography");
     }
     for (name, text) in [
-        ("tool", "#!/usr/bin/env ruby\nrequire 'openssl'\n"),
+        ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (
             "a.ps1",
             "[Security.Cryptography.HashAlgorithm]::Create(\"SHA-1\")\n",
@@ -1618,7 +1621,7 @@ fn many_reasons_make_a_short_answer() {
 
 #[test]
 fn a_name_cannot_act_on_the_terminal() {
-    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.rb";
+    let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.swift";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
@@ -1626,7 +1629,7 @@ fn a_name_cannot_act_on_the_terminal() {
 
 #[test]
 fn names_stay_plain_text_in_sarif() {
-    let name = "../../../a [b](https://example.com) {0}.rb";
+    let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
     let class = asks("a/A[b](https://example.com){0}", DIGEST, "MD5");
     let found = scan(
@@ -2296,5 +2299,289 @@ fn scripts_that_ask_for_much_work_end_soon() {
         ),
     ] {
         is_cheap(name, code.as_bytes());
+    }
+}
+
+/// An Electron archive with this list and these files.
+fn asar(list: &str, files: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(list.len()).unwrap();
+    let sizes = [4, length + 8, length + 4, length].map(u32::to_le_bytes);
+    [sizes.as_flattened(), list.as_bytes(), files].concat()
+}
+
+/// A program that Bun made of these files, each with a name and how its text is
+/// kept.
+fn bun(files: &[(&str, &[u8], u8)]) -> Vec<u8> {
+    let (mut data, mut list) = (Vec::new(), Vec::new());
+    for (name, bytes, letters) in files {
+        for part in [name.as_bytes(), bytes] {
+            list.extend([data.len(), part.len()].map(|size| u32::try_from(size).unwrap()));
+            data.extend_from_slice(part);
+        }
+        list.extend([0; 8]);
+        list.push(u32::from(*letters));
+    }
+    let at = u32::try_from(data.len()).unwrap();
+    let length = u32::try_from(list.len() * 4).unwrap();
+    data.extend(list.iter().flat_map(|number| number.to_le_bytes()));
+    let size = (data.len() as u64).to_le_bytes();
+    let mark = b"\n---- Bun! ----\n";
+    let about = [at, length, 0, 0, 0, 0].map(u32::to_le_bytes);
+    [
+        b"\x7fELF",
+        &mark[..],
+        &data,
+        &size,
+        about.as_flattened(),
+        mark,
+    ]
+    .concat()
+}
+
+/// A program that Deno made: its modules from elsewhere, the list of its files and
+/// what they have in them.
+fn deno(modules: &[u8], list: &str, data: &[u8]) -> Vec<u8> {
+    let sized = |bytes: &[u8]| [&(bytes.len() as u64).to_le_bytes(), bytes].concat();
+    let parts = [
+        &sized(b"{}")[..],
+        &sized(b""),
+        modules,
+        &sized(list.as_bytes()),
+    ];
+    let mark = b"d3n0l4nd";
+    [b"\x7fELF", &mark[..], &parts.concat(), &sized(data), mark].concat()
+}
+
+fn node(flags: u32, more: &[u8], name: &str, code: &[u8], rest: &[u8]) -> Vec<u8> {
+    let sized = |bytes: &[u8]| [&(bytes.len() as u64).to_le_bytes(), bytes].concat();
+    let fuse = b"\x7fELF NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1\0";
+    let start = [0x0143_da20, flags].map(u32::to_le_bytes);
+    let parts = [
+        &fuse[..],
+        start.as_flattened(),
+        more,
+        &sized(name.as_bytes()),
+    ];
+    [&parts.concat(), &sized(code), rest].concat()
+}
+
+const NO_MODULES: [u8; 12] = [0; 12];
+
+#[test]
+fn scripts_packed_into_a_program_are_read() {
+    let code = b"crypto.createHash('md5')";
+    let wide: Vec<u8> = "/*\u{fc}\u{20ac}*/crypto.createHash('md5')"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let short = [&b"/*\xfc*/"[..], code].concat();
+    let asset = [&1_u64.to_le_bytes()[..], &4_u64.to_le_bytes(), b"b.js"].concat();
+    let asset = [&asset[..], &24_u64.to_le_bytes(), code].concat();
+    // One module whose source does nothing, and what runs in its place.
+    let module = [1, 1, 7].map(u32::to_le_bytes);
+    let mut module = module[..1].as_flattened().to_vec();
+    for part in [
+        &13_u32.to_le_bytes()[..],
+        b"https://a.b/c",
+        &7_u32.to_le_bytes(),
+    ] {
+        module.extend_from_slice(part);
+    }
+    for number in [0, 1, 7] {
+        module.extend(u32::to_le_bytes(number));
+    }
+    module.extend(b"\x04\x01\0\0\0;\x01\x18\0\0\0");
+    module.extend(code);
+    for program in [
+        asar(
+            r#"{"files":{"a":{"files":{"b.js":{"size":24,"offset":"0"}}}}}"#,
+            code,
+        ),
+        bun(&[("/$bunfs/root/a.js", code, 0)]),
+        bun(&[("B:/~BUN/root/a.js", &short, 1), ("B:/~BUN/root/b", b"", 0)]),
+        bun(&[("/$bunfs/root/a.js", &wide, 2)]),
+        deno(
+            &NO_MODULES,
+            r#"[{"Dir":{"n":"a","e":[{"File":{"n":"b.js","o":[0,24]}}]}}]"#,
+            code,
+        ),
+        deno(
+            &NO_MODULES,
+            r#"[{"File":{"n":"b.ts","o":[24,0],"m":[0,24]}}]"#,
+            code,
+        ),
+        deno(&module, "[]", b""),
+        node(0, b"", "/home/a/b.js", code, b""),
+        node(1, b"\x01", "b", code, b""),
+        node(8, b"\x01\x02", "b.mjs", b"a()", &asset),
+        node(12, b"", "b.js", b"a()", &[&[0; 8], &asset[..]].concat()),
+    ] {
+        let answer = scan("app", &program, Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(found.iter().any(|one| one["name"] == "MD5"), "{answer}");
+        assert!(!unread(&answer).contains("taken out"), "{answer}");
+    }
+}
+
+#[test]
+fn a_program_whose_scripts_are_not_taken_out_says_so() {
+    let whole = |mut bytes: Vec<u8>, at: usize, byte: u8| {
+        let at = bytes.len() - at;
+        bytes[at] = byte;
+        bytes
+    };
+    let one = || bun(&[("/$bunfs/root/a.js", b"a()", 0)]);
+    let listed = |about: &str| asar(&format!(r#"{{"files":{{"a.js":{about}}}}}"#), b"a()");
+    let file = |about: &str| deno(&NO_MODULES, &format!("[{about}]"), b"a()");
+    for (program, reason) in [
+        // The size of all, the place of the list, and the mark itself.
+        (whole(one(), 48, 0xff), "made by Bun"),
+        (whole(one(), 40, 0xff), "made by Bun"),
+        (whole(one(), 1, b'x'), ""),
+        (bun(&[("/elsewhere/a.js", b"a()", 0)]), "made by Bun"),
+        (listed(r#"{"size":4,"offset":"0"}"#), "doesn't have"),
+        (
+            listed(r#"{"size":1,"offset":"18446744073709551615"}"#),
+            "doesn't have",
+        ),
+        (
+            listed(r#"{"size":18446744073709551615,"offset":"1"}"#),
+            "doesn't have",
+        ),
+        (listed(r#"{"size":3,"offset":"-1"}"#), "doesn't say where"),
+        (listed("[]"), "could not be read"),
+        (
+            listed(r#"{"size":3,"unpacked":true}"#),
+            "beside its archive",
+        ),
+        (asar(r#"{"files":{}}"#, &[b'a'; 100]), "leaves out"),
+        (deno(&NO_MODULES, "[]", &[b'a'; 100]), "leaves out"),
+        (asar("{", b"a()"), "could not be read"),
+        (file(r#"{"File":{"n":"a.js","o":[1,3]}}"#), "made by Deno"),
+        (file(r#"{"File":{"n":"a.js"}}"#), "made by Deno"),
+        (file(r#"{"Other":{"n":"a.js","o":[0,3]}}"#), "made by Deno"),
+        (
+            file(r#"{"Dir":{"n":"b","e":[]},"File":{"n":"a.js","o":[0,3]}}"#),
+            "made by Deno",
+        ),
+        // Settings that don't start like JSON, or are longer than all there is.
+        (whole(file(""), 44, b'?'), "made by Deno"),
+        (whole(file(""), 47, 0xff), "made by Deno"),
+        (deno(&[0xff; 12], "[]", b""), "made by Deno"),
+        (whole(file(""), 1, b'x'), "made by Deno"),
+        (
+            b"\x7fELFd3n0l4nd\0\0\0\0ESZIP2.2".to_vec(),
+            "old version of Deno",
+        ),
+        (node(2, b"", "a.js", b"\0\0", b""), "only its memory"),
+        (node(64, b"", "a.js", b"a()", b""), "Node with a script"),
+        (node(8, b"", "a.js", b"a()", &[9; 8]), "Node with a script"),
+        (node(0, b"", "", b"a()", b""), "Node with a script"),
+        // A second script, where the first one is easy to read.
+        (
+            node(0, b"", "a.js", b"a()", &node(0, b"", "", b"b()", b"")),
+            "Node with a script",
+        ),
+    ] {
+        let answer = scan("app", &program, Limits::default());
+        assert!(unread(&answer).contains(reason), "{reason}: {answer}");
+        assert_ne!(unread(&answer), "null", "{reason}");
+    }
+}
+
+#[test]
+fn lists_of_packed_files_that_ask_for_much_end_soon() {
+    // Many files in the same place, and one name for all of them.
+    let zeros = vec![b' '; 4 << 20];
+    let entries = |count: usize, about: &str| {
+        let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
+        entries.collect::<Vec<_>>().join(",")
+    };
+    let same = entries(100_000, r#"{"size":4194304,"offset":"0"}"#);
+    let long = "a".repeat(8 << 20);
+    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 20), "{");
+    let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
+    let files = vec![file; 200_000].join(",");
+    let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
+    let mut shared = bun(&[(&name, b"", 0)]);
+    // A list whose files all have the first one's name.
+    let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
+    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
+    shared.truncate(20);
+    shared.extend(&data);
+    shared.extend((data.len() as u64).to_le_bytes());
+    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
+        shared.extend(u32::try_from(number).unwrap().to_le_bytes());
+    }
+    shared.extend(b"\n---- Bun! ----\n");
+    let names = node(0, b"", "a", b"a()", b"");
+    let code = "a();".repeat(1 << 20);
+    let same_code = r#"{"File":{"n":"a.js","o":[0,4194304]}}"#;
+    // Bytes that need to be turned into text first, again and again.
+    let wide = |letters: u8| {
+        let name = "/$bunfs/a.js";
+        let text = [&b"\xfc"[..], code.as_bytes()].concat();
+        let mut program = bun(&[(name, &text, letters)]);
+        let list = program.len() - 48 - 52;
+        let one = program[list..list + 52].to_vec();
+        let end = program.split_off(list + 52);
+        program.extend(one.repeat(99_999));
+        let size = (name.len() + text.len() + 5_200_000) as u64;
+        program.extend(size.to_le_bytes());
+        program.extend_from_slice(&end[8..12]);
+        program.extend(5_200_000_u32.to_le_bytes());
+        program.extend_from_slice(&end[16..]);
+        program
+    };
+    for letters in [0, 1, 2] {
+        let answer = scan("app", &wide(letters), Limits::default());
+        assert!(unread(&answer).contains("same bytes"), "{answer}");
+    }
+    // Values that are small as text and large once they are read.
+    let small = vec![r#"{"":0}"#; 2_000_000].join(",");
+    let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
+    let empty = [&empty[8..], &empty[..8]].concat();
+    let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
+    for program in [
+        wide(0),
+        wide(1),
+        wide(2),
+        asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
+        deno(&NO_MODULES, &format!("[{small}]"), b""),
+        deno(
+            &NO_MODULES,
+            &format!("[{}]", vec![same_code; 100_000].join(",")),
+            code.as_bytes(),
+        ),
+        bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
+        node(8, b"", "a.js", b"a()", &many),
+        asar(&format!(r#"{{"files":{{{same}}}}}"#), &zeros),
+        asar(
+            &format!(
+                r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
+                entries(200_000, "{}")
+            ),
+            b"",
+        ),
+        asar(&deep, b""),
+        asar(
+            &format!(r#"{{"files":{{{}}}}}"#, entries(1_500_000, "{}")),
+            b"",
+        ),
+        deno(
+            &NO_MODULES,
+            &format!(r#"[{{"Dir":{{"n":"{long}","e":[{files}]}}}}]"#),
+            b"",
+        ),
+        shared,
+        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 20)].concat(),
+        [
+            &b"\x7fELF"[..],
+            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 20),
+        ]
+        .concat(),
+        [&names[..], &names[55..].repeat(1 << 20)].concat(),
+    ] {
+        is_cheap("app", &program);
     }
 }

@@ -172,3 +172,32 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
         }
     }
 }
+
+/// `name:hash`, as Apache and Unix keep passwords.
+pub(super) fn passwords(reader: &mut Reader, text: &str) {
+    for (line, row) in (1..).zip(text.lines()) {
+        let mut parts = row.split(':');
+        let (Some(name), Some(hash)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        // Whoever has none of these can't sign in with a password.
+        let hash = hash.trim().trim_start_matches('!');
+        if name.starts_with('#') || matches!(hash, "" | "*" | "x") {
+            continue;
+        }
+        match hash.starts_with(['$', '{']) {
+            true => reader.setting(&Setting {
+                name: "password",
+                shown: "password",
+                value: hash,
+                line,
+                tls: false,
+                named: false,
+                kind: "",
+                beside: &alone,
+            }),
+            // The oldest way of `crypt`, which has no mark, or a digest.
+            false => reader.missed("password", line, UNKNOWN),
+        }
+    }
+}

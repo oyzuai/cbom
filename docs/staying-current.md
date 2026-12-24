@@ -1,7 +1,7 @@
 # Staying current
 
-**Status: proposed on 24 December 2026, nothing of it is built.** What was tried by
-hand to check the idea is under [What a trial showed](#what-a-trial-showed).
+**Status: proposed on 24 December 2026. Step 2 is built, in [`watch/`](../watch/README.md),
+and nothing starts it by itself yet.** The rest isn't built. What was tried by hand to check the idea is under [What a trial showed](#what-a-trial-showed).
 
 ## Summary
 
@@ -295,8 +295,9 @@ The measuring and comparing were done by hand on 24 December 2026, for Go only, 
 | A Java class that asks for `HQC-256`, which we don't know | The reader says so by name, and that the file wasn't read completely. This is how it should always be |
 
 So a comparison this simple already finds real mistakes, and the newest release candidate
-looks like the quiet case. Nothing was tried for other languages, for the drafting, the gate
-or the reports.
+looks like the quiet case. The watch has since found all of these mistakes by itself, and does the
+same for Java, .NET, Node.js and OpenSSL: [WATCHED.md](../WATCHED.md) has what it found.
+Nothing was tried for the drafting, the gate or the reports.
 
 ## Order of work
 
