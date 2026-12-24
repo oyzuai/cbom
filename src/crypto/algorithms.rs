@@ -106,6 +106,8 @@ const ALGORITHMS: &[Row] = &[
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     ("DES", "block-cipher", Some("DES"), None),
     ("DH", "key-agree", Some("FFDH"), None),
+    // Of Windows, which chooses the algorithms.
+    ("DPAPI", "other", None, None),
     ("DSA", "signature", Some("DSA"), None),
     ("EC", "other", None, None),
     ("ECDH", "key-agree", Some("ECDH"), None),
