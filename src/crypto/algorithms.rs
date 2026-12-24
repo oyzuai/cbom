@@ -301,6 +301,30 @@ pub(super) fn hmac(hashed: &str) -> Option<Algorithm> {
     named(&format!("HMAC-{}", hash.name)).or_else(|| named("HMAC"))
 }
 
+/// The classes of Tink that are made for one algorithm.
+pub(super) fn tink(class: &str) -> Option<(Algorithm, Option<&'static str>)> {
+    let name = match class {
+        "AesCmac" | "PrfAesCmac" => "CMAC",
+        "AesCtrJceCipher" | "AesCtrHmacAeadKeyManager" | "AesCtrHmacStreaming" => "AES-CTR",
+        "AesEaxJce" | "AesEaxKeyManager" => "AES-EAX",
+        "AesGcmJce" | "AesGcmHkdfStreaming" | "AesGcmKeyManager" | "AesGcmParameters" => "AES-GCM",
+        "AesGcmSiv" | "AesGcmSivKeyManager" => "AES-GCM-SIV",
+        "AesSiv" | "AesSivKeyManager" => "AES-SIV",
+        "ChaCha20Poly1305" | "ChaCha20Poly1305KeyManager" => "ChaCha20-Poly1305",
+        "EcdsaSignJce" | "EcdsaVerifyJce" | "EcdsaSignKeyManager" => "ECDSA",
+        "Ed25519Sign" | "Ed25519Verify" | "Ed25519PrivateKeyManager" => "Ed25519",
+        "Hkdf" | "HkdfPrfKeyManager" => "HKDF",
+        "HmacKeyManager" | "PrfHmacJce" => "HMAC",
+        "HpkePrivateKeyManager" | "HpkeParameters" => "HPKE",
+        "RsaSsaPkcs1SignJce" | "RsaSsaPkcs1VerifyJce" => "RSASSA-PKCS1",
+        "RsaSsaPssSignJce" | "RsaSsaPssVerifyJce" => "RSASSA-PSS",
+        "X25519" => "X25519",
+        "XChaCha20Poly1305" | "XChaCha20Poly1305KeyManager" => "XChaCha20-Poly1305",
+        _ => return None,
+    };
+    Some((named(name)?, None))
+}
+
 /// The classes of Bouncy Castle, which has the same ones for Java and .NET.
 /// `None` for one that names no algorithm, such as a key or a padding.
 pub(super) fn bouncy_castle(class: &str) -> Option<(Algorithm, Option<&'static str>)> {
