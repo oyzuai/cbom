@@ -674,7 +674,8 @@ impl Detector for Cryptography {
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
                 scripts::read(self, file, &marks, language, form)?;
-                // `sshd_config.erb` is Ruby in the settings of SSH.
+                // `sshd_config.erb` is Ruby in the settings of SSH, and a recipe
+                // of Chef is settings in Ruby.
                 if let Some(format) = settings::around(file.path, file.bytes) {
                     settings::known(self, file, format, &marks);
                 }
