@@ -13,7 +13,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -404,6 +404,21 @@ fn a_find_names_its_line() {
         });
         assert!(found, "{program}, {at}: {answer}");
     }
+}
+
+/// What only the code of a protocol uses says so, and what the program uses as
+/// well doesn't.
+#[test]
+fn a_part_of_a_protocol_says_so() {
+    let part_of = |artifact: &str, name: &str| {
+        let answer = scan(artifact);
+        let findings = findings(&answer).iter();
+        let mut found = findings.filter(|finding| text(&finding["name"]) == name);
+        found.next().unwrap()["part_of"].clone()
+    };
+    assert_eq!(part_of("go-tls.zst", "RC4"), json!(["TLS"]));
+    assert_eq!(part_of("go-tls.zst", "X25519"), json!(["HPKE", "TLS"]));
+    assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
 }
 
 #[test]

@@ -148,6 +148,13 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         .flat_map(|(_, finding)| words(finding, "occurrences", "ships"))
         .collect();
     properties.extend(ships.iter().map(|word| property("ships", word)));
+    // In another artifact something else may use it.
+    if uses
+        .iter()
+        .all(|(_, finding)| finding["part_of"].is_array())
+    {
+        properties.extend(all("part_of").iter().map(|word| property("part-of", word)));
+    }
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
             if let Some(from) = first["groups_from"].as_str() {
