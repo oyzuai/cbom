@@ -234,7 +234,7 @@ cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
 cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
 cp "$settings/envoy/envoy.yaml" "$out"
 cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
-cp "$settings"/dotnet/*.config "$out"
+cp "$settings"/{dotnet/*,iis/applicationHost}.config "$out"
 cp "$settings"/{ssh/sshd_config,shell/keys.sh,sql/schema.sql} "$out"
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/terraform.tar.gz" -C "$settings/terraform" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/ansible.tar.gz" -C "$settings/ansible" .

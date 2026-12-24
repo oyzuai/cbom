@@ -56,6 +56,6 @@
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},
     {"name": "Settings of Java, Spring, Kafka and Tomcat", "forms": "Properties, java.security, server.xml, context.xml, web.xml", "artifact": "Java settings", "source": "Java settings"},
-    {"name": "Settings of IIS", "forms": "Files", "artifact": null, "source": true}
+    {"name": "Settings of IIS", "forms": "applicationHost.config, web.config, appcmd, netsh, PowerShell", "artifact": "IIS settings", "source": "IIS settings"}
   ]
 }
