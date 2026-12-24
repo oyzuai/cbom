@@ -20,6 +20,7 @@ mod suites;
 mod template;
 mod terraform;
 mod tree;
+mod web;
 mod xml;
 mod yaml;
 
@@ -118,6 +119,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return words.any(is_shell).then_some(Format::Shell);
     }
     let start = name.split('.').next().unwrap_or(name);
+    // Also `Dockerfile_windows`, but not `dockerfile-parse.js`.
+    let start = match name.contains('.') {
+        true => start,
+        false => start.split(['_', '-']).next().unwrap_or(start),
+    };
     if matches!(start, "dockerfile" | "containerfile") || name.ends_with(".dockerfile") {
         return Some(Format::Docker);
     }

@@ -12,11 +12,14 @@ use oyzu_cbom::{
     sarif,
     walk::{self, Limits},
 };
-use serde::Deserialize;
+use serde::{
+    de::{self, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
+    fmt::{self, Write},
     fs,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -25,6 +28,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Corpus {
+    #[serde(deserialize_with = "each_once")]
     planted: BTreeMap<String, Vec<Planted>>,
     cases: Vec<Case>,
     joined: Vec<Joined>,
@@ -149,6 +153,33 @@ impl Planted {
         let default = if file { "certificate" } else { "own-call" };
         self.evidence.as_deref().unwrap_or(default)
     }
+}
+
+/// Two that are called the same come together from two branches without a word,
+/// and only the last would count.
+fn each_once<'de, D: Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, Vec<Planted>>, D::Error> {
+    struct Sets;
+    impl<'de> Visitor<'de> for Sets {
+        type Value = BTreeMap<String, Vec<Planted>>;
+        fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+            to.write_str("sets of what is planted")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut sets: A,
+        ) -> Result<BTreeMap<String, Vec<Planted>>, A::Error> {
+            let mut all = BTreeMap::new();
+            while let Some((name, set)) = sets.next_entry::<String, _>()? {
+                if all.insert(name.clone(), set).is_some() {
+                    return Err(de::Error::custom(format!("{name} is planted twice")));
+                }
+            }
+            Ok(all)
+        }
+    }
+    from.deserialize_map(Sets)
 }
 
 fn folder() -> PathBuf {
@@ -772,9 +803,9 @@ the lists under the table say what is known to go wrong.
          \x20 another is reported as chosen when the program runs.\n\
          - An address without its beginning, such as `/a` in the script of a page, is not\n\
          \x20 reported. It goes to where the page came from.\n\
-         - Connections go by lists of libraries. One that isn't in them is only reported\n\
-         \x20 if it is given an address with `https:` in a usual way.\n\
-         - `curl https://…` in a shell script is not reported as a use of TLS.\n\
+         - Connections go by lists of libraries and programs. One that isn't in them is\n\
+         \x20 only reported if it is given an address with `https:` in a usual way. What\n\
+         \x20 package managers and other programs connect to by themselves is not told.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
