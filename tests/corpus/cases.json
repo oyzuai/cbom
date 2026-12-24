@@ -1247,6 +1247,30 @@
         "name": "HMAC-SHA-512",
         "kind": "digest"
       }
+    ],
+    "node-app": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "scrypt",
+        "kind": "password"
+      }
+    ],
+    "node-app-source": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "RSA-2048",
+        "kind": "signature"
+      }
     ]
   },
   "cases": [
@@ -1775,6 +1799,27 @@
         "sha256"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "node-shipped.tar.gz",
+      "stack": "Node.js",
+      "shape": "Minified bundle with its source map",
+      "planted": [
+        "node-app",
+        "node-library"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "node-checkout.tar.gz",
+      "stack": "Node.js",
+      "shape": "Checkout of the source of that bundle",
+      "planted": [
+        "node-app",
+        "node-app-source"
+      ],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "clean-1.0.0.tgz",
