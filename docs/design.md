@@ -28,14 +28,28 @@ it is, and has a reader for each:
 - *Go* (`crypto/go.rs`): every Go program has the names of its functions for stack
   traces, also when it was stripped. Its tables say which function each piece of
   code came from, also after inlining, so calls are followed back to who makes them.
-- *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code is
-  read far enough to tell which text goes to which call.
+- *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
+  every method is followed to tell which text goes to which call, and the names are
+  then followed through the whole program (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order.
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Text* (`crypto/settings.rs`): settings that name cryptography aren't understood
   yet, and are reported as not read.
+
+![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
+
+Java programs often write the name in one class and ask for it in another. While the
+classes are read, `crypto/java/program.rs` keeps which field, parameter and result
+gives its text to which other. At the end it goes through them until nothing new
+arrives. A name that reaches a call is used there. What can't be told is open, and so
+is all that it reaches: the names that are known are still listed, and the class is
+reported as one where an algorithm is chosen when it runs. A call on an object can
+mean the method of any class below it, so more names can be listed than one run uses.
+An array can be changed by whoever has it, so what a method puts into one goes back
+to where the array came from, but not to others who only gave theirs to the same
+method. A method that the platform can call has open parameters.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
@@ -48,6 +62,8 @@ front, which is the extension both standards provide.
 - Artifacts are hostile input. Nothing is run, unsafe code is forbidden, sizes and
   counts are checked before memory is taken for them, and arithmetic stops at an
   overflow in release builds too.
+- What may be read of an artifact grows with its size, up to a fixed limit. A small
+  file that unpacks to gigabytes is stopped early, and is reported as not fully read.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.

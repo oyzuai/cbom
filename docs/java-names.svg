@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="250"/>
+  <rect x="20" y="40" width="170" height="70" rx="6"/>
+  <text x="105" y="70" text-anchor="middle">"HmacSHA384"</text>
+  <text class="small" x="105" y="92" text-anchor="middle">Settings.java, line 4</text>
+  <rect x="240" y="40" width="170" height="70" rx="6"/>
+  <text x="325" y="70" text-anchor="middle">Field</text>
+  <text class="small" x="325" y="92" text-anchor="middle">of any class</text>
+  <rect x="460" y="40" width="170" height="70" rx="6"/>
+  <text x="545" y="70" text-anchor="middle">Parameter or result</text>
+  <text class="small" x="545" y="92" text-anchor="middle">of any method it can be</text>
+  <rect x="680" y="40" width="180" height="70" rx="6"/>
+  <text x="770" y="70" text-anchor="middle">Mac.getInstance(…)</text>
+  <text class="small" x="770" y="92" text-anchor="middle">HMAC-SHA-384 is used</text>
+  <path d="M190 75H238"/><path d="M410 75H458"/><path d="M630 75H678"/>
+  <rect class="open" x="240" y="160" width="390" height="60" rx="6"/>
+  <text x="435" y="186" text-anchor="middle">Anything that can't be told is open</text>
+  <text class="small" x="435" y="206" text-anchor="middle">a setting, text put together, a method that isn't in the program</text>
+  <path class="open" d="M630 190H770V112"/>
+  <text class="small" x="780" y="160">also reported:</text>
+  <text class="small" x="780" y="176">chosen when</text>
+  <text class="small" x="780" y="192">it runs</text>
+</svg>

@@ -266,6 +266,23 @@ fn a_program_without_cryptography_has_none() {
 }
 
 #[test]
+fn a_find_names_its_line() {
+    let source = include_str!("corpus/src/java/planted/ex/Planted.java");
+    let answer = scan("planted.jar");
+    for (name, code) in [
+        ("SHA-1", "digest(\"SHA-1\")"),
+        ("RC4", "getInstance(\"RC4\")"),
+    ] {
+        let line = 1 + source.lines().position(|line| line.contains(code)).unwrap();
+        let found = findings(&answer).iter().any(|finding| {
+            text(&finding["name"]) == name
+                && finding.to_string().contains(&format!("\"line\":{line}"))
+        });
+        assert!(found, "{name} at line {line}: {answer}");
+    }
+}
+
+#[test]
 fn the_same_bytes_give_the_same_answer() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {
         assert_eq!(&scan(&case.artifact), answer, "{}", case.artifact);
@@ -435,7 +452,12 @@ the lists under the table say what is known to go wrong.
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
-         \x20 artifact, are not looked for.\n",
+         \x20 artifact, are not looked for.\n\
+         - A name that others give to a public method of a Java library is not known, and\n\
+         \x20 only the names that are given inside the artifact are listed.\n\
+         - A program put behind the end of a picture is taken for a part of the picture.\n\
+         - The small program that starts a .NET one is known by what it says of itself.\n\
+         \x20 Whether its own native code was changed is not looked at.\n",
     );
     out
 }

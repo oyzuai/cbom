@@ -389,7 +389,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let names = assembly.native.join(", ");
         into.missed(file.path, format!("names native libraries for cryptography, and what it asks them for is not read: {names}"));
     }
-    if into.keep(file.path) {
+    if into.keep(file.path.len()) {
         into.assemblies.insert(without_end(file.path).to_owned());
     }
     let name = without_end(file.name()).to_lowercase();
@@ -422,6 +422,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             place: Occurrence {
                 evidence,
                 location: file.path.to_owned(),
+                line: None,
                 symbol: String::new(),
                 caller: Some(caller),
             },

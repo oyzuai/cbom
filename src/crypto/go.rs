@@ -284,6 +284,7 @@ impl<'b> Seen<'_, 'b> {
         Occurrence {
             evidence,
             location: self.file.path.to_owned(),
+            line: None,
             symbol: symbol.to_owned(),
             caller,
         }
@@ -509,6 +510,7 @@ fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Bui
         let place = Occurrence {
             evidence: Evidence::Linked,
             location: file.path.to_owned(),
+            line: None,
             symbol: package.to_owned(),
             caller: None,
         };

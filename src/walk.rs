@@ -20,7 +20,8 @@ pub struct Limits {
     /// The largest single file. Archives other than tars count as one.
     pub file: u64,
     /// Everything read. A file in an archive counts again for each archive it
-    /// is in, since it is read out of each.
+    /// is in, since it is read out of each. A small artifact may take less, see
+    /// [`Walk::allow`].
     pub total: u64,
     /// What is in memory at one time, with archives in archives.
     pub held: u64,
@@ -45,11 +46,21 @@ impl Default for Limits {
     }
 }
 
+/// What any artifact may have read of it, and how much more for each of its bytes.
+/// Real ones unpack to a few times their size, and a small file that unpacks to
+/// more than this is made to take up time.
+const FIRST_BYTES: u64 = 1 << 30;
+const BYTES_PER_BYTE: u64 = 64;
+/// The same for work.
+const FIRST_WORK: u64 = 1 << 32;
+const WORK_PER_BYTE: u64 = 1 << 10;
+
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
 const TWICE: &str = "is an archive with more than one file of the same name, and only one was read";
 const UNLISTED: &str = "is an archive with files that its list of files leaves out";
+const MORE: &str = "is an archive with something between or behind its files that it does not list";
 /// Longer than the path of any real file.
 const MAX_PATH: usize = 4 << 10;
 /// The contents of a link are the path it leads to.
@@ -78,6 +89,7 @@ pub fn bytes(
 ) -> Value {
     run(name, detectors, limits, |walk| {
         walk.guarded(name, DAMAGED, |walk| {
+            walk.allow(bytes.len() as u64);
             walk.stream(name, &mut Cursor::new(bytes), 0)
         });
         Ok(())
@@ -90,14 +102,15 @@ fn run(
     limits: Limits,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Value {
-    let left = Cell::new(limits.total);
+    let left = Cell::new(limits.total.min(FIRST_BYTES));
     let mut walk = Walk {
         detectors,
         limits,
         left: &left,
         held: 0,
         files: 0,
-        budget: Budget::new(limits.work),
+        budget: Budget::new(limits.work.min(FIRST_WORK)),
+        size: 0,
     };
     for detector in walk.detectors.iter_mut() {
         detector.begin();
@@ -114,6 +127,8 @@ struct Walk<'a, 'b> {
     held: u64,
     files: usize,
     budget: Budget,
+    /// Of the artifact, as far as it was opened.
+    size: u64,
 }
 
 /// Counts what comes through against what may still be read. It fails at the
@@ -136,6 +151,20 @@ impl<R: Read> Read for Metered<'_, R> {
 }
 
 impl Walk<'_, '_> {
+    /// More of the artifact is opened, so more may be done, up to the limits.
+    fn allow(&mut self, size: u64) {
+        let all = |size: u64, first: u64, each: u64, most: u64| {
+            most.min(size.saturating_mul(each).saturating_add(first))
+        };
+        let bytes = |size| all(size, FIRST_BYTES, BYTES_PER_BYTE, self.limits.total);
+        let work = |size| all(size, FIRST_WORK, WORK_PER_BYTE, self.limits.work);
+        let (before, now) = (self.size, self.size.saturating_add(size));
+        self.left
+            .set(self.left.get() + (bytes(now) - bytes(before)));
+        self.budget.allow(work(now) - work(before));
+        self.size = now;
+    }
+
     fn answer(&mut self) -> Value {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         for detector in self.detectors.iter_mut() {
@@ -205,6 +234,7 @@ impl Walk<'_, '_> {
             }
         } else if kind.is_file() {
             let mut file = std::fs::File::open(path)?;
+            self.allow(file.metadata()?.len());
             self.guarded(name, DAMAGED, |walk| walk.stream(name, &mut file, 0));
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
@@ -276,7 +306,7 @@ impl Walk<'_, '_> {
             || ends.last().is_some_and(|end| archive::is_last(bytes, *end));
         if is_zip {
             // What stands before the first file is a file by itself.
-            match self.zip(path, bytes, depth) {
+            match self.zip(path, bytes, ends.last().copied(), depth) {
                 0 => {}
                 _ if bytes.starts_with(b"PK\x03\x04") => self.unread(path, UNLISTED),
                 _ if depth >= self.limits.depth => self.unread(path, PAST_LIMIT),
@@ -323,7 +353,7 @@ impl Walk<'_, '_> {
     }
 
     /// Returns where the first file in it starts.
-    fn zip(&mut self, path: &str, bytes: &[u8], depth: usize) -> usize {
+    fn zip(&mut self, path: &str, bytes: &[u8], end: Option<usize>, depth: usize) -> usize {
         // The list of files is kept in memory, so it is counted before.
         let listed = memchr_count(bytes, b"PK\x01\x02");
         if listed > self.limits.files.saturating_sub(self.files) {
@@ -335,10 +365,14 @@ impl Walk<'_, '_> {
             return 0;
         };
         let list = usize::try_from(archive.central_directory_start()).unwrap_or(usize::MAX);
-        if archive::listed(bytes.get(list..).unwrap_or_default()) != archive.len() {
+        let (count, length) = archive::listed(bytes.get(list..).unwrap_or_default());
+        if count != archive.len() {
             self.unread(path, TWICE);
         }
         let mut start = list.min(bytes.len());
+        // Where each file is, and the list, and what ends it.
+        let mut known = vec![(start, start.saturating_add(length))];
+        known.extend(end.map(|end| (end, archive::behind(bytes, end))));
         for index in 0..archive.len() {
             let name = match archive.name_for_index(index) {
                 Some(Ok(name)) => name.into_owned(),
@@ -347,7 +381,10 @@ impl Walk<'_, '_> {
             match archive.by_index(index) {
                 Ok(mut entry) => {
                     let at = usize::try_from(entry.header_start());
-                    start = start.min(at.unwrap_or(usize::MAX));
+                    let at = at.unwrap_or(usize::MAX);
+                    start = start.min(at);
+                    let behind = entry.data_start().unwrap_or(0) + entry.compressed_size();
+                    known.push((at, usize::try_from(behind).unwrap_or(usize::MAX)));
                     // A folder has no contents, whatever its name.
                     let empty = entry.size() == 0 && entry.compressed_size() <= 2;
                     if empty && entry.is_dir() {
@@ -372,6 +409,9 @@ impl Walk<'_, '_> {
                     self.inner(path, &name, Some(reason), &mut io::empty(), depth);
                 }
             }
+        }
+        if archive::has_more(bytes, start, known) {
+            self.unread(path, MORE);
         }
         start
     }

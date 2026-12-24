@@ -1,13 +1,23 @@
 //! Java classes, from any language that compiles to them. The platform's
 //! cryptography is asked for by name, `Cipher.getInstance("AES/GCM/NoPadding")`,
-//! so the calls are read together with the constants that go into them.
+//! so what matters is which names can get to which call. Each method is followed
+//! by itself (`flow`), and then the program as a whole (`program`).
+
+mod class;
+mod flow;
+mod names;
+mod program;
 
 use super::{
-    algorithms::{bouncy_castle, curve, hash, hmac, named, size, tls, Algorithm},
-    archives, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+    algorithms::{bouncy_castle, curve, named, size, Algorithm},
+    archives, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
-
-use crate::Budget;
+use crate::SPENT;
+use class::{Class, Code, Constant, Member};
+use flow::{follow, types, Call, Flow, Source, Value};
+use names::{choice, meaning, padding};
+use program::{Name, Part, Place, Program};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// These contain every algorithm they offer, which says nothing about use.
 const LIBRARIES: &[&str] = &[
@@ -16,215 +26,76 @@ const LIBRARIES: &[&str] = &[
     "org/conscrypt/",
 ];
 
-/// The Java machine takes no more code in one method.
-const MAX_CODE: usize = 65_535;
-/// How many names of one class are kept. Real classes stay far below.
-const MAX_NAMES: usize = 10_000;
-
 const DAMAGED: &str = "is not a class that can be read";
+const CHOSEN: &str = "an algorithm is chosen when it runs";
+const TEXT: &str = "Ljava/lang/String;";
+const TEXTS: &str = "[Ljava/lang/String;";
 
-#[derive(Clone, Copy)]
-enum Constant<'a> {
-    Text(&'a [u8]),
-    Int(i32),
-    /// The text's index, for a class or a string.
-    Class(u16),
-    String(u16),
-    /// The class's index and the name and type's.
-    Member(u16, u16),
-    NameAndType(u16, u16),
-    Other,
+/// Everything that has to wait until all classes are known.
+#[derive(Default)]
+pub(super) struct Later {
+    program: Program,
+    /// Calls that take a name from somewhere else.
+    asks: Vec<Ask>,
+    /// The classes that these are in.
+    files: Vec<String>,
+    /// Where names of algorithms are written.
+    origins: Vec<Occurrence>,
+    /// Names of algorithms that each archive's code has, for whatever is asked
+    /// for a name that can't be told.
+    choices: BTreeMap<String, BTreeSet<(Algorithm, Name, u32)>>,
+    /// Archives with code that asks for a name that can't be told.
+    open: BTreeSet<String>,
 }
 
-/// Reads big-endian values; `None` once the bytes run out.
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+struct Ask {
+    /// The last part of the class that is asked.
+    on: &'static str,
+    from: Vec<Place>,
+    parameters: BTreeSet<&'static str>,
+    symbol: &'static str,
+    /// The number of the class's path.
+    file: usize,
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let taken = self.bytes.get(self.at..self.at.checked_add(count)?)?;
-        self.at += count;
-        Some(taken)
-    }
-
-    fn u1(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-
-    fn u2(&mut self) -> Option<u16> {
-        Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    fn u4(&mut self) -> Option<u32> {
-        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
-    }
-}
-
-struct Class<'a> {
-    constants: Vec<Constant<'a>>,
-}
-
-impl<'a> Class<'a> {
-    fn constants(reader: &mut Reader<'a>) -> Option<Self> {
-        reader.take(8)?;
-        let count = usize::from(reader.u2()?);
-        let mut constants = vec![Constant::Other];
-        while constants.len() < count {
-            let tag = reader.u1()?;
-            let constant = match tag {
-                1 => {
-                    let length = usize::from(reader.u2()?);
-                    Constant::Text(reader.take(length)?)
-                }
-                3 => Constant::Int(reader.u4()? as i32),
-                5 | 6 => {
-                    reader.take(8)?;
-                    // These two take up two places.
-                    constants.push(Constant::Other);
-                    Constant::Other
-                }
-                7 => Constant::Class(reader.u2()?),
-                8 => Constant::String(reader.u2()?),
-                9..=11 => Constant::Member(reader.u2()?, reader.u2()?),
-                12 => Constant::NameAndType(reader.u2()?, reader.u2()?),
-                4 | 17 | 18 => {
-                    reader.take(4)?;
-                    Constant::Other
-                }
-                15 => {
-                    reader.take(3)?;
-                    Constant::Other
-                }
-                16 | 19 | 20 => {
-                    reader.take(2)?;
-                    Constant::Other
-                }
-                _ => return None,
-            };
-            constants.push(constant);
-        }
-        Some(Self { constants })
-    }
-
-    fn get(&self, index: u16) -> Constant<'a> {
-        let constant = self.constants.get(usize::from(index));
-        constant.copied().unwrap_or(Constant::Other)
-    }
-
-    fn text(&self, index: u16) -> Option<&'a str> {
-        match self.get(index) {
-            Constant::Text(text) => std::str::from_utf8(text).ok(),
-            _ => None,
-        }
-    }
-
-    fn class(&self, index: u16) -> Option<&'a str> {
-        match self.get(index) {
-            Constant::Class(name) => self.text(name),
-            _ => None,
-        }
-    }
-
-    /// The class, name and descriptor of a method.
-    fn method(&self, index: u16) -> Option<(&'a str, &'a str, &'a str)> {
-        let Constant::Member(class, member) = self.get(index) else {
-            return None;
-        };
-        let Constant::NameAndType(name, kind) = self.get(member) else {
-            return None;
-        };
-        Some((self.class(class)?, self.text(name)?, self.text(kind)?))
-    }
-}
+const MAX_CHOICES: usize = 10_000;
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    let mut reader = Reader {
-        bytes: file.bytes,
-        at: 0,
-    };
-    let class = Class::constants(&mut reader).ok_or(DAMAGED)?;
-    let this = reader
-        .take(2)
-        .and_then(|_| class.class(reader.u2()?))
-        .ok_or(DAMAGED)?;
-    if LIBRARIES.iter().any(|library| this.starts_with(library)) {
+    let class = Class::read(file.bytes, file.budget);
+    let class = class.ok_or(if file.budget.is_spent() {
+        SPENT
+    } else {
+        DAMAGED
+    })?;
+    if LIBRARIES
+        .iter()
+        .any(|library| class.name.starts_with(library))
+    {
         into.missed(file.path, LIBRARY);
         return Ok(());
     }
-    let evidence = if into.is_dependency(file.path, this) {
+    let evidence = if into.is_dependency(file.path, class.name) {
         Evidence::DependencyCall
     } else {
         Evidence::OwnCall
     };
-    let seen = |symbol: String| Occurrence {
+    let mut reader = Reading {
+        file,
+        class: &class,
         evidence,
-        location: file.path.to_owned(),
-        symbol,
-        caller: Some(this.replace('/', ".")),
+        method: "",
     };
-    let mut calls = Calls::default();
-    methods(&class, &mut reader, &mut calls, file.budget).ok_or(DAMAGED)?;
-    if calls.left_out {
-        into.missed(file.path, "names more algorithms than are listed");
-    }
-    for found in calls.found {
-        let finding = into.found(found.algorithm, found.function, seen(found.symbol));
-        finding.paddings.extend(found.padding);
-    }
-    let archive = file
-        .path
-        .rsplit_once("!/")
-        .map_or("", |(archive, _)| archive);
-    if calls.chosen_later {
-        into.missed(file.path, "an algorithm is chosen when it runs");
-        if into.keep(archive) {
-            into.chosen_later.insert(archive.to_owned());
+    reader.declare(&mut into.java.program);
+    for method in &class.methods {
+        let Some(code) = &method.code else { continue };
+        reader.method = method.name;
+        match follow(&class, code, method.is_static(), method.kind, file.budget) {
+            Some(flow) => reader.method(into, method, code, &flow).ok_or(SPENT)?,
+            None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
-    for name in calls.names {
-        for algorithm in choice(&name) {
-            let place = Occurrence {
-                evidence: Evidence::LibraryName,
-                ..seen(format!("\"{name}\""))
-            };
-            if !into.keep(archive) || !into.keep(file.path) || !into.keep(this) {
-                into.missed(file.path, MORE_PLACES);
-                continue;
-            }
-            let choices = into.choices.entry(archive.to_owned()).or_default();
-            if choices.len() < MAX_CHOICES {
-                choices.insert((algorithm, place));
-            }
-        }
-    }
-    for name in calls.unknown {
-        into.missed(
-            file.path,
-            format!("asks for {name:?}, which is not a known algorithm"),
-        );
-    }
-    // Bouncy Castle's own classes are algorithms by themselves.
-    for constant in &class.constants {
-        let Constant::Class(name) = constant else {
-            continue;
-        };
-        let Some(name) = class.text(*name) else {
-            continue;
-        };
-        let last = name.rsplit('/').next().unwrap_or(name);
-        let known = if name.starts_with("org/bouncycastle/") {
-            bouncy_castle(last)
-        } else if name.ends_with("/BCryptPasswordEncoder") || name == "org/mindrot/jbcrypt/BCrypt" {
-            named("bcrypt").map(|algorithm| (algorithm, None))
-        } else {
-            None
-        };
-        if let Some((algorithm, function)) = known {
-            into.found(algorithm, function, seen(last.to_owned()));
-        }
-    }
+    reader.choices(into);
+    reader.classes(into);
     Ok(())
 }
 
@@ -245,477 +116,865 @@ impl Cryptography {
     }
 }
 
-struct Found {
-    symbol: String,
-    algorithm: Algorithm,
-    function: Option<&'static str>,
-    padding: Option<&'static str>,
+/// The archive a class is in.
+fn archive(path: &str) -> &str {
+    path.rsplit_once("!/").map_or("", |(archive, _)| archive)
 }
 
-#[derive(Default)]
-struct Calls {
-    found: Vec<Found>,
-    chosen_later: bool,
-    unknown: Vec<String>,
-    /// Texts that no call took by itself.
-    names: Vec<String>,
-    /// There was more than fits in any of these.
-    left_out: bool,
+/// What a call does with the name it is given.
+struct Asked {
+    on: &'static str,
+    /// Which of its arguments the name is, with the object itself as the first.
+    argument: usize,
+    symbol: &'static str,
 }
 
-impl Calls {
-    fn is_full(&mut self) -> bool {
-        let most = self
-            .found
-            .len()
-            .max(self.unknown.len())
-            .max(self.names.len());
-        self.left_out |= most >= MAX_NAMES;
-        self.left_out
+/// Whether a call is given the name of an algorithm.
+fn asks(call: &Call) -> Option<Asked> {
+    const FACTORIES: &[(&str, &str, &str)] = &[
+        ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
+        ("javax/crypto/KEM", "KEM", "KEM.getInstance"),
+        (
+            "javax/crypto/KeyAgreement",
+            "KeyAgreement",
+            "KeyAgreement.getInstance",
+        ),
+        (
+            "javax/crypto/KeyGenerator",
+            "KeyGenerator",
+            "KeyGenerator.getInstance",
+        ),
+        ("javax/crypto/Mac", "Mac", "Mac.getInstance"),
+        (
+            "javax/crypto/SecretKeyFactory",
+            "SecretKeyFactory",
+            "SecretKeyFactory.getInstance",
+        ),
+        (
+            "javax/net/ssl/SSLContext",
+            "SSLContext",
+            "SSLContext.getInstance",
+        ),
+        (
+            "java/security/KeyFactory",
+            "KeyFactory",
+            "KeyFactory.getInstance",
+        ),
+        (
+            "java/security/KeyPairGenerator",
+            "KeyPairGenerator",
+            "KeyPairGenerator.getInstance",
+        ),
+        (
+            "java/security/MessageDigest",
+            "MessageDigest",
+            "MessageDigest.getInstance",
+        ),
+        (
+            "java/security/Signature",
+            "Signature",
+            "Signature.getInstance",
+        ),
+    ];
+    // Others that take a name, by class and method.
+    const OTHERS: &[(&str, &str, &str, &str)] = &[
+        (
+            "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
+            "<init>",
+            "Signature",
+            "JcaContentSignerBuilder",
+        ),
+        (
+            "javax/net/ssl/SSLSocket",
+            "setEnabledProtocols",
+            "SSLContext",
+            "SSLSocket.setEnabledProtocols",
+        ),
+        (
+            "javax/net/ssl/SSLServerSocket",
+            "setEnabledProtocols",
+            "SSLContext",
+            "SSLServerSocket.setEnabledProtocols",
+        ),
+        (
+            "javax/net/ssl/SSLEngine",
+            "setEnabledProtocols",
+            "SSLContext",
+            "SSLEngine.setEnabledProtocols",
+        ),
+        (
+            "javax/net/ssl/SSLParameters",
+            "setProtocols",
+            "SSLContext",
+            "SSLParameters.setProtocols",
+        ),
+    ];
+    if call.name == "getInstance" && call.kind.starts_with("(Ljava/lang/String;") {
+        let factory = FACTORIES.iter().find(|(owner, ..)| *owner == call.owner);
+        return factory.map(|(_, on, symbol)| Asked {
+            on,
+            argument: 0,
+            symbol,
+        });
     }
-}
-
-const MAX_CHOICES: usize = 10_000;
-
-/// A name that can only be meant for Java's cryptography.
-fn choice(name: &str) -> Vec<Algorithm> {
-    let upper = name.to_ascii_uppercase();
-    let on = if upper.starts_with("HMACSHA") || upper == "HMACMD5" {
-        "Mac"
-    } else if upper.starts_with("PBKDF2WITH") {
-        "SecretKeyFactory"
-    } else if upper.contains("WITH") {
-        "Signature"
-    } else if name.contains('/') {
-        "Cipher"
-    } else {
-        // Short names are those of keys, and each is written in one way.
-        const NAMES: &[&str] = &[
-            "AES",
-            "ChaCha20",
-            "ChaCha20-Poly1305",
-            "DES",
-            "DESede",
-            "DSA",
-            "EC",
-            "ECDH",
-            "Ed25519",
-            "Ed448",
-            "EdDSA",
-            "MD5",
-            "RSA",
-            "RSASSA-PSS",
-            "SHA-1",
-            "SHA-256",
-            "SHA-384",
-            "SHA-512",
-            "SHA1",
-            "X25519",
-            "X448",
-            "XDH",
-        ];
-        if !NAMES.contains(&name) {
-            return Vec::new();
-        }
-        if hash(name).is_some() {
-            "MessageDigest"
-        } else {
-            "KeyFactory"
-        }
-    };
-    asked(on, name)
-}
-
-/// Where code asks for whatever name it is given, the names in the same archive
-/// are what it can be given. They are there, and their use isn't shown.
-pub(super) fn choices(into: &mut Cryptography) {
-    let archives = std::mem::take(&mut into.chosen_later);
-    let mut choices = std::mem::take(&mut into.choices);
-    for archive in archives {
-        for (algorithm, place) in choices.remove(&archive).into_iter().flatten() {
-            into.found(algorithm, None, place);
-        }
-    }
-}
-
-fn methods(class: &Class, reader: &mut Reader, calls: &mut Calls, budget: &Budget) -> Option<()> {
-    reader.take(2)?;
-    let interfaces = usize::from(reader.u2()?);
-    reader.take(interfaces * 2)?;
-    // Fields and methods have the same form, and only methods have code.
-    for _ in 0..2 {
-        for _ in 0..reader.u2()? {
-            reader.take(6)?;
-            for _ in 0..reader.u2()? {
-                let name = reader.u2()?;
-                let length = reader.u4()? as usize;
-                let body = reader.take(length)?;
-                if class.text(name) == Some("Code") {
-                    let mut code = Reader { bytes: body, at: 4 };
-                    let length = code.u4()? as usize;
-                    if length > MAX_CODE {
-                        return None;
-                    }
-                    instructions(class, code.take(length)?, calls, budget)?;
-                }
-            }
-        }
-    }
-    Some(())
-}
-
-/// Read the instructions in order, keeping the constants of the statement so
-/// far. That is less than running them, and enough for how these calls are
-/// written: with a constant, or with something only known later.
-fn instructions(class: &Class, code: &[u8], calls: &mut Calls, budget: &Budget) -> Option<()> {
-    let mut strings: Vec<&str> = Vec::new();
-    let mut number = None;
-    // The generators of this method that have no size yet.
-    let mut generators: Vec<Found> = Vec::new();
-    let mut reader = Reader { bytes: code, at: 0 };
-    while reader.at < code.len() {
-        let start = reader.at;
-        let opcode = reader.u1()?;
-        match opcode {
-            // iconst, bipush, sipush
-            0x02..=0x08 => number = Some(i32::from(opcode) - 3),
-            0x10 => number = Some(i32::from(reader.u1()? as i8)),
-            0x11 => number = Some(i32::from(reader.u2()? as i16)),
-            // ldc, ldc_w
-            0x12 | 0x13 => {
-                let index = if opcode == 0x12 {
-                    u16::from(reader.u1()?)
-                } else {
-                    reader.u2()?
-                };
-                match class.get(index) {
-                    Constant::String(text) => {
-                        if let Some(text) = class.text(text) {
-                            budget.spend(text.len())?;
-                            strings.push(text);
-                            if text.len() < 64 && !calls.is_full() {
-                                calls.names.push(text.to_owned());
-                            }
-                        }
-                    }
-                    Constant::Int(value) => number = Some(value),
-                    _ => {}
-                }
-            }
-            // invokevirtual, invokespecial, invokestatic, invokeinterface
-            0xb6..=0xb9 => {
-                let method = class.method(reader.u2()?);
-                if opcode == 0xb9 {
-                    reader.take(2)?;
-                }
-                if let Some((owner, name, kind)) = method {
-                    // Each of these can be looked at once more for this call.
-                    budget.spend(owner.len() + generators.len() + strings.len())?;
-                    let on = owner.rsplit('/').next().unwrap_or(owner);
-                    if name == "getInstance" && kind.starts_with("(Ljava/lang/String;") {
-                        ask(owner, on, &strings, &mut generators, calls);
-                    } else if matches!(name, "initialize" | "init") && kind.starts_with("(I") {
-                        let wanted = on.strip_prefix("Key").map(|_| on);
-                        let bits = number.and_then(size);
-                        let wanted = wanted.map(|on| format!("{on}.getInstance"));
-                        let last = generators.iter_mut().rev();
-                        let of = last.filter(|found| Some(&found.symbol) == wanted.as_ref());
-                        for found in of.take(1) {
-                            found.algorithm = found.algorithm.with(bits);
-                        }
-                    } else if owner == "java/security/spec/ECGenParameterSpec" {
-                        let on = strings.iter().rev().find_map(|text| curve(text));
-                        let last = generators.iter_mut().rev();
-                        for found in last.filter(|found| found.algorithm.name == "EC").take(1) {
-                            found.algorithm = found.algorithm.with(on);
-                        }
-                    }
-                    // A provider made on the way takes nothing from before it.
-                    if !kind.starts_with("()") {
-                        strings.clear();
-                        number = None;
-                    }
-                }
-            }
-            0xba => {
-                reader.take(4)?;
-                strings.clear();
-            }
-            // Storing or returning a value ends the statement.
-            0x36..=0x3a | 0xb3 | 0xb5 => {
-                reader.take(if opcode < 0xb0 { 1 } else { 2 })?;
-                strings.clear();
-                number = None;
-            }
-            0x3b..=0x4e | 0x57 | 0x58 | 0xac..=0xb1 => {
-                strings.clear();
-                number = None;
-            }
-            // tableswitch, lookupswitch
-            0xaa | 0xab => {
-                reader.take((4 - reader.at % 4) % 4 + 4)?;
-                let first = reader.u4()? as i32;
-                let entries = if opcode == 0xaa {
-                    let last = i64::from(reader.u4()? as i32);
-                    usize::try_from(last - i64::from(first) + 1).ok()? * 4
-                } else {
-                    usize::try_from(first).ok()? * 8
-                };
-                reader.take(entries)?;
-            }
-            // wide
-            0xc4 => {
-                let longer = reader.u1()? == 0x84;
-                reader.take(if longer { 4 } else { 2 })?;
-            }
-            0x14 | 0x84 | 0x99..=0xa8 | 0xb2 | 0xb4 | 0xbb | 0xbd | 0xc0 | 0xc1 | 0xc6 | 0xc7 => {
-                reader.take(2)?;
-            }
-            0x15..=0x19 | 0xa9 | 0xbc => {
-                reader.take(1)?;
-            }
-            0xc5 => {
-                reader.take(3)?;
-            }
-            0xc8 | 0xc9 => {
-                reader.take(4)?;
-            }
-            0xca.. => return None,
-            _ => {}
-        }
-        debug_assert!(reader.at > start);
-    }
-    calls.found.append(&mut generators);
-    Some(())
-}
-
-/// One call to `getInstance` with a name.
-fn ask(owner: &str, on: &str, strings: &[&str], generators: &mut Vec<Found>, calls: &mut Calls) {
-    if !matches!(
-        owner,
-        "javax/crypto/Cipher"
-            | "javax/crypto/KEM"
-            | "javax/crypto/KeyAgreement"
-            | "javax/crypto/KeyGenerator"
-            | "javax/crypto/Mac"
-            | "javax/crypto/SecretKeyFactory"
-            | "javax/net/ssl/SSLContext"
-            | "java/security/KeyFactory"
-            | "java/security/KeyPairGenerator"
-            | "java/security/MessageDigest"
-            | "java/security/Signature"
-    ) {
-        return;
-    }
-    let symbol = format!("{on}.getInstance");
-    let mut any = false;
-    // Both names of `strong ? "SHA-512" : "SHA-256"` count.
-    for text in strings {
-        // Real names are short, and longer ones are only looked at to say so.
-        if text.len() > 200 || calls.is_full() {
-            continue;
-        }
-        for algorithm in asked(on, text) {
-            any = true;
-            let generator = on.ends_with("Generator");
-            let found = Found {
-                symbol: symbol.clone(),
-                algorithm,
-                function: generator.then_some("keygen"),
-                padding: (on == "Cipher").then(|| padding(text)).flatten(),
-            };
-            if generator {
-                generators.push(found);
-            } else {
-                calls.found.push(found);
-            }
-        }
-    }
-    match (any, strings.first()) {
-        (true, _) => {}
-        (false, Some(_)) if calls.left_out => {}
-        (false, Some(name)) => calls.unknown.push(shortened(name, 200).into_owned()),
-        (false, None) => calls.chosen_later = true,
-    }
-}
-
-/// What a name means to the class that is asked for it. A signature names two.
-fn asked(on: &str, name: &str) -> Vec<Algorithm> {
-    let upper = name.to_ascii_uppercase();
-    let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
-    match on {
-        "MessageDigest" => hash(name).into_iter().collect(),
-        "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
-        "Signature" => signature(&upper),
-        "Cipher" => cipher(&upper),
-        "Mac" | "KeyGenerator" if upper.starts_with("HMAC") => {
-            hmac(&upper[4..]).into_iter().collect()
-        }
-        "SecretKeyFactory" if upper.starts_with("PBKDF2") => {
-            let prf = upper.strip_prefix("PBKDF2WITHHMAC").and_then(hmac);
-            named("PBKDF2").into_iter().chain(prf).collect()
-        }
-        "KEM" if upper == "DHKEM" => one("HPKE"),
-        "KeyAgreement" if matches!(upper.as_str(), "XDH" | "ECDHC") => one("ECDH"),
-        _ => match upper.as_str() {
-            "AES" => one("AES"),
-            "AESCMAC" | "CMAC" => one("CMAC"),
-            "ARCFOUR" | "RC4" => one("RC4"),
-            "BLOWFISH" => one("Blowfish"),
-            "CHACHA20" => one("ChaCha20"),
-            "DES" => one("DES"),
-            "DESEDE" | "TRIPLEDES" => one("3DES"),
-            "DH" | "DIFFIEHELLMAN" => one("DH"),
-            "DSA" => one("DSA"),
-            "EC" => one("EC"),
-            "ECDH" => one("ECDH"),
-            "ECDSA" => one("ECDSA"),
-            "ED25519" => one("Ed25519"),
-            "ED448" => one("Ed448"),
-            "EDDSA" => one("EdDSA"),
-            "POLY1305" => one("Poly1305"),
-            "RC2" => one("RC2"),
-            "RSA" => one("RSA"),
-            "RSASSA-PSS" => one("RSASSA-PSS"),
-            "SCRYPT" => one("scrypt"),
-            "X25519" => one("X25519"),
-            "X448" => one("X448"),
-            "XDH" => one("ECDH"),
-            _ if upper.starts_with("PBE") => password(&upper),
-            _ if ["ML-KEM", "ML-DSA", "SLH-DSA"]
-                .iter()
-                .any(|family| upper.starts_with(family)) =>
-            {
-                one(&upper)
-            }
-            _ => Vec::new(),
-        },
-    }
-}
-
-fn password(upper: &str) -> Vec<Algorithm> {
-    // PBEWithHmacSHA256AndAES_128 is the second scheme of PKCS #5.
-    let scheme = if upper.contains("HMAC") {
-        "PBES2"
-    } else {
-        "PBES1"
-    };
-    named(scheme).into_iter().collect()
-}
-
-fn cipher(upper: &str) -> Vec<Algorithm> {
-    let mut parts = upper.split('/');
-    let (name, mode) = (parts.next().unwrap_or_default(), parts.next());
-    let padding = parts.next().unwrap_or_default();
-    let (base, bits) = match name.split_once('_') {
-        Some((base, bits)) => (base, bits.parse().ok().and_then(size)),
-        None => (name, None),
-    };
-    let known = match (base, mode) {
-        // Without a mode every provider takes ECB.
-        ("AES", None) => "AES-ECB",
-        ("AES", Some("KW" | "KWP")) => "AES-KW",
-        ("AES", Some(mode)) => {
-            let full = format!("AES-{}", mode.trim_end_matches(char::is_numeric));
-            return named(&full)
-                .or_else(|| named("AES"))
-                .map(|algorithm| algorithm.with(bits))
-                .into_iter()
-                .collect();
-        }
-        ("AESWRAP" | "AESWRAPPAD", _) => "AES-KW",
-        ("RSA", _) if padding.starts_with("OAEP") => "RSAES-OAEP",
-        // Without a padding every provider takes this one.
-        ("RSA", None) => "RSAES-PKCS1",
-        ("RSA", _) if padding == "PKCS1PADDING" => "RSAES-PKCS1",
-        ("RSA", _) => "RSA",
-        ("CHACHA20-POLY1305", _) => "ChaCha20-Poly1305",
-        (other, _) if other.starts_with("PBE") => return password(other),
-        (other, mode) => {
-            let mode = mode.map(|mode| mode.trim_end_matches(char::is_numeric).to_lowercase());
-            return asked("", other)
-                .into_iter()
-                .map(|algorithm| match (&mode, algorithm.primitive) {
-                    (Some(mode), Some("block-cipher")) => algorithm.in_mode(mode),
-                    // Without a mode every provider takes ECB.
-                    (None, Some("block-cipher")) => algorithm.in_mode("ecb"),
-                    _ => algorithm,
-                })
-                .collect();
-        }
-    };
-    named(known)
-        .map(|algorithm| algorithm.with(bits))
-        .into_iter()
-        .collect()
-}
-
-/// The padding a cipher is asked for, in the words of CycloneDX.
-fn padding(name: &str) -> Option<&'static str> {
-    let padding = name.split('/').nth(2)?.to_ascii_uppercase();
-    Some(match padding.as_str() {
-        "NOPADDING" => "raw",
-        // What Java calls PKCS5 is PKCS7 for ciphers with larger blocks.
-        "PKCS5PADDING" | "PKCS7PADDING" => "pkcs7",
-        "PKCS1PADDING" => "pkcs1v15",
-        _ if padding.starts_with("OAEP") => "oaep",
-        _ => "other",
+    let other = OTHERS
+        .iter()
+        .find(|(owner, name, ..)| (*owner, *name) == (call.owner, call.name));
+    let (.., on, symbol) = other?;
+    let first = call.kind[1..].starts_with(TEXT) || call.kind[1..].starts_with(TEXTS);
+    first.then_some(Asked {
+        on,
+        argument: 1,
+        symbol,
     })
 }
 
-fn signature(upper: &str) -> Vec<Algorithm> {
-    let Some((digest, rest)) = upper.split_once("WITH") else {
-        return asked("", upper);
-    };
-    let scheme = match rest {
-        "RSA" => "RSASSA-PKCS1",
-        "RSA/PSS" | "RSAANDMGF1" | "RSASSA-PSS" => "RSASSA-PSS",
-        "DSA" | "DSAINP1363FORMAT" => "DSA",
-        "ECDSA" | "ECDSAINP1363FORMAT" | "PLAIN-ECDSA" => "ECDSA",
-        _ => return Vec::new(),
-    };
-    named(scheme).into_iter().chain(hash(digest)).collect()
+/// One name for a call, and what it means there. `None` if it means nothing.
+fn uses(
+    into: &mut Cryptography,
+    on: &str,
+    name: &str,
+    parameters: &BTreeSet<&'static str>,
+    at: &Occurrence,
+) {
+    let mut sizes: Vec<_> = parameters.iter().copied().map(Some).collect();
+    if sizes.is_empty() {
+        sizes.push(None);
+    }
+    for algorithm in meaning(on, name) {
+        for size in &sizes {
+            let function = on.ends_with("Generator").then_some("keygen");
+            let finding = into.found(algorithm.with(*size), function, at.clone());
+            if on == "Cipher" {
+                finding.paddings.extend(padding(name));
+            }
+            if on == "SSLContext" {
+                finding.versions.extend(version(name));
+            }
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The version that the name of a protocol says.
+fn version(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "SSLv3" => "SSL 3.0",
+        "TLSv1" => "1.0",
+        "TLSv1.1" => "1.1",
+        "TLSv1.2" => "1.2",
+        "TLSv1.3" => "1.3",
+        _ => return None,
+    })
+}
 
-    fn names(on: &str, name: &str) -> Vec<String> {
-        asked(on, name)
-            .into_iter()
-            .map(Algorithm::full_name)
-            .collect()
+/// Whether a text can only be the name of an algorithm or protocol.
+fn is_name(text: &str) -> bool {
+    text.len() < 64
+        && (!choice(text).is_empty() || version(text).is_some() || matches!(text, "TLS" | "SSL"))
+}
+
+/// Methods that give back a text they were given, and which one. Some give back
+/// something else if there is one, and those are open.
+fn passes(call: &Call) -> Option<(usize, bool)> {
+    Some(match (call.owner, call.name, call.arguments.len()) {
+        (
+            "java/lang/String",
+            "toString" | "trim" | "strip" | "intern" | "toUpperCase" | "toLowerCase",
+            1..=2,
+        )
+        | ("java/lang/String", "valueOf", 1)
+        | ("java/util/Objects", "requireNonNull", 1..=2)
+        | ("java/util/Objects", "toString", 1)
+        | ("java/lang/Object", "clone" | "toString", 1)
+        | (TEXTS, "clone", 1) => (0, false),
+        ("java/lang/System", "getProperty", 2)
+        | ("java/util/Objects", "requireNonNullElse" | "toString", 2) => (1, true),
+        ("java/util/Properties", "getProperty", 3) | ("java/util/Map", "getOrDefault", 3) => {
+            (2, true)
+        }
+        _ => return None,
+    })
+}
+
+/// Reads one class.
+struct Reading<'a, 'b> {
+    file: &'b File<'b>,
+    class: &'b Class<'a>,
+    evidence: Evidence,
+    /// The method that is being read.
+    method: &'a str,
+}
+
+/// Where the texts of a value come from.
+#[derive(Default)]
+struct From<'a> {
+    texts: BTreeSet<&'a str>,
+    /// And whether each is an array.
+    places: BTreeSet<(Place, bool)>,
+    open: bool,
+}
+
+/// A method, and what is known of its arrays.
+struct Followed<'a, 'b> {
+    of: &'b Member<'a>,
+    flow: &'b Flow<'a>,
+    /// The types of its parameters, with the object itself as the first.
+    parameters: Vec<&'a str>,
+    /// Where arrays that were made here are given to, by where they were made.
+    /// Others can put something into them there.
+    given: BTreeMap<u32, BTreeSet<Place>>,
+    /// Arrays that something unknown can write into.
+    loose: BTreeSet<u32>,
+}
+
+impl<'a> Reading<'a, '_> {
+    fn seen(&self, symbol: &str, line: Option<u32>) -> Occurrence {
+        let class = self.class.name.replace('/', ".");
+        let caller = match self.method {
+            "" => class,
+            method => format!("{class}.{method}"),
+        };
+        Occurrence {
+            evidence: self.evidence,
+            location: self.file.path.to_owned(),
+            line,
+            symbol: symbol.to_owned(),
+            caller: Some(caller),
+        }
     }
 
-    #[test]
-    fn the_names_java_uses_are_understood() {
-        for (on, name, expected) in [
-            ("Cipher", "AES/GCM/NoPadding", &["AES-GCM"][..]),
-            ("Cipher", "AES_256/GCM/NoPadding", &["AES-GCM-256"]),
-            ("Cipher", "AES", &["AES-ECB"]),
-            (
-                "Cipher",
-                "RSA/ECB/OAEPWithSHA-256AndMGF1Padding",
-                &["RSAES-OAEP"],
-            ),
-            ("Cipher", "RSA", &["RSAES-PKCS1"]),
-            ("Cipher", "DESede/CBC/PKCS5Padding", &["3DES-CBC"]),
-            ("Cipher", "PBEWithHmacSHA256AndAES_128", &["PBES2"]),
-            ("Mac", "HmacSHA256", &["HMAC-SHA-256"]),
-            ("MessageDigest", "SHA-1", &["SHA-1"]),
-            ("Signature", "SHA256withECDSA", &["ECDSA", "SHA-256"]),
-            ("Signature", "Ed25519", &["Ed25519"]),
-            (
-                "SecretKeyFactory",
-                "PBKDF2WithHmacSHA512",
-                &["PBKDF2", "HMAC-SHA-512"],
-            ),
-            ("KeyPairGenerator", "ML-KEM-768", &["ML-KEM-768"]),
-            ("SSLContext", "TLSv1.3", &["TLS"]),
-            ("Cipher", "SunJCE", &[]),
-        ] {
-            assert_eq!(names(on, name), expected, "{on} {name}");
+    /// `None` when nothing more is kept.
+    fn place(
+        &self,
+        program: &mut Program,
+        (class, name, kind): (&str, &str, &str),
+        part: Part,
+    ) -> Option<Place> {
+        let budget = self.file.budget;
+        budget.spend(1 + (class.len() + name.len() + kind.len()) / 4)?;
+        if program.is_full() {
+            return None;
         }
+        Some(Place {
+            class: program.number(class),
+            name: program.number(name),
+            kind: program.number(kind),
+            part,
+        })
+    }
+
+    fn declare(&self, program: &mut Program) {
+        if program.is_full() {
+            return;
+        }
+        let class = program.number(self.class.name);
+        let above = self.class.above.iter().map(|name| program.number(name));
+        let above = above.collect();
+        program.class(class, above);
+        for member in self.class.fields.iter().chain(&self.class.methods) {
+            let about_texts = member.kind.contains(TEXT);
+            if about_texts && !program.is_full() {
+                let (name, kind) = (program.number(member.name), program.number(member.kind));
+                let is_field = !member.kind.starts_with('(');
+                program.declare(class, name, kind, !is_field && member.is_open());
+                // Whoever starts the program calls this one.
+                if member.name == "main" && member.kind == "([Ljava/lang/String;)V" {
+                    program.opens(Place {
+                        class,
+                        name,
+                        kind,
+                        part: Part::Parameter(0),
+                    });
+                }
+            }
+        }
+        // A method that is passed on is called with who knows what.
+        for constant in &self.class.constants {
+            let Constant::Handle(member) = constant else {
+                continue;
+            };
+            let Some((owner, name, kind)) = self.class.member(*member) else {
+                continue;
+            };
+            for (index, _) in texts_of(kind) {
+                // It isn't known here whether there is an object before them.
+                for index in [index, index + 1] {
+                    let part = Part::Parameter(index);
+                    let Some(place) = self.place(program, (owner, name, kind), part) else {
+                        return;
+                    };
+                    program.opens(place);
+                }
+            }
+        }
+    }
+
+    /// Everything a value can be, seen from outside of its method.
+    fn from(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+    ) -> From<'a> {
+        let mut from = From::default();
+        let whole = self.sources(program, method, value, &mut from);
+        from.open |= whole.is_none();
+        from
+    }
+
+    /// `None` when that is too much work.
+    fn sources(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        from: &mut From<'a>,
+    ) -> Option<()> {
+        let budget = self.file.budget;
+        let mut waiting: Vec<Source> = value.sources().collect();
+        let mut seen = BTreeSet::new();
+        budget.spend(waiting.len())?;
+        while let Some(source) = waiting.pop() {
+            if !seen.insert(source) {
+                continue;
+            }
+            match source {
+                Source::Nothing => {}
+                Source::Unknown | Source::Number(_) => from.open = true,
+                Source::Text(text) => {
+                    from.texts.insert(text);
+                }
+                Source::Parameter(_) | Source::Field(..) => {
+                    from.places.insert(self.held(program, method, source)?);
+                }
+                Source::Made(at) => {
+                    let given = method.given.get(&at).into_iter().flatten();
+                    from.places.extend(given.map(|place| (*place, false)));
+                    from.open |= method.loose.contains(&at);
+                    let items = method.flow.items.get(&at);
+                    if let Some(items) = items {
+                        let before = waiting.len();
+                        waiting.extend(items.sources());
+                        budget.spend(waiting.len() - before)?;
+                    }
+                    let call = method.flow.calls.get(&at);
+                    let Some(call) = call.filter(|call| !call.owner.is_empty()) else {
+                        from.open |= items.is_none();
+                        continue;
+                    };
+                    if let Some((index, open)) = passes(call) {
+                        from.open |= open;
+                        let before = waiting.len();
+                        waiting.extend(call.arguments[index].sources());
+                        budget.spend(waiting.len() - before)?;
+                        continue;
+                    }
+                    from.places.insert(self.returned(program, call)?);
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// The place of a parameter or a field, and whether it is an array.
+    fn held(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        source: Source<'a>,
+    ) -> Option<(Place, bool)> {
+        match source {
+            Source::Parameter(index) => {
+                let own = (self.class.name, method.of.name, method.of.kind);
+                let place = self.place(program, own, Part::Parameter(index))?;
+                let kind = method.parameters.get(usize::from(index));
+                Some((place, kind == Some(&TEXTS)))
+            }
+            Source::Field(class, name, kind) => {
+                let place = self.place(program, (class, name, kind), Part::Field)?;
+                Some((place, kind == TEXTS))
+            }
+            _ => None,
+        }
+    }
+
+    /// The place of what a call gives back, and whether it is an array.
+    fn returned(&self, program: &mut Program, call: &Call) -> Option<(Place, bool)> {
+        let of = (call.owner, call.name, call.kind);
+        let place = self.place(program, of, Part::Returned)?;
+        Some((place, call.kind.ends_with(")[Ljava/lang/String;")))
+    }
+
+    /// The parameters of a call that get texts, or arrays of them.
+    fn given(&self, program: &mut Program, call: &Call<'a>) -> Option<Vec<(usize, Place, bool)>> {
+        self.file.budget.spend(1 + call.kind.len() / 4)?;
+        // The types leave out the object itself.
+        let offset = call.arguments.len() - types(call.kind).map_or(0, |(all, _)| all.len());
+        let mut given = Vec::new();
+        for (index, kind) in texts_of(call.kind) {
+            let index = index + u16::try_from(offset).ok()?;
+            let of = (call.owner, call.name, call.kind);
+            let place = self.place(program, of, Part::Parameter(index))?;
+            given.push((usize::from(index), place, kind == TEXTS));
+        }
+        Some(given)
+    }
+
+    /// `None` when it is too much work.
+    fn method(
+        &self,
+        into: &mut Cryptography,
+        of: &Member<'a>,
+        code: &Code,
+        flow: &Flow<'a>,
+    ) -> Option<()> {
+        let budget = self.file.budget;
+        budget.spend(of.kind.len())?;
+        let (parameters, back) = types(of.kind)?;
+        let own = (!of.is_static()).then_some("L;");
+        let mut method = Followed {
+            of,
+            flow,
+            parameters: own.into_iter().chain(parameters).collect(),
+            given: BTreeMap::new(),
+            loose: BTreeSet::new(),
+        };
+        self.arrays(into, &mut method)?;
+        let method = method;
+        let parameters = parameters_of(flow);
+        let line = |at: u32| line(code, at);
+        for (at, call) in &flow.calls {
+            if into.java.program.is_full() {
+                break;
+            }
+            budget.spend(1 + self.file.path.len() / 16)?;
+            if call.owner.is_empty() {
+                // It makes an object for an interface, with one method.
+                let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
+                if let Some(made) = made.and_then(|made| made.strip_suffix(';')) {
+                    let program = &mut into.java.program;
+                    let (class, name) = (program.number(made), program.number(call.name));
+                    program.made_later(class, name);
+                }
+                continue;
+            }
+            if let Some(asked) = asks(call) {
+                let value = &call.arguments[asked.argument];
+                let from = self.from(&mut into.java.program, &method, value);
+                let parameters = parameters.get(at).cloned().unwrap_or_default();
+                self.ask(into, &asked, from, parameters, line(*at));
+                continue;
+            }
+            if is_platform(call.owner) {
+                continue;
+            }
+            for (index, to, is_array) in self.given(&mut into.java.program, call)? {
+                let value = &call.arguments[index];
+                self.flows(into, &method, value, (to, is_array), line(*at));
+            }
+        }
+        for ((class, name, kind), value) in &flow.fields {
+            budget.spend(1 + self.file.path.len() / 16)?;
+            if is_text(kind) {
+                let program = &mut into.java.program;
+                let Some(to) = self.place(program, (class, name, kind), Part::Field) else {
+                    break;
+                };
+                self.flows(into, &method, value, (to, *kind == TEXTS), None);
+            }
+        }
+        self.puts(into, &method);
+        if let Some(value) = flow.returned.as_ref().filter(|_| is_text(back)) {
+            let own = (self.class.name, of.name, of.kind);
+            if let Some(to) = self.place(&mut into.java.program, own, Part::Returned) {
+                self.flows(into, &method, value, (to, back == TEXTS), None);
+            }
+        }
+        (!budget.is_spent()).then_some(())
+    }
+
+    /// See who else has the arrays of a method, and can put something into them.
+    fn arrays(&self, into: &mut Cryptography, method: &mut Followed<'a, '_>) -> Option<()> {
+        let program = &mut into.java.program;
+        let flow = method.flow;
+        let mut give = |value: &Value, place: Place| {
+            self.file.budget.spend(value.sources().count())?;
+            for source in value.sources() {
+                if let Source::Made(at) = source {
+                    method.given.entry(at).or_default().insert(place.put());
+                }
+            }
+            Some(())
+        };
+        let mut loose = Vec::new();
+        for call in flow.calls.values() {
+            if call.owner.is_empty() || is_platform(call.owner) || program.is_full() {
+                continue;
+            }
+            for (index, place, is_array) in self.given(program, call)? {
+                if is_array {
+                    give(&call.arguments[index], place)?;
+                }
+            }
+            // What gets it as something else can still know it for an array.
+            let kinds = types(call.kind).map_or(Vec::new(), |(kinds, _)| kinds);
+            let own = call.arguments.len() - kinds.len();
+            for (kind, value) in kinds.iter().zip(&call.arguments[own..]) {
+                if matches!(*kind, "Ljava/lang/Object;" | "[Ljava/lang/Object;") {
+                    loose.push(value);
+                }
+            }
+        }
+        for ((class, name, kind), value) in &flow.fields {
+            if program.is_full() {
+                break;
+            }
+            if *kind == TEXTS {
+                give(
+                    value,
+                    self.place(program, (class, name, kind), Part::Field)?,
+                )?;
+            }
+        }
+        for value in loose {
+            self.file.budget.spend(value.sources().count())?;
+            for source in value.sources() {
+                match source {
+                    Source::Made(at) => {
+                        method.loose.insert(at);
+                    }
+                    Source::Parameter(_) | Source::Field(..) if !program.is_full() => {
+                        let (place, is_array) = self.held(program, method, source)?;
+                        if is_array {
+                            program.opens(place);
+                            program.opens(place.put());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// What the method puts into arrays that others have too.
+    fn puts(&self, into: &mut Cryptography, method: &Followed<'a, '_>) {
+        let mut puts = Vec::new();
+        for (array, value) in &method.flow.puts {
+            let to = self.held(&mut into.java.program, method, *array);
+            puts.extend(to.map(|to| (to, value)));
+        }
+        for (at, value) in &method.flow.items {
+            let Some(call) = method.flow.calls.get(at) else {
+                continue;
+            };
+            let program = &mut into.java.program;
+            match passes(call) {
+                // It has the array that it gives back from somewhere else.
+                Some((index, _)) if call.name != "clone" => {
+                    let from = self.from(program, method, &call.arguments[index]);
+                    puts.extend(from.places.into_iter().map(|to| (to, value)));
+                }
+                Some(_) => {}
+                None if is_platform(call.owner) => {}
+                None => puts.extend(self.returned(program, call).map(|to| (to, value))),
+            }
+        }
+        for ((place, is_array), value) in puts {
+            if is_array {
+                self.flows(into, method, value, (place, false), None);
+                self.flows(into, method, value, (place.put(), false), None);
+            }
+        }
+        if let Some(value) = &method.flow.lost {
+            let from = self.from(&mut into.java.program, method, value);
+            if from.texts.iter().any(|text| is_name(text)) {
+                self.chosen(into);
+            }
+        }
+    }
+
+    /// A value gets to a place outside of its method, which can be an array.
+    fn flows(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        (to, is_array): (Place, bool),
+        line: Option<u32>,
+    ) {
+        if into.java.program.is_full() {
+            return;
+        }
+        let from = self.from(&mut into.java.program, method, value);
+        for (place, was_array) in from.places {
+            let program = &mut into.java.program;
+            program.flows(place, to);
+            if is_array && was_array {
+                // Both have the same array.
+                program.flows(to.put(), place);
+                program.flows(to.put(), place.put());
+            }
+        }
+        let mut open = from.open;
+        for text in from.texts {
+            if !is_name(text) {
+                open = true;
+                continue;
+            }
+            if let Some(origin) = self.origin(into, line) {
+                let text = into.java.program.number(text);
+                into.java.program.writes((text, origin), to);
+            }
+        }
+        if open {
+            into.java.program.opens(to);
+        }
+    }
+
+    /// A number for where the names in this method are written.
+    fn origin(&self, into: &mut Cryptography, line: Option<u32>) -> Option<u32> {
+        let seen = self.seen("", line);
+        if into.java.origins.last() != Some(&seen) {
+            let size = seen.location.len() + seen.caller.as_ref().map_or(0, String::len);
+            if !into.keep(size + size_of::<Occurrence>()) {
+                into.missed(self.file.path, super::MORE_PLACES);
+                return None;
+            }
+            into.java.origins.push(seen);
+        }
+        u32::try_from(into.java.origins.len() - 1).ok()
+    }
+
+    fn ask(
+        &self,
+        into: &mut Cryptography,
+        asked: &Asked,
+        from: From,
+        parameters: BTreeSet<&'static str>,
+        line: Option<u32>,
+    ) {
+        for text in &from.texts {
+            // Real names are short, and longer ones are only named as not known.
+            if text.len() > 200 || meaning(asked.on, text).is_empty() {
+                let name = shortened(text, 200);
+                let reason = format!("asks for {name:?}, which is not a known algorithm");
+                into.missed(self.file.path, reason);
+                continue;
+            }
+            let at = self.seen(asked.symbol, line);
+            uses(into, asked.on, text, &parameters, &at);
+        }
+        if from.places.is_empty() && !from.open && !from.texts.is_empty() {
+            return;
+        }
+        let mut size = from.places.len() * size_of::<Place>() + size_of::<Ask>();
+        let is_new = into.java.files.last().map(String::as_str) != Some(self.file.path);
+        if is_new {
+            size += self.file.path.len();
+        }
+        let is_kept = !from.places.is_empty() && into.keep(size);
+        if from.open || !is_kept {
+            self.chosen(into);
+        }
+        if !is_kept {
+            return;
+        }
+        if is_new {
+            into.java.files.push(self.file.path.to_owned());
+        }
+        into.java.asks.push(Ask {
+            on: asked.on,
+            from: from.places.into_iter().map(|(place, _)| place).collect(),
+            parameters,
+            symbol: asked.symbol,
+            file: into.java.files.len() - 1,
+        });
+    }
+
+    fn chosen(&self, into: &mut Cryptography) {
+        into.missed(self.file.path, CHOSEN);
+        let archive = archive(self.file.path);
+        if !into.java.open.contains(archive) && into.keep(archive.len()) {
+            into.java.open.insert(archive.to_owned());
+        }
+    }
+
+    /// Texts that something else in the archive can take for a name.
+    fn choices(&mut self, into: &mut Cryptography) {
+        self.method = "";
+        for constant in &self.class.constants {
+            let Constant::String(text) = constant else {
+                continue;
+            };
+            let Some(text) = self.class.text(*text).filter(|text| text.len() < 64) else {
+                continue;
+            };
+            for algorithm in choice(text) {
+                let archive = archive(self.file.path);
+                let known = into.java.choices.get(archive).map_or(0, BTreeSet::len);
+                if known >= MAX_CHOICES || !into.keep(archive.len() + 32) {
+                    into.missed(self.file.path, "names more algorithms than are listed");
+                    return;
+                }
+                if let Some(origin) = self.origin(into, None) {
+                    let text = into.java.program.number(text);
+                    let choices = into.java.choices.entry(archive.to_owned()).or_default();
+                    choices.insert((algorithm, text, origin));
+                }
+            }
+        }
+    }
+
+    /// Bouncy Castle's own classes are algorithms by themselves.
+    fn classes(&self, into: &mut Cryptography) {
+        for constant in &self.class.constants {
+            let Constant::Class(name) = constant else {
+                continue;
+            };
+            let Some(name) = self.class.text(*name) else {
+                continue;
+            };
+            let last = name.rsplit('/').next().unwrap_or(name);
+            let known = if name.starts_with("org/bouncycastle/") {
+                bouncy_castle(last)
+            } else if name.ends_with("/BCryptPasswordEncoder")
+                || name == "org/mindrot/jbcrypt/BCrypt"
+            {
+                named("bcrypt").map(|algorithm| (algorithm, None))
+            } else {
+                None
+            };
+            if let Some((algorithm, function)) = known {
+                into.found(algorithm, function, self.seen(last, None));
+            }
+        }
+    }
+}
+
+fn is_text(kind: &str) -> bool {
+    matches!(kind, TEXT | TEXTS)
+}
+
+/// The parameters that are texts, by their place among all.
+fn texts_of(kind: &str) -> Vec<(u16, &str)> {
+    let parameters = types(kind).map(|(parameters, _)| parameters);
+    let all = (0..).zip(parameters.into_iter().flatten());
+    all.filter(|(_, kind)| is_text(kind)).collect()
+}
+
+/// Nothing of the platform keeps a name and gives it back later.
+fn is_platform(class: &str) -> bool {
+    ["java/", "javax/", "kotlin/", "scala/"]
+        .iter()
+        .any(|platform| class.starts_with(platform))
+}
+
+/// The line of the source that a place in the code is from.
+fn line(code: &Code, at: u32) -> Option<u32> {
+    let after = code
+        .lines
+        .partition_point(|(start, _)| u32::from(*start) <= at);
+    let (_, line) = code.lines.get(after.checked_sub(1)?)?;
+    Some((*line).into())
+}
+
+/// The sizes and curves that are set on what each call made.
+fn parameters_of(flow: &Flow) -> BTreeMap<u32, BTreeSet<&'static str>> {
+    let mut found: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
+    // Curves and sizes that are objects of their own.
+    let mut objects: BTreeMap<u32, BTreeSet<&'static str>> = BTreeMap::new();
+    let made = |value: &Value| -> Vec<u32> {
+        let places = value.sources().filter_map(|source| match source {
+            Source::Made(at) => Some(at),
+            _ => None,
+        });
+        places.collect()
+    };
+    let sizes = |value: &Value| -> BTreeSet<&'static str> {
+        let known = value.sources().filter_map(|source| match source {
+            Source::Number(number) => size(number),
+            Source::Text(text) => curve(text),
+            _ => None,
+        });
+        known.collect()
+    };
+    for call in flow.calls.values() {
+        let known = matches!(
+            call.owner,
+            "java/security/spec/ECGenParameterSpec" | "java/security/spec/RSAKeyGenParameterSpec"
+        );
+        if known && call.name == "<init>" && call.arguments.len() > 1 {
+            for at in made(&call.arguments[0]) {
+                objects
+                    .entry(at)
+                    .or_default()
+                    .extend(sizes(&call.arguments[1]));
+            }
+        }
+    }
+    for call in flow.calls.values() {
+        let sets = matches!(
+            (call.owner, call.name),
+            ("java/security/KeyPairGenerator", "initialize")
+                | ("javax/crypto/KeyGenerator", "init")
+        );
+        if !sets || call.arguments.len() < 2 {
+            continue;
+        }
+        let mut all = sizes(&call.arguments[1]);
+        for object in made(&call.arguments[1]) {
+            all.extend(objects.get(&object).into_iter().flatten());
+        }
+        for at in made(&call.arguments[0]) {
+            found.entry(at).or_default().extend(&all);
+        }
+    }
+    found
+}
+
+/// Once all classes are known, see which names get to the calls that take one.
+pub(super) fn finish(into: &mut Cryptography) {
+    let later = std::mem::take(&mut into.java);
+    let mut followed = later.program.follow();
+    let mut open = later.open;
+    for ask in &later.asks {
+        let file = &later.files[ask.file];
+        let mut is_open = false;
+        for place in &ask.from {
+            let texts = followed.texts(*place);
+            is_open |= texts.open;
+            for (text, origin) in texts.written {
+                // Each is written down with its whole path.
+                let origin = &later.origins[origin as usize];
+                if followed.spend(64 + origin.location.len()).is_none() {
+                    is_open = true;
+                    break;
+                }
+                let at = Occurrence {
+                    symbol: ask.symbol.to_owned(),
+                    ..origin.clone()
+                };
+                uses(into, ask.on, later.program.name(text), &ask.parameters, &at);
+            }
+        }
+        if is_open {
+            into.missed(file, CHOSEN);
+            open.insert(archive(file).to_owned());
+        }
+    }
+    // The names in the same archive are what such a call can be given. They are
+    // there, and their use isn't shown.
+    for (algorithm, text, origin) in open
+        .iter()
+        .filter_map(|archive| later.choices.get(archive))
+        .flatten()
+    {
+        let place = Occurrence {
+            evidence: Evidence::LibraryName,
+            symbol: format!("\"{}\"", later.program.name(*text)),
+            ..later.origins[*origin as usize].clone()
+        };
+        into.found(*algorithm, None, place);
     }
 }

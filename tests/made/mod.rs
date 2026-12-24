@@ -27,6 +27,24 @@ pub fn renamed(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
     bytes
 }
 
+/// The same without this file in the list at the end. The file itself stays.
+pub fn unlisted(mut bytes: Vec<u8>, name: &str) -> Vec<u8> {
+    let end = bytes.len() - 22;
+    let whole = 46 + name.len();
+    let at = (0..end)
+        .find(|at| {
+            bytes[*at..].starts_with(b"PK\x01\x02") && bytes[at + 46..].starts_with(name.as_bytes())
+        })
+        .unwrap();
+    for (place, less) in [(8, 1), (10, 1), (12, whole)] {
+        let field = &mut bytes[end + place..end + place + 2];
+        let value = u16::from_le_bytes([field[0], field[1]]) - less as u16;
+        field.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes.drain(at..at + whole);
+    bytes
+}
+
 pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut out = GzEncoder::new(Vec::new(), Compression::fast());
     out.write_all(bytes).unwrap();
@@ -115,13 +133,56 @@ impl Class {
         vec![0xb8, high, low]
     }
 
-    pub fn build(mut self, name: &str, methods: &[Vec<u8>]) -> Vec<u8> {
+    /// The instructions that take the text in a field, and put one there.
+    pub fn field(&mut self, class: &str, name: &str) -> [Vec<u8>; 2] {
+        let class = self.class(class);
+        let (name, kind) = (self.text(name), self.text("Ljava/lang/String;"));
+        let member = self.add(12, &[name.to_be_bytes(), kind.to_be_bytes()].concat());
+        let field = self.add(9, &[class.to_be_bytes(), member.to_be_bytes()].concat());
+        let [high, low] = field.to_be_bytes();
+        [vec![0xb2, high, low], vec![0xb3, high, low]]
+    }
+
+    /// The instruction that makes an array of texts.
+    pub fn array(&mut self) -> Vec<u8> {
+        let [high, low] = self.class("java/lang/String").to_be_bytes();
+        vec![0xbd, high, low]
+    }
+
+    pub fn build(self, name: &str, methods: &[Vec<u8>]) -> Vec<u8> {
+        self.build_with(name, "()V", 4, &[], methods)
+    }
+
+    /// With methods of this type, and with these interfaces.
+    pub fn build_with(
+        mut self,
+        name: &str,
+        kind: &str,
+        locals: u16,
+        interfaces: &[&str],
+        methods: &[Vec<u8>],
+    ) -> Vec<u8> {
         let this = self.class(name);
-        let (code, method, kind) = (self.text("Code"), self.text("m"), self.text("()V"));
+        let (code, method, kind) = (self.text("Code"), self.text("m"), self.text(kind));
+        let mut known: Vec<(&str, u16)> = Vec::new();
+        let mut above = Vec::new();
+        for interface in interfaces {
+            let index = match known.iter().find(|(name, _)| name == interface) {
+                Some((_, index)) => *index,
+                None => self.class(interface),
+            };
+            known.truncate(8);
+            known.insert(0, (interface, index));
+            above.extend(index.to_be_bytes());
+        }
         let mut out = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
         out.extend((self.count + 1).to_be_bytes());
         out.extend(&self.constants);
-        for value in [1, this, this, 0, 0, methods.len() as u16] {
+        for value in [1, this, this, interfaces.len() as u16] {
+            out.extend(value.to_be_bytes());
+        }
+        out.extend(above);
+        for value in [0, methods.len() as u16] {
             out.extend(value.to_be_bytes());
         }
         for instructions in methods {
@@ -129,7 +190,8 @@ impl Class {
                 out.extend(value.to_be_bytes());
             }
             out.extend((instructions.len() as u32 + 12).to_be_bytes());
-            out.extend([0, 4, 0, 4]);
+            out.extend([0, 4]);
+            out.extend(locals.to_be_bytes());
             out.extend((instructions.len() as u32).to_be_bytes());
             out.extend(instructions);
             out.extend([0; 4]);

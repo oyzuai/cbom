@@ -16,6 +16,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -387,6 +388,48 @@ fn a_zip_that_names_two_files_the_same_says_so() {
 }
 
 #[test]
+fn what_a_zip_does_not_list_is_named() {
+    let files = [
+        ("a.txt", &b"hello"[..]),
+        ("H.class", &md5()),
+        ("b.txt", b"hello"),
+    ];
+    let whole = zip(&files);
+    is_found("a.jar", &whole);
+    for name in ["H.class", "a.txt", "b.txt"] {
+        let reason = if name == "a.txt" {
+            // Too small to hold anything between others, but not at the start.
+            "leaves out"
+        } else if name == "b.txt" {
+            continue;
+        } else {
+            "between or behind"
+        };
+        is_reported("a.jar", &made::unlisted(whole.clone(), name), reason);
+    }
+    let last = zip(&[files[0], files[1]]);
+    is_reported(
+        "a.jar",
+        &made::unlisted(last, "H.class"),
+        "between or behind",
+    );
+    let plain = zip(&files[..1]);
+    let clean = |bytes: &[u8]| state(&scan("a.zip", bytes, Limits::default())) == "covered";
+    assert!(clean(&plain));
+    assert!(clean(&[&plain[..], &[0; 500]].concat()));
+    is_reported("a.zip", &[&plain[..], &md5()].concat(), "between or behind");
+    // A remark about the whole archive, which is no place for a program either.
+    let with_remark = |remark: &[u8]| {
+        let mut bytes = plain.clone();
+        let at = bytes.len() - 2;
+        bytes[at..].copy_from_slice(&(remark.len() as u16).to_le_bytes());
+        [&bytes[..], remark].concat()
+    };
+    assert!(clean(&with_remark(&[b'a'; 200])));
+    is_reported("a.zip", &with_remark(&md5()), "between or behind");
+}
+
+#[test]
 fn folders_and_links_with_contents_are_files() {
     let bytes = zip(&[("a/A.class_", &md5())]);
     is_found(
@@ -513,6 +556,20 @@ fn a_cryptography_library_is_not_a_library_without_cryptography() {
 
 #[test]
 fn text_that_names_cryptography_in_any_way_says_so() {
+    is_reported(
+        "id3.conf",
+        b"ID3=1\nssl_ciphers AES128;\n",
+        "names cryptography",
+    );
+    for text in ["<html>once on a time = 1</html>", "<p title='on'>=</p>"] {
+        let answer = scan("page.html", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    let manual = gzip(b".TH ls 1\n");
+    assert_eq!(
+        state(&scan("ls.1.gz", &manual, Limits::default())),
+        "covered"
+    );
     for text in [
         "algorithm: SHA-256\n",
         "signature: HmacSHA1\n",
@@ -540,6 +597,17 @@ fn text_that_names_cryptography_in_any_way_says_so() {
             "page.html",
             "<script>crypto.subtle.digest('SHA-1', x)</script>",
         ),
+        ("page.html", "<html><ScRiPt>crypto.subtle</ScRiPt></html>"),
+        ("page.html", "<body onLoad = \"crypto.subtle\"></body>"),
+        ("page.html", "<a href='JavaScript:crypto.subtle'>x</a>"),
+        ("a.svg", "<svg:script>crypto.subtle</svg:script>"),
+        // They begin like a picture or a sound, or are called documentation.
+        ("poly.js", "GIF89a=1;crypto.createHash('md5')\n"),
+        ("id3.py", "ID3 = 1\nimport hashlib\n"),
+        ("LICENSE", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
+        ("x.css", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
+        ("tool.map", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
+        ("a.d.ts", "#!/usr/bin/env node\nrequire('crypto')\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
     }
@@ -614,10 +682,24 @@ fn a_link_out_of_a_folder_is_named() {
     );
 }
 
+#[test]
+fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
+    let mut detector = Cryptography::new([]);
+    // 2.4 GB of nothing.
+    let one = gzip(&gzip(&vec![0; 200 << 20]));
+    let bytes = tar(&[("a.gz", b'0', &one[..]); 12]);
+    assert!(bytes.len() < 1 << 20);
+    let answer = walk::bytes(&bytes, "a.tar", &mut [&mut detector], Limits::default());
+    assert!(unread(&answer).contains("past the limit"), "{answer}");
+}
+
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
-    let folder = folder(&format!("cheap-{name}"));
+    // Tests run beside each other, and may use the same name.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = folder(&format!("cheap-{next}"));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -654,6 +736,31 @@ const DIGEST: &str = "java/security/MessageDigest";
 const KIND: &str = "(Ljava/lang/String;)V";
 
 #[test]
+fn subroutines_of_old_java_are_followed() {
+    let mut class = Class::default();
+    let (other, name) = (class.load("SHA-512"), class.load("MD5"));
+    let call = class.call(DIGEST, "getInstance", KIND);
+    let method = [
+        &other[..],
+        // astore_0, jsr to the subroutine, aload_0
+        &[0x4b, 0xa8, 0, 8, 0x2a],
+        &call,
+        // return, and the subroutine: astore_1, the name, astore_0, ret 1
+        &[0xb1, 0x4c],
+        &name,
+        &[0x4b, 0xa9, 1],
+    ]
+    .concat();
+    let answer = scan("A.class", &class.build("a/A", &[method]), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let found = answer["findings"].to_string();
+    assert!(
+        found.contains("MD5") && found.contains("own-call"),
+        "{found}"
+    );
+}
+
+#[test]
 fn a_small_class_cannot_fill_memory() {
     let long = "z".repeat(60_000);
     // More code than Java takes, and then as much as it does in many methods.
@@ -664,6 +771,163 @@ fn a_small_class_cannot_fill_memory() {
         let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
         assert!(said.contains("not read"), "{said}");
     }
+}
+
+/// What waits for the scan when every one of many places can be any of these.
+#[test]
+fn many_names_in_many_variables_cannot_fill_memory() {
+    let mut class = Class::default();
+    let names: Vec<_> = (0..200).map(|n| class.load(&format!("SHA {n}"))).collect();
+    // A switch to each name, which goes into variable 1.
+    let (switch, end): (i32, i32) = (4 + 12 + 4 * 200, 7 * 200);
+    let mut code = vec![0x03, 0xaa, 0, 0];
+    for value in [switch - 1, 0, 199] {
+        code.extend(value.to_be_bytes());
+    }
+    for index in 0..200 {
+        code.extend((switch - 1 + 7 * index).to_be_bytes());
+    }
+    for (index, name) in (0..).zip(&names) {
+        let rest = (end - 7 * index - 4) as i16;
+        code.extend([&name[..], &[0x4c, 0xa7], &rest.to_be_bytes()].concat());
+    }
+    for variable in 2_u16..9_500 {
+        code.extend([&[0x2b, 0xc4, 0x3a][..], &variable.to_be_bytes()].concat());
+    }
+    // Each jump has what is known there of all of them.
+    code.extend([0xa7, 0, 3].repeat(900));
+    code.extend([&names[0][..], &[0x4c, 0xc8]].concat());
+    let back = switch + end + 1 - code.len() as i32;
+    code.extend(back.to_be_bytes());
+    let class = class.build_with("a/A", "()V", 9_501, &[], &[code]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("could not be followed"), "{said}");
+}
+
+#[test]
+fn many_calls_in_a_file_with_a_long_path_cannot_fill_memory() {
+    let mut class = Class::default();
+    let ask = [&[0x2a][..], &class.call(DIGEST, "getInstance", KIND)].concat();
+    let class = class.build_with("a/A", KIND, 4, &[], &vec![ask.repeat(13_000); 60]);
+    let path = format!("{}A.class", "d/".repeat(2_000));
+    let said = is_cheap("a.jar", &zip(&[(&path, &class)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn long_types_and_repeated_interfaces_end_somewhere() {
+    let mut class = Class::default();
+    let long = format!("(Ljava/lang/String;)L{};", "x".repeat(60_000));
+    let call = [&[0x01][..], &class.call("a/B", "f", &long), &[0x57]].concat();
+    let class = class.build("a/A", &vec![call.repeat(12_000); 40]);
+    let said = is_cheap("types.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("too much work"), "{said}");
+
+    let classes: Vec<_> = (0..300)
+        .map(|index| {
+            let above = format!("a/A{}", index + 1);
+            let above = vec![&above[..]; 65_535];
+            let class = Class::default();
+            let class = class.build_with(&format!("a/A{index}"), KIND, 4, &above, &[vec![0xb1]]);
+            (format!("A{index}.class"), class)
+        })
+        .collect();
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    is_cheap("interfaces.jar", &zip(&files));
+}
+
+#[test]
+fn arrays_in_arrays_end_somewhere() {
+    let mut class = Class::default();
+    let array = class.array();
+    let kind = format!("({})V", "[Ljava/lang/String;".repeat(250));
+    let call = class.call("a/B", "f", &kind);
+    // Each new array has the ones before it, and can be in their place.
+    let mut code = vec![0x01, 0x4c];
+    for _ in 0..240 {
+        code.extend([&[0x04][..], &array, &[0x59, 0x03, 0x2b, 0x53]].concat());
+        code.extend([0x03, 0x99, 0, 7, 0x4c, 0xa7, 0, 4, 0x57]);
+    }
+    let back = 2 - code.len() as i16 - 1;
+    code.extend([&[0x03, 0x99][..], &back.to_be_bytes()].concat());
+    while code.len() < 64_000 {
+        code.extend([&[0x2b; 250][..], &call].concat());
+    }
+    code.push(0xb1);
+    let class = class.build("a/A", &vec![code; 10]);
+    let said = is_cheap("a.jar", &zip(&[("A.class", &class)]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn names_that_others_put_into_an_array_are_not_missed() {
+    let bytes = built("arrays.jar");
+    let answer = scan("arrays.jar", &bytes, Limits::default());
+    // A name from outside can get to the calls in two of these.
+    let parts = &answer["detectors"][0]["parts"];
+    assert_eq!(parts.as_array().unwrap().len(), 1, "{parts}");
+    assert!(parts[0].as_str().unwrap().contains("2 times"), "{parts}");
+    let one = |class: &str| {
+        let folder = zip::ZipArchive::new(std::io::Cursor::new(&bytes));
+        let mut class_bytes = Vec::new();
+        let name = format!("arrays/{class}.class");
+        let mut folder = folder.unwrap();
+        folder
+            .by_name(&name)
+            .unwrap()
+            .read_to_end(&mut class_bytes)
+            .unwrap();
+        scan("A.class", &class_bytes, Limits::default())
+    };
+    for class in ["Put", "Copied"] {
+        assert_eq!(state(&one(class)), "covered");
+    }
+    for class in ["Handed", "Called"] {
+        let answer = one(class);
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    }
+}
+
+#[test]
+fn many_names_through_many_fields_end_somewhere() {
+    let mut classes = Vec::new();
+    for file in 0..150 {
+        let mut class = Class::default();
+        let mut code = Vec::new();
+        let fields: Vec<_> = (0..5000)
+            .map(|index| {
+                class.field(
+                    &format!("a/A{}", (file + index) % 150),
+                    &format!("f{index}"),
+                )
+            })
+            .collect();
+        for index in 0..5000 {
+            // Each gives to the one before it, so they are gone through again and again.
+            let to = &fields[(index + 4999) % 5000][1];
+            code.extend([&fields[index][0][..], to].concat());
+        }
+        for (index, field) in fields.iter().enumerate().take(200) {
+            let name = class.load(&format!("AES/{file}/{index}"));
+            code.extend([&name[..], &field[1]].concat());
+        }
+        let ask = class.call(DIGEST, "getInstance", KIND);
+        code.extend([&fields[4000][0][..], &ask].concat());
+        code.push(0xb1);
+        classes.push((
+            format!("A{file}.class"),
+            class.build(&format!("a/A{file}"), &[code]),
+        ));
+    }
+    let files: Vec<_> = classes
+        .iter()
+        .map(|(name, class)| (&name[..], &class[..]))
+        .collect();
+    let said = is_cheap("fields.jar", &zip(&files));
+    assert!(said.contains("not read"), "{said}");
 }
 
 #[test]

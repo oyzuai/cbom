@@ -278,19 +278,57 @@ pub fn is_last(bytes: &[u8], end: usize) -> bool {
     bytes.len() - end <= 22 + usize::from(u16::MAX)
 }
 
-/// How many files the list at the end of a zip has, counted in the list.
-pub fn listed(mut list: &[u8]) -> usize {
-    let mut count = 0;
+/// How many files the list at the end of a zip has, counted in the list, and how
+/// long it is.
+pub fn listed(list: &[u8]) -> (usize, usize) {
+    let (mut count, mut at) = (0, 0);
     while let Some(entry) = list
-        .get(..46)
+        .get(at..)
+        .and_then(|rest| rest.get(..46))
         .filter(|entry| entry.starts_with(b"PK\x01\x02"))
     {
         let length = |at: usize| usize::from(u16::from_le_bytes([entry[at], entry[at + 1]]));
-        let whole = 46 + length(28) + length(30) + length(32);
-        list = list.get(whole..).unwrap_or_default();
+        at += 46 + length(28) + length(30) + length(32);
         count += 1;
     }
-    count
+    (count, at)
+}
+
+/// The end of a zip whose last part starts here. That can have a remark.
+pub fn behind(bytes: &[u8], end: usize) -> usize {
+    let remark = bytes.get(end + 20..end + 22).map_or(0, |length| {
+        usize::from(u16::from_le_bytes([length[0], length[1]]))
+    });
+    let is_text =
+        |remark: &[u8]| std::str::from_utf8(remark).is_ok_and(|text| !text.contains('\0'));
+    // One that isn't text is something else that was put there.
+    match bytes.get(end + 22..).and_then(|rest| rest.get(..remark)) {
+        Some(remark) if !is_text(remark) => end + 22,
+        _ => end + 22 + remark,
+    }
+}
+
+/// Whether anything is left from here on between these parts of a zip and behind
+/// them. Some programs that open one go through it without looking at its list.
+pub fn has_more(bytes: &[u8], from: usize, mut known: Vec<(usize, usize)>) -> bool {
+    // Behind a file its size can be written once more, which takes up to 24 bytes,
+    // and behind the list are two parts of 76 bytes together if the zip is large.
+    // Nothing that is worth hiding fits, and what only fills up is zeros.
+    const SMALL: usize = 76;
+    known.sort_unstable();
+    known.push((bytes.len(), bytes.len()));
+    let mut at = from;
+    for (start, end) in known {
+        if start > at {
+            let rest = bytes.get(at..start.min(bytes.len())).unwrap_or_default();
+            let last = rest.iter().rposition(|byte| *byte != 0);
+            if last.is_some_and(|last| last >= SMALL) {
+                return true;
+            }
+        }
+        at = at.max(end);
+    }
+    false
 }
 
 pub fn is_zstandard(head: &[u8]) -> bool {
