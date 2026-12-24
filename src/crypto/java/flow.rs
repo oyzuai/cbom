@@ -174,6 +174,9 @@ pub(super) struct Flow<'a> {
     /// What is put into the array that is made at a place, or that a call gave
     /// back there.
     pub items: BTreeMap<u32, Value<'a>>,
+    /// Those of them that are a `URL` or `URI`, with the texts it is made of.
+    /// Whoever else has one can't change it.
+    pub addresses: BTreeSet<u32>,
     /// What is put into the array that a parameter or a field has.
     pub puts: BTreeMap<Source<'a>, Value<'a>>,
     /// What is put into an array that can't be told.
@@ -229,6 +232,18 @@ impl<'a> Flow<'a> {
             }
             ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
                 self.put(array, &UNKNOWN, room)
+            }
+            // `new URL(context, address)` can have the start in either of them.
+            ("java/net/URL" | "java/net/URI", "<init>", [made, all @ ..]) => {
+                for source in made.sources() {
+                    if let Source::Made(place) = source {
+                        self.addresses.insert(place);
+                    }
+                }
+                for value in all.iter().take(if all.len() == 2 { 2 } else { 1 }) {
+                    self.put(made, value, room)?;
+                }
+                Some(())
             }
             (_, "toArray" | "copyInto", [_, array]) if owner.starts_with("java/") => {
                 self.put(array, &UNKNOWN, room)

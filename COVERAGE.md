@@ -238,9 +238,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   taken for a part of the app.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
-- Java and Python that open a TLS connection without saying so, such as Java's
-  `HttpClient` and Python's `requests` do for an `https` address, are not
-  listed as using TLS.
+- Java that opens an address is known by a list of what does that in Java
+  itself and in well known libraries. A library that isn't in it can connect
+  with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - A program put behind the end of a picture is taken for a part of the picture.

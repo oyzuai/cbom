@@ -1,7 +1,10 @@
 //! What the names of Java's cryptography stand for: `AES/GCM/NoPadding`,
 //! `SHA256withECDSA`.
 
-use super::super::algorithms::{curve, hash, hmac, named, size, tls, Algorithm};
+use super::{
+    super::algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    ADDRESS,
+};
 
 /// A name that can only be meant for Java's cryptography.
 pub(super) fn choice(name: &str) -> Vec<Algorithm> {
@@ -72,10 +75,44 @@ pub(super) fn asked_of(name: &str) -> Option<&'static str> {
     )
 }
 
+/// Whether a text says how to get to an address, or is that part of one, as in
+/// `new URL("https", host, path)`.
+pub(super) fn is_address(text: &str) -> bool {
+    matches!(text, "https" | "http" | "file") || scheme(text).is_some()
+}
+
+/// The part of an address that says how to get there, and all of any other text.
+pub(super) fn start(text: &str) -> &str {
+    scheme(text).unwrap_or(text)
+}
+
+/// `https://`, `jdbc:mysql://` and `jar:`.
+pub(super) fn scheme(text: &str) -> Option<&str> {
+    let mut parts = text.as_bytes().windows(3).take(32);
+    if let Some(at) = parts.position(|part| part == b"://") {
+        let is_scheme = text[..at]
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.' | b':'));
+        return (at > 0 && is_scheme).then(|| &text[..at + 3]);
+    }
+    ["file:", "jar:"]
+        .into_iter()
+        .find(|start| text.starts_with(start))
+}
+
+fn is_by_tls(address: &str) -> bool {
+    let Some(start) = scheme(address) else {
+        return address == "https";
+    };
+    let start = start.to_ascii_lowercase();
+    matches!(&*start, "https://" | "wss://" | "jar:https://")
+}
+
 /// Whether the part of a name says what it is without the rest, as in
 /// `"HmacSHA" + size` and `"SHA" + size + "withRSA"`.
 pub(super) fn says_enough(part: &str) -> bool {
     part == "HmacSHA"
+        || is_address(part)
         || part.len() < 64
             && (part.starts_with("PBKDF2With") || part.starts_with("with"))
             && !choice(part).is_empty()
@@ -86,6 +123,8 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     match on {
+        ADDRESS if is_by_tls(name) => vec![tls()],
+        ADDRESS => Vec::new(),
         "BlockMode" => one(&format!("AES-{upper}")),
         "TripleBlockMode" => cipher(&format!("DESEDE/{upper}")),
         // Only AES has these.
@@ -182,7 +221,13 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
 
 /// A name that a call can be given and that asks for no algorithm.
 pub(super) fn is_nothing(on: &str, name: &str) -> bool {
+    // Pieces of both can be in the same class.
+    if (on == ADDRESS) != is_address(name) {
+        return true;
+    }
     match on {
+        // By any other way than TLS.
+        ADDRESS => !is_by_tls(name),
         "Digest" | "SignaturePadding" => name == "NONE",
         // They are those of the system.
         "SecureRandom" => name.starts_with("NativePRNG") || name == "Windows-PRNG",
@@ -368,6 +413,12 @@ mod tests {
     fn the_names_java_uses_are_understood() {
         for (on, name, expected) in [
             ("Cipher", "AES/GCM/NoPadding", &["AES-GCM"][..]),
+            (ADDRESS, "https://example.com", &["TLS"]),
+            (ADDRESS, "WSS://example.com", &["TLS"]),
+            (ADDRESS, "jar:https://example.com/a.jar!/", &["TLS"]),
+            (ADDRESS, "https", &["TLS"]),
+            (ADDRESS, "http://example.com?to=https://example.com", &[]),
+            (ADDRESS, "httpsx://example.com", &[]),
             ("Cipher", "AES_256/GCM/NoPadding", &["AES-GCM-256"]),
             ("Cipher", "AES", &["AES-ECB"]),
             (
