@@ -6,7 +6,7 @@
 //! read here is checked before it is believed; without it a program is still
 //! searched by name.
 
-use crate::Budget;
+use crate::{text_at, Budget};
 use object::{Object, ObjectSection, ObjectSegment, RelocationTarget, SectionKind};
 use std::collections::HashMap;
 
@@ -75,19 +75,6 @@ pub(super) struct Uses<'a> {
     pub uses: Vec<Use<'a>>,
     /// Which of the functions are in tables, so that anything may call them.
     pub in_data: Vec<bool>,
-}
-
-/// A text of a table in which each one ends with a zero.
-fn text(table: &[u8], at: u32) -> Option<&str> {
-    let at = at as usize;
-    // So the one before does too.
-    if at > 0 && table.get(at - 1) != Some(&0) {
-        return None;
-    }
-    let rest = table.get(at..)?;
-    let rest = &rest[..rest.len().min(16 << 10)];
-    let end = rest.iter().position(|byte| *byte == 0)?;
-    std::str::from_utf8(&rest[..end]).ok()
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
@@ -286,7 +273,17 @@ impl<'a> Program<'a> {
     }
 
     fn name(&self, at: u32) -> Option<&'a str> {
-        text(self.names, at)
+        self.text(self.names, at)
+    }
+
+    /// A text of a table in which each one ends with a zero.
+    fn text(&self, table: &'a [u8], at: u32) -> Option<&'a str> {
+        let at = at as usize;
+        // So the one before does too.
+        if at > 0 && table.get(at - 1) != Some(&0) {
+            return None;
+        }
+        text_at(table, at, 16 << 10, self.budget)
     }
 
     /// The file and line of a place in a function. For code that was taken into
@@ -298,7 +295,7 @@ impl<'a> Program<'a> {
         };
         let file = u32::try_from(at(&lines.files)?).ok()?;
         let file = usize::try_from(lines.package.checked_add(file)?).ok()?;
-        let path = text(self.files, u32_at(self.packages, file.checked_mul(4)?)?)?;
+        let path = self.text(self.files, u32_at(self.packages, file.checked_mul(4)?)?)?;
         let line = u32::try_from(at(&lines.lines)?).ok()?;
         // Where it was built is nobody's business, and the package is known.
         Some((path.rsplit(['/', '\\']).next()?, line))
@@ -472,10 +469,6 @@ impl<'a> Program<'a> {
             });
             let outer = self.name(self.functions[index].name).unwrap_or("?");
             let inlined = self.inlined(index);
-            // What each of them keeps is larger than what it stands for.
-            if self.budget.spend(at.len() * 256).is_none() {
-                break;
-            }
             let inside = inlined.calls.iter().filter_map(|(name, parent)| {
                 let wanted = known(*name)?;
                 Some((usize::try_from(*parent).ok()?, wanted, false))
@@ -484,6 +477,10 @@ impl<'a> Program<'a> {
             let at: Vec<_> = at.chain(inside).collect();
             if at.is_empty() {
                 continue;
+            }
+            // What each of them keeps is larger than what it stands for.
+            if self.budget.spend(at.len() * 256).is_none() {
+                break;
             }
             let lines = self.lines(index);
             for (place, wanted, is_call) in at {
