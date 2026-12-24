@@ -27,6 +27,24 @@ pub fn renamed(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
     bytes
 }
 
+/// The same without this file in the list at the end. The file itself stays.
+pub fn unlisted(mut bytes: Vec<u8>, name: &str) -> Vec<u8> {
+    let end = bytes.len() - 22;
+    let whole = 46 + name.len();
+    let at = (0..end)
+        .find(|at| {
+            bytes[*at..].starts_with(b"PK\x01\x02") && bytes[at + 46..].starts_with(name.as_bytes())
+        })
+        .unwrap();
+    for (place, less) in [(8, 1), (10, 1), (12, whole)] {
+        let field = &mut bytes[end + place..end + place + 2];
+        let value = u16::from_le_bytes([field[0], field[1]]) - less as u16;
+        field.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes.drain(at..at + whole);
+    bytes
+}
+
 pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut out = GzEncoder::new(Vec::new(), Compression::fast());
     out.write_all(bytes).unwrap();

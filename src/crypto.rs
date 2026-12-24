@@ -299,7 +299,8 @@ impl Detector for Cryptography {
     fn file(&mut self, file: &File) -> Look {
         let kind = kind(file);
         // They can be written into any file, also into one that is not read.
-        material::embedded(self, file, matches!(kind, Kind::Text | Kind::Package));
+        let is_text = matches!(kind, Kind::Text | Kind::Package);
+        let marks = material::embedded(self, file, is_text);
         match kind {
             Kind::Go => go::read(self, file)?,
             Kind::Java => java::read(self, file)?,
@@ -319,11 +320,11 @@ impl Detector for Cryptography {
             // These aren't what an answer rests on: a package of unread code
             // with a list of its files is not read.
             Kind::Package => {
-                node::package(self, file);
+                node::package(self, file, &marks);
                 return Ok(());
             }
             Kind::Text => {
-                settings::read(self, file);
+                settings::read(self, file, &marks);
                 return Ok(());
             }
             Kind::Inert => return Ok(()),
@@ -536,22 +537,38 @@ fn kind(file: &File) -> Kind {
         return Kind::Other("WebAssembly is not read yet");
     }
     let name = file.name().to_ascii_lowercase();
+    // One that is compressed by itself was unpacked, and goes by the name before.
+    let name = [".gz", ".zst"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    if bytes.is_empty() || is_media(bytes, extension) || is_about_code(bytes, extension) {
+    if bytes.is_empty() {
         return Kind::Inert;
+    }
+    // Code comes first, since it can begin like anything else.
+    let declares = [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    if !declares || bytes.starts_with(b"#!") {
+        if node::is_script(bytes, extension) {
+            return Kind::Script;
+        }
+        if let Some(what) = script(bytes, extension) {
+            return Kind::Other(what);
+        }
     }
     let is_text = settings::is_text(bytes);
-    if is_text && is_prose(bytes, &name, extension) {
+    let is_inert = if is_text {
+        is_prose(bytes, name, extension)
+    } else {
+        is_media(bytes, extension) || is_about_code(bytes, extension)
+    };
+    if is_inert {
         return Kind::Inert;
-    }
-    if node::is_script(bytes, extension) {
-        return Kind::Script;
     }
     if name == "package.json" && is_text {
         return Kind::Package;
-    }
-    if let Some(what) = script(bytes, extension) {
-        return Kind::Other(what);
     }
     match extension {
         "class" => Kind::Other("is not a class that can be read"),
@@ -561,6 +578,7 @@ fn kind(file: &File) -> Kind {
             Kind::Other("is not what its name says it is")
         }
         "html" | "htm" | "xhtml" | "svg" if is_text => Kind::Page,
+        "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,
     }

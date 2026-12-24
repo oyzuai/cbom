@@ -388,6 +388,48 @@ fn a_zip_that_names_two_files_the_same_says_so() {
 }
 
 #[test]
+fn what_a_zip_does_not_list_is_named() {
+    let files = [
+        ("a.txt", &b"hello"[..]),
+        ("H.class", &md5()),
+        ("b.txt", b"hello"),
+    ];
+    let whole = zip(&files);
+    is_found("a.jar", &whole);
+    for name in ["H.class", "a.txt", "b.txt"] {
+        let reason = if name == "a.txt" {
+            // Too small to hold anything between others, but not at the start.
+            "leaves out"
+        } else if name == "b.txt" {
+            continue;
+        } else {
+            "between or behind"
+        };
+        is_reported("a.jar", &made::unlisted(whole.clone(), name), reason);
+    }
+    let last = zip(&[files[0], files[1]]);
+    is_reported(
+        "a.jar",
+        &made::unlisted(last, "H.class"),
+        "between or behind",
+    );
+    let plain = zip(&files[..1]);
+    let clean = |bytes: &[u8]| state(&scan("a.zip", bytes, Limits::default())) == "covered";
+    assert!(clean(&plain));
+    assert!(clean(&[&plain[..], &[0; 500]].concat()));
+    is_reported("a.zip", &[&plain[..], &md5()].concat(), "between or behind");
+    // A remark about the whole archive, which is no place for a program either.
+    let with_remark = |remark: &[u8]| {
+        let mut bytes = plain.clone();
+        let at = bytes.len() - 2;
+        bytes[at..].copy_from_slice(&(remark.len() as u16).to_le_bytes());
+        [&bytes[..], remark].concat()
+    };
+    assert!(clean(&with_remark(&[b'a'; 200])));
+    is_reported("a.zip", &with_remark(&md5()), "between or behind");
+}
+
+#[test]
 fn folders_and_links_with_contents_are_files() {
     let bytes = zip(&[("a/A.class_", &md5())]);
     is_found(
@@ -514,6 +556,20 @@ fn a_cryptography_library_is_not_a_library_without_cryptography() {
 
 #[test]
 fn text_that_names_cryptography_in_any_way_says_so() {
+    is_reported(
+        "id3.conf",
+        b"ID3=1\nssl_ciphers AES128;\n",
+        "names cryptography",
+    );
+    for text in ["<html>once on a time = 1</html>", "<p title='on'>=</p>"] {
+        let answer = scan("page.html", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    let manual = gzip(b".TH ls 1\n");
+    assert_eq!(
+        state(&scan("ls.1.gz", &manual, Limits::default())),
+        "covered"
+    );
     for text in [
         "algorithm: SHA-256\n",
         "signature: HmacSHA1\n",
@@ -541,6 +597,11 @@ fn text_that_names_cryptography_in_any_way_says_so() {
             "page.html",
             "<script type=\"text/vbscript\">Set a = New SHA1Managed</script>",
         ),
+        // They begin like a picture or a sound, or are called documentation.
+        ("id3.py", "ID3 = 1\nimport hashlib\n"),
+        ("LICENSE", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
+        ("x.css", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
+        ("tool.map", "#!/bin/sh\nopenssl enc -aes-256-cbc\n"),
     ] {
         is_reported(name, text.as_bytes(), "not read");
     }
@@ -613,6 +674,17 @@ fn a_link_out_of_a_folder_is_named() {
         parts.contains("app/socket: is not a file or folder"),
         "{parts}"
     );
+}
+
+#[test]
+fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
+    let mut detector = Cryptography::new([]);
+    // 2.4 GB of nothing.
+    let one = gzip(&gzip(&vec![0; 200 << 20]));
+    let bytes = tar(&[("a.gz", b'0', &one[..]); 12]);
+    assert!(bytes.len() < 1 << 20);
+    let answer = walk::bytes(&bytes, "a.tar", &mut [&mut detector], Limits::default());
+    assert!(unread(&answer).contains("past the limit"), "{answer}");
 }
 
 /// The whole program reads this in little time and memory, and has an answer.
@@ -956,6 +1028,66 @@ fn names_in_scripts_are_followed_to_what_they_stand_for() {
         "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
     );
     assert_eq!((found, &*missed), (vec!["MD5".to_owned()], "null"));
+}
+
+#[test]
+fn scripts_are_found_wherever_they_are() {
+    for (name, code) in [
+        (
+            "a.html",
+            "<html><ScRiPt>crypto.createHash('md5')</ScRiPt></html>",
+        ),
+        (
+            "a.html",
+            "<body\nonLoad = \"crypto.createHash('md5')\"></body>",
+        ),
+        (
+            "a.html",
+            "<a href='JavaScript:crypto.createHash(\"md5\")'>x</a>",
+        ),
+        (
+            "a.html",
+            "<p onclick='a &amp;&amp; crypto.createHash(&quot;md5&quot;)'>",
+        ),
+        (
+            "a.html",
+            "<script src='a.js' onload=\"crypto.createHash('md5')\"></script>",
+        ),
+        (
+            "a.svg",
+            "<svg><script><![CDATA[crypto.createHash('md5')]]></script></svg>",
+        ),
+        // It begins like a picture, or is called a declaration.
+        ("a.js", "GIF89a=1;crypto.createHash('md5')\n"),
+        (
+            "a.d.ts",
+            "#!/usr/bin/env node\nrequire('crypto').createHash('md5')\n",
+        ),
+        (
+            "a",
+            "#!/usr/bin/env node\nrequire('crypto').createHash('md5')\n",
+        ),
+    ] {
+        let (found, missed) = script(name, code);
+        assert_eq!(
+            (found, &*missed),
+            (vec!["MD5".to_owned()], "null"),
+            "{code}"
+        );
+    }
+    let typed = gzip(b"const a = <T,>(b: T): T => b; crypto.createHash('md5' as Name)");
+    is_found("a.ts.gz", &typed);
+    for (name, code) in [
+        ("a.svg", "<svg:script>crypto.subtle</svg:script>"),
+        ("a.html", "<p onclick=crypto.createHash(a)>"),
+        ("a.html", "<p onclick='c&#114;ypto.a()'>"),
+        ("a.html", "<a href='javascript:c%72ypto.a()'>x</a>"),
+        ("a.html", "<script>crypto.createHash('md5')"),
+        ("a.html", "<script src='https://a.example/b.js'></script>"),
+    ] {
+        let (_, missed) = script(name, code);
+        assert!(missed.contains("script"), "{code}: {missed}");
+    }
 }
 
 #[test]

@@ -10,11 +10,16 @@ mod tokens;
 
 use super::{
     algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    material::Marks as Marked,
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
+use aho_corasick::AhoCorasick;
 use program::{is_asking, Marks, Program, Use, Value, Values, HOLE};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::LazyLock,
+};
 use table::{
     Ask, CONSTANTS, CRYPTO, CURVES, FAMILIES, LIBRARIES, NOBLE, PACKAGES, SAME, TLS, TOKEN_KEYS,
 };
@@ -72,7 +77,9 @@ pub(super) fn is_script(bytes: &[u8], extension: &str) -> bool {
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let name = file.name().to_ascii_lowercase();
-    let dialect = match name.rsplit_once('.').map(|(_, extension)| extension) {
+    // One that was compressed by itself still has the end of that in its name.
+    let mut ends = name.rsplit('.');
+    let dialect = match ends.find(|end| !matches!(*end, "gz" | "zst")) {
         Some("ts" | "mts" | "cts") => Dialect::Typed,
         Some("tsx") => Dialect::TypedMarkup,
         _ => Dialect::Script,
@@ -99,58 +106,160 @@ struct From {
     nested: usize,
 }
 
-/// The scripts in a page. What they load from elsewhere is not in the file.
+const UNREAD: &str = "has a script in it that could not be read";
+const ELSEWHERE: &str = "loads a script from another place, which is not read";
+
+/// The scripts in a page: as elements, as addresses (`javascript:`), and as what
+/// to do when something happens to an element (`onload=`).
 pub(super) fn page(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    let search = aho_corasick::AhoCorasick::builder()
-        .ascii_case_insensitive(true)
-        .build(["<script", "</script"])
-        .map_err(|_| SPENT)?;
-    let mut begun = None;
-    for found in search.find_iter(file.bytes) {
-        if found.pattern().as_usize() == 0 {
-            begun = begun.or(Some(found.end()));
-            continue;
+    static MARKS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(["<script", "</script", "javascript:", ":script", "on"])
+            .expect("a few fixed words")
+    });
+    let mut page = Page {
+        into,
+        file,
+        counted: (0, 1),
+    };
+    // Where the element begins, and what is in it.
+    let mut begun: Option<(usize, usize)> = None;
+    for found in MARKS.find_iter(file.bytes) {
+        let at = found.end();
+        match (found.pattern().as_usize(), begun) {
+            (0, None) => {
+                let head = file.bytes[at..].iter().position(|byte| *byte == b'>');
+                begun = Some((at, at + head.ok_or(UNREAD)? + 1));
+            }
+            (1, Some((start, body))) => {
+                begun = None;
+                if found.start() < body {
+                    return Err(UNREAD);
+                }
+                page.element(start, body, found.start())?;
+            }
+            (0 | 1, _) => {}
+            // In a script these are code and texts.
+            (_, Some((_, body))) if at > body => {}
+            (2, _) => {
+                let quote = found.start().checked_sub(1).map(|at| file.bytes[at]);
+                page.attribute(at, quote)?;
+            }
+            (3, _) => page.into.missed(file.path, UNREAD),
+            _ => {
+                if let Some(at) = event(file.bytes, found.start(), at) {
+                    page.attribute(at + 1, file.bytes.get(at).copied())?;
+                }
+            }
         }
-        let Some(start) = begun.take() else { continue };
-        let whole = &file.bytes[start..found.start()];
-        let Some(end) = whole.iter().position(|byte| *byte == b'>') else {
-            return Err("has a script in it that could not be read");
-        };
-        let (head, body) = (&whole[..end], &whole[end + 1..]);
-        let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    }
+    begun.map_or(Ok(()), |_| Err(UNREAD))
+}
+
+/// Where the value of `onload=` begins.
+fn event(page: &[u8], start: usize, end: usize) -> Option<usize> {
+    let before = page[start.checked_sub(1)?];
+    let name = page[end..]
+        .iter()
+        .take(40)
+        .take_while(|byte| byte.is_ascii_alphabetic())
+        .count();
+    if !b" \t\r\n\x0c/\"'".contains(&before) || !(2..40).contains(&name) {
+        return None;
+    }
+    let spaces = |at: usize| {
+        let rest = page[at..].iter();
+        at + rest.take_while(|byte| byte.is_ascii_whitespace()).count()
+    };
+    let sign = spaces(end + name);
+    (page.get(sign) == Some(&b'=')).then(|| spaces(sign + 1))
+}
+
+struct Page<'a, 'b> {
+    into: &'a mut Cryptography,
+    file: &'a File<'b>,
+    /// How far lines were counted, and the line that is there.
+    counted: (usize, usize),
+}
+
+impl Page<'_, '_> {
+    fn element(&mut self, start: usize, body: usize, end: usize) -> Result<(), &'static str> {
+        let head = String::from_utf8_lossy(&self.file.bytes[start..body]).to_ascii_lowercase();
+        if head.contains("//") && head.contains("src") || head.contains("href") {
+            self.into.missed(self.file.path, ELSEWHERE);
+        }
+        let code = self.file.bytes[body..end].trim_ascii();
         // Data that a script reads, which does nothing by itself.
-        if head.contains("json") || head.contains("importmap") || body.trim_ascii().is_empty() {
-            continue;
+        if head.contains("json") || head.contains("importmap") || code.is_empty() {
+            return Ok(());
         }
         if head.contains("vbscript") {
-            into.missed(file.path, "has a script in it, and VBScript is not read");
-            continue;
+            let what = "has a script in it, and VBScript is not read";
+            self.into.missed(self.file.path, what);
+            return Ok(());
         }
-        let body = body.trim_ascii();
-        let body = body.strip_prefix(b"<![CDATA[").unwrap_or(body);
-        let body = body.strip_suffix(b"]]>").unwrap_or(body);
-        let before = &file.bytes[..start + end + 1];
+        let code = code.strip_prefix(b"<![CDATA[").unwrap_or(code);
+        self.code(body, code.strip_suffix(b"]]>").unwrap_or(code))
+    }
+
+    /// Code between quotes.
+    fn attribute(&mut self, start: usize, quote: Option<u8>) -> Result<(), &'static str> {
+        let rest = self.file.bytes.get(start..).unwrap_or_default();
+        let end = quote
+            .filter(|quote| matches!(quote, b'"' | b'\''))
+            .and_then(|quote| rest.iter().position(|byte| *byte == quote));
+        let code = end.and_then(|end| std::str::from_utf8(&rest[..end]).ok());
+        let mut code = code.unwrap_or("&;").to_owned();
+        for (written, sign) in [
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&amp;", "&"),
+        ] {
+            if code.contains(written) {
+                code = code.replace(written, sign);
+            }
+        }
+        // Other ways to write a letter can hide a name.
+        let hides = code.split('&').skip(1).any(|rest| {
+            let is_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '#';
+            rest.trim_start_matches(is_name).starts_with(';')
+        });
+        if hides || code.contains('%') {
+            self.into.missed(self.file.path, UNREAD);
+            return Ok(());
+        }
+        self.code(start, code.as_bytes())
+    }
+
+    fn code(&mut self, start: usize, bytes: &[u8]) -> Result<(), &'static str> {
+        let (from, line) = self.counted;
+        if start > from {
+            let lines = self.file.bytes[from..start].iter();
+            let lines = lines.filter(|byte| **byte == b'\n').count();
+            self.counted = (start, line + lines);
+        }
         let from = From {
             evidence: Evidence::OwnCall,
-            line: 1 + before.iter().filter(|byte| **byte == b'\n').count(),
+            line: self.counted.1,
             nested: 0,
         };
-        file.budget.spend(start + end).ok_or(SPENT)?;
-        if code(into, file, body, Dialect::Script, from).is_err() {
-            into.missed(file.path, "has a script in it that could not be read");
+        self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        if code(self.into, self.file, bytes, Dialect::Script, from).is_err() {
+            self.into.missed(self.file.path, UNREAD);
         }
+        Ok(())
     }
-    if begun.is_some() {
-        return Err("has a script in it that could not be read");
-    }
-    Ok(())
 }
 
 /// What a package says of itself. The names of others in it are no use of them,
 /// and the commands it can run are.
-pub(super) fn package(into: &mut Cryptography, file: &File) {
+pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
     let Ok(about) = serde_json::from_slice::<serde_json::Value>(file.bytes) else {
-        return settings::read(into, file);
+        return settings::read(into, file, marks);
     };
     if about["name"].as_str().is_some_and(is_library) {
         into.missed(file.path, LIBRARY);
@@ -164,6 +273,7 @@ pub(super) fn package(into: &mut Cryptography, file: &File) {
                 bytes: text.as_bytes(),
                 ..*file
             },
+            marks,
         );
     }
 }

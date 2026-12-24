@@ -90,3 +90,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - JavaScript is followed inside each file. A name that one file hands to
   another is reported as chosen when the program runs, and an address that
   begins with `https:` is not reported as a use of TLS.
+- A program put behind the end of a picture is taken for a part of the picture.
+- The small program that starts a .NET one is known by what it says of itself.
+  Whether its own native code was changed is not looked at.

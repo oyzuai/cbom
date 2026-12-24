@@ -74,6 +74,8 @@ front, which is the extension both standards provide.
 - Artifacts are hostile input. Nothing is run, unsafe code is forbidden, sizes and
   counts are checked before memory is taken for them, and arithmetic stops at an
   overflow in release builds too.
+- What may be read of an artifact grows with its size, up to a fixed limit. A small
+  file that unpacks to gigabytes is stopped early, and is reported as not fully read.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
