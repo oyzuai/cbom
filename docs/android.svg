@@ -40,7 +40,7 @@
   <text x="775" y="277" text-anchor="middle">Who signed, and how</text>
   <text class="small" x="775" y="297" text-anchor="middle">certificate</text>
   <path d="M210 57H258"/><path d="M410 57H458"/><path d="M545 82V100"/>
-  <path d="M210 127H458"/><path d="M630 127H688"/>
+  <path d="M210 127H458"/><path d="M210 112L262 84"/><text class="small" x="335" y="110" text-anchor="middle">which are libraries</text><path d="M630 127H688"/>
   <path class="open" d="M210 202H688"/><path d="M210 282H688"/>
   <text class="small" x="449" y="194" text-anchor="middle">nothing shows that these are used</text>
 </svg>

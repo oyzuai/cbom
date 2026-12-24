@@ -89,9 +89,15 @@ Android has is read too:
 - The certificates and algorithms that the app is signed with are in a block between
   its files and the list of them, which no zip tool shows. The walk hands it on as
   `app.apk!/(signature)`.
-- An app that is made smaller has names of a few letters. If the mapping file is in
+- An app that is made smaller has names of a few letters. If its mapping file is in
   the bundle or beside the app, the names and lines of the source are given back. If
-  not, the app is reported as one with shortened names.
+  not, the app is reported as one with shortened names. The file has to be of this
+  very app: the shrinker writes the same number into both, and without one the names
+  have to fit.
+- A cryptography library in such an app has shortened names too. So an app with some
+  is only read once all files are known, and the mapping then says first which classes
+  are of a library. The shrinker also moves parts of a library into the classes that
+  use it, which the mapping says as well.
 - An app has the libraries it uses among its own classes, with nothing that says
   which these are. Well-known ones are told by their names, and others are taken for
   the app's own.

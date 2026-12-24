@@ -529,6 +529,10 @@
       {
         "name": "EC-P-521",
         "kind": "signature"
+      },
+      {
+        "name": "RSA-4096",
+        "kind": "signature"
       }
     ],
     "android-signer": [
@@ -720,6 +724,22 @@
       {
         "name": "PBKDF2",
         "kind": "password"
+      }
+    ],
+    "android-hidden": [
+      {
+        "name": "DES",
+        "kind": "cipher"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "looked-up": [
+      {
+        "name": "RC2-ECB",
+        "kind": "cipher"
       }
     ]
   },
@@ -1039,6 +1059,38 @@
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it"
+      }
+    },
+    {
+      "artifact": "android-hidden.zip",
+      "stack": "Android",
+      "shape": "App with a cryptography library made smaller into it, beside its mapping file",
+      "planted": [
+        "android-hidden",
+        "looked-up"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "is a cryptography library",
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "RC2-ECB": "The call is looked up by its name, which is reported"
+      }
+    },
+    {
+      "artifact": "lookup.jar",
+      "stack": "Java",
+      "shape": "Jar that asks by reflection",
+      "planted": [
+        "looked-up"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "RC2-ECB": "The call is looked up by its name, which is reported"
       }
     },
     {

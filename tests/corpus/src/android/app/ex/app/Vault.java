@@ -22,6 +22,7 @@ public class Vault extends Activity {
     try {
       cipherKey();
       signingKey();
+      openingKey();
       MessageDigest.getInstance(checksum);
       old(1);
       Planted.main(new String[] {getString(0x7f010000)});
@@ -47,6 +48,18 @@ public class Vault extends Activity {
         new KeyGenParameterSpec.Builder("signer", 4)
             .setDigests("SHA-512", "NONE")
             .setAlgorithmParameterSpec(new ECGenParameterSpec("secp521r1"))
+            .build());
+    keys.generateKeyPair();
+  }
+
+  /** Android wants a mode for this one too, which means nothing for RSA. */
+  static void openingKey() throws Exception {
+    KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+    keys.initialize(
+        new KeyGenParameterSpec.Builder("opener", 2)
+            .setBlockModes("ECB")
+            .setEncryptionPaddings("OAEPPadding")
+            .setKeySize(4096)
             .build());
     keys.generateKeyPair();
   }

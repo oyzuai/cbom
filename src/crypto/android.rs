@@ -5,6 +5,7 @@
 use super::{java, material, File};
 use super::{Cryptography, SPENT};
 use crate::archive::SIGNATURE_END;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -23,12 +24,22 @@ pub(super) enum Kind {
 /// Parts of an app that hold no code and no settings.
 pub(super) fn is_inert(bytes: &[u8], name: &str) -> bool {
     // Which methods to compile first.
-    bytes.starts_with(b"pro\0") && name.ends_with(".prof")
-        || bytes.starts_with(b"prm\0") && name.ends_with(".profm")
+    name.ends_with(".prof") && is_profile(bytes, b"pro\x00010\0", 9)
+        || name.ends_with(".profm")
+            && (is_profile(bytes, b"prm\x00001\0", 9) || is_profile(bytes, b"prm\x00002\0", 10))
         // The types that Kotlin has built in.
         || name.ends_with(".kotlin_builtins") && matches!(bytes, [0, 0, 0, 1..=8, ..])
         // Only a digest, of the certificate that an app store signed with.
         || name == "stamp-cert-sha256" && bytes.len() == 32
+}
+
+/// Whether it is a list of methods from one end to the other: its kind and
+/// version, a count, two sizes, and as many compressed bytes as it says.
+fn is_profile(bytes: &[u8], start: &[u8], sizes: usize) -> bool {
+    let data = sizes + 8;
+    bytes.starts_with(start)
+        && u4(bytes, sizes + 4).and_then(|size| size.checked_add(data)) == Some(bytes.len())
+        && (bytes.len() == data || bytes[data] == 0x78)
 }
 
 pub(super) fn kind(bytes: &[u8], name: &str, is_text: bool) -> Option<Kind> {
@@ -46,7 +57,12 @@ pub(super) fn kind(bytes: &[u8], name: &str, is_text: bool) -> Option<Kind> {
         [3, 0, 8, 0] => whole().map(|_| Kind::Page)?,
         [2, 0, 12, 0] => whole().map(|_| Kind::Table)?,
         _ if bytes.ends_with(SIGNATURE_END) => Kind::Signature,
-        _ if is_text && matches!(name, "proguard.map" | "mapping.txt") => Kind::Mapping,
+        _ if is_text
+            && matches!(name, "proguard.map" | "mapping.txt")
+            && java::is_mapping(bytes) =>
+        {
+            Kind::Mapping
+        }
         _ if BUNDLED.contains(&name) || !is_text && name.ends_with(".xml") => Kind::Bundled,
         _ => return None,
     })
@@ -288,6 +304,33 @@ fn scheme(id: usize) -> Option<&'static [&'static str]> {
 
 /// The block that a zip doesn't know of (Android's signature schemes 2 to 3.1).
 fn signature(into: &mut Cryptography, file: &File) -> Option<()> {
+    let mut unknown = Unknown::default();
+    let read = parts(into, file, &mut unknown);
+    for (what, ids) in [
+        ("is signed with an algorithm", unknown.algorithms),
+        ("has a part of a kind", unknown.parts),
+    ] {
+        let Some(first) = ids.first() else { continue };
+        let others = match ids.len() - 1 {
+            0 => String::new(),
+            more => format!(", and {more} others"),
+        };
+        into.missed(
+            file.path,
+            format!("{what} that is not known, {first:#x}{others}"),
+        );
+    }
+    read
+}
+
+/// Numbers in a signature that nothing is known of. A file can have millions.
+#[derive(Default)]
+struct Unknown {
+    algorithms: BTreeSet<usize>,
+    parts: BTreeSet<usize>,
+}
+
+fn parts(into: &mut Cryptography, file: &File, unknown: &mut Unknown) -> Option<()> {
     let end = file.bytes.len().checked_sub(24)?;
     let mut rest = file.bytes.get(8..end)?;
     while !rest.is_empty() {
@@ -301,10 +344,11 @@ fn signature(into: &mut Cryptography, file: &File) -> Option<()> {
         rest = &rest[8 + size..];
         let value = entry.get(4..)?;
         match u4(entry, 0)? {
-            0x7109_871a => signers(into, file, value, false)?,
-            0xf053_68c0 | 0x1b93_ad61 => signers(into, file, value, true)?,
-            // Only fills up.
-            0x4272_6577 => {}
+            0x7109_871a => signers(into, file, value, false, unknown)?,
+            0xf053_68c0 | 0x1b93_ad61 => signers(into, file, value, true, unknown)?,
+            // Only fills up, with zeros.
+            0x4272_6577 if value.iter().all(|byte| *byte == 0) => {}
+            0x4272_6577 => into.missed(file.path, "has something where it is only filled up"),
             0x504b_4453 => into.missed(
                 file.path,
                 "has a list of dependencies that only Google can read",
@@ -315,10 +359,9 @@ fn signature(into: &mut Cryptography, file: &File) -> Option<()> {
                     "has a stamp of an app store, which is not read yet",
                 );
             }
-            id => into.missed(
-                file.path,
-                format!("has a part of a kind that is not known, {id:#x}"),
-            ),
+            id => {
+                unknown.parts.insert(id);
+            }
         }
     }
     Some(())
@@ -329,6 +372,7 @@ fn signers(
     file: &File,
     mut value: &[u8],
     has_versions: bool,
+    unknown: &mut Unknown,
 ) -> Option<()> {
     let mut signers = part(&mut value)?;
     while !signers.is_empty() {
@@ -341,7 +385,8 @@ fn signers(
         }
         let mut signatures = part(&mut signer)?;
         while !signatures.is_empty() {
-            uses(into, file, take(&mut part(&mut signatures)?)?);
+            file.budget.spend(1)?;
+            uses(into, file, take(&mut part(&mut signatures)?)?, unknown);
         }
         part(&mut signed)?;
         let mut certificates = part(&mut signed)?;
@@ -366,7 +411,7 @@ fn signers(
                     let id = take(&mut level)?;
                     // The last one has not signed another yet.
                     if id != 0 {
-                        uses(into, file, id);
+                        uses(into, file, id, unknown);
                     }
                 }
             }
@@ -380,16 +425,15 @@ fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> Option<()> {
     material::certificate(into, file, der).then_some(())
 }
 
-fn uses(into: &mut Cryptography, file: &File, id: usize) {
+fn uses(into: &mut Cryptography, file: &File, id: usize, unknown: &mut Unknown) {
     match scheme(id) {
         Some(names) => {
             for name in names {
                 material::used(into, file, name, "APK signature");
             }
         }
-        None => into.missed(
-            file.path,
-            format!("is signed with an algorithm that is not known, {id:#x}"),
-        ),
+        None => {
+            unknown.algorithms.insert(id);
+        }
     }
 }

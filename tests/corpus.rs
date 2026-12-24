@@ -674,6 +674,11 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is not recognised.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
          \x20 is not seen.\n\
+         - A Java method that is looked up by its name is reported if it can be one that\n\
+         \x20 gives an algorithm. If neither its name nor its class is written in the code,\n\
+         \x20 nothing is said, since many programs do that for other things.\n\
+         - Android code in the assets of an app, which the app may load by itself, is\n\
+         \x20 taken for a part of the app.\n\
          - A name that others give to a public method of a Java library is not known, and\n\
          \x20 only the names that are given inside the artifact are listed.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

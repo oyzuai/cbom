@@ -6,8 +6,9 @@ mod flow;
 
 use super::class::{Class, Code, Member};
 use super::flow::{Flow, Source, Value};
+use super::{is_of_tink, mapping::Libraries};
 use crate::Budget;
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 pub(super) use flow::follow;
 
@@ -17,6 +18,8 @@ const MAX_KINDS: usize = 64 << 20;
 const MAX_LINES: usize = 1 << 18;
 /// No name that means anything here is longer.
 const MAX_TEXT: usize = 200;
+/// Of names with letters that Android writes in its own way, which need a copy.
+const MAX_OTHER: usize = 1 << 16;
 const NONE: u32 = u32::MAX;
 const HEADER: usize = 0x70;
 
@@ -92,11 +95,36 @@ struct List {
     at: usize,
 }
 
+/// Text as Android writes it: a letter of more than two bytes in UTF-16 is two
+/// halves of three bytes each, and a zero takes two bytes.
+fn decode(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(first) = rest.first() {
+        let more = |at: usize| match rest.get(at) {
+            Some(byte) if byte & 0xc0 == 0x80 => Some(u16::from(byte & 0x3f)),
+            _ => None,
+        };
+        let first = u16::from(*first);
+        let (unit, size) = match (first, more(1), more(2)) {
+            (0..=0x7f, ..) => (first, 1),
+            (0xc0..=0xdf, Some(second), _) => ((first & 0x1f) << 6 | second, 2),
+            (0xe0..=0xef, Some(second), Some(third)) => {
+                ((first & 0xf) << 12 | second << 6 | third, 3)
+            }
+            _ => (0xfffd, 1),
+        };
+        units.push(unit);
+        rest = &rest[size..];
+    }
+    String::from_utf16_lossy(&units)
+}
+
 /// The lists that all classes of a file share.
 pub(super) struct Tables<'a> {
     bytes: &'a [u8],
     budget: &'a Budget,
-    texts: Vec<Option<&'a str>>,
+    texts: Vec<Option<Cow<'a, str>>>,
     /// By the number of their text.
     types: Vec<u32>,
     /// The types of methods as Java writes them: `(ILjava/lang/String;)V`.
@@ -157,14 +185,22 @@ impl<'a> Tables<'a> {
             let mut length = 0;
             // Many can be the same long one.
             for part in text.chunks(256) {
-                budget.spend(1 + part.len() / 16)?;
-                let end = part.iter().position(|byte| *byte == 0);
-                length += end.unwrap_or(part.len());
-                if end.is_some() {
+                budget.spend(1 + part.len() / 4)?;
+                if part.contains(&0) {
+                    length += part.iter().take_while(|byte| **byte != 0).count();
                     break;
                 }
+                length += part.len();
             }
-            tables.texts.push(std::str::from_utf8(&text[..length]).ok());
+            let text = &text[..length];
+            tables.texts.push(match std::str::from_utf8(text) {
+                Ok(text) => Some(text.into()),
+                Err(_) if length > MAX_OTHER => None,
+                Err(_) => {
+                    budget.spend(32 * length)?;
+                    Some(decode(text).into())
+                }
+            });
         }
         let types = list(0x40, 4)?;
         let mut reader = Reader::new(bytes, types.at);
@@ -187,12 +223,38 @@ impl<'a> Tables<'a> {
                 kind.push_str(one);
             }
             kept += back.len() + 32;
+            if kept > MAX_KINDS {
+                return None;
+            }
             kind.push(')');
             kind.push_str(back);
             tables.kinds.push(kind);
         }
         tables.map()?;
         Some(tables)
+    }
+
+    /// The number of the mapping file that belongs to it, which the shrinker
+    /// writes into each file among other things it says of itself.
+    pub(super) fn ids(&'a self) -> Vec<&'a str> {
+        let texts = self.texts.iter().flatten();
+        let own = texts.filter(|text| text.starts_with("~~R8{") && text.len() < 4096);
+        own.filter_map(|text| {
+            let (_, id) = text.split_once("\"pg-map-id\":\"")?;
+            Some(id.split_once('"')?.0)
+        })
+        .take(16)
+        .collect()
+    }
+
+    /// The names of all classes, without what is in them.
+    pub(super) fn names(&'a self) -> Option<Vec<&'a str>> {
+        let mut names = Vec::new();
+        for index in 0..self.classes.count {
+            let mut entry = self.entry(self.classes, u32::try_from(index).ok()?, 32)?;
+            names.push(self.class(entry.u4()?)?);
+        }
+        Some(names)
     }
 
     /// Two of the lists are only named in the list of lists.
@@ -214,20 +276,25 @@ impl<'a> Tables<'a> {
 
     /// Any number of things can have the same long text, so each time it is
     /// asked for counts as work.
-    fn text(&self, index: u32) -> Option<&'a str> {
-        let text = (*self.texts.get(usize::try_from(index).ok()?)?)?;
+    fn text(&'a self, index: u32) -> Option<&'a str> {
+        let text = self.text_of(index)?;
+        Some(text)
+    }
+
+    fn text_of(&self, index: u32) -> Option<&str> {
+        let text = self.texts.get(usize::try_from(index).ok()?)?.as_deref()?;
         self.budget.spend(1 + text.len() / 4)?;
         Some(text)
     }
 
     /// `Ljava/lang/String;`, `[I`
-    fn descriptor(&self, index: u32) -> Option<&'a str> {
+    fn descriptor(&'a self, index: u32) -> Option<&'a str> {
         self.text(*self.types.get(usize::try_from(index).ok()?)?)
     }
 
     /// The name of a class as class files have it: `java/lang/String`. An array
     /// goes by its whole type.
-    fn class(&self, index: u32) -> Option<&'a str> {
+    fn class(&'a self, index: u32) -> Option<&'a str> {
         let whole = self.descriptor(index)?;
         let name = whole.strip_prefix('L');
         Some(
@@ -255,7 +322,7 @@ impl<'a> Tables<'a> {
     }
 
     /// The class, name and type of a field.
-    fn field(&self, index: u32) -> Option<(&'a str, &'a str, &'a str)> {
+    fn field(&'a self, index: u32) -> Option<(&'a str, &'a str, &'a str)> {
         let mut entry = self.entry(self.fields, index, 8)?;
         let (class, kind) = (entry.u2()?, entry.u2()?);
         let name = self.text(entry.u4()?)?;
@@ -558,7 +625,25 @@ pub(super) enum Constant<'a> {
 /// What the code of a class names, gathered while it is followed.
 #[derive(Default)]
 pub(super) struct Names<'a> {
+    libraries: Option<&'a Libraries<'a>>,
     pub texts: BTreeSet<&'a str>,
     pub classes: BTreeSet<&'a str>,
     pub constants: BTreeSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Names<'a> {
+    pub(super) fn new(libraries: Option<&'a Libraries<'a>>) -> Self {
+        Self {
+            libraries,
+            ..Self::default()
+        }
+    }
+
+    /// Fields of Tink, whose names say which key is to be made.
+    fn constant(&mut self, class: &'a str, name: &'a str) {
+        let original = self.libraries.and_then(|known| known.class(class));
+        if name.len() < MAX_TEXT && is_of_tink(original.as_deref().unwrap_or(class)) {
+            self.constants.insert((class, name));
+        }
+    }
 }

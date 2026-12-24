@@ -58,3 +58,16 @@ cp "$work/classes.jar" "$src/AndroidManifest.xml" "$work/library"
 cp "$src/rules.pro" "$work/library/proguard.txt"
 printf 'int string app_name 0x0\n' > "$work/library/R.txt"
 zip_of "$out/android.aar" -C "$work/library" .
+
+# One with a cryptography library in it, which is made smaller with the app. The
+# list of what its classes were called is beside it, as builds leave it.
+mkdir "$work/old" "$work/hidden"
+javac -g:source,lines --release 17 -cp "$BCPROV" -d "$work/old" "$src"/library/ex/old/*.java
+zip_of "$work/old.jar" -C "$work/old" .
+zip_of "$out/lookup.jar" -C "$work/old" ex/old/Lookup.class
+printf -- '-keep class ex.old.* { public static void main(java.lang.String[]); }\n-dontwarn **\n' \
+  > "$work/old.pro"
+r8 R8 --release --min-api 26 --pg-conf "$work/old.pro" --pg-map-output "$work/hidden/mapping.txt" \
+  --output "$work/old" "$work/old.jar" "$BCPROV" 2>/dev/null
+zip_of "$work/hidden/app.apk" -C "$work/old" classes.dex
+zip_of "$out/android-hidden.zip" -C "$work/hidden" .

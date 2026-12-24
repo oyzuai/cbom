@@ -435,9 +435,7 @@ impl<'a> Run<'a, '_> {
                 let to = if opcode < 0x60 { low } else { wide };
                 let (class, name, kind) = tables.field(second.into())?;
                 self.names_class(Some(class));
-                if super::super::is_of_tink(class) && name.len() < MAX_TEXT {
-                    self.names.constants.insert((class, name));
-                }
+                self.names.constant(class, name);
                 if matches!(opcode, 0x53 | 0x61) {
                     self.set(state, to + 1, UNKNOWN)?;
                     self.set(state, to, UNKNOWN)?;

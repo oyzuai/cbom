@@ -13,6 +13,26 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
+/// An apk with these parts in the block of its signature.
+pub fn signed(files: &[(&str, &[u8])], parts: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut zip = zip(files);
+    let end = zip.len() - 22;
+    let list = u32::from_le_bytes(zip[end + 16..end + 20].try_into().unwrap());
+    let mut block = Vec::new();
+    for (id, value) in parts {
+        block.extend((value.len() as u64 + 4).to_le_bytes());
+        block.extend(id.to_le_bytes());
+        block.extend(*value);
+    }
+    let size = (block.len() as u64 + 24).to_le_bytes();
+    let block = [&size, &*block, &size, b"APK Sig Block 42"].concat();
+    let moved = list + block.len() as u32;
+    zip[end + 16..end + 20].copy_from_slice(&moved.to_le_bytes());
+    let list = list as usize;
+    zip.splice(list..list, block);
+    zip
+}
+
 /// The same with other bytes of the same length everywhere, to write what a
 /// proper archiver refuses to.
 pub fn renamed(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
@@ -403,6 +423,8 @@ pub struct Dex<'a> {
     pub texts: Vec<&'a [u8]>,
     /// The parameters of each type of a method, by the number of their type.
     pub kinds: Vec<Vec<u16>>,
+    /// The type that all of them give back.
+    pub back: usize,
     pub classes: usize,
     pub methods: usize,
     pub registers: u16,
@@ -420,6 +442,7 @@ impl Default for Dex<'_> {
             name: b"LMain;",
             texts: Vec::new(),
             kinds: vec![Vec::new()],
+            back: 1,
             classes: 1,
             methods: 1,
             registers: 4,
@@ -483,7 +506,7 @@ impl Dex<'_> {
         for kind in &self.kinds {
             rest.resize(rest.len().next_multiple_of(4), 0);
             put(&mut lists[2], 1);
-            put(&mut lists[2], 1);
+            put(&mut lists[2], self.back);
             // Those that are the same are there once.
             let at = match before {
                 Some((known, at)) if known == kind => at,

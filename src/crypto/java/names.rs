@@ -86,7 +86,11 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     match on {
-        "BlockMode" => named(&format!("AES-{upper}")).into_iter().collect(),
+        "BlockMode" => one(&format!("AES-{upper}")),
+        "TripleBlockMode" => cipher(&format!("DESEDE/{upper}")),
+        // Only AES has these.
+        "UntoldBlockMode" if matches!(&*upper, "GCM" | "CTR") => one(&format!("AES-{upper}")),
+        "UntoldBlockMode" => Vec::new(),
         "EncryptionPadding" if upper.starts_with("OAEP") => one("RSAES-OAEP"),
         "EncryptionPadding" if upper == "PKCS1PADDING" => one("RSAES-PKCS1"),
         "SignaturePadding" if upper == "PSS" => one("RSASSA-PSS"),
