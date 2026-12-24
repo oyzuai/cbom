@@ -17,7 +17,7 @@
   <rect x="228" y="58" width="194" height="29" rx="4"/><text x="325" y="77" text-anchor="middle">YAML, JSON, Helm</text>
   <rect x="228" y="95" width="194" height="29" rx="4"/><text x="325" y="114" text-anchor="middle">Terraform</text>
   <rect x="228" y="132" width="194" height="29" rx="4"/><text x="325" y="151" text-anchor="middle">Dockerfile</text>
-  <rect x="228" y="169" width="194" height="29" rx="4"/><text x="325" y="188" text-anchor="middle">nginx</text>
+  <rect x="228" y="169" width="194" height="29" rx="4"/><text x="325" y="188" text-anchor="middle">nginx, Apache…</text>
   <rect x="228" y="206" width="194" height="29" rx="4"/><text x="325" y="225" text-anchor="middle">OpenSSL, .env, ini</text>
   <rect x="228" y="243" width="194" height="29" rx="4"/><text x="325" y="262" text-anchor="middle">SSH</text>
   <rect x="228" y="280" width="194" height="29" rx="4"/><text x="325" y="299" text-anchor="middle">Shell</text>
