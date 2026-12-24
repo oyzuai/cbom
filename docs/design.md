@@ -23,13 +23,26 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Disks, file systems and Flatpak apps are read here and there instead of from one end
+to the other, so they can be larger than memory. Each is a `Disk` that gives the
+bytes at a place: a file on the disk of this machine, one in memory, a part of
+another, or the image of a virtual machine, which unpacks its pieces as they are
+asked for. The file systems (`src/unpack/tree.rs`) go through the folders once, and
+say so if one is inside itself. What stands before the first and behind the last
+block of an image is shown as a file too, because a jar put there still opens. So is
+whatever stands between the partitions of a disk, what no table of a virtual disk
+leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
+where Linux keeps signatures. An image that changes while it is read is reported, and
+gets no digest.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
-do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left out,
-because the system makes what is in those.
+do the two parts of a Debian package. Links to `/dev`, `/proc` and `/sys` are left
+out, because what is in those is made while the system runs. `/run` is too, but a
+container gets its keys there, so only a few places in it are left out.
 
-![The walk gives a package to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
+![The walk gives a package or a disk to the reader of its format, which gives back the files, the install scripts and the signature](packages.svg)
 
 **Not read is where every file starts.** A detector has to say that it understood a
 file, or name the parts it didn't. Until it does, or if it breaks on the way, the walk
@@ -348,8 +361,8 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
-- The parsers for class files, Android's files, .NET metadata, DER, Go tables and
-  packages are written here.
+- The parsers for class files, Android's files, .NET metadata, DER, Go tables,
+  packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
   more code to trust. Programs are taken apart with `object`, and the names of Rust
   with `rustc-demangle`, which are what the compiler's own tools use.
