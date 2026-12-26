@@ -1,5 +1,6 @@
 //! Answers as SARIF 2.1.0, for tools that show findings by their place in
-//! files. Each algorithm is a rule and each place a result that informs. What
+//! files. Each algorithm is a rule and each place a result of the lowest level, a note.
+//! (SARIF has a kind for what only informs, but then GitHub knows no level for it.) What
 //! couldn't be read is a notification of the run, where SARIF has a tool say
 //! what it didn't do.
 
@@ -9,18 +10,39 @@ use crate::{
     TOOL,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// GitHub refuses a run that has more results.
+const MAX_RESULTS: usize = 25_000;
+
+/// The most letters that GitHub takes for what a rule says.
+const MAX_TEXT: usize = 1_024;
+
 pub fn log(artifacts: &[Artifact]) -> Value {
+    let all: Vec<_> = artifacts.iter().map(|artifact| (artifact, None)).collect();
+    log_from(&all)
+}
+
+/// The same with where each artifact is from the folder that the command is run in.
+/// That is what a path means to whoever shows the results beside a checkout.
+pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
-    for artifact in artifacts {
+    let mut left_out = 0;
+    let mut prints: BTreeMap<String, usize> = BTreeMap::new();
+    for (artifact, path) in artifacts {
+        let location = |place: &str| location(&from_here(place, artifact.name, *path));
         let layers = Layers::of(artifact.answer);
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
             let id = format!("{kind}/{name}");
             for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
+                if results.len() == MAX_RESULTS {
+                    left_out += 1;
+                    continue;
+                }
                 let symbol = place["symbol"].as_str().unwrap_or_default();
                 let evidence = place["evidence"].as_str().unwrap_or_default();
                 let mut by = match place["caller"].as_str() {
@@ -42,41 +64,56 @@ pub fn log(artifacts: &[Artifact]) -> Value {
                 }
                 let mut at = location(place["location"].as_str().unwrap_or_default());
                 // SARIF counts lines from one, and compilers write zero for none.
-                if let Some(line) = place["line"].as_u64().filter(|line| *line > 0) {
-                    at["physicalLocation"]["region"] = json!({"startLine": line});
-                }
+                // GitHub asks for a line, so a place without one gets the first,
+                // and says that it isn't known.
+                let line = place["line"].as_u64().filter(|line| *line > 0);
+                at["physicalLocation"]["region"] = json!({"startLine": line.unwrap_or(1)});
                 let mut properties = json!({"evidence": evidence});
+                if line.is_none() {
+                    properties["line"] = json!("unknown");
+                }
                 for key in ["certificate_check", "ships", "matched_by", "counterpart"] {
                     if let Some(value) = place[key].as_str() {
                         properties[key] = json!(value);
                     }
                 }
-                results.push(
-                    json!({"ruleId": id, "kind": "informational", "level": "none",
+                let print = fingerprint(&id, place, &mut prints);
+                results.push(json!({"ruleId": id, "level": "note",
                     "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},
                     "locations": [at],
-                    "properties": properties}),
-                );
+                    "partialFingerprints": {"primaryLocationLineHash": print},
+                    "properties": properties}));
             }
             rules.entry(id.clone()).or_insert_with(|| {
+                let short = plain(&format!("{name} ({kind})"));
+                let long = plain(&format!(
+                    "Uses {name}. This is a list of what is there, and doesn't say that it is wrong."
+                ));
                 json!({"id": id, "name": name,
-                    "shortDescription": {"text": plain(&format!("{name} ({kind})"))},
-                    "defaultConfiguration": {"level": "none"}})
+                    "shortDescription": {"text": cut(&short)},
+                    "fullDescription": {"text": cut(&long)},
+                    "help": {"text": cut(&long)},
+                    "defaultConfiguration": {"level": "note"},
+                    "properties": {"tags": ["cryptography"]}})
             });
         }
         let record = record(artifact.answer);
         let state = record["state"].as_str().unwrap_or("not-covered");
         let reason = record["reason"].as_str().map(|why| format!(" {why}"));
         let text = format!("{}: {state}.{}", artifact.name, reason.unwrap_or_default());
-        notifications.push(notification("note", &text, artifact.name));
+        notifications.push(notification("note", &text, location(artifact.name)));
         for part in record["parts"].as_array().into_iter().flatten() {
             let part = part.as_str().unwrap_or_default();
             notifications.push(notification(
                 "warning",
                 &format!("Not read: {part}"),
-                artifact.name,
+                location(artifact.name),
             ));
         }
+    }
+    if left_out > 0 {
+        let text = format!("{left_out} more places are not in this list, which is full.");
+        notifications.push(json!({"level": "warning", "message": {"text": text}}));
     }
     json!({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": env!("CARGO_PKG_VERSION"),
@@ -86,8 +123,45 @@ pub fn log(artifacts: &[Artifact]) -> Value {
             "results": results}]})
 }
 
-fn notification(level: &str, text: &str, artifact: &str) -> Value {
-    json!({"level": level, "message": {"text": plain(text)}, "locations": [location(artifact)]})
+/// What tells a result from others in the next version of the same thing, in which
+/// it can be in another line. GitHub knows an alert again by it, under this name, and
+/// can't make it by itself for a file that isn't in the repository.
+fn fingerprint(rule: &str, place: &Value, prints: &mut BTreeMap<String, usize>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(rule);
+    for key in ["location", "caller", "symbol", "evidence"] {
+        hasher.update([0]);
+        hasher.update(place[key].as_str().unwrap_or_default());
+    }
+    let digest = hasher.finalize();
+    let print: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let seen = prints.entry(print.clone()).or_default();
+    *seen += 1;
+    format!("{print}:{seen}")
+}
+
+fn cut(text: &str) -> &str {
+    text.char_indices()
+        .nth(MAX_TEXT)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+fn notification(level: &str, text: &str, location: Value) -> Value {
+    json!({"level": level, "message": {"text": plain(text)}, "locations": [location]})
+}
+
+/// A place in an artifact, which starts with the name of the artifact.
+fn from_here(place: &str, name: &str, path: Option<&str>) -> String {
+    let inner = place.strip_prefix(name);
+    match (path, inner) {
+        // The folder itself.
+        (Some(""), Some("")) | (None, _) | (_, None) => place.to_owned(),
+        (Some(""), Some(inner)) => inner.trim_start_matches('/').to_owned(),
+        (Some(path), Some(inner)) => format!("{path}{inner}"),
+    }
 }
 
 fn location(path: &str) -> Value {

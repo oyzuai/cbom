@@ -1,0 +1,62 @@
+name: Find cryptography with oyzu-cbom
+description: >-
+  Lists the cryptography in what you built and in its source, as a CycloneDX
+  cryptography bill of materials and for GitHub's code scanning
+branding:
+  icon: lock
+  color: blue
+inputs:
+  artifact:
+    description: >-
+      What to read: programs, jars, packages, image archives or folders, one on each
+      line. Without one, only the source is read
+  source:
+    description: >-
+      The folder that the artifacts were built from. Each find then says whether it is
+      in the source, and what is in the source and doesn't ship is listed too. It is
+      the checkout if no artifact is given
+  output:
+    description: The file to write the CycloneDX document to
+    default: cbom.cdx.json
+  sarif:
+    description: The file to write the list for code scanning to
+    default: cbom.sarif
+  code-scanning:
+    description: >-
+      `true` shows the finds under Security in the repository. The job needs the
+      permission `security-events: write`
+    default: 'false'
+  program:
+    description: An oyzu-cbom that is already there, to use in place of a released one
+outputs:
+  cbom:
+    description: The CycloneDX document
+    value: ${{ steps.scan.outputs.cbom }}
+  sarif:
+    description: The list for code scanning
+    value: ${{ steps.scan.outputs.sarif }}
+  algorithms:
+    description: How many kinds of cryptography were found
+    value: ${{ steps.scan.outputs.algorithms }}
+  complete:
+    description: '`true` if everything was read. If not, the document says what wasn''t'
+    value: ${{ steps.scan.outputs.complete }}
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      # Nothing that a caller gives is put into the script itself.
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        SOURCE: ${{ inputs.source }}
+        OUTPUT: ${{ inputs.output }}
+        SARIF: ${{ inputs.sarif }}
+        PROGRAM: ${{ inputs.program }}
+        HERE: ${{ github.action_path }}
+      run: bash "$HERE/action/scan.sh"
+    - if: inputs.code-scanning == 'true'
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: oyzu-cbom
