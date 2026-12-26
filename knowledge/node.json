@@ -1,0 +1,70 @@
+{
+ "offers": [
+  {"group": "X25519MLKEM768", "in": [["22.20.0", "23.0.0"], ["24.5.0", null]]},
+  {"group": "X25519", "in": [["18.0.0", null]]},
+  {"group": "P-256", "in": [["18.0.0", null]]},
+  {"group": "X448", "in": [["18.0.0", null]]},
+  {"group": "P-384", "in": [["18.0.0", null]]},
+  {"group": "P-521", "in": [["18.0.0", null]]},
+  {"group": "ffdhe2048", "in": [["18.0.0", null]]},
+  {"group": "ffdhe3072", "in": [["18.0.0", null]]},
+  {"group": "ffdhe4096", "in": [["18.0.0", "22.20.0"], ["23.0.0", "24.5.0"]]},
+  {"group": "ffdhe6144", "in": [["18.0.0", "22.20.0"], ["23.0.0", "24.5.0"]]},
+  {"group": "ffdhe8192", "in": [["18.0.0", "22.20.0"], ["23.0.0", "24.5.0"]]}
+ ],
+ "nothing": {
+  "lists names": [
+   "crypto.getCiphers",
+   "crypto.getCurves",
+   "crypto.getHashes"
+  ],
+  "tells the sizes of a cipher": [
+   "crypto.getCipherInfo"
+  ],
+  "a number": [
+   "crypto.secureHeapUsed"
+  ],
+  "compares, and has no algorithm": [
+   "crypto.timingSafeEqual"
+  ],
+  "random numbers from the system, without an algorithm that anyone chose": [
+   "crypto.getRandomValues",
+   "crypto.prng",
+   "crypto.pseudoRandomBytes",
+   "crypto.randomBytes",
+   "crypto.randomFill",
+   "crypto.randomFillSync",
+   "crypto.randomInt",
+   "crypto.randomUUID",
+   "crypto.randomUUIDv7",
+   "crypto.rng"
+  ],
+  "makes or tests a prime number, and what is done with it is named where it is done": [
+   "crypto.checkPrime",
+   "crypto.checkPrimeSync",
+   "crypto.generatePrime",
+   "crypto.generatePrimeSync"
+  ],
+  "reads a key that is already there, or turns it into bytes; what the key does, and a cipher that it is saved with, are named where they are written": [
+   "crypto.KeyObject",
+   "crypto.createPrivateKey",
+   "crypto.createPublicKey",
+   "crypto.createSecretKey",
+   "crypto.subtle.exportKey",
+   "crypto.subtle.getPublicKey"
+  ],
+  "reads a certificate; its verify takes the algorithm from the certificate, and that isn't said": [
+   "crypto.X509Certificate"
+  ],
+  "a class without work of its own: its verifySpkac is said": [
+   "crypto.Certificate"
+  ],
+  "chooses which library does the work, not which algorithm": [
+   "crypto.setEngine",
+   "crypto.setFips"
+  ],
+  "tells whether FIPS is on": [
+   "crypto.getFips"
+  ]
+ }
+}

@@ -46,7 +46,7 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 - **Open**: the program says nothing, says something wrong, or it couldn't be tried. Most of
   these are no mistakes: reading the date of a certificate has no algorithm. They stay
   open until someone writes that down in `watch/decided.toml`, or for Go,
-  Java and .NET in `knowledge/`.
+  Java, .NET and Node.js in `knowledge/`.
 
 | Library | Release | Names | Named | Said | Open | Checked |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -1605,6 +1605,16 @@ fn openssl(reader: &mut Reader, call: &Call) {
             (None, _) => call.uses(reader, &kind, None),
         }
     }
+    // These do their work with what this version of OpenSSL, or the key, has in it.
+    let is_left_open = match verb.as_str() {
+        "pkcs8" => call.has(&["-topk8"]) && !call.has(&["-nocrypt"]),
+        "ocsp" => call.has(&["-rkey", "-rsigner", "-signkey", "-signer"]),
+        "crl" => call.has(&["-gendelta"]),
+        _ => false,
+    };
+    if reader.said == before && is_left_open {
+        return call.missed(reader, KEYED);
+    }
     let only_reads = call.has(&["-noout", "-text", "-pubout", "-pubin"])
         || matches!(verb.as_str(), "x509" | "pkcs12")
             && !call.has(&["-req", "-export", "-signkey"])
