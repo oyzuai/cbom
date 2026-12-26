@@ -54,7 +54,8 @@ const LIBRARIES: &[&str] = &[
 ];
 
 /// What a key derivation takes a hash from.
-const HASHES: &[&str] = &["java/security/MessageDigest", "javax/crypto/Mac"];
+const HASHES: &[&str] = &["java/security/MessageDigest", MAC];
+const MAC: &str = "javax/crypto/Mac";
 
 /// The name that a class of one of these has in its library. Apps and other
 /// libraries often have it under a name of their own: `ex/shaded/org/conscrypt/`.
@@ -2624,15 +2625,25 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// methods are called says which.
     fn derives(&self, into: &mut Cryptography) -> Option<()> {
         let class = self.original(self.class.name);
-        let simple = class.rsplit(['/', '$']).next().unwrap_or(&class);
+        // `Hkdf$Step` is a part of `Hkdf`.
+        let simple = class.rsplit('/').next().unwrap_or(&class).split('$');
         let methods = self.class.methods.iter();
         let methods = methods.filter(|method| method.code.is_some());
-        self.file.budget.spend(self.class.methods.len())?;
-        let names = std::iter::once(simple).chain(methods.map(|method| method.name));
-        let names: BTreeSet<_> = names.filter_map(derivations::named).collect();
-        if names.is_empty() || !self.class.classes().any(|name| HASHES.contains(&name)) {
+        let methods = methods.map(|method| method.name);
+        self.file
+            .budget
+            .spend(self.class.methods.len() + class.len() / 16)?;
+        let steps = derivations::of_steps(methods.clone());
+        let names = simple.chain(methods);
+        let mut names: BTreeSet<_> = names.flat_map(derivations::named).collect();
+        if names.is_empty() && steps.is_none() {
             return Some(());
         }
+        let has = |wanted: &[&str]| self.class.classes().any(|name| wanted.contains(&name));
+        if !has(HASHES) {
+            return Some(());
+        }
+        names.extend(steps.filter(|_| has(&[MAC])));
         for name in names {
             let place = Occurrence {
                 evidence: Evidence::LibraryName,

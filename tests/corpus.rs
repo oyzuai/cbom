@@ -828,6 +828,69 @@ fn java_code_that_derives_a_key_is_known_by_its_name() {
             "{not}"
         );
     }
+    for (body, names) in [
+        (
+            "class Hkdf { byte[] a(byte[] k) { javax.crypto.Mac m = javax.crypto.Mac.getInstance(s);\
+             return m.doFinal(k); } }",
+            "HKDF",
+        ),
+        (
+            "class Hkdf { final javax.crypto.Mac m; byte[] a(byte[] k) { return this.m.doFinal(k); } }",
+            "HKDF",
+        ),
+        (
+            "import static javax.crypto.Mac.getInstance; class Hkdf { byte[] a(byte[] k) {\
+             return getInstance(s).doFinal(k); } }",
+            "HKDF",
+        ),
+        (
+            "import javax.crypto.*; class Hkdf { F f(Mac m) { return m::doFinal; } }",
+            "HKDF",
+        ),
+        (
+            "import javax.crypto.*; class Hkdf { Supplier<Mac> s; byte[] a(byte[] k) {\
+             return s.get().doFinal(k); } }",
+            "HKDF",
+        ),
+        (
+            "import javax.crypto.*; class Hkdf { static class Step { byte[] a(Mac m) {\
+             return m.doFinal(); } } }",
+            "HKDF",
+        ),
+        (
+            "import javax.crypto.*; class HkdfAndPbkdf2 { byte[] a(Mac m) { return m.doFinal(); } }",
+            "HKDF PBKDF2",
+        ),
+        (
+            "import javax.crypto.*; class Keys { byte[] extract(Mac m) { return m.doFinal(); }\
+             byte[] expand(Mac m) { return m.doFinal(); } }",
+            "HKDF",
+        ),
+        (
+            "import java.security.*; class Zip { byte[] extract(MessageDigest m) { return\
+             m.digest(); } void expand() {} }",
+            "",
+        ),
+        (
+            "import javax.crypto.*; class AESCrypt { byte[] a(Mac m) { return m.doFinal(); } }",
+            "",
+        ),
+        (
+            "import javax.crypto.*; class Hkdf { Supplier<Cipher> s; byte[] a(byte[] k) {\
+             return s.get().doFinal(k); } }",
+            "",
+        ),
+        (
+            "class Mac { byte[] doFinal() { return null; } } class Hkdf { byte[] a(Mac m) {\
+             return m.doFinal(); } }",
+            "",
+        ),
+    ] {
+        let found = found_by_line(&java_source(body, "Hkdf.java")).into_iter();
+        let found: BTreeSet<_> = found.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+    }
 }
 
 #[test]

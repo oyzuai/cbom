@@ -140,6 +140,8 @@ const ALGORITHMS: &[Row] = &[
     ("Ed448", "signature", Some("EdDSA"), Some("Ed448")),
     ("EdDSA", "signature", Some("EdDSA"), None),
     ("ElGamal", "pke", Some("ElGamal"), None),
+    // Of OpenSSL, which CycloneDX has no family for.
+    ("EVP_BytesToKey", "kdf", None, None),
     ("HKDF", "kdf", Some("HKDF"), None),
     ("HMAC", "mac", Some("HMAC"), None),
     ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),

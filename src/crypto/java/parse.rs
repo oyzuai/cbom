@@ -7,6 +7,7 @@ use super::{
     checks::{self, Asked},
     names::choice,
     program::{Name, Program},
+    HASHES,
 };
 use crate::{
     crypto::{
@@ -360,6 +361,15 @@ pub(super) struct Set {
     pub line: u32,
 }
 
+/// Whether a type is written as this class, `Mac` or `javax.crypto.Mac`.
+pub(super) fn is_named(written: &str, class: &str) -> bool {
+    let simple = class.rsplit('/').next().unwrap_or(class);
+    written == simple
+        || written.len() == class.len()
+            && written.ends_with(simple)
+            && written.replace('.', "/") == class
+}
+
 /// `Digests::make`.
 pub(super) struct Handle {
     pub on: Id,
@@ -391,6 +401,8 @@ pub(super) struct Unit {
     pub names: Vec<(Name, u32, u32)>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
+    /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
+    pub made_of: Vec<(Name, u32)>,
     /// The class that the values from each number on are in.
     spans: Vec<(Id, u32)>,
     nodes: Vec<Node>,
@@ -945,17 +957,17 @@ impl<'a> Parser<'a, '_> {
             self.annotations()?;
             if self.takes(b'?')? {
                 if (self.takes_word("extends")? || self.takes_word("super")?)
-                    && self.deeper(Self::kind)?.is_none()
+                    && !self.type_argument()?
                 {
                     return Ok(false);
                 }
-            } else if self.deeper(Self::kind)?.is_none() {
+            } else if !self.type_argument()? {
                 return Ok(false);
             }
             // Of what a type stands for: `<T extends A & B>`.
             while self.is(b'&') || self.is_word("extends") {
                 self.next()?;
-                if self.deeper(Self::kind)?.is_none() {
+                if !self.type_argument()? {
                     return Ok(false);
                 }
             }
@@ -964,6 +976,18 @@ impl<'a> Parser<'a, '_> {
             }
             return self.takes(b'>');
         }
+    }
+
+    fn type_argument(&mut self) -> Result<bool> {
+        let kind = self.deeper(Self::kind)?;
+        if let (Some(kind), Some(class)) = (kind, self.class) {
+            let name = self.program.name(kind.name);
+            let is_hash = HASHES.iter().any(|hash| is_named(name, hash));
+            if is_hash && self.unit.made_of.last() != Some(&(kind.name, class)) {
+                self.unit.made_of.push((kind.name, class));
+            }
+        }
+        Ok(kind.is_some())
     }
 
     /// A class or whatever is like one, if one is declared here.
