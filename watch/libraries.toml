@@ -12,7 +12,7 @@ title = "Java (Eclipse Temurin)"
 lines = 1
 # Those with long support and the newest one. A tag in a repository of its own
 # for each, so a new line has to be found by asking for the next number.
-only = ["17", "21", "25", "27"]
+only = ["11", "17", "21", "25", "27"]
 
 [node]
 title = "Node.js"

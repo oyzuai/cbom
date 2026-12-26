@@ -100,9 +100,11 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
-  PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
-  [settings.md](settings.md) describes it.
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
+  Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
+  batch files and the classic .NET Framework each have a reader, and one table says what
+  a setting means.
+  [settings.md](settings.md) describes it, and lists which are still missing.
 - *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
@@ -223,6 +225,16 @@ there is a check on other ways only the running program knows. A call of one's o
 taken to be a check, whatever it does. Classes and settings of libraries that do the same
 (`NoopHostnameVerifier`, `setTrustAll(true)`) are known by name. In a dependency none of
 this is told: many bring such a class for whoever asks for it, and that isn't yet a use.
+
+.NET tells a function of the program what it found wrong with a certificate, and that
+function says whether to go on. `dotnet/checks.rs` finds it by what it takes, wherever it
+is written: a method, a lambda, a `delegate`. One that says yes on every way turns the
+check off. One that says yes without a look at what is wrong, or because of a field, may
+do so. One that also says yes if only the name is another leaves that check out. What a
+function is given to can choose between it and another one, which source shows and an
+assembly doesn't. The walk over the words of the source (`crypto/checks/body.rs`) is the
+same as for Java. Settings of libraries such as `TrustServerCertificate` are known by
+name, also in a connection string.
 
 A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 

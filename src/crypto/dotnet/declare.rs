@@ -5,7 +5,10 @@
 //! and only what is told apart from everything around it is taken from a file.
 
 use super::super::address::is_tls;
-use super::tokens::{self, *};
+use super::{
+    checks,
+    tokens::{self, *},
+};
 use crate::{Budget, SPENT};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
@@ -323,7 +326,9 @@ pub(super) fn declared(
         What::Name(word) => words.is_telling(word),
         What::Text(word) => {
             let text = words.text(word);
-            text.starts_with("http://www.w3.org/") || is_tls(text.as_bytes())
+            text.starts_with("http://www.w3.org/")
+                || is_tls(text.as_bytes())
+                || checks::trusts(text)
         }
         _ => false,
     });
@@ -1029,11 +1034,11 @@ impl Parser<'_> {
                 constant: None,
                 reach: modifiers.reach,
             });
-            let is_set = self.property(kind, &text, from, of, Vec::new());
+            let is_set = self.property(kind, &text, from, of.clone(), Vec::new());
             let reach = &mut self.unit.fields[at].reach;
             reach.is_setting = is_set && reach.is_public;
             if self.is(b'=') {
-                self.value(kind, made, name, Written::default());
+                self.value(kind, made, name, of);
                 self.finish();
             }
             return Ok(());

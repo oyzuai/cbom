@@ -75,20 +75,21 @@ jar_of "$out/spring-boot.jar" --no-compress -C "$work/boot" .
 jar_of "$out/planted.war" -C "$work/war" .
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
-for project in planted clean classic basic; do
+for project in planted clean classic basic checks libraries; do
   cp -r "$here/src/dotnet/$project" "$work/dotnet-$project"
 done
 (cd "$work/dotnet-planted" && dotnet publish -v q --nologo -o "$work/dll" \
   && dotnet publish -v q --nologo -r linux-x64 --no-self-contained -p:PublishSingleFile=true -o "$work/single" \
   && dotnet pack -v q --nologo -o "$work/nupkg")
 (cd "$work/dotnet-clean" && dotnet publish -v q --nologo -o "$work/dll")
-for project in classic basic; do
+for project in classic basic checks; do
   (cd "$work/dotnet-$project" && dotnet build -v q --nologo -c Release)
 done
 for version in net20 net48; do
   cp "$work/dotnet-classic/bin/Release/$version/Classic.exe" "$out/classic-$version.exe"
 done
 cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
+cp "$work/dotnet-checks/bin/Release/net11.0/Checks.dll" "$out/checks.dll"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
@@ -258,6 +259,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-servers.tar.gz" -C "$settings/java-servers" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/machines.tar.gz" -C "$settings/machines" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
