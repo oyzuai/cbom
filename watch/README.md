@@ -65,29 +65,39 @@ So someone who breaks out of gVisor is a user without rights and without a key, 
 hand over files that are checked before anything uses them. They could still use the
 network that this user has.
 
-**There are two keys**, so that nobody who has both can change `main`:
+![The App may only push branches and open pull requests, and a rule keeps it off main](sign-in.svg)
 
-- A deploy key for `oyzuai/cbom` that may write. The installer makes it, and its secret half
-  never leaves the machine. It can push branches, but not to `main`: the organization's
-  rule `pull-request-required` forbids that to everyone.
-- A fine-grained token for `oyzuai/cbom` alone, with *Pull requests: read and write* and
-  nothing else. It opens the pull request. Merging one needs *Contents: write*, which it
-  doesn't have. Never use a classic token here: it could merge.
+**It signs in as a GitHub App**, because the organization doesn't allow deploy keys. The App
+is installed on `oyzuai/cbom` alone, and may write *Contents* and *Pull requests*. Each run
+gets a key that holds for an hour, and the step that only reads gets one that only reads.
+
+Whoever can push a branch can also merge on GitHub, as far as the rules let them. The
+organization's rules want a pull request for `main` but no approval, so by themselves they
+wouldn't stop the App from merging its own. **A ruleset of this repository has to:** *Restrict
+updates* on `main`, with the owners of the organization as the only ones exempt. The watch
+looks for it before every run, and stops if the rule is gone, if the App may bypass it, or if
+the App can do or reach more than this.
+
+The App can still push to any other branch, and make tags and releases. So don't build or
+release from those without a review.
 
 On Ubuntu 24.04, as root and from a checkout:
 
 ```
-sh watch/service/install.sh                          # installs, starts nothing, shows the deploy key
-install -m 0600 /dev/stdin /etc/cbom-watch/github    # paste the token, then Ctrl-D
+sh watch/service/install.sh                          # installs, starts nothing
+/opt/cbom-watch/sign-in                              # asks for the App ID and its key, and tries them
 systemctl start cbom-watch.service                   # once, to try it
 systemctl enable --now cbom-watch.timer              # every hour
 sh watch/service/install.sh remove                   # takes all of it away
 ```
 
-Between the first two, the deploy key is added on GitHub under Settings, Deploy keys, with
-write access.
+Before `sign-in`, an owner of the organization makes the App:
 
-The installer first looks for git, ssh, bzip2, curl, Python 3.12, gcc, make and Perl. If one
+1. [Create it](https://github.com/organizations/oyzuai/settings/apps/new?name=oyzu-cbom-release-watch&url=https%3A%2F%2Fgithub.com%2Foyzuai%2Fcbom&public=false&webhook_active=false&contents=write&pull_requests=write): the link has everything filled in.
+2. On the page that follows, note the App ID, and choose *Generate a private key*.
+3. Choose *Install App*, and *Only select repositories*: `cbom`.
+
+The installer first looks for git, OpenSSL, bzip2, curl, Python 3.12, gcc, make and Perl. If one
 is missing it says so and changes nothing. Then it makes the two users, puts gVisor and a
 released `oyzu` in `/opt/cbom-watch` if their checksums are right, lets gVisor make a
 sandbox where Ubuntu forbids it, and copies the four units. The watch uses that `oyzu` and
