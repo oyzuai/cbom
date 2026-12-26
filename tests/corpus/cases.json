@@ -463,6 +463,12 @@
         "kind": "protocol"
       }
     ],
+    "dotnet-checks": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "java-checks": [
       {
         "name": "TLS",
@@ -3381,6 +3387,18 @@
         "AES": "The call beside the choice of CBC",
         "3DES": "The call beside the choice of ECB"
       }
+    },
+    {
+      "artifact": "checks.dll",
+      "stack": ".NET",
+      "shape": "TLS client",
+      "planted": [
+        "dotnet-checks"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
     },
     {
       "artifact": "Basic.dll",

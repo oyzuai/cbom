@@ -850,12 +850,12 @@ fn a_method_that_cannot_be_read_is_named() {
         (
             "System.Security.Cryptography",
             "HashAlgorithm",
-            "chosen by its name",
+            "chooses an algorithm by its name",
         ),
         (
             "System.Security.Cryptography",
             "Shiny",
-            "Shiny, which is not known",
+            "Shiny.Create is not known",
         ),
     ] {
         let bytes = Assembly {
@@ -875,6 +875,77 @@ fn a_method_that_cannot_be_read_is_named() {
         ..Assembly::default()
     };
     is_reported("a.dll", &half.build(), "not understood to the end");
+}
+
+#[test]
+fn a_dotnet_that_nobody_checked_is_reported() {
+    let state_of = |made_for| {
+        let bytes = Assembly {
+            made_for: Some(made_for),
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    assert_eq!(state(&state_of(11)), "covered");
+    let newer = state_of(99);
+    assert_eq!(state(&newer), "partial");
+    assert!(
+        unread(&newer).contains("compiled for .NET 99.0, and"),
+        "{newer}"
+    );
+    let runs = |version: &str| {
+        let folder = format!("shared/Microsoft.NETCore.App/{version}");
+        let library = format!("{folder}/System.Security.Cryptography.dll");
+        let bytes = Assembly::default().build();
+        let answer = scan("dotnet.zip", &zip(&[(&library, &bytes)]), Limits::default());
+        let record = &answer["detectors"][0];
+        format!(
+            "{} {} {}",
+            record["state"], record["reason"], record["parts"]
+        )
+    };
+    assert_eq!(runs("11.0.1"), "\"covered\" null null");
+    for (version, state, reason) in [
+        ("11.0.900", "covered", "is .NET 11.0.900, and of that line"),
+        ("8.0.30", "covered", "is .NET 8.0.30, and that line isn't"),
+        ("99.0.0-rc.1", "partial", "is .NET 99.0.0, and only"),
+    ] {
+        let said = runs(version);
+        let starts = said.starts_with(&format!("\"{state}\""));
+        assert!(starts && said.contains(reason), "{said}");
+    }
+}
+
+/// The report says which call it is, so someone can go and look.
+#[test]
+fn a_dotnet_call_that_says_too_little_is_named() {
+    let call = |space, kind, member, signature| {
+        let bytes = Assembly {
+            uses: (space, kind),
+            member,
+            signature,
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    let cryptography = "System.Security.Cryptography";
+    let certificates = "System.Security.Cryptography.X509Certificates";
+    let ecb = call(cryptography, "SymmetricAlgorithm", "EncryptEcb", &[]);
+    assert!(
+        ecb.to_string().contains("uses ECB with a cipher that is"),
+        "{ecb}"
+    );
+    assert_eq!(state(&ecb), "covered");
+    // Two arguments: the format, and a password. One is without.
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 2]);
+    assert!(
+        unread(&export).contains(".NET's X509Certificate.Export can protect"),
+        "{export}"
+    );
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 1]);
+    assert_eq!(state(&export), "covered");
+    let mac = call(cryptography, "CryptographicOperations", "HmacData", &[]);
+    assert!(mac["findings"].to_string().contains("HMAC"), "{mac}");
 }
 
 #[test]
@@ -2244,6 +2315,9 @@ fn csharp_source_is_read_as_csharp_reads_it() {
         ("ECDsa.Create(ECCurve.NamedCurves.nistP384);", &["ECDSA-P-384"]),
         ("var a = Aes.Create(); a.Mode = CipherMode.ECB;", &["AES", "AES-ECB"]),
         ("var a = new AesManaged { Mode = CipherMode.CFB };", &["AES", "AES-CFB"]),
+        ("var a = Aes.Create(); a.EncryptEcb(d, PaddingMode.None);", &["AES", "AES-ECB"]),
+        ("var a = Aes.Create(); a.TryDecryptCbc(d, d, d, out int n);", &["AES", "AES-CBC"]),
+        ("CryptographicOperations.HmacData(HashAlgorithmName.SHA256, d, d);", &["HMAC-SHA-256", "SHA-256"]),
         ("var (a, b) = (d, d); if (a is byte[] c && c.Length < 3) MD5.Create();", &["MD5"]),
         ("bool a = G < 1 && 2 > (d.Length); MD5.Create();", &["MD5"]),
         ("G<int, List<string>>(d); SHA1.Create();", &["SHA-1"]),
@@ -2528,11 +2602,12 @@ fn addresses_that_reach_a_client_in_other_ways_are_reported() {
     assert!(reasons.contains("Handed.dll: gives an https"), "{reasons}");
 }
 
-/// An assembly with one method of its own, and calls to `HttpClient.GetAsync`.
-/// These have signatures that can say anything.
-fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
+/// An assembly with methods of its own that share their code, and with as many
+/// members `HttpClient.GetAsync`. Their signatures can say anything.
+fn assembly(code: &[u8], own: &[u8], other: &[u8], rows: [u32; 2]) -> Vec<u8> {
+    let [methods, members] = rows;
     let long = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
-    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0m\0";
+    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0CheckValidationResult\0";
     let mut names = names.to_vec();
     // Makes places in it four bytes wide.
     names.resize(1 << 16 | 4, 0);
@@ -2545,13 +2620,13 @@ fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
         long(at)
     });
     blobs.resize(blobs.len().max(1 << 16).next_multiple_of(4), 0);
-    let width = if members < 1 << 13 { 2 } else { 4 };
+    let width = if members.max(methods) < 1 << 13 { 2 } else { 4 };
     let tables = |code: usize| {
         let mut out = vec![0, 0, 0, 0, 2, 0, 5, 1];
         let present: u64 = 1 << 1 | 1 << 2 | 1 << 6 | 1 << 10;
         out.extend(present.to_le_bytes());
         out.extend([0; 8]);
-        for rows in [1, 1, 1, members] {
+        for rows in [1, 1, methods, members] {
             out.extend(rows.to_le_bytes());
         }
         // The type of another assembly, then its own and the method.
@@ -2566,8 +2641,14 @@ fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
             out.extend(part);
         }
         out.extend([0, 0, 1, 0, 1, 0]);
-        for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
-            out.extend(part);
+        // Where the first method after those of this type is named, it is wider.
+        if methods >= 1 << 16 {
+            out.extend([0, 0]);
+        }
+        for _ in 0..methods {
+            for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
+                out.extend(part);
+            }
         }
         for _ in 0..members {
             out.extend(&[9, 0, 0, 0][..width]);
@@ -2641,14 +2722,20 @@ fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
         let reasons = is_cheap(name, bytes);
         assert!(reasons.contains("only known when it runs"), "{reasons}");
     };
-    is_open("plain.dll", &assembly(&open, plain, plain, 1));
+    is_open("plain.dll", &assembly(&open, plain, plain, [1; 2]));
     // Each member has the same signature, which is long.
-    is_open("many.dll", &assembly(&open, plain, &texts(4 << 20), 200));
+    is_open(
+        "many.dll",
+        &assembly(&open, plain, &texts(4 << 20), [1, 200]),
+    );
     // Each call takes many arguments.
     let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
-    is_open("calls.dll", &assembly(&calls, &texts(60_000), plain, 1));
+    is_open(
+        "calls.dll",
+        &assembly(&calls, &texts(60_000), plain, [1; 2]),
+    );
     let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
-    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, 1));
+    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, [1; 2]));
     // Sixteen ways lead to one place with a thousand values, and then each of a
     // million cases to another.
     let mut code = open.to_vec();
@@ -2664,7 +2751,30 @@ fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
     code.extend((1_u32 << 20).to_le_bytes());
     code.extend([1, 0, 0, 0].repeat(1 << 20));
     code.extend([0, 0, 0x2a]);
-    is_open("cases.dll", &assembly(&code, plain, plain, 1));
+    is_open("cases.dll", &assembly(&code, plain, plain, [1; 2]));
+
+    // Methods that are asked whether a certificate will do. Four variables are one
+    // of several things, and then there is a switch with many ways to one place.
+    let asked: &[u8] = &[0, 4, 2, 0x1c, 0x1c, 0x1c, 8];
+    let ways = |count: usize| {
+        let mut code = Vec::new();
+        for variable in 0..4 {
+            for value in [&[0x16][..], &[0x17], &[0x7e, 1, 0, 0, 4], &[2]] {
+                code.extend([2, 0x2c, value.len() as u8 + 1]);
+                code.extend(value);
+                code.push(0x0a + variable);
+            }
+        }
+        code.extend([2, 0x45]);
+        code.extend(u32::try_from(count).unwrap().to_le_bytes());
+        code.extend([0; 4].repeat(count));
+        code.extend([0x17, 0x2a]);
+        code
+    };
+    is_cheap("ways.dll", &assembly(&ways(1 << 20), asked, plain, [1; 2]));
+    let shared = assembly(&ways(200), asked, plain, [500_000, 1]);
+    let reasons = is_cheap("shared.dll", &shared);
+    assert!(reasons.contains("too much work"), "{reasons}");
 }
 
 #[test]
