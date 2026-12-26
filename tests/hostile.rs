@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -1827,6 +1827,42 @@ fn used(answer: &Value) -> Vec<String> {
         .collect()
 }
 
+/// `import okhttp3.*` doesn't say which names are from there.
+#[test]
+fn what_connects_is_known_by_an_import_of_its_whole_package() {
+    for (package, call) in [
+        ("okhttp3", "new Request.Builder().url(ADDRESS).build()"),
+        (
+            "okhttp3",
+            "new Request.Builder().url(HttpUrl.parse(ADDRESS)).build()",
+        ),
+        ("retrofit2", "new Retrofit.Builder().baseUrl(ADDRESS)"),
+        ("org.apache.http.client.methods", "new HttpGet(ADDRESS)"),
+        (
+            "com.android.volley.toolbox",
+            "new StringRequest(ADDRESS, a, b)",
+        ),
+        ("org.jsoup", "Jsoup.connect(ADDRESS)"),
+        (
+            "org.springframework.web.client",
+            "new RestTemplate().getForObject(ADDRESS, a)",
+        ),
+        ("java.net", "new URL(ADDRESS).openStream()"),
+    ] {
+        let java = |address: &str| {
+            java_source(&format!(
+                "package a; import {package}.*;\nclass A {{ Object f(Object a, Object b, String u) \
+                 {{ return {}; }} }}",
+                call.replace("ADDRESS", address)
+            ))
+        };
+        let answer = java("\"https://example.com\"");
+        assert_eq!(used(&answer), ["TLS"], "{package} {call}: {answer}");
+        assert!(used(&java("\"http://example.com\"")).is_empty(), "{call}");
+        assert_eq!(state(&java("u")), "partial", "{call}");
+    }
+}
+
 #[test]
 fn java_source_is_read_as_java_reads_it() {
     let program = |members: &str| {
@@ -3044,6 +3080,69 @@ fn many_uses_that_look_the_same_are_joined_in_time() {
     oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
     assert!(start.elapsed() < Duration::from_secs(20));
     assert!(source.to_string().contains("\"unknown\":50000"));
+}
+
+#[test]
+fn deep_and_wide_rust_source_ends_somewhere() {
+    const MANY: usize = 300_000;
+    let sources = [
+        "a::<".repeat(MANY),
+        "mod a { use sha2::Sha256; fn f() { Sha256::new(); ".repeat(MANY / 10),
+        format!("use {}b", "a::{".repeat(MANY)),
+        format!("use {}::{{{}}};", "a".repeat(1 << 20), "b,".repeat(MANY)),
+        "use sha2::Sha256; ".repeat(MANY / 10) + &"Sha256::new(); ".repeat(MANY / 10),
+        "use sha2::*; use ring::digest::*; ".repeat(MANY / 10) + &"b; ".repeat(MANY),
+        "type A = Hmac<A<A<A<A>>>>; ".repeat(MANY / 10),
+        format!("r{}\"{}", "#".repeat(MANY), "#".repeat(MANY)),
+        "impl A<B> for C { fn f() { md5::compute(1); } }".repeat(MANY / 10),
+        "/*".repeat(MANY),
+        format!("use ring::{}::*;{}", "a".repeat(100_000), "b;".repeat(MANY)),
+        format!("use ring::{}::*;{}", "a".repeat(1_000), "b;".repeat(MANY)),
+        "mod a{".repeat(MANY) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(100) + &"impl {}".repeat(MANY),
+        "mod a{".repeat(60_000) + &"impl a{".repeat(60_000),
+        format!("mod {}{{{}", "a".repeat(1 << 20), "impl b{".repeat(100_000)),
+        format!("mod {}{{{}", "a".repeat(1_000), "impl b{}".repeat(MANY)),
+        "type a ".repeat((2 << 20) - 1),
+        "const a ".repeat((2 << 20) - 1),
+        "a<".repeat(1 << 20),
+        ";".repeat(60 << 20),
+        format!("use {}{{{}", "a::".repeat(30), "ring::*,".repeat(MANY)),
+        "a::from_name;".repeat(MANY),
+    ];
+    for source in sources {
+        is_cheap("lib.rs", source.as_bytes());
+    }
+}
+
+#[test]
+fn rust_source_that_cannot_be_read_says_so() {
+    for source in [
+        "fn f() { /* sha2::Sha256::new()",
+        "let a = \"",
+        "\u{0}\u{1}'\\",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "could not be taken apart");
+    }
+    is_reported("lib.rs", b"use ring as r; \xff", "could not be taken apart");
+    is_reported("lib.rs", b"pub use ring as mine;", "hands on");
+    is_reported("lib.rs", b"use my_crypto::seal;", "my_crypto");
+    for macros in [
+        "macro_rules! h { ($t:ident) => { sha1::$t::new() } }",
+        "macro_rules! h { ($t:ident) => { use sha1::$t; } }",
+        "use sha2 as s; macro_rules! h { ($t:ident) => { s::$t::new() } }",
+    ] {
+        is_reported("lib.rs", macros.as_bytes(), "by what it is given");
+    }
+    for call in [
+        "fn f() { openssl::hash::MessageDigest::from_name(\"md5\"); }",
+        "use openssl::symm::Cipher; fn f(n: Nid) { Cipher::from_nid(n); }",
+    ] {
+        is_reported("lib.rs", call.as_bytes(), "by its name or number");
+    }
+    is_reported("lib.rs", b"include!(\"other.inc\");", "another file");
+    let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
+    is_reported("Cargo.toml", manifest, "another name");
 }
 
 #[test]
@@ -5528,11 +5627,11 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(300_000)].concat();
+    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
-    for number in [name.len(), 6_000_000, 0, 0, 0, 0] {
+    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
@@ -5807,4 +5906,321 @@ fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
         assert!(start.elapsed() < Duration::from_secs(20), "{name}");
         assert_ne!(state(&answer), "covered", "{name}");
     }
+}
+
+/// The program of an app for iPhones, as a person signed it.
+fn signed_app(name: &str) -> Vec<u8> {
+    let mut app = zip::ZipArchive::new(Cursor::new(built(name))).unwrap();
+    let mut out = Vec::new();
+    let mut program = app.by_name("Payload/Vault.app/Vault").unwrap();
+    program.read_to_end(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn a_damaged_app_for_iphones_is_never_said_to_be_read_completely() {
+    let program = signed_app("Vault.ipa");
+    let answer = scan("Vault", &program, Limits::default());
+    assert!(finds(&answer, "CN=signer.example"), "{answer}");
+    let start = [0xfa, 0xde, 0x0c, 0xc0];
+    let at = program.windows(4).position(|four| four == start).unwrap();
+    // Where it is, by the command that has the number 29.
+    let command = [29_u32, 16].map(u32::to_le_bytes).concat();
+    let command = program.windows(8).position(|eight| eight == command);
+    let command = command.unwrap() + 8;
+    // What it is, how many parts it has, and where the first one is.
+    for (place, bytes) in [
+        (at, [0; 4]),
+        (at + 8, [0xff; 4]),
+        (at + 8, [0; 4]),
+        (at + 16, [0xff; 4]),
+        (command, [0xff; 4]),
+    ] {
+        let mut broken = program.clone();
+        broken[place..place + 4].copy_from_slice(&bytes);
+        let answer = scan("Vault", &broken, Limits::default());
+        assert!(
+            unread(&answer).contains("has a signature that could not be read"),
+            "{place}: {answer}"
+        );
+        assert!(finds(&answer, "Vault.Keys.seal"), "{place}: {answer}");
+    }
+    let mut numbers = Numbers(7);
+    for name in ["Vault.ipa", "VaultFromStore.ipa"] {
+        let program = signed_app(name);
+        for _ in 0..300 {
+            let mut broken = program.clone();
+            // Mostly in what says where everything is.
+            let end = [2048, broken.len()][numbers.below(4) / 3];
+            for _ in 0..4 {
+                let at = numbers.below(end);
+                broken[at] = numbers.below(256) as u8;
+            }
+            broken.truncate(broken.len() - [0, numbers.below(end)][numbers.below(2)]);
+            let answer = scan("Vault", &broken, Limits::default());
+            assert_ne!(state(&answer), "covered", "{answer}");
+        }
+    }
+}
+
+#[test]
+fn a_use_of_cryptokit_that_is_not_known_is_said_not_to_be_read() {
+    let long = format!("$s9CryptoKit3NewO1000{}yyF", "a".repeat(1000));
+    for name in ["$s9CryptoKit3NewO4sealyyF", "$s9CryptoKit00AbcyyF", &long] {
+        let answer = scan("app", &with_names(&[name], &[], b""), Limits::default());
+        assert!(
+            unread(&answer).contains("uses Apple's CryptoKit in a way that is not read yet"),
+            "{name:.40}: {answer}"
+        );
+    }
+}
+
+/// What a hash or an HMAC gave back says which it was.
+#[test]
+fn a_digest_of_cryptokit_names_its_algorithm() {
+    for (name, algorithm) in [
+        ("$s9CryptoKit12SHA256DigestV11descriptionSSvg", "SHA-256"),
+        ("$s9CryptoKit12SHA384DigestV11descriptionSSvg", "SHA-384"),
+        ("$s9CryptoKit12SHA512DigestV11descriptionSSvg", "SHA-512"),
+        ("$s9CryptoKit14SHA3_256DigestV11descriptionSSvg", "SHA3-256"),
+        ("$s9CryptoKit8InsecureO9MD5DigestV11descriptionSSvg", "MD5"),
+        (
+            "$s9CryptoKit8InsecureO10SHA1DigestV11descriptionSSvg",
+            "SHA-1",
+        ),
+        (
+            "$s9CryptoKit24HashedAuthenticationCodeV11descriptionSSvg",
+            "HMAC",
+        ),
+    ] {
+        let answer = scan("app", &with_names(&[name], &[], b""), Limits::default());
+        assert_eq!(used(&answer), [algorithm], "{name}: {answer}");
+    }
+}
+
+/// The name of who calls comes from the program, in one of Rust as well.
+#[test]
+fn a_caller_cant_change_how_a_text_is_shown() {
+    let program = built("c-linux-names.zst");
+    let number = |at: usize, size: usize| {
+        let bytes = program[at..at + size].iter().rev();
+        bytes.fold(0, |all, byte| all << 8 | usize::from(*byte))
+    };
+    let (headers, count) = (number(40, 8), number(60, 2));
+    let mut headers = (0..count).map(|index| headers + 64 * index);
+    let symbols = headers.find(|at| number(at + 4, 4) == 2).unwrap();
+    let texts = number(40, 8) + 64 * number(symbols + 40, 4);
+    let start = number(texts + 24, 8);
+    let rows = number(symbols + 24, 8);
+    let mut rows = (rows..rows + number(symbols + 32, 8)).step_by(24);
+    let main = rows
+        .find(|row| program[start + number(*row, 4)..].starts_with(b"main\0"))
+        .unwrap();
+    for name in [
+        "$s5Vault12\u{202e}Keys\x1b[2JV4sealyyF",
+        "_ZN5Vault12\u{202e}Keys\x1b[2J4seal17h0123456789abcdefE",
+        "seal\u{202e}\x1b[2J",
+    ] {
+        for rest in ["", "/library/core/src/panicking.rs /library/std/src/rt.rs"] {
+            // Its texts go on to the end of the file, where the name is.
+            let mut program = program.clone();
+            let at = (program.len() - start) as u32;
+            program[main..main + 4].copy_from_slice(&at.to_le_bytes());
+            program.extend(name.as_bytes());
+            program.push(0);
+            let size = (program.len() - start) as u64;
+            program[texts + 32..texts + 40].copy_from_slice(&size.to_le_bytes());
+            program.extend(rest.as_bytes());
+            let answer = scan("app", &program, Limits::default());
+            let found = answer["findings"]["cryptography"].as_array().unwrap();
+            let places = found
+                .iter()
+                .flat_map(|one| one["occurrences"].as_array().unwrap());
+            let callers: Vec<_> = places
+                .filter_map(|place| place["caller"].as_str())
+                .collect();
+            let said = callers.concat();
+            assert!(said.contains("\\u{202e}"), "{name:?}: {callers:?}");
+            assert!(!said.contains(['\u{202e}', '\x1b']), "{callers:?}");
+        }
+    }
+}
+
+/// All of Apple's libraries are in one place, but on Linux that place is for all.
+#[test]
+fn a_library_by_its_place_on_linux_is_said_to_be_missing() {
+    let mut program = built("c-linux-amd64.zst");
+    let (old, new) = (b"libcrypto.so.3", b"/usr/lib/ab.so");
+    let places = program.windows(old.len());
+    let at = places.enumerate().find(|(_, text)| text == old).unwrap().0;
+    program[at..at + new.len()].copy_from_slice(new);
+    let answer = scan("tool", &program, Limits::default());
+    assert!(unread(&answer).contains("ab.so"), "{answer}");
+}
+
+#[test]
+fn a_program_in_go_that_an_app_store_encrypted_is_said_to_be_so() {
+    let mut program = built("go-darwin-arm64.zst");
+    let said = |program: &[u8]| {
+        let answer = scan("app", program, Limits::default());
+        unread(&answer).contains("is encrypted by an app store")
+    };
+    assert!(!said(&program));
+    let [count, size] =
+        [16, 20].map(|at| u32::from_le_bytes(program[at..at + 4].try_into().unwrap()));
+    program[16..20].copy_from_slice(&(count + 1).to_le_bytes());
+    program[20..24].copy_from_slice(&(size + 24).to_le_bytes());
+    let end = 32 + size as usize;
+    assert_eq!(program[end..end + 24], [0; 24]);
+    let command = [0x2c_u32, 24, 0x4000, 0x4000, 1, 0].map(u32::to_le_bytes);
+    program[end..end + 24].copy_from_slice(&command.concat());
+    assert!(said(&program));
+}
+
+/// A list of settings in its binary form, with these values, each of which is
+/// where the number says.
+fn settings(values: &[u8], places: &[u32]) -> Vec<u8> {
+    let mut out = [b"bplist00", values].concat();
+    let table = out.len() as u64;
+    out.extend(places.iter().flat_map(|place| place.to_be_bytes()));
+    out.extend([0, 0, 0, 0, 0, 0, 4, 4]);
+    for number in [places.len() as u64, 0, table] {
+        out.extend(number.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn settings_of_an_app_are_read_or_said_not_to_be() {
+    let text = |text: &str| [&[0x5f, 0x10, text.len() as u8], text.as_bytes()].concat();
+    let secure = settings(&text("NSAppTransportSecurity"), &[8]);
+    let answer = scan("Info.plist", &secure, Limits::default());
+    assert!(
+        unread(&answer).contains("how connections are secured"),
+        "{answer}"
+    );
+    let plain = settings(&text("CFBundleIdentifier"), &[8]);
+    let answer = scan("Info.plist", &plain, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    for broken in [
+        settings(&text("CFBundleIdentifier"), &[u32::MAX]),
+        settings(
+            &[0x5f, 0x13, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[8],
+        ),
+        plain[..plain.len() - 1].to_vec(),
+    ] {
+        let answer = scan("Info.plist", &broken, Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+    // As text, where a name can be written in more than one way.
+    let list = |head: &str, key: &str| {
+        format!("{head}<plist version=\"1.0\"><dict><key>{key}</key><true/></dict></plist>")
+    };
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    for secure in [
+        list(head, "NSAppTransportSecurity"),
+        list(head, "NSAppTransport&#83;ecurity"),
+        list(head, "NSAppTransport&#x53;ecurity"),
+        list(head, "NSAppTransport<!-- -->Security"),
+        list(head, "<![CDATA[NSAppTransport]]><![CDATA[Security]]>"),
+        list(
+            "<!DOCTYPE plist [<!ENTITY s \"S\">]>",
+            "NSAppTransport&s;ecurity",
+        ),
+        list(
+            "<?xml version=\"1.0\" encoding=\"UTF-7\"?>",
+            "NSAppTransport+AFM-ecurity",
+        ),
+        "{ NSAppTransportSecurity = { NSAllowsArbitraryLoads = YES; }; }".into(),
+        r#"{ "NSAppTransport\U0053ecurity" = { NSAllowsArbitraryLoads = YES; }; }"#.into(),
+        // What it says of XML is in a comment.
+        "// <plist>\n{ \"NSAppTransport\\123ecurity\" = { A = YES; }; }".into(),
+        "/* <plist version=\"1.0\"> */ { \"NSAppTransport\\U0053ecurity\" = { }; }".into(),
+        list(
+            "<?xml version = \"1.0\" encoding = \"UTF-7\"?>",
+            "NSAppTransport+AFM-ecurity",
+        ),
+    ] {
+        for name in ["Info.plist", "Info.PLIST"] {
+            let answer = scan(name, secure.as_bytes(), Limits::default());
+            assert_ne!(state(&answer), "covered", "{secure}: {answer}");
+        }
+    }
+    for plain in [
+        list(head, "CFBundleIdentifier"),
+        list(head, "Terms &amp; conditions"),
+        "{ CFBundleIdentifier = \"com.example.app\"; }".into(),
+        list("\u{feff}<?xml version='1.0' encoding = 'utf-8'?>\n", "A"),
+    ] {
+        let answer = scan("Info.plist", plain.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{plain}: {answer}");
+    }
+    // The same long text, over and over.
+    let long = [&[0x5f, 0x12, 0, 0x10, 0, 0][..], &[b'a'; 1 << 20]].concat();
+    let said = is_cheap("Info.plist", &settings(&long, &[8; 1 << 18]));
+    assert!(said.contains("not read"), "{said}");
+}
+
+/// One file with a part for each of several processors.
+fn universal(parts: &[(u32, u32, u32)], bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xca, 0xfe, 0xba, 0xbe];
+    out.extend((parts.len() as u32).to_be_bytes());
+    for (kind, start, size) in parts {
+        for number in [*kind, 0, *start, *size, 0] {
+            out.extend(number.to_be_bytes());
+        }
+    }
+    out.resize(4096, 0);
+    out.extend(bytes);
+    out
+}
+
+#[test]
+fn a_library_beside_a_program_for_another_processor_hides_neither() {
+    let library = built("libown.a");
+    let mut both = library.clone();
+    both.resize(library.len().next_multiple_of(16), 0);
+    let start = both.len() as u32;
+    let program = built("c-darwin-arm64.zst");
+    both.extend(&program);
+    let parts = [
+        (0x0100_0007, 4096, library.len() as u32),
+        (0x0100_000c, 4096 + start, program.len() as u32),
+    ];
+    let answer = scan("tool", &universal(&parts, &both), Limits::default());
+    for whole in [("libown.a", &library), ("tool", &program)] {
+        let alone = scan(whole.0, whole.1, Limits::default());
+        let found = alone["findings"]["cryptography"].as_array().unwrap();
+        assert!(!found.is_empty());
+        for one in found {
+            let name = one["name"].to_string();
+            assert!(finds(&answer, &name), "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_library_for_many_processors_is_opened_for_each() {
+    let library = members(&[("code.o", b"\x7fELF and no more")]);
+    let size = library.len() as u32;
+    let both = universal(
+        &[(0x0100_0007, 4096, size), (0x0100_000c, 4096, size)],
+        &library,
+    );
+    let answer = scan("libboth.a", &both, Limits::default());
+    assert!(
+        unread(&answer).contains("2 times, such as in libboth.a!/x86_64!/code.o"),
+        "{answer}"
+    );
+    // One that ends too early.
+    let answer = scan("libboth.a", &both[..both.len() - 1], Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    // The same large one for each of them, and in each of these the next.
+    let mut all = members(&[("zeros", &[0; 1 << 20])]);
+    for _ in 0..6 {
+        let part = (0x0100_000c, 4096, all.len() as u32);
+        all = members(&[("next.a", &universal(&[part; 16], &all))]);
+    }
+    is_cheap("libmany.a", &all);
 }

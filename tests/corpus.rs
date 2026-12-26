@@ -47,6 +47,13 @@ struct Joined {
     artifact: String,
 }
 
+impl Joined {
+    /// Not of a program that is always read in part, as in Rust.
+    fn tells_what_is_missing(&self) -> bool {
+        self.stack != "Rust"
+    }
+}
+
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Planted {
@@ -411,7 +418,12 @@ fn source_says_what_ships() {
             }
         }
         assert_eq!(found, expected, "{}", joined.stack);
-        for words in ["yes", "not-found"] {
+        let not_there = if joined.tells_what_is_missing() {
+            "not-found"
+        } else {
+            "unknown"
+        };
+        for words in ["yes", not_there] {
             assert!(expected.values().any(|answer| answer == words), "{words}");
         }
         for finding in findings(&built) {
@@ -597,6 +609,61 @@ fn a_part_of_a_protocol_says_so() {
     assert_eq!(part_of("go-linux-amd64.zst", "HMAC-SHA-256"), Value::Null);
 }
 
+/// In their source, each line that turns the check of certificates off ends with
+/// `check: off`, or with `check: maybe` where only the running program knows.
+#[test]
+fn connections_without_a_check_say_so() {
+    const MAYBE: &str = "may turn the check of certificates off";
+    for (name, source, programs) in [
+        (
+            "main.go",
+            include_str!("corpus/src/go/checks/main.go"),
+            ["go-checks.zst", "go-checks-arm64.zst"],
+        ),
+        (
+            "Checks.java",
+            include_str!("corpus/src/java/checks/ex/Checks.java"),
+            ["checks.jar", "checks.dex"],
+        ),
+    ] {
+        let mut expected = BTreeSet::new();
+        let mut maybe = 0;
+        for (index, line) in source.lines().enumerate() {
+            match line.split_once("// check: ") {
+                Some((_, "maybe")) => maybe += 1,
+                Some((_, answer)) => drop(expected.insert((index as u64 + 1, answer.to_owned()))),
+                None => {}
+            }
+        }
+        let told = |answer: &Value| -> BTreeSet<(u64, String)> {
+            let places = findings(answer)
+                .iter()
+                .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+            places
+                .filter(|place| !place["certificate_check"].is_null())
+                .map(|place| {
+                    let source = place["source"].as_str();
+                    let line = source.and_then(|source| source.rsplit(':').next()?.parse().ok());
+                    let line = line.or(place["line"].as_u64()).unwrap_or_default();
+                    (line, text(&place["certificate_check"]).to_owned())
+                })
+                .collect()
+        };
+        for program in programs {
+            let answer = scan(program, false);
+            assert_eq!(told(&answer), expected, "{program}");
+            let parts = answer["detectors"][0]["parts"].to_string();
+            let count = format!("{maybe} times");
+            assert!(parts.contains(MAYBE) && parts.contains(&count), "{parts}");
+        }
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        let answer = walk::bytes(source.as_bytes(), name, all, Limits::default());
+        assert_eq!(told(&answer), expected, "{name}");
+        assert!(answer["detectors"][0].to_string().contains(MAYBE));
+    }
+}
+
 #[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";
@@ -735,7 +802,13 @@ fn both_formats_follow_their_official_schemas() {
         // What doesn't ship is marked in CycloneDX's own words too.
         let excluded = |component: &&Value| component["scope"] == "excluded";
         let components = bill["components"].as_array().unwrap();
-        assert!(components.iter().any(|component| excluded(&component)));
+        let has_excluded = components.iter().any(|component| excluded(&component));
+        assert_eq!(
+            has_excluded,
+            joined.tells_what_is_missing(),
+            "{}",
+            joined.stack
+        );
     }
     // They do refuse something.
     let mut bill = cyclonedx::bill(&artifacts[..1]);
@@ -976,18 +1049,21 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - Code that is only made during a build, by a macro or a build script, is not\n\
+         \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files, packages and vhdx disks are not checked, so a\n\
+         - The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a\n\
          \x20 change there isn't noticed. What is in them is read as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, and the extended attributes that a tar\n\
          \x20 has of its files, are not looked at.\n\
-         - Bytes that stand behind the end of a compressed stream, but inside of the size\n\
-         \x20 that a 7z archive or an installer says it has, are only looked at in some of\n\
-         \x20 them.\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
+         \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
+         \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
+         - Whether the signature of a Windows program or msi is right is not looked at.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\

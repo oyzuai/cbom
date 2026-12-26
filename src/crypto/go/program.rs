@@ -55,6 +55,28 @@ pub(super) struct Program<'a> {
     step: u64,
     /// Where the lists of inlined functions are.
     inlined: Option<u64>,
+    /// Where the descriptions of types begin.
+    types: Vec<u64>,
+}
+
+/// The type of the settings of a connection with TLS, as the program has it.
+struct Config {
+    address: u64,
+    /// Where `InsecureSkipVerify` is in it.
+    unchecked: u32,
+    /// `VerifyPeerCertificate` and `VerifyConnection`, functions of one's own
+    /// that check.
+    own_checks: Vec<u32>,
+}
+
+/// What is put into a field.
+struct Put {
+    /// In the code of the function.
+    at: usize,
+    /// The register that has the address of the object.
+    object: u32,
+    /// If it is a number.
+    value: Option<i32>,
 }
 
 /// One use of a function that was asked about.
@@ -223,9 +245,16 @@ impl<'a> Program<'a> {
                 end: start + u64::from(last),
                 step: step.into(),
                 inlined: None,
+                types: Vec::new(),
             };
             if program.is_right() {
                 program.inlined = program.find_inlined(module);
+                // Go 1.20 put two fields before it.
+                let types = [35, 37].iter().filter_map(|field| {
+                    let at = module?.checked_add(field * 8)?;
+                    word(&program.segments, &program.loaded, at)
+                });
+                program.types = types.collect();
                 return Some(program);
             }
         }
@@ -501,6 +530,227 @@ impl<'a> Program<'a> {
         Uses { uses, in_data }
     }
 
+    /// The types that are called `tls.Config`. Others make their own of the
+    /// one in the standard library.
+    fn configs(&self) -> Vec<Config> {
+        const NAME: &[u8] = b"\x0b*tls.Config";
+        const MOST: usize = 4;
+        let mut found: Vec<Config> = Vec::new();
+        for types in &self.types {
+            let Some(data) = self.data(*types) else {
+                continue;
+            };
+            if self.budget.spend(data.len() / 4).is_none() {
+                break;
+            }
+            let Ok(search) = aho_corasick::AhoCorasick::new([NAME]) else {
+                break;
+            };
+            // What kind of name it is comes first.
+            let names = search
+                .find_iter(data)
+                .filter_map(|name| u32::try_from(name.start().checked_sub(1)?).ok());
+            let names: Vec<u32> = names.take(MOST).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let skip = (types.wrapping_neg() % 8) as usize;
+            let words = data.get(skip..).unwrap_or_default().as_chunks::<8>().0;
+            for (index, word) in words.iter().enumerate() {
+                let [a, b, c, d, ..] = *word;
+                if !names.contains(&u32::from_le_bytes([a, b, c, d])) {
+                    continue;
+                }
+                // The name comes after five others.
+                let at = types.checked_add((skip + index * 8) as u64);
+                let config = at.and_then(|at| self.config(at.checked_sub(40)?));
+                found.extend(config);
+                if found.len() >= MOST {
+                    return found;
+                }
+            }
+        }
+        found
+    }
+
+    /// The description of a type (`internal/abi/type.go`), if it has a field by
+    /// the right name.
+    fn config(&self, address: u64) -> Option<Config> {
+        const STRUCT: u8 = 25;
+        const MOST: u64 = 100;
+        if self.data(address)?.get(23)? & 31 != STRUCT {
+            return None;
+        }
+        let word = |at: u64| word(&self.segments, &self.loaded, at);
+        let fields = word(address.checked_add(56)?)?;
+        let count = word(address.checked_add(64)?)?;
+        let (mut unchecked, mut own_checks) = (None, Vec::new());
+        for index in 0..count.min(MOST) {
+            let field = fields.checked_add(index * 24)?;
+            let name = self.data(word(field)?.checked_add(1)?)?;
+            let at = u32::try_from(word(field.checked_add(16)?)?).ok()?;
+            if name.starts_with(b"\x12InsecureSkipVerify") {
+                unchecked = Some(at);
+            } else if name.starts_with(b"\x15VerifyPeerCertificate")
+                || name.starts_with(b"\x10VerifyConnection")
+            {
+                own_checks.push(at);
+            }
+        }
+        Some(Config {
+            address,
+            // As far as the instructions that are known here reach.
+            unchecked: unchecked.filter(|at| (128..4096).contains(at))?,
+            own_checks,
+        })
+    }
+
+    /// Where code puts a byte that is no zero into the field of an object where
+    /// `InsecureSkipVerify` would be.
+    fn puts(&self, code: &[u8], unchecked: u32) -> Vec<Put> {
+        let mut found = Vec::new();
+        match self.machine {
+            Machine::Amd64 => {
+                let distance = unchecked.to_le_bytes();
+                for at in 0..code.len().saturating_sub(5) {
+                    let place = at + 2;
+                    if code[place] != distance[0] || code[place..place + 4] != distance {
+                        continue;
+                    }
+                    let (instruction, how) = (code[at], u32::from(code[at + 1]));
+                    // The address is a register and this distance, and it isn't
+                    // that of something on the stack.
+                    if how >> 6 != 2 || how & 7 == 4 {
+                        continue;
+                    }
+                    let value = match (instruction, how >> 3 & 7) {
+                        // mov byte [register + distance], number
+                        (0xc6, 0) => code.get(place + 4).map(|value| i32::from(*value)),
+                        // mov [register + distance], register
+                        (0x88, _) => None,
+                        // setg byte [register + distance], and others like it
+                        (0x90..=0x9f, _) if at > 0 && code[at - 1] == 0x0f => None,
+                        _ => continue,
+                    };
+                    if value != Some(0) {
+                        found.push(Put {
+                            at,
+                            object: how & 7,
+                            value,
+                        });
+                    }
+                }
+            }
+            Machine::Arm64 => {
+                for at in (0..code.len().saturating_sub(3)).step_by(4) {
+                    let word = u32_at(code, at).unwrap_or(0);
+                    let (from, object) = (word & 31, word >> 5 & 31);
+                    // strb register, [register, distance]
+                    if word >> 10 != 0x39 << 14 | unchecked || from == 31 || object == 31 {
+                        continue;
+                    }
+                    let (value, steps) = number_in(&code[..at], from);
+                    if self.budget.spend(steps).is_none() {
+                        break;
+                    }
+                    if value != Some(0) {
+                        found.push(Put { at, object, value });
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the same object gets a function that checks in this code.
+    fn has_own_check(&self, near: &[u8], put: &Put, own_checks: &[u32]) -> bool {
+        match self.machine {
+            // mov [register + distance], register
+            Machine::Amd64 => near.windows(7).any(|code| {
+                let distance = match code[2] >> 6 {
+                    1 => code[3].into(),
+                    _ => u32_at(code, 3).unwrap_or(0),
+                };
+                code[0] & 0xf8 == 0x48
+                    && code[1] == 0x89
+                    && matches!(code[2] >> 6, 1 | 2)
+                    && u32::from(code[2] & 7) == put.object
+                    && own_checks.contains(&distance)
+            }),
+            // str register, [register, distance]
+            Machine::Arm64 => near.as_chunks::<4>().0.iter().any(|code| {
+                let word = u32::from_le_bytes(*code);
+                word >> 22 == 0x3e4
+                    && word >> 5 & 31 == put.object
+                    && own_checks.contains(&((word >> 10 & 0xfff) * 8))
+            }),
+        }
+    }
+
+    /// Where a connection is set up without a check of the certificate, and
+    /// whether that is certain.
+    pub(super) fn unchecked(&self) -> Vec<(Use<'a>, bool)> {
+        let mut found = Vec::new();
+        for config in self.configs() {
+            self.unchecked_of(&config, &mut found);
+        }
+        found
+    }
+
+    fn unchecked_of(&self, config: &Config, found: &mut Vec<(Use<'a>, bool)>) {
+        const NEAR: usize = 1 << 10;
+        for index in 0..self.functions.len() {
+            let Some((start, code)) = self.code(index) else {
+                continue;
+            };
+            if self.budget.spend(code.len() / 2).is_none() {
+                break;
+            }
+            let puts = self.puts(code, config.unchecked);
+            if puts.is_empty() || self.budget.spend(code.len() + puts.len() * 512).is_none() {
+                continue;
+            }
+            // Only what is made here is known to be of this type.
+            let mut made = Vec::new();
+            self.addresses(start, code, |place, target| {
+                if target == config.address {
+                    made.push(place);
+                }
+            });
+            if made.is_empty() {
+                continue;
+            }
+            let outer = self.name(self.functions[index].name).unwrap_or("?");
+            let inlined = self.inlined(index);
+            let lines = self.lines(index);
+            for put in puts {
+                // From where it is made up to the next one.
+                let next = made.partition_point(|made| *made < put.at);
+                let Some(from) = next.checked_sub(1).map(|last| made[last]) else {
+                    continue;
+                };
+                let until = made.get(next).copied().unwrap_or(code.len());
+                let near = &code[from..until.min(put.at + NEAR)];
+                if self.budget.spend(near.len()).is_none() {
+                    break;
+                }
+                let caller = inlined.at(put.at as u64);
+                let used = Use {
+                    wanted: 0,
+                    caller: caller.and_then(|name| self.name(name)).unwrap_or(outer),
+                    at: start + put.at as u64,
+                    source: lines
+                        .as_ref()
+                        .and_then(|lines| self.source(lines, put.at as u64)),
+                    numbers: Vec::new(),
+                };
+                let is_certain =
+                    put.value == Some(1) && !self.has_own_check(near, &put, &config.own_checks);
+                found.push((used, is_certain));
+            }
+        }
+    }
+
     /// Where the data has any of these addresses.
     fn places_of(&self, addresses: &HashMap<u64, usize>) -> HashMap<u64, usize> {
         let mut places = HashMap::new();
@@ -604,6 +854,35 @@ impl<'a> Program<'a> {
             .collect::<Option<_>>()?;
         Some(Inlined { stretches, calls })
     }
+}
+
+/// The number that code for Arm has in a register at its end, if it puts one in
+/// it not far before, and how many instructions were looked at.
+fn number_in(code: &[u8], register: u32) -> (Option<i32>, usize) {
+    const FAR: usize = 256;
+    let near = code.as_chunks::<4>().0.iter().rev().take(FAR);
+    for (steps, word) in near.enumerate() {
+        let word = u32::from_le_bytes(*word);
+        let (is_branch, is_memory) = (word >> 26 & 7 == 5, word >> 25 & 5 == 4);
+        // Whoever is called can use every register.
+        if word >> 26 == 0x25 || word >> 10 == 0xd63f_0000 >> 10 {
+            return (None, steps);
+        }
+        // One that is only read from, and put into memory.
+        let is_kept = is_memory && word >> 22 & 1 == 0;
+        if is_branch || is_kept || word & 31 != register {
+            continue;
+        }
+        let value = match word {
+            // movz register, number
+            _ if word & 0xffe0_0000 == 0xd280_0000 => Some((word >> 5 & 0xffff) as i32),
+            // orr register, zero, 1
+            _ if word & 0xffff_ffe0 == 0xb240_03e0 => Some(1),
+            _ => None,
+        };
+        return (value, steps);
+    }
+    (None, FAR)
 }
 
 /// Where each stretch of a function's code ends, and a value for it.

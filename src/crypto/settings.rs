@@ -7,6 +7,7 @@
 mod apache;
 mod batch;
 mod bicep;
+mod chef;
 mod docker;
 mod dotnet;
 mod haproxy;
@@ -17,6 +18,8 @@ mod meaning;
 mod names;
 mod nginx;
 mod powershell;
+mod puppet;
+mod recipe;
 mod shell;
 mod sql;
 mod suites;
@@ -54,6 +57,8 @@ pub(super) enum Format {
     Powershell,
     Batch,
     Bicep,
+    Puppet,
+    Chef,
     /// What `reg export` writes.
     Registry,
     Sql,
@@ -161,6 +166,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     match extension {
         "yaml" | "yml" | "json" | "tpl" | "gotmpl" | "template" => Some(Format::Yaml),
+        "pp" => {
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+            puppet::is_puppet(path, &text).then_some(Format::Puppet)
+        }
         "bicep" | "bicepparam" => Some(Format::Bicep),
         "tf" | "tfvars" | "hcl" | "tofu" => Some(Format::Terraform),
         "sh" | "bash" | "zsh" | "ksh" | "ash" => Some(Format::Shell),
@@ -207,8 +216,12 @@ const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
 const GENERAL: &[&str] = &[".template", ".tmpl", ".tpl"];
 const RUBY: &[&str] = &[".erb", ".epp"];
 
-/// The language of what a page of Ruby is in, if that is settings.
+/// What a file of Ruby is besides: the language of what a page is in, or a recipe
+/// of Chef.
 pub(super) fn around(path: &str, bytes: &[u8]) -> Option<Format> {
+    if chef::is_chef(path, bytes) {
+        return Some(Format::Chef);
+    }
     let is_ruby = RUBY
         .iter()
         .any(|end| path.to_ascii_lowercase().ends_with(end));
@@ -398,6 +411,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
     match format {
         Format::Yaml => yaml::read(reader, &text),
         Format::Bicep => bicep::read(reader, &text),
+        Format::Puppet => puppet::read(reader, &text),
+        Format::Chef => chef::read(reader, &text),
         Format::Terraform => terraform::read(reader, &text),
         Format::Docker => docker::read(reader, &text),
         Format::Nginx => nginx::read(reader, &text),
