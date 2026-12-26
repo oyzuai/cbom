@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="Dart's compiler keeps only what an app uses, and lists the source files that is from. Each file of a package with cryptography is an algorithm that is there. If the names were taken out, that is reported">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .open { stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="250"/>
+  <rect x="20" y="85" width="160" height="80" rx="6"/>
+  <text x="100" y="113" text-anchor="middle">Flutter app</text>
+  <text class="small" x="100" y="133" text-anchor="middle">libapp.so on Android,</text>
+  <text class="small" x="100" y="150" text-anchor="middle">App.framework on iOS</text>
+  <rect x="240" y="20" width="350" height="80" rx="6"/>
+  <text x="415" y="48" text-anchor="middle">Source files of what it uses</text>
+  <text class="small" x="415" y="68" text-anchor="middle">package:pointycastle/digests/ripemd160.dart</text>
+  <text class="small" x="415" y="85" text-anchor="middle">package:pointycastle/block/modes/gcm.dart</text>
+  <rect class="open" x="240" y="150" width="350" height="80" rx="6"/>
+  <text x="415" y="186" text-anchor="middle">Names taken out</text>
+  <text class="small" x="415" y="206" text-anchor="middle">flutter build --obfuscate</text>
+  <rect x="670" y="20" width="190" height="80" rx="6"/>
+  <text x="765" y="48" text-anchor="middle">Linked</text>
+  <text class="small" x="765" y="68" text-anchor="middle">RIPEMD-160, AES-GCM: there,</text>
+  <text class="small" x="765" y="85" text-anchor="middle">and who uses it is open</text>
+  <rect x="670" y="150" width="190" height="80" rx="6"/>
+  <text x="765" y="178" text-anchor="middle">Not read</text>
+  <text class="small" x="765" y="198" text-anchor="middle">and what has fixed tables</text>
+  <text class="small" x="765" y="215" text-anchor="middle">is still found</text>
+  <path d="M180 110L238 72"/><path d="M180 140L238 178"/><path d="M590 60H668"/><path d="M590 190H668"/>
+</svg>

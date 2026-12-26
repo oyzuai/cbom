@@ -6227,3 +6227,80 @@ fn a_library_for_many_processors_is_opened_for_each() {
     }
     is_cheap("libmany.a", &all);
 }
+
+/// A program that Dart compiled, with these texts in it.
+fn dart(texts: &[u8]) -> Vec<u8> {
+    let names = b"\0_kDartSnapshotData\0";
+    let row = [&[1, 0, 0, 0, 0x11, 0, 5, 0][..], &[0; 16]].concat();
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &[&[0; 24][..], &row].concat(), 1, 24),
+        (2, 0, &[0; 24], 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+#[test]
+fn a_dart_program_says_what_is_in_it_or_that_it_does_not() {
+    let told = |texts: &str| scan("libapp.so", &dart(texts.as_bytes()), Limits::default());
+    let hidden = "whose names were taken out";
+    let answer = told("package:\0file:///\0package:meta/meta.dart\0");
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    let answer = told("file:///app/main.dart\0");
+    assert!(!unread(&answer).contains(hidden), "{answer}");
+    // A mode belongs to AES only if there is no other cipher.
+    let gcm = "package:pointycastle/block/modes/gcm.dart\0package:pointycastle/block/aes.dart\0";
+    assert!(finds(&told(gcm), "AES-GCM"));
+    let answer = told(&format!(
+        "{gcm}package:pointycastle/block/rc2_engine.dart\0"
+    ));
+    assert!(
+        !finds(&answer, "AES-GCM") && finds(&answer, "RC2"),
+        "{answer}"
+    );
+    // Packages that are not known, one of which is only called like a known one.
+    let answer = told("package:my_crypto/sha1.dart\0package:app/sha256.dart\0");
+    assert!(unread(&answer).contains("not known: my_crypto"), "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], json!([]), "{answer}");
+    // The same in any other library says nothing.
+    let plain = with_names(&[], &[], gcm.as_bytes());
+    assert!(!finds(&scan("lib.so", &plain, Limits::default()), "AES"));
+
+    // Many packages, and paths that never end.
+    let many: String = (0..200_000)
+        .map(|n| format!("package:crypt{n}/a.dart\0"))
+        .collect();
+    let said = is_cheap("libapp.so", &dart(many.as_bytes()));
+    assert!(said.contains("and others"), "{said}");
+    is_cheap("libapp.so", &dart(&b"package:".repeat(1 << 20)));
+    // One that is not compiled to the end.
+    let kernel = [&[0x90, 0xab, 0xcd, 0xef][..], gcm.as_bytes()].concat();
+    let answer = scan("kernel_blob.bin", &kernel, Limits::default());
+    assert!(unread(&answer).contains("for testing"), "{answer}");
+    assert!(finds(&answer, "library-name"), "{answer}");
+}
+
+#[test]
+fn a_dart_program_behind_the_one_that_runs_it_is_opened() {
+    let runner = with_names(&["puts"], &[], b"text\0");
+    let program = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let mut bytes = [&runner[..], &program].concat();
+    bytes.extend((runner.len() as u64).to_le_bytes());
+    bytes.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // The mark alone, with a place that isn't there.
+    let end = bytes.len();
+    bytes[end - 16..end - 8].fill(0xff);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart program behind it that could not be read"),
+        "{answer}"
+    );
+}
