@@ -291,6 +291,8 @@ pub(super) struct Call {
     pub on: Option<Id>,
     /// Of what is made, where that is what the call does.
     pub made: Option<Type>,
+    /// That has a class of its own, `new ArrayList<>() {…}`.
+    pub is_nameless: bool,
     pub name: Name,
     pub arguments: Ids,
     pub line: u32,
@@ -2118,6 +2120,7 @@ impl<'a> Parser<'a, '_> {
             method,
             on,
             made,
+            is_nameless: false,
             name,
             arguments,
             line,
@@ -2151,6 +2154,9 @@ impl<'a> Parser<'a, '_> {
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);
         if self.is(b'{') {
+            if let Node::Call(call) = self.unit.node(made) {
+                self.unit.calls[call as usize].is_nameless = true;
+            }
             self.nameless(kind)?;
         }
         Ok(made)

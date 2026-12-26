@@ -58,6 +58,9 @@ jar_of "$out/checks.jar" -C "$work/java/checks" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/known" "$here/src/java/known/ex/Known.java"
 jar_of "$out/known.jar" -C "$work/java/known" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/filled" "$here/src/java/filled/ex/Filled.java"
+jar_of "$out/filled.jar" -C "$work/java/filled" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .

@@ -846,6 +846,57 @@ fn a_program_that_java_starts_is_read_with_its_words() {
     }
 }
 
+/// The comments of the source say which commands can't be known there.
+#[test]
+fn a_command_that_something_else_fills_is_open() {
+    let source = include_str!("corpus/src/java/filled/ex/Filled.java");
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let open = open.count();
+    for answer in [
+        java_source(source, "Filled.java"),
+        scan("filled.jar", false),
+    ] {
+        assert_eq!(found_by_line(&answer), uses(source));
+        let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+        let times = parts.map(|part| {
+            let count = text(part).split_once(" times, ");
+            count.map_or(1, |(count, _)| count.parse().unwrap())
+        });
+        assert_eq!(times.sum::<usize>(), open, "{answer}");
+    }
+    for (body, is_open) in [
+        (
+            "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
+            true,
+        ),
+        (
+            "new ProcessBuilder(new ArrayList<>() {{ add(\"openssl\"); }});",
+            true,
+        ),
+        ("new ProcessBuilder(new ArrayList<>());", true),
+        (
+            "new ProcessBuilder(new ArrayList<>(List.of(\"git\")));",
+            false,
+        ),
+        ("var e = new ArrayList<>(c); new ProcessBuilder(e);", false),
+        (
+            "Runtime.getRuntime().exec(s); F f = Runtime.getRuntime()::exec;",
+            true,
+        ),
+        ("F f = Runtime.getRuntime()::exec;", true),
+        ("this.words = c; new ProcessBuilder(c);", false),
+        ("new ProcessExecutor().command(\"git\", \"status\");", false),
+        ("new ProcessBuilder(c); LOG.info(\"{}\", c);", false),
+    ] {
+        let text = format!(
+            "import java.util.*; import org.zeroturnaround.exec.*; class A {{ List<String> words;\
+             void f(String s) {{ List<String> c = new ArrayList<>(); c.add(\"git\"); {body} }} }}"
+        );
+        let parts = java_source(&text, "A.java")["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), is_open, "{body}: {parts}");
+    }
+}
+
 /// Nothing that a known library is used for is left out without a word.
 #[test]
 fn what_is_not_known_of_a_known_library_is_reported() {

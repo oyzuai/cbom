@@ -2308,6 +2308,15 @@ fn java_names_that_lead_everywhere_end_somewhere() {
             )),
         ),
         (
+            "given.java",
+            body(&many(8_000, &|index| {
+                format!(
+                    "List<String> w{index} = new ArrayList<>(); w{index}.add(\"openssl\");\
+                     g(w{index}); new ProcessBuilder(w{index}).command().add(\"md5\");"
+                )
+            })),
+        ),
+        (
             "either.java",
             body(&format!(
                 "new ProcessBuilder({}\"a\");",

@@ -1935,7 +1935,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 into.found(tls(), None, self.seen(symbol, line(*at)));
             }
             if let Some(takes) = commands::starts(&owner, called) {
-                self.starts(into, &method, call, takes, line(*at));
+                self.starts(into, &method, (*at, call), takes, line(*at));
                 continue;
             }
             let asked = asks(&owner, called, call.kind, call.arguments.len())
@@ -2029,7 +2029,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         &self,
         into: &mut Cryptography,
         method: &Followed<'a, '_>,
-        call: &Call<'a>,
+        (at, call): (u32, &Call<'a>),
         takes: commands::Takes,
         line: Option<u32>,
     ) {
@@ -2038,6 +2038,11 @@ impl<'a, 'b> Reading<'a, 'b> {
         };
         let own = call.arguments.len() - kinds.len();
         let (Some(kind), Some(value)) = (kinds.first(), call.arguments.get(own)) else {
+            // `builder.command().add("openssl")`
+            let gives = Value::One(Source::Made(at));
+            if call.kind.ends_with("List;") && self.changes(method, &gives, true) != Some(false) {
+                self.runs(into, line);
+            }
             return;
         };
         let spot = Spot::of(line);
@@ -2048,9 +2053,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                 words: Vec::new(),
                 is_line: takes == commands::Takes::Line && is_text(kind) && *kind != TEXTS,
                 is_all: true,
+                is_changed: false,
                 from: None,
                 at: self.seen("", line),
             };
+            // `CommandLine.parse("openssl").addArgument("md5")`
+            if call.owner.ends_with("/CommandLine") && command.is_line {
+                let calls = &method.flow.calls;
+                if self.file.budget.spend(calls.len()).is_none() {
+                    return;
+                }
+                command.is_all = !calls.values().any(|call| commands::is_more(call.name));
+            }
             if let Source::Field(class, name, TEXTS) = source {
                 let field = (class, name, TEXTS);
                 command.from = self.place(&mut into.java.program, field, Part::Field);
@@ -2059,11 +2073,90 @@ impl<'a, 'b> Reading<'a, 'b> {
                 true => self.word(into, method, &value, spot, 0).map(|word| {
                     command.words.push(word);
                 }),
+                false if is_text(kind) && *kind != TEXTS => {
+                    self.adds(into, method, &value, spot, &mut command)
+                }
                 false => self.words(into, method, &value, spot, 0, &mut command),
             };
+            if takes == commands::Takes::Program {
+                command.grows();
+            }
             command.is_all &= whole.is_some();
             keep_command(into, command);
         }
+    }
+
+    /// A program is started, and nothing is known of it.
+    fn runs(&self, into: &mut Cryptography, line: Option<u32>) {
+        let command = commands::Command {
+            words: Vec::new(),
+            is_line: false,
+            is_all: false,
+            is_changed: false,
+            from: None,
+            at: self.seen("", line),
+        };
+        keep_command(into, command);
+    }
+
+    /// Whether a list is given to anything that can put something into it, or into its
+    /// start if that is asked for.
+    fn changes(
+        &self,
+        method: &Followed<'a, '_>,
+        list: &Value<'a>,
+        by_itself: bool,
+    ) -> Option<bool> {
+        let flow = method.flow;
+        self.file
+            .budget
+            .spend(flow.calls.len() + flow.fields.len())?;
+        for call in flow.calls.values() {
+            let Some(index) = call.arguments.iter().position(|other| other == list) else {
+                continue;
+            };
+            // A text is put together, or the list is kept for a function.
+            if call.owner.is_empty() {
+                if !call.kind.ends_with(")Ljava/lang/String;") {
+                    return Some(true);
+                }
+                continue;
+            }
+            let (kinds, _) = types(call.kind)?;
+            let own = call.arguments.len() - kinds.len();
+            let is_changed = match index.checked_sub(own) {
+                None if call.name == "<init>" => false,
+                None => {
+                    commands::rewrites(call.name)
+                        || by_itself && matches!(call.name, "add" | "addAll" | "addLast")
+                }
+                Some(_) if commands::starts(call.owner, call.name).is_some() => false,
+                Some(_) if call.owner == "java/util/Collections" => {
+                    by_itself && call.name == "addAll"
+                        || !matches!(
+                            call.name,
+                            "addAll" | "unmodifiableList" | "unmodifiableCollection"
+                        )
+                }
+                Some(_) if is_platform(call.owner) => false,
+                Some(index) => {
+                    let kind = kinds[index];
+                    !commands::only_says(call.name)
+                        && (kind.starts_with("Ljava/util/") || kind == "Ljava/lang/Iterable;")
+                }
+            };
+            if is_changed {
+                return Some(true);
+            }
+        }
+        let is_kept = flow.fields.values().chain(&flow.inside);
+        for value in is_kept {
+            self.file.budget.spend(value.sources().count())?;
+            if value == list {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// A field is set to an array, which can be a command.
@@ -2078,6 +2171,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             words: Vec::new(),
             is_line: false,
             is_all: true,
+            is_changed: false,
             from: Some(to.put()),
             at: self.seen("", None),
         };
@@ -2139,11 +2233,13 @@ impl<'a, 'b> Reading<'a, 'b> {
             // the field itself.
             let mut given = method.given.get(at).into_iter().flatten();
             let is_others = method.loose.contains(at) || given.any(|to| Some(*to) != command.from);
-            return (is_whole.is_some() && !flow.scattered.contains(at) && !is_others)
-                .then_some(());
+            let is_scattered = flow.scattered.contains(at);
+            command.is_changed |= is_scattered || is_others;
+            return (is_whole.is_some() && !is_scattered && !is_others).then_some(());
         }
         // A list, with what is added to it in the order of the code.
         budget.spend(flow.calls.len())?;
+        let before = command.words.len();
         let mut is_whole = false;
         let mut is_made = false;
         for call in flow.calls.values() {
@@ -2153,9 +2249,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             let given = &call.arguments[1..];
             is_made |= call.name == "<init>" && on == 0;
             match (call.name, given) {
-                _ if on > 0 => {
-                    is_whole &= !call.kind.contains("Ljava/util/") || is_platform(call.owner)
-                }
+                _ if on > 0 || call.owner.is_empty() => {}
                 ("<init>", _) if commands::is_list(call.owner) => {
                     is_whole = true;
                     if call.kind.starts_with("(Ljava/util/Collection;") {
@@ -2164,10 +2258,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                 }
                 ("add" | "addLast", [word]) => self.adds(into, method, word, spot, command)?,
                 ("addAll", [more]) => self.words(into, method, more, spot, depth + 1, command)?,
-                ("add" | "addAll" | "addFirst" | "set" | "remove" | "clear" | "removeLast", _) => {
+                ("add" | "addAll", _) => {
+                    command.is_changed = true;
                     is_whole = false;
                 }
+                (name, _) if commands::rewrites(name) => command.is_changed = true,
                 _ => {}
+            }
+        }
+        if is_made {
+            is_whole &= command.words.len() > before;
+            if is_whole && self.changes(method, value, false)? {
+                command.grows();
             }
         }
         // An array that nothing is put into, as in `new ProcessBuilder()`.
@@ -2269,7 +2371,8 @@ impl<'a, 'b> Reading<'a, 'b> {
             if call.owner.is_empty() || program.is_full() {
                 continue;
             }
-            if is_platform(call.owner) || is_key_builder(call.owner) {
+            let is_start = commands::starts(call.owner, call.name).is_some();
+            if is_start || is_platform(call.owner) || is_key_builder(call.owner) {
                 if !only_reads(call) && !views.contains(at) {
                     loose.extend(&call.arguments);
                 }
@@ -2528,6 +2631,9 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             let known = self.libraries.and_then(|known| known.method(owner, name));
             let (owner, name) = (self.original(owner), known.unwrap_or(name));
+            if commands::starts(&owner, name).is_some() {
+                self.runs(into, None);
+            }
             if libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner) {
                 continue;
             }
@@ -2789,6 +2895,9 @@ fn reads_list(call: &Call, index: usize) -> bool {
                     | "toArray"
                     | "toString"
             );
+    }
+    if commands::starts(call.owner, call.name).is_some() {
+        return true;
     }
     // These copy it.
     call.owner.starts_with("java/util/")

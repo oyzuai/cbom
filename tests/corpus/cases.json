@@ -3385,6 +3385,19 @@
       "coverage": "covered"
     },
     {
+      "artifact": "filled.jar",
+      "stack": "Java",
+      "shape": "Jar that puts its commands together in several methods",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "names cryptography, and a variable or template chooses which when it is used",
+        "runs a command that is only known when it runs"
+      ]
+    },
+    {
       "artifact": "known.jar",
       "stack": "Java",
       "shape": "Jar that leaves it to libraries beside it",
