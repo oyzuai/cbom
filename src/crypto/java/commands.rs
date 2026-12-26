@@ -33,6 +33,8 @@ pub(super) struct Command {
     pub is_line: bool,
     /// There are no other words.
     pub is_all: bool,
+    /// Its words can be others as well.
+    pub is_changed: bool,
     /// The field that has the words, or the array of it that they are read from.
     pub from: Option<Place>,
     pub at: Occurrence,
@@ -45,16 +47,79 @@ pub(super) enum Takes {
     Line,
     /// A list or an array, or one word after the other.
     Words,
+    /// A program, whose arguments are added later.
+    Program,
 }
+
+/// The classes that start programs, but for those that every file knows.
+pub(super) const STARTERS: &[&str] = &[COMMAND_LINE, EXECUTOR];
+/// Of Commons Exec.
+const COMMAND_LINE: &str = "org/apache/commons/exec/CommandLine";
+const EXECUTOR: &str = "org/zeroturnaround/exec/ProcessExecutor";
 
 pub(super) fn starts(owner: &str, name: &str) -> Option<Takes> {
     match (owner, name) {
-        ("java/lang/Runtime", "exec") | ("org/apache/commons/exec/CommandLine", "parse") => {
+        ("java/lang/Runtime", "exec") | (COMMAND_LINE, "parse") | (EXECUTOR, "commandSplit") => {
             Some(Takes::Line)
         }
-        ("java/lang/ProcessBuilder", "<init>" | "command") => Some(Takes::Words),
+        ("java/lang/ProcessBuilder" | EXECUTOR, "<init>" | "command") => Some(Takes::Words),
+        (COMMAND_LINE, "<init>") => Some(Takes::Program),
         _ => None,
     }
+}
+
+/// Whether a call adds words to a command that has been made.
+pub(super) fn is_more(name: &str) -> bool {
+    matches!(name, "addArgument" | "addArguments")
+}
+
+/// What puts something into a list or takes something out of it, but for what adds to
+/// its end.
+pub(super) fn rewrites(name: &str) -> bool {
+    matches!(
+        name,
+        "addFirst"
+            | "clear"
+            | "listIterator"
+            | "remove"
+            | "removeAll"
+            | "removeFirst"
+            | "removeIf"
+            | "removeLast"
+            | "replaceAll"
+            | "retainAll"
+            | "set"
+            | "sort"
+            | "subList"
+    )
+}
+
+/// What says a list, and does nothing else with it, by its name alone.
+pub(super) fn only_says(name: &str) -> bool {
+    matches!(
+        name,
+        "append"
+            | "config"
+            | "debug"
+            | "deepToString"
+            | "error"
+            | "fine"
+            | "finer"
+            | "finest"
+            | "format"
+            | "info"
+            | "join"
+            | "log"
+            | "print"
+            | "printf"
+            | "println"
+            | "requireNonNull"
+            | "toString"
+            | "trace"
+            | "valueOf"
+            | "warn"
+            | "warning"
+    )
 }
 
 /// What a call does with a list or an array.
@@ -92,6 +157,11 @@ pub(super) fn is_list(owner: &str) -> bool {
 }
 
 impl Command {
+    /// Something that isn't known can add words to its end.
+    pub(super) fn grows(&mut self) {
+        self.words.push(vec![Part::Text(OPEN.to_string())]);
+    }
+
     pub(super) fn size(&self) -> usize {
         let of = |part: &Part| match part {
             Part::Text(text) => text.len(),
@@ -126,13 +196,23 @@ impl Command {
             // Not even the name of the program is known.
             let is_open = lines.is_empty() || !lines.iter().all(is_told);
             lines.retain(is_told);
+            if !self.is_all {
+                lines.iter_mut().for_each(|line| {
+                    line.push(' ');
+                    line.push(OPEN);
+                });
+            }
             let open = is_open.then(|| Start::Words(vec![OPEN.to_string()], false));
             return lines.into_iter().map(Start::Line).chain(open).collect();
         }
         if words.is_empty() {
             words.push(vec![OPEN.to_string()]);
         }
-        Words { all: words, is_all }.commands(MAX_COMMANDS)
+        let mut all = Words { all: words, is_all }.commands(MAX_COMMANDS);
+        if self.is_changed {
+            all.push(Start::Words(vec![OPEN.to_string()], false));
+        }
+        all
     }
 }
 

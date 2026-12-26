@@ -35,6 +35,13 @@ leads to (`(unused)`), each of its snapshots, and each extended attribute of a f
 where Linux keeps signatures. An image that changes while it is read is reported, and
 gets no digest.
 
+Installers for Windows are read in the same way: an msi is a small file system with
+tables that say where the files of its cabinets go. One in a single file is a program
+with an archive behind its end or among its resources, so a program is shown as a
+file, and what is attached to it is opened. Texts and scripts from the tables of an
+installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
+long text many times, so each use of it is paid for and counted as memory.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
@@ -111,9 +118,11 @@ it is, and has a reader for each:
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
-  PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
-  [settings.md](settings.md) describes it.
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
+  Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
+  batch files and the classic .NET Framework each have a reader, and one table says what
+  a setting means.
+  [settings.md](settings.md) describes it, and lists which are still missing.
 - *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
@@ -293,6 +302,11 @@ at nothing in the artifact is open, as in Java.
 - A program that Python starts (`subprocess`, `os.system`) is put together word by
   word (`commands.rs`), with a mark for what can't be told, and read by the reader
   for shell scripts.
+- A function of a C library that is called with nothing between, through `ctypes` or
+  `cffi`, means what the table for native programs says (`foreign.rs`), however it is
+  written. C that `cffi` compiles from a text is reported as not read. When its name
+  is put together, what it starts with is looked up (`EVP_aes_*`). If that says
+  nothing and the library is one for cryptography, it is reported.
 - A connection to an `https` address is TLS, also when a library such as `requests`
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
@@ -318,7 +332,14 @@ can be anything, so a program with code of its own is always reported as read in
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
-loads it reads.
+loads it reads. Where a program still has what a debugger needs,
+`native/lines.rs` gives each call the file and line of its source.
+
+*The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
+same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
+their names. Which side of an `#ifdef` is built can't be known, so both are read, and
+each side starts with the braces that were open before it. Functions are named as in
+the program, `app::Auth::login`, so that the two can be matched.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
@@ -344,6 +365,20 @@ of what is said above:
 - An app can loosen how its connections are secured (`NSAppTransportSecurity`). That
   isn't understood yet, and is reported as not read. So is a connection for which the
   system chooses.
+
+![Dart's compiler keeps only what an app uses, and lists the source files that is from. Each file of a package with cryptography is an algorithm that is there](flutter.svg)
+
+A Flutter app has all of its Dart in one library (`libapp.so`, or `App` on iPhones),
+which has no names of functions. But it lists the source files of everything in it, and
+Dart's compiler leaves out what is never used. The packages for cryptography have a
+file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose file is
+there is part of the app. Who uses it isn't told. Packages that sound like cryptography
+and aren't known are named, and so are files of the known packages that aren't in the
+list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
+so which one it is used with is only told if there is one cipher. Every app has files of
+Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
+that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
+any native one.
 
 ![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
 

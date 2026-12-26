@@ -27,11 +27,11 @@ the first time, most of it for building OpenSSL.
 | `reader.py` | Asks `oyzu-cbom` about the same uses and programs |
 | `watch.py`, `report.py` | Compare the two, and write `measured/` and `WATCHED.md` |
 | `service/` | Starts all of this every hour, and opens a pull request with the results |
-| `decided.toml` | Names that have no algorithm, and why. Those of Go and Java are in `knowledge/` |
+| `decided.toml` | Names that have no algorithm, and why. Those of Go, Java, .NET and Node.js are in `knowledge/` |
 
 It also writes `knowledge/checked.json`: the releases with nothing open. `oyzu-cbom` has that
-list inside it, and says so when a program was built with a newer Go, or comes with a newer
-Java. A newer patch release is a note, and a newer line makes the answer incomplete.
+list inside it, and says so when a program was built with a newer Go, was compiled for a newer .NET, or comes
+with a newer Java, .NET or Node.js. A newer patch release is a note, and a newer line makes the answer incomplete.
 
 ## What it doesn't see
 
@@ -65,29 +65,47 @@ So someone who breaks out of gVisor is a user without rights and without a key, 
 hand over files that are checked before anything uses them. They could still use the
 network that this user has.
 
-**There are two keys**, so that nobody who has both can change `main`:
+![The App may only push branches and open pull requests, and a rule keeps it off main](sign-in.svg)
 
-- A deploy key for `oyzuai/cbom` that may write. The installer makes it, and its secret half
-  never leaves the machine. It can push branches, but not to `main`: the organization's
-  rule `pull-request-required` forbids that to everyone.
-- A fine-grained token for `oyzuai/cbom` alone, with *Pull requests: read and write* and
-  nothing else. It opens the pull request. Merging one needs *Contents: write*, which it
-  doesn't have. Never use a classic token here: it could merge.
+**It signs in as a GitHub App**, because the organization doesn't allow deploy keys. The App
+is installed on `oyzuai/cbom` alone, and may write *Contents* and *Pull requests*. Each run
+gets a key that holds for an hour, and the step that only reads gets one that only reads.
+
+Whoever can push a branch can also merge on GitHub, as far as the rules let them. The
+organization's rules want a pull request for `main` but no approval, so by themselves they
+wouldn't stop the App from merging its own. **Two rulesets of this repository have to**, and
+only the owners of the organization are exempt from them:
+
+- [`only-owners-change-main`](service/rules/only-owners-change-main.json): nobody else pushes
+  to `main` or merges into it.
+- [`only-owners-change-tags`](service/rules/only-owners-change-tags.json): nobody else makes,
+  moves or deletes a tag.
+
+The watch looks for both before every run, and stops if one is gone, if the App may bypass
+it, or if the App can do or reach more than this.
+
+The App can still push to any other branch or delete it, and change the text and files of a
+release whose tag is already there. No ruleset forbids that last one, so turn on immutable
+releases, which protect the files, before the first release here.
 
 On Ubuntu 24.04, as root and from a checkout:
 
 ```
-sh watch/service/install.sh                          # installs, starts nothing, shows the deploy key
-install -m 0600 /dev/stdin /etc/cbom-watch/github    # paste the token, then Ctrl-D
+sh watch/service/install.sh                          # installs, starts nothing
+/opt/cbom-watch/sign-in                              # asks for the App ID and its key, and tries them
 systemctl start cbom-watch.service                   # once, to try it
 systemctl enable --now cbom-watch.timer              # every hour
 sh watch/service/install.sh remove                   # takes all of it away
 ```
 
-Between the first two, the deploy key is added on GitHub under Settings, Deploy keys, with
-write access.
+Before `sign-in`, an owner of the organization imports the two files under [Settings,
+Rules](https://github.com/oyzuai/cbom/settings/rules), and makes the App:
 
-The installer first looks for git, ssh, bzip2, curl, Python 3.12, gcc, make and Perl. If one
+1. [Create it](https://github.com/organizations/oyzuai/settings/apps/new?name=oyzu-cbom-release-watch&url=https%3A%2F%2Fgithub.com%2Foyzuai%2Fcbom&public=false&webhook_active=false&contents=write&pull_requests=write): the link has everything filled in.
+2. On the page that follows, note the App ID, and choose *Generate a private key*.
+3. Choose *Install App*, and *Only select repositories*: `cbom`.
+
+The installer first looks for git, OpenSSL, bzip2, curl, Python 3.12, gcc, make and Perl. If one
 is missing it says so and changes nothing. Then it makes the two users, puts gVisor and a
 released `oyzu` in `/opt/cbom-watch` if their checksums are right, lets gVisor make a
 sandbox where Ubuntu forbids it, and copies the four units. The watch uses that `oyzu` and

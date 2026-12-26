@@ -21,15 +21,20 @@ public class Own {
     static class Sha1 {
         int[] state = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
 
-        int round(int at, int b, int c, int d) {
+        /** The compiler takes away what is negative here. */
+        int round(int at, int a, int b, int c, int d) {
             if (at < 20) {
-                return (b & c | ~b & d) + 0x5A82_7999;
+                a += (b & c | ~b & d) + 0x5A82_7999;
             } else if (at < 40) {
-                return (b ^ c ^ d) + 0x6ED9_EBA1;
+                a += (b ^ c ^ d) + 0x6ED9_EBA1;
             } else if (at < 60) {
-                return (b & c | b & d | c & d) + 0x8F1B_BCDC;
+                a += b & c | b & d | c & d;
+                a += 0x8F1B_BCDC;
+            } else {
+                a += b ^ c ^ d;
+                a += 0xCA62_C1D6;
             }
-            return (b ^ c ^ d) + 0xCA62_C1D6;
+            return a;
         }
     }
 

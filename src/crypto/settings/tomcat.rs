@@ -4,9 +4,11 @@
 use super::{
     super::NO_SETTINGS,
     java::filled,
+    jetty, liberty,
     meaning::{alone, is_open, names_any, switch, Reader, Setting, BROKEN, CHOSEN, KEYED, UNKNOWN},
-    names,
+    names, wildfly,
     xml::{Attribute, Event, Xml},
+    Format,
 };
 
 /// The first elements of what is read here.
@@ -32,13 +34,22 @@ struct Level<'a> {
 /// How long the comment before the first element can be.
 const MAX_START: usize = 64 << 10;
 
-pub(super) fn is_server(name: &str, bytes: &[u8]) -> bool {
+/// Which server for Java some XML is for.
+pub(super) fn server(name: &str, bytes: &[u8]) -> Option<Format> {
     if !name.ends_with(".xml") && !name.ends_with(".xml.default") {
-        return false;
+        return None;
     }
     let start = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_START)]);
-    let first = Xml::new(&start).next();
-    matches!(first, Some(Ok(Event::Open { name, .. })) if ROOTS.contains(&name))
+    let Some(Ok(Event::Open { name, .. })) = Xml::new(&start).next() else {
+        return None;
+    };
+    match name {
+        _ if ROOTS.contains(&name) => Some(Format::Tomcat),
+        _ if jetty::ROOTS.contains(&name) => Some(Format::Jetty),
+        _ if wildfly::is_wildfly(&start) => Some(Format::Wildfly),
+        _ if liberty::ROOTS.contains(&name) => Some(Format::Liberty),
+        _ => None,
+    }
 }
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
@@ -197,12 +208,36 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
     off
 }
 
-fn algorithm(reader: &mut Reader, shown: &str, value: &str, line: u32) {
+pub(super) fn algorithm(reader: &mut Reader, shown: &str, value: &str, line: u32) {
     let value = filled(value);
     match names::algorithms(value.trim()) {
         Some(algorithms) => reader.set(&algorithms, shown, line),
         None if is_open(&value) => reader.missed(shown, line, CHOSEN),
         None => reader.missed(shown, line, UNKNOWN),
+    }
+}
+
+/// The versions of TLS in a list, as Java names them. `TLS` alone leaves it to
+/// Java, and `SSLv2Hello` is only how the first message looks.
+pub(super) fn versions(reader: &mut Reader, shown: &str, value: &str, line: u32) {
+    const ANY: &[&str] = &[
+        "DEFAULT",
+        "SSL",
+        "SSL_TLS",
+        "SSL_TLSV2",
+        "SSLV2HELLO",
+        "TLS",
+    ];
+    let value = filled(value);
+    reader.tls(shown, line);
+    for one in value.split([',', ' ']).filter(|one| !one.is_empty()) {
+        if let Some(version) = names::version(one, true) {
+            reader.tls(shown, line).versions.insert(version);
+        } else if is_open(one) {
+            reader.missed(shown, line, CHOSEN);
+        } else if !ANY.contains(&&*one.to_ascii_uppercase()) {
+            reader.missed(shown, line, UNKNOWN);
+        }
     }
 }
 

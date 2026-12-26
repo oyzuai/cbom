@@ -180,7 +180,10 @@ def node(root, version, found):
         text += f"module.exports = function USE(a, b, c, d) {{\n  return {call};\n}};\n"
         found.ask(name, "USE.js", text)
     client = found.probe("node/client.js")
-    found.offers["nothing"], found.programs["nothing"] = first(found.offered(["node", client], [root], env)), client
+    found.offers["nothing"] = first(found.offered(["node", client], [root], env))
+    # A script doesn't say which Node.js runs it, so that one goes with it.
+    found.run(["sh", "-c", 'mkdir app && cp "$0" "$1" app', client, root / "bin/node"], [root], env)
+    found.programs["nothing"] = "/work/app"
 
 
 def dotnet(root, version, found):

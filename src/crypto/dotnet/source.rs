@@ -41,7 +41,8 @@ const MAX_CONSTANTS: usize = 8;
 const WORK: u64 = 1 << 27;
 const WORK_PER_BYTE: u64 = 8;
 
-/// What says how a program is started.
+/// What starts a program, and what says how.
+const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
 
 /// The namespaces of libraries that use cryptography for who calls them, or are
@@ -368,12 +369,15 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         return;
     }
     let has = |name| all.words.find(name).is_some();
-    let is_started = has("Diagnostics") && (has("Process") || has(STARTS));
-    if is_started {
-        all.words.number(STARTS);
-    }
+    let is_started = has("Diagnostics") && (has(PROCESS) || has(STARTS));
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
+    if is_started {
+        all.words.number(STARTS);
+        // `System.Diagnostics.Process.Start(…)`
+        let up = place(&mut places, &mut below, ROOT, all.words.number("System"));
+        place(&mut places, &mut below, up, all.words.number("Diagnostics"));
+    }
     for (at, known) in API.types.iter().enumerate() {
         let mut node = ROOT;
         for part in known.path.split('.') {
@@ -691,7 +695,10 @@ impl<'a> Follower<'a> {
             Some(found) => self.type_of(found),
             None => {
                 // What is called so without saying where it is from.
-                Type::of(Is::Outside(*last))
+                Type::of(Is::Outside(match written.path.len() {
+                    1 => self.alias(file, *last),
+                    _ => *last,
+                }))
             }
         };
         // `global using Key = System.Security.Cryptography.RSA;`
@@ -701,6 +708,31 @@ impl<'a> Follower<'a> {
         }
         out.arrays = written.arrays;
         out
+    }
+
+    /// The last name of what a file calls so, for a type that isn't of interest by
+    /// itself: `using Runs = System.Diagnostics.Process;`
+    fn alias(&self, file: usize, name: Word) -> Word {
+        let usings = &self.usings[file];
+        if self.budget.spend(4 * usings.len()).is_none() {
+            return name;
+        }
+        let mut usings = usings.iter();
+        let of = usings.find_map(|using| match using {
+            Using::Alias(alias, written) if *alias == name => written.path.last(),
+            _ => None,
+        });
+        of.copied().unwrap_or(name)
+    }
+
+    /// Whether it is made from .NET's `Process`, and so starts itself.
+    fn is_process(&self, node: Node) -> Option<Type> {
+        let line = self.line(node);
+        self.budget.spend(line.len())?;
+        let mut line = line.iter();
+        let is =
+            |of: &&Type| matches!(of.is, Is::Outside(word) if self.words.text(word) == PROCESS);
+        line.find(is).cloned()
     }
 
     /// What a type of the checkout is made from, all of it, nearest first.
@@ -1049,8 +1081,9 @@ impl<'a> Follower<'a> {
             into.missed(path, OWN);
         }
         for (name, kind, line) in &unit.marks {
-            let symbol = self.symbol(file, *kind);
-            if self.budget.spend(16 + symbol.len()).is_none() {
+            let caller = kind.map(|kind| self.symbol(file, kind));
+            let size = caller.as_ref().map_or(0, |caller| caller.len());
+            if self.budget.spend(16 + size).is_none() {
                 return;
             }
             let place = Occurrence {
@@ -1058,7 +1091,7 @@ impl<'a> Follower<'a> {
                 location: path.clone(),
                 line: Some(*line),
                 symbol: numbers::symbol(name),
-                caller: Some(symbol),
+                caller,
                 source: None,
             };
             let algorithm = rust::algorithm(name).expect("marks have known names");
@@ -2496,7 +2529,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         });
         let kinds: Vec<_> = kinds.collect();
         let texts: Vec<_> = all.into_iter().map(said).collect();
-        let kind = self.kind(&on.of);
+        let process = match on.of.is {
+            Is::Own(node) if name == "Start" => self.all.is_process(node),
+            _ => None,
+        };
+        let kind = self.kind(process.as_ref().unwrap_or(&on.of));
         let notes = &mut self.all.addresses.borrow_mut().notes;
         notes.called(spot, (kind, name), &texts, &kinds)
     }
@@ -2505,7 +2542,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     fn made_ready(&self, of: &Type, object: &From, name: Word) -> Option<Value> {
         let words = self.all.words;
         let of = match (self.kind(of), words.text(name)) {
-            ("Process", "StartInfo") => Type::of(Is::Outside(words.find(STARTS)?)),
+            (PROCESS, "StartInfo") => Type::of(Is::Outside(words.find(STARTS)?)),
             (STARTS, "ArgumentList") => Type::unknown(),
             _ => return None,
         };
@@ -2646,7 +2683,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         Value {
             // A type that isn't known, or a name of the namespace it is in.
-            of: Type::of(Is::Outside(name)),
+            of: Type::of(Is::Outside(self.all.alias(self.file, name))),
             is_type: true,
             ..Value::unknown()
         }
@@ -2791,6 +2828,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     return Value::of(self.known(known, name, &given, line));
                 }
             }
+            if self.all.words.text(name) == "Start" {
+                if let Some(process) = self.all.is_process(node) {
+                    return self.call(&Value::kind(process), name, types, line);
+                }
+            }
             node = self.all.places[node as usize].up;
         }
         for using in &self.all.usings[self.file] {
@@ -2802,7 +2844,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let has = match of.is {
                 Is::Known(known) => API.types[known].members.contains_key(text),
                 Is::Own(node) => self.all.methods(node, name).is_some(),
-                _ => false,
+                _ => text == "Start" && self.kind(&of) == PROCESS,
             };
             if has {
                 return self.call(&Value::kind(of), name, types, line);
@@ -2887,7 +2929,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             if !value.is_type {
                 // `System.Net.WebRequest`, of which nothing else is known.
                 let text = self.all.words.text(name);
-                return match text == "Uri" || addresses::is_telling(text) {
+                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
+                return match is_known || addresses::is_telling(text) {
                     true => Value::kind(Type::of(Is::Outside(name))),
                     false => Value::unknown(),
                 };
@@ -2923,6 +2966,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 });
             } else if let Some(value) = self.made_ready(of, &on.from, name) {
                 return value;
+            } else if text == "Start" && self.kind(of) == PROCESS {
+                // `Func<string, string, Process> start = Process.Start;`
+                self.noted(on, text, &Given::default(), line);
+            } else if !is_type && text.starts_with("Add") && on.from.text.is_told() {
+                // `more.ForEach(words.Add)` puts who knows what into it.
+                self.noted(on, "Insert", &Given::default(), line);
             } else if is_type {
                 from = match (self.kind(of), text) {
                     ("Uri", "UriSchemeHttps") => From::scheme(),
