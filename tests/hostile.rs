@@ -2526,11 +2526,12 @@ fn addresses_that_reach_a_client_in_other_ways_are_reported() {
     assert!(reasons.contains("Handed.dll: gives an https"), "{reasons}");
 }
 
-/// An assembly with one method of its own, and calls to `HttpClient.GetAsync`.
-/// These have signatures that can say anything.
-fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
+/// An assembly with methods of its own that share their code, and with as many
+/// members `HttpClient.GetAsync`. Their signatures can say anything.
+fn assembly(code: &[u8], own: &[u8], other: &[u8], rows: [u32; 2]) -> Vec<u8> {
+    let [methods, members] = rows;
     let long = |number: usize| u32::try_from(number).unwrap().to_le_bytes();
-    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0m\0";
+    let names = b"\0Made\0Kind\0System.Net.Http\0HttpClient\0GetAsync\0CheckValidationResult\0";
     let mut names = names.to_vec();
     // Makes places in it four bytes wide.
     names.resize(1 << 16 | 4, 0);
@@ -2543,13 +2544,13 @@ fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
         long(at)
     });
     blobs.resize(blobs.len().max(1 << 16).next_multiple_of(4), 0);
-    let width = if members < 1 << 13 { 2 } else { 4 };
+    let width = if members.max(methods) < 1 << 13 { 2 } else { 4 };
     let tables = |code: usize| {
         let mut out = vec![0, 0, 0, 0, 2, 0, 5, 1];
         let present: u64 = 1 << 1 | 1 << 2 | 1 << 6 | 1 << 10;
         out.extend(present.to_le_bytes());
         out.extend([0; 8]);
-        for rows in [1, 1, 1, members] {
+        for rows in [1, 1, methods, members] {
             out.extend(rows.to_le_bytes());
         }
         // The type of another assembly, then its own and the method.
@@ -2564,8 +2565,14 @@ fn assembly(code: &[u8], own: &[u8], other: &[u8], members: u32) -> Vec<u8> {
             out.extend(part);
         }
         out.extend([0, 0, 1, 0, 1, 0]);
-        for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
-            out.extend(part);
+        // Where the first method after those of this type is named, it is wider.
+        if methods >= 1 << 16 {
+            out.extend([0, 0]);
+        }
+        for _ in 0..methods {
+            for part in [&long(code)[..], &[0; 4], &long(47), &own, &[1, 0]] {
+                out.extend(part);
+            }
         }
         for _ in 0..members {
             out.extend(&[9, 0, 0, 0][..width]);
@@ -2639,14 +2646,20 @@ fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
         let reasons = is_cheap(name, bytes);
         assert!(reasons.contains("only known when it runs"), "{reasons}");
     };
-    is_open("plain.dll", &assembly(&open, plain, plain, 1));
+    is_open("plain.dll", &assembly(&open, plain, plain, [1; 2]));
     // Each member has the same signature, which is long.
-    is_open("many.dll", &assembly(&open, plain, &texts(4 << 20), 200));
+    is_open(
+        "many.dll",
+        &assembly(&open, plain, &texts(4 << 20), [1, 200]),
+    );
     // Each call takes many arguments.
     let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
-    is_open("calls.dll", &assembly(&calls, &texts(60_000), plain, 1));
+    is_open(
+        "calls.dll",
+        &assembly(&calls, &texts(60_000), plain, [1; 2]),
+    );
     let calls = [&[0x28, 1, 0, 0, 6, 0x26].repeat(1 << 20)[..], &open].concat();
-    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, 1));
+    is_cheap("calls.dll", &assembly(&calls, &texts(1000), plain, [1; 2]));
     // Sixteen ways lead to one place with a thousand values, and then each of a
     // million cases to another.
     let mut code = open.to_vec();
@@ -2662,7 +2675,30 @@ fn assemblies_that_repeat_what_they_give_to_calls_are_read_in_time() {
     code.extend((1_u32 << 20).to_le_bytes());
     code.extend([1, 0, 0, 0].repeat(1 << 20));
     code.extend([0, 0, 0x2a]);
-    is_open("cases.dll", &assembly(&code, plain, plain, 1));
+    is_open("cases.dll", &assembly(&code, plain, plain, [1; 2]));
+
+    // Methods that are asked whether a certificate will do. Four variables are one
+    // of several things, and then there is a switch with many ways to one place.
+    let asked: &[u8] = &[0, 4, 2, 0x1c, 0x1c, 0x1c, 8];
+    let ways = |count: usize| {
+        let mut code = Vec::new();
+        for variable in 0..4 {
+            for value in [&[0x16][..], &[0x17], &[0x7e, 1, 0, 0, 4], &[2]] {
+                code.extend([2, 0x2c, value.len() as u8 + 1]);
+                code.extend(value);
+                code.push(0x0a + variable);
+            }
+        }
+        code.extend([2, 0x45]);
+        code.extend(u32::try_from(count).unwrap().to_le_bytes());
+        code.extend([0; 4].repeat(count));
+        code.extend([0x17, 0x2a]);
+        code
+    };
+    is_cheap("ways.dll", &assembly(&ways(1 << 20), asked, plain, [1; 2]));
+    let shared = assembly(&ways(200), asked, plain, [500_000, 1]);
+    let reasons = is_cheap("shared.dll", &shared);
+    assert!(reasons.contains("too much work"), "{reasons}");
 }
 
 #[test]
