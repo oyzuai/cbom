@@ -35,6 +35,13 @@ leads to (`(unused)`), each of its snapshots, and each extended attribute of a f
 where Linux keeps signatures. An image that changes while it is read is reported, and
 gets no digest.
 
+Installers for Windows are read in the same way: an msi is a small file system with
+tables that say where the files of its cabinets go. One in a single file is a program
+with an archive behind its end or among its resources, so a program is shown as a
+file, and what is attached to it is opened. Texts and scripts from the tables of an
+installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
+long text many times, so each use of it is paid for and counted as memory.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so

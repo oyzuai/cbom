@@ -22,6 +22,7 @@ flate2 = "1.1.11"
 gimli = { version = "0.34.1", default-features = false, features = ["read"] }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
+miniz_oxide = { version = "0.9.1", default-features = false }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "pe", "macho", "std", "compression"] }
 rustc-demangle = "0.1.28"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
