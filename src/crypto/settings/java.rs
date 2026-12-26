@@ -82,7 +82,16 @@ pub(super) fn properties(reader: &mut Reader, text: &str) {
             group.ends_with('.') && matches!(last, Some("ssl" | "tls"))
         })
         .collect();
+    let is_realm = low(reader.file.path).contains("realm");
     for (line, name, value) in &rows {
+        // `user: MD5:5f4dcc3b,admin`, as Jetty keeps who may sign in.
+        let kept = [("MD5:", "MD5"), ("CRYPT:", "DES")];
+        let kept = kept.iter().find(|(start, _)| value.starts_with(start));
+        if let Some((_, algorithm)) = kept.filter(|_| is_realm) {
+            let algorithms = names::algorithms(algorithm).unwrap_or_default();
+            reader.set(&algorithms, "password", *line);
+            continue;
+        }
         let mut groups = name.match_indices('.').take(MAX_PARTS);
         if off.is_empty() || !groups.any(|(at, _)| off.contains(&name[..=at])) {
             property(reader, name, value, *line);
