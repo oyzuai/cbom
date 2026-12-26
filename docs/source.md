@@ -115,8 +115,16 @@ parameters, fields and what methods give back work alike in both.
   one of them is too. A file that uses another library of a list for cryptography is
   reported as read in part, and so is one that asks a provider by `getService`, or has a
   class that is an algorithm itself.
-- Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is
-  said about these.
+- A program that Java starts (`Runtime.exec`, `ProcessBuilder`, `CommandLine` of Commons
+  Exec, `ProcessExecutor` of ZeroTurnaround) is put together word by word
+  (`src/crypto/java/commands.rs`), from arrays, lists, constants and what methods are
+  given, and read by the reader for shell scripts. What is added to a list is taken in
+  the order of the code, whether or not it is under a condition. Words that aren't
+  known, a list with none, and a list or an array that is given to something that can
+  change it are reported as running a command that is only known when it runs. What gets
+  a list is taken to add to its end, so one that starts with `git` stays quiet.
+  `ProcessBuilder::new` and `builder.command().add(…)` are reported too.
+- `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same
 `Unit`, and share the rest.

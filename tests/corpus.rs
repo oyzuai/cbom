@@ -710,39 +710,48 @@ fn connections_without_a_check_say_so() {
     );
 }
 
-/// The comments of the source say what each line uses.
-#[test]
-fn a_known_library_is_told_where_it_is_called() {
-    let source = include_str!("corpus/src/java/known/ex/Known.java");
+/// The lines of a source with what its comments say that each uses.
+fn uses(source: &str) -> BTreeSet<(u64, String)> {
     let mut expected = BTreeSet::new();
     for (index, line) in source.lines().enumerate() {
         let (_, names) = line.split_once("// uses: ").unwrap_or_default();
         expected.extend(
             names
-                .split(' ')
+                .split_whitespace()
                 .map(|name| (index as u64 + 1, name.to_owned())),
         );
     }
-    expected.retain(|(_, name)| !name.is_empty());
-    let told = |answer: &Value| -> BTreeSet<(u64, String)> {
-        let of = |finding: &Value| {
-            let name = text(&finding["name"]).to_owned();
-            let places = finding["occurrences"].as_array().unwrap().clone();
-            places.into_iter().map(move |place| (place, name.clone()))
-        };
-        let all = findings(answer).iter().flat_map(of);
-        all.map(|(place, name)| {
-            let line = place["source"]
-                .as_str()
-                .and_then(|source| source.rsplit(':').next()?.parse().ok());
-            (line.or(place["line"].as_u64()).unwrap_or_default(), name)
-        })
-        .collect()
+    expected
+}
+
+/// The same as it was found.
+fn found_by_line(answer: &Value) -> BTreeSet<(u64, String)> {
+    let of = |finding: &Value| {
+        let name = text(&finding["name"]).to_owned();
+        let places = finding["occurrences"].as_array().unwrap().clone();
+        places.into_iter().map(move |place| (place, name.clone()))
     };
+    let all = findings(answer).iter().flat_map(of);
+    all.map(|(place, name)| {
+        let line = place["source"]
+            .as_str()
+            .and_then(|source| source.rsplit(':').next()?.parse().ok());
+        (line.or(place["line"].as_u64()).unwrap_or_default(), name)
+    })
+    .collect()
+}
+
+fn java_source(text: &str, name: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
-    let answer = walk::bytes(source.as_bytes(), "Known.java", all, Limits::default());
-    assert_eq!(told(&answer), expected);
+    walk::bytes(text.as_bytes(), name, all, Limits::default())
+}
+
+#[test]
+fn a_known_library_is_told_where_it_is_called() {
+    let source = include_str!("corpus/src/java/known/ex/Known.java");
+    let expected = uses(source);
+    assert_eq!(found_by_line(&java_source(source, "Known.java")), expected);
     for (text, names) in [
         ("class A { Object a = org.apache.commons.codec.digest.DigestUtils.md5Hex(b); }", "MD5"),
         ("import static com.google.common.hash.Hashing.*; class A { Object a = sha256(); }", "SHA-256"),
@@ -768,10 +777,8 @@ fn a_known_library_is_told_where_it_is_called() {
         ("import org.springframework.security.crypto.encrypt.Encryptors; \
           class A { Object a = Encryptors.queryableText(p, s); }", "AES-CBC PBKDF2"),
     ] {
-        let mut detector = Cryptography::of_source([]);
-        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
-        let answer = walk::bytes(text.as_bytes(), "A.java", all, Limits::default());
-        let found: BTreeSet<String> = told(&answer).into_iter().map(|(_, name)| name).collect();
+        let answer = java_source(text, "A.java");
+        let found: BTreeSet<String> = found_by_line(&answer).into_iter().map(|(_, name)| name).collect();
         let names: BTreeSet<String> = names.split_whitespace().map(str::to_owned).collect();
         assert_eq!(found, names, "{text}");
     }
@@ -789,7 +796,105 @@ fn a_known_library_is_told_where_it_is_called() {
             true => (0, name),
             false => (line, name),
         });
-    assert_eq!(told(&scan("known.jar", false)), expected.collect());
+    assert_eq!(found_by_line(&scan("known.jar", false)), expected.collect());
+}
+
+const RUNS: &str = "runs a command that is only known when it runs";
+
+#[test]
+fn a_program_that_java_starts_is_read_with_its_words() {
+    let source = include_str!("corpus/src/java/commands/ex/Commands.java");
+    let expected = uses(source);
+    assert_eq!(expected.len(), 10);
+    let answers = [
+        java_source(source, "Commands.java"),
+        scan("commands.jar", false),
+        scan("commands.dex", false),
+    ];
+    for answer in &answers {
+        assert_eq!(found_by_line(answer), expected);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+    for (body, names, reason) in [
+        ("Runtime.getRuntime().exec(s);", "", RUNS),
+        ("new ProcessBuilder(s, \"md5\");", "MD5", RUNS),
+        ("new ProcessBuilder(w); w.add(s);", "MD5", ""),
+        ("w.remove(1); new ProcessBuilder(w);", "MD5", RUNS),
+        ("Runtime.getRuntime().exec(\"ls \" + s);", "", ""),
+        ("Object a = List.of(\"openssl\", \"md5\");", "", ""),
+        ("new ProcessBuilder(C);", "SHA-1", ""),
+        ("C[1] = s; new ProcessBuilder(C);", "SHA-1", RUNS),
+        (
+            "String[] c = b ? new String[] {\"md5sum\"} : new String[] {\"sha1sum\", s};\
+          new ProcessBuilder(c);",
+            "MD5 SHA-1",
+            "",
+        ),
+    ] {
+        let text = format!(
+            "import java.util.*; class A {{ static final String[] C = {{\"openssl\", \"sha1\"}};\
+             void f(boolean b, String s) {{ List<String> w = new ArrayList<>(List.of(\"openssl\"));\
+             w.add(\"md5\"); {body} }} }}"
+        );
+        let answer = java_source(&text, "A.java");
+        let lines = found_by_line(&answer).into_iter();
+        let found: BTreeSet<String> = lines.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+        let parts = answer["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), !reason.is_empty(), "{body}: {parts}");
+    }
+}
+
+/// The comments of the source say which commands can't be known there.
+#[test]
+fn a_command_that_something_else_fills_is_open() {
+    let source = include_str!("corpus/src/java/filled/ex/Filled.java");
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let open = open.count();
+    for answer in [
+        java_source(source, "Filled.java"),
+        scan("filled.jar", false),
+    ] {
+        assert_eq!(found_by_line(&answer), uses(source));
+        let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+        let times = parts.map(|part| {
+            let count = text(part).split_once(" times, ");
+            count.map_or(1, |(count, _)| count.parse().unwrap())
+        });
+        assert_eq!(times.sum::<usize>(), open, "{answer}");
+    }
+    for (body, is_open) in [
+        (
+            "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
+            true,
+        ),
+        (
+            "new ProcessBuilder(new ArrayList<>() {{ add(\"openssl\"); }});",
+            true,
+        ),
+        ("new ProcessBuilder(new ArrayList<>());", true),
+        (
+            "new ProcessBuilder(new ArrayList<>(List.of(\"git\")));",
+            false,
+        ),
+        ("var e = new ArrayList<>(c); new ProcessBuilder(e);", false),
+        (
+            "Runtime.getRuntime().exec(s); F f = Runtime.getRuntime()::exec;",
+            true,
+        ),
+        ("F f = Runtime.getRuntime()::exec;", true),
+        ("this.words = c; new ProcessBuilder(c);", false),
+        ("new ProcessExecutor().command(\"git\", \"status\");", false),
+        ("new ProcessBuilder(c); LOG.info(\"{}\", c);", false),
+    ] {
+        let text = format!(
+            "import java.util.*; import org.zeroturnaround.exec.*; class A {{ List<String> words;\
+             void f(String s) {{ List<String> c = new ArrayList<>(); c.add(\"git\"); {body} }} }}"
+        );
+        let parts = java_source(&text, "A.java")["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), is_open, "{body}: {parts}");
+    }
 }
 
 /// Nothing that a known library is used for is left out without a word.
