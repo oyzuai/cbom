@@ -501,6 +501,24 @@
         "kind": "signature"
       }
     ],
+    "dotnet-starts": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
     "dotnet-commands": [
       {
         "name": "SHA-384",
@@ -3722,6 +3740,18 @@
         "dotnet-commands"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "starts.dll",
+      "stack": ".NET",
+      "shape": "Assembly that hands on what starts a program",
+      "planted": [
+        "dotnet-starts"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "runs a command that is only known when it runs"
+      ]
     },
     {
       "artifact": "classic-net20.exe",

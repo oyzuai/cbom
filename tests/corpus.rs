@@ -942,25 +942,33 @@ fn a_program_that_java_starts_is_read_with_its_words() {
     }
 }
 
+/// How many of the comments of a source say that something can't be known there,
+/// and how often an answer says so.
+fn open_places(source: &str, answer: &Value) -> (usize, usize) {
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+    let times = parts.map(|part| {
+        let count = text(part).split_once(" times, ");
+        count.map_or(1, |(count, _)| count.parse().unwrap())
+    });
+    (open.count(), times.sum())
+}
+
 /// The comments of the source say which commands can't be known there.
 #[test]
 fn a_command_that_something_else_fills_is_open() {
     let source = include_str!("corpus/src/java/filled/ex/Filled.java");
-    let open = source.lines().filter(|line| line.ends_with("// open"));
-    let open = open.count();
     for answer in [
         java_source(source, "Filled.java"),
         scan("filled.jar", false),
     ] {
         assert_eq!(found_by_line(&answer), uses(source));
-        let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
-        let times = parts.map(|part| {
-            let count = text(part).split_once(" times, ");
-            count.map_or(1, |(count, _)| count.parse().unwrap())
-        });
-        assert_eq!(times.sum::<usize>(), open, "{answer}");
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
     }
     for (body, is_open) in [
+        ("new ProcessBuilder(\"cmd\", \"/c\", s);", true),
+        ("new ProcessBuilder(\"cmd\", \"/c\", \"dir\");", false),
         (
             "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
             true,
@@ -1130,6 +1138,43 @@ fn a_program_that_csharp_starts_is_read_with_its_words() {
         assert_eq!(found, names, "{body}");
         let about = &answer["detectors"][0];
         assert_eq!(about["state"] == "covered", is_told, "{body}: {about}");
+    }
+}
+
+#[test]
+fn a_program_that_csharp_starts_is_seen_by_every_name() {
+    let source = include_str!("corpus/src/dotnet/starts/Starts.cs");
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Starts.cs", all, Limits::default())
+    };
+    let expected = uses(source);
+    assert_eq!(expected.len(), 4);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    let names: BTreeSet<_> = expected.into_iter().map(|(_, name)| name).collect();
+    let built = scan("starts.dll", false);
+    let found = findings(&built).iter().map(|of| text(&of["name"]));
+    assert_eq!(found.map(str::to_owned).collect::<BTreeSet<_>>(), names);
+    for answer in [answer, built] {
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
+    }
+    // Others can have something of that name.
+    for text in [
+        "using System.Diagnostics; namespace A { class Process { public static void Start(\
+         string a, string b) {} } class T { void F() { Process.Start(\"openssl\", \"md5\"); } } }",
+        "using System.Diagnostics; class T { void Start(string a, string b) {} void F() {\
+         Start(\"openssl\", \"md5\"); Process.GetCurrentProcess(); } }",
+        "using System.Diagnostics; class T : Stopwatch { void F(Process p) { Start(); } }",
+    ] {
+        let answer = read(text);
+        assert_eq!(findings(&answer).len(), 0, "{text}");
+        assert_eq!(
+            answer["detectors"][0]["state"], "covered",
+            "{text}: {answer}"
+        );
     }
 }
 

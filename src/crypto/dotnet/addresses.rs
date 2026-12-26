@@ -1000,6 +1000,7 @@ impl Run<'_, '_> {
                         self.program.kept += 1;
                         self.reached.push(method);
                     }
+                    self.hands_on(method);
                     self.pops(usize::from(code[at + 1] == 7));
                     self.stack.push(Value::open());
                 }
@@ -1148,6 +1149,37 @@ impl Run<'_, '_> {
             self.stack.push(value);
         }
         Some(())
+    }
+
+    /// `Task.Run(process.Start)`: whoever is given it calls it, with who knows what.
+    fn hands_on(&mut self, method: u32) {
+        if !self.program.notes.is_on {
+            return;
+        }
+        let Some(shape) = self.assembly.shapes.get(&method) else {
+            return;
+        };
+        let member = self.assembly.members.get(&method);
+        let member = member.filter(|member| NOTED.contains(&&*member.namespace));
+        let (kind, name) = match (member, self.assembly.generic.get(&method)) {
+            (Some(member), _) => (&*member.kind, &*member.name),
+            (None, Some((kind, name))) => (&**kind, &**name),
+            (None, None) => return,
+        };
+        let object = self.stack.last().filter(|_| shape.has_object).cloned();
+        let name = match (kind, name) {
+            ("Process", "Start") => name,
+            // `more.ForEach(words.Add)`
+            _ if name.starts_with("Add") && object.is_some() => "Insert",
+            _ => return,
+        };
+        let count = shape.arguments.len();
+        if self.budget.spend(1 + 16 * count).is_none() {
+            return;
+        }
+        let mut given: Vec<_> = object.into_iter().collect();
+        given.extend((0..count).map(|_| Value::open()));
+        self.noted((kind, name), shape, &given);
     }
 
     /// What a call says about commands, and about what it gives back.

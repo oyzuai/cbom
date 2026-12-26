@@ -174,7 +174,9 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   lists, constants and what methods are given, and read by the reader for shell scripts.
   The same code does that for built assemblies (`src/crypto/dotnet/commands.rs`). A part
   that isn't known is reported as running a command that is only known when it runs. So
-  is a program whose name isn't known, as when an address is opened in a browser.
+  is a program whose name isn't known, as when an address is opened in a browser. So are
+  a class that is made from `Process`, `Process.Start` that is handed on without being
+  called, and `more.ForEach(words.Add)`.
 
 F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
 not read. Their assemblies are read.
