@@ -583,6 +583,11 @@ fn tls_of_java_goes_by_its_runtime() {
         said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
         "{said}"
     );
+    let (_, said) = answer(Some("26.0.5"));
+    assert!(
+        said.starts_with("\"covered\"") && said.contains("is Java 26.0.5, and that line"),
+        "{said}"
+    );
     let (groups, said) = answer(Some("99"));
     assert!(groups.contains(hybrid), "{groups}");
     assert!(

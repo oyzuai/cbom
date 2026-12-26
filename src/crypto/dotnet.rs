@@ -5,6 +5,7 @@ mod addresses;
 mod api;
 mod checks;
 mod declare;
+mod runtime;
 mod source;
 mod tokens;
 
@@ -19,6 +20,7 @@ use super::{
     name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
+use runtime::Version;
 use std::{
     collections::{BTreeMap, HashMap},
     rc::Rc,
@@ -28,6 +30,7 @@ use std::{
 const MEMBER: u32 = 0x0a00_0000;
 const METHOD: u32 = 0x0600_0000;
 const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
+const CERTIFICATES: &str = "System.Security.Cryptography.X509Certificates";
 const BOUNCY_CASTLE: &str = "Org.BouncyCastle.";
 const DAMAGED: &str = "is not an assembly that can be read";
 /// What Windows allows, and compilers make under ten.
@@ -215,6 +218,8 @@ struct Assembly<'a> {
     methods: Vec<Method<'a>>,
     /// The texts in its code.
     texts: &'a [u8],
+    /// The line of .NET it was compiled for, such as 11.0.
+    made_for: Option<Version>,
 }
 
 impl Assembly<'_> {
@@ -419,6 +424,21 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         (space == CRYPTOGRAPHY && (kind == "SymmetricAlgorithm" || cipher.is_some()))
             .then_some(cipher)
     };
+    let mut made_for = None;
+    for row in 0..rows[0x23] {
+        let row = start(0x23) + row * widths[0x23];
+        // A damaged file can say that it has billions.
+        let Some(name) = text(row + 12 + blob) else {
+            break;
+        };
+        if name == "System.Runtime" {
+            let number = |at| u32::try_from(u16_at(tables, at)?).ok();
+            made_for = number(row)
+                .zip(number(row + 2))
+                .map(|(major, minor)| Version([major, minor, 0]));
+            break;
+        }
+    }
     // Whether a method is told what is wrong with a certificate.
     let asked = |at: usize, name: &str, shape: &Shape| {
         if shape.arguments.len() != 4 || shape.returns_first != 0x02 {
@@ -581,6 +601,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
         methods,
         texts,
+        made_for,
     })
 }
 
@@ -700,6 +721,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let names = assembly.native.join(", ");
         into.missed(file.path, calls_native(&names));
     }
+    runtime::read(into, file, assembly.made_for);
     if into.keep(file.path.len()) {
         into.assemblies.insert(without_end(file.path).to_owned());
     }
@@ -876,9 +898,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 }
 
 const OWN: &str = "has cryptography of its own, which is only told by the names of its types";
-const CURVE_BY_NAME: &str = "a curve is chosen by its name when it runs";
+const CURVE_BY_NAME: &str = "chooses a curve by its name when it runs";
 const BY_PASSWORD: &str = "protects a key by a password, and with what isn't told";
-const BY_NAME: &str = "an algorithm is chosen by its name when it runs";
+const WITH_PASSWORD: &str = "can protect a key by a password, and with what isn't told";
+const BY_NAME: &str = "chooses an algorithm by its name when it runs";
 
 /// These take the name of an algorithm, or make whichever is the default.
 const CHOOSES: &[(&str, &str)] = &[
@@ -895,7 +918,11 @@ const CHOOSES: &[(&str, &str)] = &[
     ("HashAlgorithm", "Create"),
     ("HashAlgorithmName", ".ctor"),
     ("HashAlgorithmName", "FromOid"),
+    ("HashAlgorithmName", "TryFromOid"),
     ("KeyedHashAlgorithm", "Create"),
+    ("SignatureDescription", "CreateDeformatter"),
+    ("SignatureDescription", "CreateDigest"),
+    ("SignatureDescription", "CreateFormatter"),
     ("SymmetricAlgorithm", "Create"),
 ];
 
@@ -905,6 +932,8 @@ const NEUTRAL: &[&str] = &[
     "PKCS1MaskGenerationMethod",
     "SignatureDescription",
     "AsnEncodedData",
+    "AsnEncodedDataCollection",
+    "AsnEncodedDataEnumerator",
     "AsymmetricAlgorithm",
     "AsymmetricKeyExchangeDeformatter",
     "AsymmetricKeyExchangeFormatter",
@@ -913,13 +942,20 @@ const NEUTRAL: &[&str] = &[
     "AuthenticationTagMismatchException",
     "CryptoConfig",
     "CryptoStream",
+    "CryptographicAttributeObject",
+    "CryptographicAttributeObjectCollection",
+    "CryptographicAttributeObjectEnumerator",
     "CryptographicException",
     "CryptographicOperations",
     "CryptographicUnexpectedOperationException",
+    "CspKeyContainerInfo",
     "CspParameters",
     "DSAParameters",
     "DeriveBytes",
+    // ECDSA or ECDH, which is told where the key is made.
+    "ECAlgorithm",
     "ECCurve",
+    "ECDiffieHellmanCngPublicKey",
     "ECDiffieHellmanPublicKey",
     "ECParameters",
     "ECPoint",
@@ -928,11 +964,13 @@ const NEUTRAL: &[&str] = &[
     "HashAlgorithm",
     "HashAlgorithmName",
     "ICryptoTransform",
+    "ICspAsymmetricAlgorithm",
     "IncrementalHash",
     "KeySizes",
     "KeyedHashAlgorithm",
     "Oid",
     "OidCollection",
+    "OidEnumerator",
     "PbeParameters",
     "PemEncoding",
     "PemFields",
@@ -994,7 +1032,7 @@ impl Reader<'_> {
             (CRYPTOGRAPHY, "ECCurve") if name.starts_with("CreateFrom") => {
                 self.curve = text.and_then(super::algorithms::curve);
                 if self.curve.is_none() {
-                    self.into.missed(&self.place.location, CURVE_BY_NAME);
+                    self.unsure(member, CURVE_BY_NAME);
                 }
                 return;
             }
@@ -1011,8 +1049,25 @@ impl Reader<'_> {
                     Some(4) => Some("cfb"),
                     _ => None,
                 };
-                let cipher = self.cipher;
-                mode.and_then(|mode| Some(cipher?.in_mode(mode)))
+                mode.and_then(|mode| self.in_mode(mode))
+            }
+            // `aes.EncryptEcb(data, padding)`, which every block cipher has from here.
+            (CRYPTOGRAPHY, "SymmetricAlgorithm") if one_go(name).is_some() => {
+                one_go(name).and_then(|mode| self.in_mode(mode))
+            }
+            (CRYPTOGRAPHY, "IncrementalHash" | "CryptographicOperations")
+                if name.to_ascii_lowercase().contains("hmac") =>
+            {
+                self.digest.take().and_then(hmac).or_else(|| named("HMAC"))
+            }
+            // The base of ECDSA and ECDH, so which of them has this curve isn't told.
+            (CRYPTOGRAPHY, "ECAlgorithm") if name == "GenerateKey" => {
+                self.unsure(
+                    member,
+                    "makes a key for ECDSA or ECDH, and which isn't told",
+                );
+                self.curve = None;
+                return;
             }
             (CRYPTOGRAPHY, _) if CHOOSES.contains(&(kind, name)) => chosen(member, text),
             (CRYPTOGRAPHY, "CngAlgorithm") => {
@@ -1020,7 +1075,7 @@ impl Reader<'_> {
                 let is_new = name == ".ctor";
                 let (known, curve) = cng(if is_new { text.unwrap_or("") } else { tail });
                 if is_new && known.is_none() {
-                    self.into.missed(&self.place.location, BY_NAME);
+                    self.unsure(member, BY_NAME);
                 }
                 self.curve = curve.or(self.curve);
                 known
@@ -1028,11 +1083,20 @@ impl Reader<'_> {
             // With SHA-1 it can be the older scheme of PKCS #12, with 3DES.
             (CRYPTOGRAPHY, "PbeParameters") if name == ".ctor" => match self.digest.take() {
                 Some("SHA-1") | None => {
-                    self.into.missed(&self.place.location, BY_PASSWORD);
+                    self.unsure(member, BY_PASSWORD);
                     None
                 }
                 Some(_) => named("PBES2"),
             },
+            // Without a password, `Export` only gives the certificate itself. The other
+            // `ExportPkcs12` takes `PbeParameters`, which say more.
+            (CERTIFICATES, _)
+                if name == "ExportPkcs12" && member.takes_value_type
+                    || name == "Export" && member.arguments == Some(2) =>
+            {
+                self.unsure(member, WITH_PASSWORD);
+                None
+            }
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
                 if let Some(digest) = text.and_then(hash) {
                     let mut place = self.place.clone();
@@ -1047,7 +1111,7 @@ impl Reader<'_> {
             {
                 let digest = text.and_then(hash);
                 if digest.is_none() {
-                    self.into.missed(&self.place.location, BY_NAME);
+                    self.unsure(member, BY_NAME);
                 }
                 digest
             }
@@ -1074,12 +1138,10 @@ impl Reader<'_> {
         };
         let Some(algorithm) = known else {
             if namespace == CRYPTOGRAPHY {
-                let path = &self.place.location;
                 if CHOOSES.contains(&(kind, name)) {
-                    self.into.missed(path, BY_NAME);
+                    self.unsure(member, BY_NAME);
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
-                    let reason = format!("uses .NET's {kind}, which is not known");
-                    self.into.missed(path, reason);
+                    self.unsure(member, "is not known");
                 }
             }
             return;
@@ -1109,6 +1171,45 @@ impl Reader<'_> {
             finding.versions.extend(versions(bits));
         }
     }
+}
+
+impl Reader<'_> {
+    /// It says which call it is, as C# writes it.
+    fn unsure(&mut self, member: &Member, why: &str) {
+        let name = match &*member.name {
+            ".ctor" => "new",
+            name => ["get_", "set_"]
+                .iter()
+                .find_map(|start| name.strip_prefix(start))
+                .unwrap_or(name),
+        };
+        let reason = format!(".NET's {}.{name} {why}", member.kind);
+        self.into.missed(&self.place.location, reason);
+    }
+
+    /// The cipher is listed where it is made, which can be in another method.
+    fn in_mode(&mut self, mode: &str) -> Option<Algorithm> {
+        if self.cipher.is_none() {
+            let mode = mode.to_uppercase();
+            let note = format!("uses {mode} with a cipher that is chosen elsewhere");
+            self.into.note(&self.place.location, note);
+        }
+        Some(self.cipher?.in_mode(mode))
+    }
+}
+
+/// The mode of a method that encrypts or decrypts all at once.
+fn one_go(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix("Try").unwrap_or(name);
+    let mode = ["Encrypt", "Decrypt"]
+        .iter()
+        .find_map(|start| name.strip_prefix(start))?;
+    Some(match mode {
+        "Cbc" => "cbc",
+        "Cfb" => "cfb",
+        "Ecb" => "ecb",
+        _ => return None,
+    })
 }
 
 /// The bits of `SslProtocols`.
