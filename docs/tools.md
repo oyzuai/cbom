@@ -1,0 +1,52 @@
+# Where the results can go
+
+## GitHub
+
+The action in `action.yml` reads the checkout, or what a job has built, and writes both
+documents. With `code-scanning: true` the finds are shown under *Security* too.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v6
+  - run: make dist
+  - uses: oyzuai/cbom@v0.1.0
+    with:
+      artifact: dist/server
+      source: .
+      code-scanning: true
+```
+
+It needs nothing else: it fetches the one program for the system it runs on and compares
+it with the digest in `action/release.txt`, which is a part of the action itself. A job
+that names the action by its commit gets the very same program each time. There is no
+release yet, so for now it has to be given a program with `program`.
+`action/test.sh PROGRAM` runs its script the way GitHub does.
+
+What GitHub's code scanning wants of SARIF, and gets:
+
+- Each result has the level `note`. SARIF has a kind for what only informs, but its level
+  is `none`, which isn't one of those that GitHub knows.
+- Each has a line. Where none is known, as in most programs, it is 1 and the result has
+  the property `line` with the value `unknown`.
+- Each has a fingerprint of its own, of what is used where, without the line. So an alert
+  that someone has dismissed stays so when the code around it changes. GitHub can only
+  make one by itself for files in the repository.
+- Paths start in the folder that the command was run in, which is the checkout.
+- A run has at most 25,000 results, since GitHub refuses more. If there are more, a
+  notification says how many were left out.
+
+`sarif-multitool validate --rule-kind "Sarif;Ghas"`, Microsoft's check for SARIF with
+GitHub's rules in it, finds no errors.
+
+## Dependency-Track
+
+| Version | What it does with a CBOM |
+| --- | --- |
+| 5.1.0 | Takes it. Each algorithm, certificate and protocol is a component of the kind *cryptographic asset*, with its places (file, line and what is called) and `oyzu-cbom:evidence`. It leaves out the `cryptoProperties`, but the name has the mode and the key size: `AES-GCM-256`. |
+| 4.14.8 | Accepts the upload, and then fails on it with `No enum constant … CRYPTOGRAPHIC_ASSET`. The project stays empty. This is so for the CBOM of any tool. |
+
+This was tried with both, by sending them the documents of the planted artifacts over
+their interface (`PUT` or `POST /api/v1/bom`).

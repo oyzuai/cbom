@@ -18,6 +18,18 @@ libraries that programs use. So these only say where each tool stands, not which
 
 <!-- KNOWN -->
 
+## After we fixed what the first look showed
+
+We then taught `oyzu-cbom` what it had missed, and looked again. So these are no longer
+projects that it had never seen, and the numbers above stay as they were. They only show
+that a miss gets fixed. The other tools didn't get such a second chance.
+
+What a project wrote itself, such as the PKZIP cipher in zip4j, is listed for the finished
+file too, but doesn't count in the last column: there it is only known to be in the file,
+and not that the program asks for it.
+
+<!-- LATER -->
+
 ## The tools
 
 <!-- TOOLS -->
