@@ -14,7 +14,7 @@ use super::{
     parse::{is_named, Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, HASHES, LIBRARY, MAC,
+    says_enough, size, Asked, ADDRESS_BUILDERS, COMPARES, CONNECTION, CURVE, HASHES, LIBRARY, MAC,
     MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
@@ -2037,6 +2037,7 @@ impl<'a> Follower<'a> {
         for call in &unit.calls {
             let class = unit.methods[call.method as usize].class;
             let hash = match call.on {
+                Some(_) if program.name(call.name) == COMPARES.1 => None,
                 Some(on) => given(on, class).filter(|_| {
                     let is_call = matches!(unit.nodes()[on as usize], Node::Call(_));
                     !is_call || HASHED.contains(&program.name(call.name))

@@ -289,6 +289,19 @@ impl<'a> Class<'a> {
         own.chain(self.named.constants.iter().copied())
     }
 
+    /// The class and name of each method that a class file calls.
+    pub(super) fn called(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
+        let constants = self.constants.iter();
+        constants.filter_map(|constant| match constant {
+            Constant::Member(owner, member) => {
+                let (name, kind) = self.name_and_type(*member)?;
+                let owner = self.class(*owner)?;
+                kind.starts_with('(').then_some((owner, name))
+            }
+            _ => None,
+        })
+    }
+
     /// All methods that it passes on as a value.
     pub(super) fn handles(&self) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> + '_ {
         let constants = self.constants.iter();

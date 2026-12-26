@@ -881,6 +881,11 @@ fn java_code_that_derives_a_key_is_known_by_its_name() {
             "",
         ),
         (
+            "import java.security.*; class SCryptEncoder { boolean a(byte[] k) {\
+             return MessageDigest.isEqual(k, k); } }",
+            "",
+        ),
+        (
             "class Mac { byte[] doFinal() { return null; } } class Hkdf { byte[] a(Mac m) {\
              return m.doFinal(); } }",
             "",

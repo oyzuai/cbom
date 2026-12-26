@@ -56,6 +56,8 @@ const LIBRARIES: &[&str] = &[
 /// What a key derivation takes a hash from.
 const HASHES: &[&str] = &["java/security/MessageDigest", MAC];
 const MAC: &str = "javax/crypto/Mac";
+/// This only compares bytes, without a hash.
+const COMPARES: (&str, &str) = ("java/security/MessageDigest", "isEqual");
 
 /// The name that a class of one of these has in its library. Apps and other
 /// libraries often have it under a name of their own: `ex/shaded/org/conscrypt/`.
@@ -2639,7 +2641,16 @@ impl<'a, 'b> Reading<'a, 'b> {
         if names.is_empty() && steps.is_none() {
             return Some(());
         }
-        let has = |wanted: &[&str]| self.class.classes().any(|name| wanted.contains(&name));
+        let of_hash = self
+            .class
+            .called()
+            .filter(|(owner, _)| *owner == COMPARES.0);
+        let mut of_hash = of_hash.map(|(_, name)| name == COMPARES.1).peekable();
+        let only_compares = of_hash.peek().is_some() && of_hash.all(|is| is);
+        let has = |wanted: &[&str]| {
+            let mut all = self.class.classes();
+            all.any(|name| wanted.contains(&name) && !(only_compares && name == COMPARES.0))
+        };
         if !has(HASHES) {
             return Some(());
         }
