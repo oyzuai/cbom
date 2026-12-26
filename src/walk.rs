@@ -603,6 +603,7 @@ impl Walk<'_, '_> {
         if !ends.is_empty() {
             self.unread(path, "has an archive in it that was not opened");
         }
+        let before = self.contents.inside;
         // The program that starts it is a file by itself, so it is shown too.
         for (packed, wrong) in [bundle::files(bytes), phar::files(bytes)] {
             for file in packed {
@@ -619,6 +620,7 @@ impl Walk<'_, '_> {
         let wrong = packed::program(bytes, &mut |name, file| {
             self.packed(path, name, file, depth)
         });
+        let has_files = self.contents.inside > before || !wrong.is_empty();
         for wrong in wrong {
             self.unread(path, wrong);
         }
@@ -629,7 +631,7 @@ impl Walk<'_, '_> {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
         }
-        program::attached(bytes, &mut Files::new(self, path, depth));
+        program::attached(bytes, has_files, &mut Files::new(self, path, depth));
     }
 
     /// Returns whether more files may follow.

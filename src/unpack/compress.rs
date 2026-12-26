@@ -129,11 +129,7 @@ pub fn open<'a, R: Read + 'a>(
         needs,
         meter: meter.clone(),
         now: None,
-        next: Some(Input {
-            back: Vec::new(),
-            at: 0,
-            input: io::BufReader::new(input),
-        }),
+        next: Some(Input::new(input)),
     })
 }
 
@@ -148,6 +144,34 @@ pub struct Input<R> {
 }
 
 impl<R: Read> Input<R> {
+    pub fn new(input: R) -> Self {
+        Self {
+            back: Vec::new(),
+            at: 0,
+            input: io::BufReader::new(input),
+        }
+    }
+
+    /// Only once all of it was read, since it reads ahead.
+    pub fn into_inner(self) -> R {
+        self.input.into_inner()
+    }
+
+    /// Returns whether anything else follows.
+    pub fn skip_zeros(&mut self, meter: &Meter) -> io::Result<bool> {
+        loop {
+            let next = self.fill_buf()?;
+            let zeros = next.iter().take_while(|byte| **byte == 0).count();
+            if zeros < next.len() || next.is_empty() {
+                let is_there = !next.is_empty();
+                self.consume(zeros);
+                return Ok(is_there);
+            }
+            meter.pay(zeros)?;
+            self.consume(zeros);
+        }
+    }
+
     /// What comes next, as far as it is there, and at most this much.
     fn peek(&mut self, most: usize) -> io::Result<&[u8]> {
         if self.back.len() - self.at < most {
@@ -195,7 +219,7 @@ impl<R: Read> BufRead for Input<R> {
 }
 
 /// A decoder that ends where its stream does, and has the rest of the input.
-trait Stream<R>: Read {
+pub trait Stream<R>: Read {
     fn rest(self: Box<Self>) -> Input<R>;
 }
 
@@ -254,11 +278,16 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
     /// What follows the last stream. `None` if there is nothing, or if not all of the
     /// streams were read, which whoever stopped has a reason for.
     pub fn rest(self) -> io::Result<Option<Input<R>>> {
-        let Some(mut rest) = self.next else {
+        let Some(mut rest) = self.into_input() else {
             return Ok(None);
         };
         let is_there = !rest.peek(1)?.is_empty();
         Ok(is_there.then_some(rest))
+    }
+
+    /// The input behind the last stream, even if there is nothing.
+    pub fn into_input(self) -> Option<Input<R>> {
+        self.next
     }
 
     /// Go on to the next stream. `false` if there is none.

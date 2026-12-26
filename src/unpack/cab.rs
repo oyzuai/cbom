@@ -4,10 +4,10 @@
 use super::{
     damaged,
     disk::{array, bytes, has, u16_at, u32_at, Disk},
+    lzx::Lzx,
     used::outside,
     Meter, Out,
 };
-use lzxd::{Lzxd, WindowSize};
 use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
 use std::{
     collections::HashMap,
@@ -22,6 +22,14 @@ const MAX_NAME: u64 = 1 << 10;
 
 pub fn is_cab(disk: &dyn Disk) -> bool {
     has(disk, 0, b"MSCF\0\0\0\0")
+}
+
+/// Whether this can be the header of one, for those who come upon the mark somewhere.
+/// Returns its size.
+pub fn size(head: &[u8]) -> Option<u64> {
+    let (size, files) = (u32_at(head, 8), u32_at(head, 16));
+    let is_header = head.get(24..26) == Some(&[3, 1]) && (36..size).contains(&files);
+    is_header.then_some(size.into())
 }
 
 /// By what they are called in a cabinet, the names of files where they belong.
@@ -66,7 +74,10 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
     let mut all = Vec::new();
     for _ in 0..folders {
         let folder: [u8; 8] = array(disk, at)?;
+        // What is kept with it is only for whoever made it, too.
+        used.push((lists, at + 8));
         at += 8 + kept_folder;
+        lists = at;
         meter.pay(LISTED)?;
         all.push((
             Folder {
@@ -102,15 +113,21 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
         }
     }
     used.push((files_from, at));
-    for (folder, files) in all {
-        content(disk, &folder, files, kept_block, out)?;
-        let mut at = folder.start;
+    for (index, (folder, files)) in all.into_iter().enumerate() {
+        content(disk, (index + 1, &folder), files, kept_block, out)?;
+        let (mut at, mut start) = (folder.start, folder.start);
         for _ in 0..folder.blocks {
             meter.pay(16)?;
             let head: [u8; 8] = array(disk, at)?;
-            at += 8 + kept_block + u64::from(u16_at(&head, 4));
+            let content = at + 8 + kept_block;
+            if kept_block > 0 {
+                out.hold(32)?;
+                used.push((start, at + 8));
+                start = content;
+            }
+            at = content + u64::from(u16_at(&head, 4));
         }
-        used.push((folder.start, at));
+        used.push((start, at));
     }
     outside(disk, used, "unused", out)
 }
@@ -125,7 +142,7 @@ fn text(disk: &dyn Disk, at: u64, meter: &Meter) -> io::Result<Vec<u8>> {
 
 fn content(
     disk: &dyn Disk,
-    folder: &Folder,
+    (number, folder): (usize, &Folder),
     mut files: Vec<File>,
     kept: u64,
     out: &mut dyn Out,
@@ -136,19 +153,17 @@ fn content(
         1 => How::Zip(Box::default()),
         // Its window is made at once.
         3 if out.pay(1 << (folder.how >> 8 & 0x1f)).is_err() => return Err(damaged()),
-        3 => How::Lzx(Box::new(Lzxd::new(match folder.how >> 8 & 0x1f {
-            15 => WindowSize::KB32,
-            16 => WindowSize::KB64,
-            17 => WindowSize::KB128,
-            18 => WindowSize::KB256,
-            19 => WindowSize::KB512,
-            20 => WindowSize::MB1,
-            21 => WindowSize::MB2,
-            _ => return Err(damaged()),
-        }))),
+        3 => {
+            let lzx = Lzx::new(folder.how >> 8 & 0x1f);
+            How::Lzx(Box::new(lzx.ok_or_else(damaged)?))
+        }
         2 => {
+            const UNREAD: &str = "is compressed in a way that is not read yet";
+            if files.is_empty() {
+                out.missed(&format!("(folder {number})"), UNREAD);
+            }
             for file in files {
-                out.missed(&file.name, "is compressed in a way that is not read yet");
+                out.missed(&file.name, UNREAD);
             }
             return Ok(());
         }
@@ -165,6 +180,7 @@ fn content(
         given: BLOCK,
         end: BLOCK,
         done: 0,
+        has_more: false,
     };
     files.sort_by_key(|file| (file.at, file.size));
     // Files that are the same are kept once, under all of their names.
@@ -181,10 +197,12 @@ fn content(
         }
         match same {
             [file] => out.file(&file.name, &mut Exactly(&mut blocks, size)),
-            _ => {
-                if size > out.memory() / 2 {
-                    return Err(io::Error::other(super::compress::TOO_MUCH));
+            _ if size > out.memory() / 2 => {
+                for file in same {
+                    out.missed(&file.name, super::compress::TOO_MUCH);
                 }
+            }
+            _ => {
                 let mut content = Vec::new();
                 Exactly(&mut blocks, size).read_to_end(&mut content)?;
                 for file in same {
@@ -196,7 +214,12 @@ fn content(
         let left = (at + size).saturating_sub(blocks.done);
         io::copy(&mut Exactly(&mut blocks, left), &mut io::sink())?;
     }
-    unnamed(&mut blocks, u64::MAX, out)
+    unnamed(&mut blocks, u64::MAX, out)?;
+    if blocks.has_more {
+        let reason = "has more in its blocks than is unpacked from them";
+        out.missed(&format!("(folder {number})"), reason);
+    }
+    Ok(())
 }
 
 /// What is there up to this place, and in no file.
@@ -235,7 +258,7 @@ impl<R: Read> Read for Exactly<R> {
 enum How {
     Plain,
     Zip(Box<DecompressorOxide>),
-    Lzx(Box<Lzxd>),
+    Lzx(Box<Lzx>),
 }
 
 struct Blocks<'a> {
@@ -251,6 +274,8 @@ struct Blocks<'a> {
     given: usize,
     end: usize,
     done: u64,
+    /// Something stands behind what is packed in one of them.
+    has_more: bool,
 }
 
 impl Blocks<'_> {
@@ -275,26 +300,26 @@ impl Blocks<'_> {
         self.meter.pay(whole)?;
         // Only a block that is full has another behind it.
         self.room.copy_within(BLOCK.., 0);
-        match &mut self.how {
+        let used = match &mut self.how {
             How::Plain => {
-                let packed = packed.get(..whole).ok_or_else(damaged)?;
-                self.room[BLOCK..BLOCK + whole].copy_from_slice(packed);
+                let content = packed.get(..whole).ok_or_else(damaged)?;
+                self.room[BLOCK..BLOCK + whole].copy_from_slice(content);
+                whole
             }
             How::Zip(decoder) => {
-                let packed = packed.strip_prefix(b"CK").ok_or_else(damaged)?;
+                let content = packed.strip_prefix(b"CK").ok_or_else(damaged)?;
                 decoder.init();
                 let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-                let (_, _, count) = decompress(decoder, packed, &mut self.room, BLOCK, flags);
+                let (_, used, count) = decompress(decoder, content, &mut self.room, BLOCK, flags);
                 if count != whole {
                     return Err(damaged());
                 }
+                2 + used
             }
-            How::Lzx(decoder) => {
-                let block = decoder.decompress_next(&packed, whole);
-                let block = block.map_err(|_| damaged())?;
-                self.room[BLOCK..BLOCK + whole].copy_from_slice(block);
-            }
-        }
+            How::Lzx(decoder) => decoder.next(&packed, &mut self.room[BLOCK..BLOCK + whole])?,
+        };
+        let rest = packed.get(used..).unwrap_or_default();
+        self.has_more |= rest.iter().any(|byte| *byte != 0);
         (self.given, self.end) = (BLOCK, BLOCK + whole);
         Ok(())
     }
