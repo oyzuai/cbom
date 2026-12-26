@@ -577,6 +577,28 @@
         "kind": "digest"
       }
     ],
+    "java-derives": [
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "evidence": "library-name"
+      },
+      {
+        "name": "ConcatKDF",
+        "kind": "password",
+        "evidence": "library-name"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "own-call"
+      }
+    ],
     "own": [
       {
         "name": "AES",
@@ -3557,7 +3579,8 @@
       "stack": "Java",
       "shape": "Jar with algorithms of its own",
       "planted": [
-        "own"
+        "own",
+        "java-derives"
       ],
       "coverage": "covered"
     },
@@ -5165,7 +5188,8 @@
       "stack": "Android",
       "shape": "App with algorithms of its own",
       "planted": [
-        "own"
+        "own",
+        "java-derives"
       ],
       "coverage": "covered"
     },

@@ -800,6 +800,37 @@ fn a_known_library_is_told_where_it_is_called() {
 }
 
 #[test]
+fn java_code_that_derives_a_key_is_known_by_its_name() {
+    let source = include_str!("corpus/src/java/own/ex/Derives.java");
+    let expected = [
+        (13, "HKDF"),
+        (13, "HMAC-SHA-256"),
+        (22, "ConcatKDF"),
+        (22, "SHA-256"),
+    ];
+    let expected = expected.map(|(line, name)| (line, name.to_owned())).into();
+    assert_eq!(
+        found_by_line(&java_source(source, "Derives.java")),
+        expected
+    );
+    // The name alone doesn't make it one.
+    for not in [
+        "class Hkdf { int digest(int a) { return a.digest(); } }",
+        "import javax.crypto.Mac; class Hkdf { int size = 3; }",
+        "import java.security.*; class Keys { void hkdf(String a) { KeyPairGenerator.getInstance(a); } }",
+        "import javax.crypto.Mac; class Keys { byte[] getHkdfInfo(Mac a) { return a.doFinal(); } }",
+        "import javax.crypto.Mac; class Hkdf { } class Other { byte[] a(Mac a) { return a.doFinal(); } }",
+    ] {
+        assert!(
+            !found_by_line(&java_source(not, "Hkdf.java"))
+                .iter()
+                .any(|(_, name)| name == "HKDF"),
+            "{not}"
+        );
+    }
+}
+
+#[test]
 fn java_code_of_an_algorithm_is_known_by_its_numbers() {
     let source = include_str!("corpus/src/java/own/ex/Own.java");
     let lines = [

@@ -2839,7 +2839,14 @@ fn java_names_that_lead_everywhere_end_somewhere() {
     let classes = many(5_000, &|index| {
         format!("class A{index} {{ void g(String a) {{}} }}\n")
     });
+    let derives = many(20_000, &|index| {
+        format!("class Hkdf{index} {{ byte[] pbkdf2(Mac a) {{ return a.doFinal(); }} }}\n")
+    });
     for (name, text) in [
+        (
+            "derives.java",
+            format!("import javax.crypto.Mac;\n{derives}"),
+        ),
         (
             "above.java",
             many(20_000, &|index| {

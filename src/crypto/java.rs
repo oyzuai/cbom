@@ -25,6 +25,7 @@ use super::{
     algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives,
     checks::{Checks, MAYBE},
+    derivations,
     marks::Table,
     name,
     rust::algorithm,
@@ -57,6 +58,9 @@ const LIBRARIES: &[&str] = &[
     "korlibs/crypto/",
     "org/kotlincrypto/",
 ];
+
+/// What a key derivation takes a hash from.
+const HASHES: &[&str] = &["java/security/MessageDigest", "javax/crypto/Mac"];
 
 /// The name that a class of one of these has in its library. Apps and other
 /// libraries often have it under a name of their own: `ex/shaded/org/conscrypt/`.
@@ -220,7 +224,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
-    reader.written_out(into, &table).ok_or(SPENT)
+    reader.written_out(into, &table).ok_or(SPENT)?;
+    reader.derives(into).ok_or(SPENT)
 }
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
@@ -449,6 +454,7 @@ fn read_classes(
         reader.choices(into);
         reader.classes(into);
         reader.written_out(into, &table).ok_or(SPENT)?;
+        reader.derives(into).ok_or(SPENT)?;
         // The shrinker puts short methods into those that call them.
         has_library |= libraries.is_some_and(|known| !known.within(class.name).is_empty());
         // The code that opens an address can be among them.
@@ -2652,6 +2658,30 @@ impl<'a, 'b> Reading<'a, 'b> {
                 ..self.seen(&numbers::symbol(name), None)
             };
             let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
+        Some(())
+    }
+
+    /// Key derivations that the class does itself, with a hash of Java. What it and its
+    /// methods are called says which.
+    fn derives(&self, into: &mut Cryptography) -> Option<()> {
+        let class = self.original(self.class.name);
+        let simple = class.rsplit(['/', '$']).next().unwrap_or(&class);
+        let methods = self.class.methods.iter();
+        let methods = methods.filter(|method| method.code.is_some());
+        self.file.budget.spend(self.class.methods.len())?;
+        let names = std::iter::once(simple).chain(methods.map(|method| method.name));
+        let names: BTreeSet<_> = names.filter_map(derivations::named).collect();
+        if names.is_empty() || !self.class.classes().any(|name| HASHES.contains(&name)) {
+            return Some(());
+        }
+        for name in names {
+            let place = Occurrence {
+                evidence: Evidence::LibraryName,
+                ..self.seen(&derivations::symbol(name), None)
+            };
+            let algorithm = algorithm(name).expect("derivations have known names");
             into.found(algorithm, None, place);
         }
         Some(())

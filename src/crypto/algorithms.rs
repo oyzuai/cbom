@@ -119,6 +119,8 @@ const ALGORITHMS: &[Row] = &[
     ("ChaCha", "stream-cipher", Some("ChaCha"), None),
     ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    // CycloneDX has no family for it.
+    ("ConcatKDF", "kdf", None, None),
     ("DES", "block-cipher", Some("DES"), None),
     ("DH", "key-agree", Some("FFDH"), None),
     // Of Windows, which chooses the algorithms.
