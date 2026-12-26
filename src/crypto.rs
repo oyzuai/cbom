@@ -274,6 +274,7 @@ pub struct Cryptography {
     /// What waits until all Java classes are known.
     java: java::Later,
     runtimes: java::runtime::Runtimes,
+    nodes: node::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
     /// The same for JavaScript.
@@ -757,6 +758,7 @@ impl Detector for Cryptography {
         rust::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
+        node::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);

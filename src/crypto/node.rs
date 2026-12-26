@@ -8,6 +8,7 @@ mod checks;
 mod connections;
 mod map;
 mod program;
+pub(super) mod runtime;
 mod table;
 mod tokens;
 
@@ -1215,6 +1216,32 @@ impl Reader<'_> {
                     }
                 }
             }
+            // A private key that is saved with a password.
+            b"cipher" if program.has_beside(index, b"passphrase") => {
+                let values = program.value_of(start, program.value_end(start));
+                let (mut all, mut is_open) = (Vec::new(), values.open);
+                for value in &values.known {
+                    match value {
+                        Value::Text(text) if text.contains(HOLE) => is_open = true,
+                        Value::Text(text) => all.push(text.clone()),
+                        // `undefined` and `null` leave it without one.
+                        _ => {}
+                    }
+                }
+                if is_open {
+                    self.later();
+                }
+                for text in all {
+                    let known = cipher(&text);
+                    if known.is_empty() {
+                        self.unknown(&text);
+                    }
+                    let symbol = symbol(&text);
+                    for algorithm in known {
+                        self.add(algorithm, Some("encrypt"), symbol.clone(), index);
+                    }
+                }
+            }
             b"ciphers" | b"cipherSuites" | b"secureProtocol" | b"sigalgs" | b"ecdhCurve" => {
                 let values = program.value_of(start, program.value_end(start));
                 if texts(&values).next().is_some() {
@@ -1479,6 +1506,11 @@ impl Reader<'_> {
                 return self.subtle(&module, method, asked);
             }
             match CRYPTO.iter().find(|function| function.0 == *name) {
+                // The one function of this class that checks a signature.
+                Some(("Certificate", ..)) if path.get(1) == Some(&"verifySpkac") => {
+                    self.used.insert(module);
+                    self.ask(Ask::ByKey, asked);
+                }
                 // What follows the function belongs to its result.
                 Some((_, ask, function, _)) => {
                     self.used.insert(module);

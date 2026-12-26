@@ -27,11 +27,11 @@ the first time, most of it for building OpenSSL.
 | `reader.py` | Asks `oyzu-cbom` about the same uses and programs |
 | `watch.py`, `report.py` | Compare the two, and write `measured/` and `WATCHED.md` |
 | `service/` | Starts all of this every hour, and opens a pull request with the results |
-| `decided.toml` | Names that have no algorithm, and why. Those of Go, Java and .NET are in `knowledge/` |
+| `decided.toml` | Names that have no algorithm, and why. Those of Go, Java, .NET and Node.js are in `knowledge/` |
 
 It also writes `knowledge/checked.json`: the releases with nothing open. `oyzu-cbom` has that
 list inside it, and says so when a program was built with a newer Go, was compiled for a newer .NET, or comes
-with a newer Java or .NET. A newer patch release is a note, and a newer line makes the answer incomplete.
+with a newer Java, .NET or Node.js. A newer patch release is a note, and a newer line makes the answer incomplete.
 
 ## What it doesn't see
 

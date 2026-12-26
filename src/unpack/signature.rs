@@ -21,6 +21,22 @@ const NESTED: [&[u8]; 3] = [
     b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x0e",
     b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01",
 ];
+/// Which of them have the sum of something: 1.2.840.113549.1.9.4 of what is signed, and
+/// 1.2.840.113549.1.9.16.2.12 and .47 of the certificates that it was signed with.
+const SUM: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04";
+const CERTIFICATES: [&[u8]; 2] = [
+    b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x0c",
+    b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x2f",
+];
+const MAX_CERTIFICATES: usize = 4;
+/// Where a certificate has the number of its key, and of the key that signed it: 2.5.29.14
+/// and 2.5.29.35. It can be a sum.
+const KEYS: [&[u8]; 2] = [b"\x55\x1d\x0e", b"\x55\x1d\x23"];
+/// How the names of algorithms begin: 1.2.840.113549.1.1 is RSA, as is 1.3.14.3.2.29.
+const RSA: [&[u8]; 2] = [b"\x2a\x86\x48\x86\xf7\x0d\x01\x01", b"\x2b\x0e\x03\x02\x1d"];
+/// 1.2.840.10045 is on curves and 1.2.840.10040.4 is DSA. Both sign with two numbers.
+const CURVES: &[u8] = b"\x2a\x86\x48\xce\x3d";
+const DSA: &[u8] = b"\x2a\x86\x48\xce\x38\x04";
 /// Those of real programs have some ten thousand bytes.
 pub const MAX: usize = 4 << 20;
 /// Those of installers for Macs have ten thousand, with the room behind them.
@@ -28,8 +44,8 @@ const MAX_APPLE: usize = 256 << 10;
 const MAX_DEPTH: usize = 64;
 /// Real ones have none or a few.
 const MAX_VALUES: usize = 1 << 12;
-/// No key or signature that is in use is longer: this is RSA with 8,192 bits.
-const MAX_NUMBER: usize = 1100;
+/// Each of the two numbers, with 521 bits on the largest curve.
+const MAX_POINT: usize = 66;
 const MAX_TEXT: usize = 1 << 10;
 /// The numbers of certificates, of which 20 bytes are allowed and one is for the sign.
 const MAX_SERIAL: usize = 21;
@@ -93,6 +109,7 @@ fn signature(bytes: &[u8], form: Form) -> Result<Signature<'_>, &'static str> {
         form,
         values: Vec::new(),
         wrong: None,
+        sums: 0,
     };
     reader.signed(whole.content, 0);
     match reader.wrong {
@@ -134,6 +151,7 @@ const SET: u8 = 0x31;
 /// What it is depends on where it stands.
 const FIRST: u8 = 0xa0;
 const SECOND: u8 = 0xa1;
+const FOURTH: u8 = 0xa3;
 const THIRD: u8 = 0xa2;
 
 impl Part<'_> {
@@ -204,6 +222,8 @@ struct Reader<'a> {
     form: Form,
     values: Vec<&'a [u8]>,
     wrong: Option<&'static str>,
+    /// How many sums there can still be in what is read now.
+    sums: usize,
 }
 
 /// Each of these reads the parts of one thing. A part that isn't expected there is read
@@ -236,6 +256,13 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The same where there can be a sum.
+    fn pass_sum(&mut self, bytes: &mut &'a [u8], kind: u8, depth: usize) {
+        self.sums = 1;
+        self.pass(bytes, kind, depth);
+        self.sums = 0;
+    }
+
     fn is_deep(&mut self, depth: usize) -> bool {
         let is_deep = depth > MAX_DEPTH;
         if is_deep {
@@ -255,9 +282,10 @@ impl<'a> Reader<'a> {
             bytes = rest;
             let mut inner = self.take(&mut bytes, FIRST).unwrap_or_default();
             let mut data = self.take(&mut inner, SEQUENCE).unwrap_or_default();
-            for kind in [NUMBER, SET, SEQUENCE] {
-                self.pass(&mut data, kind, depth);
-            }
+            self.pass(&mut data, NUMBER, depth);
+            self.pass(&mut data, SET, depth);
+            // The sum of the program, or of the signature that this says the time of.
+            self.pass_sum(&mut data, SEQUENCE, depth);
             for kind in [FIRST, SECOND] {
                 let mut all = self.take(&mut data, kind).unwrap_or_default();
                 while let Some(part) = self.next(&mut all) {
@@ -291,7 +319,7 @@ impl<'a> Reader<'a> {
                 false => self.parts(body, depth),
             }
         }
-        self.number(&mut bytes, BITS, depth);
+        self.number(&mut bytes, BITS, is_signature, depth);
         self.parts(bytes, depth);
     }
 
@@ -304,9 +332,17 @@ impl<'a> Reader<'a> {
             self.pass(&mut bytes, SEQUENCE, depth);
         }
         if let Some(mut key) = self.take(&mut bytes, SEQUENCE) {
-            self.number(&mut key, BITS, depth);
+            self.number(&mut key, BITS, is_key, depth);
             self.parts(key, depth);
         }
+        let mut more = self.take(&mut bytes, FOURTH).unwrap_or_default();
+        let mut all = self.take(&mut more, SEQUENCE).unwrap_or_default();
+        while let Some(part) = self.next(&mut all) {
+            self.sums = KEYS.contains(&name(part.content)).into();
+            self.part(part, depth);
+            self.sums = 0;
+        }
+        self.parts(more, depth);
         self.parts(bytes, depth);
     }
 
@@ -320,10 +356,10 @@ impl<'a> Reader<'a> {
         self.pass(&mut bytes, NUMBER, depth);
         // By its name and number, or by the number of its key.
         self.pass(&mut bytes, SEQUENCE, depth);
-        self.pass(&mut bytes, 0x80, depth);
+        self.pass_sum(&mut bytes, 0x80, depth);
         self.pass(&mut bytes, SEQUENCE, depth);
         self.about(&mut bytes, FIRST, depth);
-        self.number(&mut bytes, BYTES, depth);
+        self.number(&mut bytes, BYTES, is_signature, depth);
         self.about(&mut bytes, SECOND, depth);
         self.parts(bytes, depth);
     }
@@ -339,6 +375,11 @@ impl<'a> Reader<'a> {
             let mut inside = part.content;
             let name = self.take(&mut inside, NAME).unwrap_or_default();
             self.value(NAME, name);
+            self.sums = match name {
+                SUM => 1,
+                _ if CERTIFICATES.contains(&name) => MAX_CERTIFICATES,
+                _ => 0,
+            };
             let mut values = self.take(&mut inside, SET).unwrap_or_default();
             while let Some(value) = self.next(&mut values) {
                 match value.kind {
@@ -347,25 +388,26 @@ impl<'a> Reader<'a> {
                     _ => self.part(value, depth),
                 }
             }
+            self.sums = 0;
             self.parts(inside, depth);
         }
     }
 
-    /// How something is signed, and then the signature or the key for it, which looks
-    /// like anything.
-    fn number(&mut self, bytes: &mut &'a [u8], kind: u8, depth: usize) {
-        self.pass(bytes, SEQUENCE, depth);
+    /// How something is signed, and then the signature or the key for it, whose numbers
+    /// look like anything.
+    fn number(&mut self, bytes: &mut &'a [u8], kind: u8, is_right: IsRight, depth: usize) {
+        let how = self.take(bytes, SEQUENCE).unwrap_or_default();
+        self.parts(how, depth);
         let Some(content) = self.take(bytes, kind) else {
             return;
         };
         // Bits start with how many of the last ones don't count.
         let number = content.get(usize::from(kind == BITS)..);
         let number = number.unwrap_or_default();
-        // RSA has as many bytes as its key, and points on a curve have one in front.
-        let size = number.len();
-        let is_usual =
-            matches!(size % 32, 0 | 1) || size == 133 || is_parts(number, self.form, depth);
-        self.judge(number, is_usual && size <= MAX_NUMBER);
+        match is_right(name(how), number) {
+            true => self.judge(number, true),
+            false => self.part(Part { kind, content }, depth),
+        }
     }
 
     /// Parts that nothing is known about.
@@ -392,21 +434,19 @@ impl<'a> Reader<'a> {
     }
 
     fn value(&mut self, kind: u8, value: &'a [u8]) {
-        // As long as the sum of something, with any algorithm that is in use.
-        let is_sum = || matches!(value.len(), 16 | 20 | 28 | 32 | 48 | 64);
-        let is_short = value.len() <= 1;
+        let is_short = value.len() <= MAX_SERIAL;
+        // Shorter ones don't count.
+        let is_sum = self.sums > 0
+            && matches!(kind, BYTES | 0x80..)
+            && matches!(value.len(), 28 | 32 | 48 | 64);
+        self.sums -= usize::from(is_sum);
         let is_right = match kind {
-            NUMBER => value.len() <= MAX_SERIAL || is_sum(),
-            // So many bits are for what a key may be used for.
-            BITS => value.len() <= 2 || is_sum(),
-            BYTES => is_short || is_sum(),
+            BYTES => is_short || is_sum || is_tag(value),
             NAME => value.len() <= MAX_NAME && value.last().is_none_or(|last| last & 0x80 == 0),
             // Texts and times, in letters of one byte or, here, of two.
             0x0c | 0x12..=0x1a => is_text(value),
             0x1e => is_wide_text(value),
-            0x80.. => {
-                value.len() <= MAX_SERIAL || is_sum() || is_text(value) || is_wide_text(value)
-            }
+            0x80.. => is_short || is_sum || is_text(value) || is_wide_text(value),
             _ => is_short,
         };
         self.judge(value, is_right);
@@ -430,16 +470,80 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// What something is called, which it begins with.
+fn name(bytes: &[u8]) -> &[u8] {
+    let name = split(bytes, Form::Strict, 0).filter(|(name, _)| name.kind == NAME);
+    name.map_or(&[], |(name, _)| name.content)
+}
+
+/// Whether this can be the key or the signature for the algorithm of this name.
+type IsRight = fn(&[u8], &[u8]) -> bool;
+
+fn is_key(how: &[u8], key: &[u8]) -> bool {
+    if RSA.iter().any(|name| how.starts_with(name)) {
+        // With the number that it is raised to.
+        return numbers(key).is_some_and(|[key, power]| is_rsa(key) && power.len() <= 8);
+    }
+    how.starts_with(CURVES) && key.first() == Some(&4) && matches!(key.len(), 65 | 97 | 133)
+}
+
+fn is_signature(how: &[u8], signature: &[u8]) -> bool {
+    if RSA.iter().any(|name| how.starts_with(name)) {
+        return is_rsa(signature);
+    }
+    let both = numbers(signature).filter(|_| how.starts_with(CURVES) || how.starts_with(DSA));
+    both.is_some_and(|both| both.iter().all(|number| number.len() <= MAX_POINT))
+}
+
+/// From 1,024 bits to 8,192.
+fn is_rsa(number: &[u8]) -> bool {
+    matches!(number.len(), 128 | 192 | 256 | 384 | 512 | 768 | 1024)
+}
+
+/// Two numbers in DER and nothing else, without the zero that is in front of large ones.
+fn numbers(bytes: &[u8]) -> Option<[&[u8]; 2]> {
+    let (both, behind) = split(bytes, Form::Strict, 0)?;
+    let (first, rest) = split(both.content, Form::Strict, 0)?;
+    let (second, rest) = split(rest, Form::Strict, 0)?;
+    let is_right = both.kind == SEQUENCE && first.kind == NUMBER && second.kind == NUMBER;
+    (is_right && rest.is_empty() && behind.is_empty()).then(|| {
+        [first, second].map(|part| match part.content {
+            [0, number @ ..] => number,
+            number => number,
+        })
+    })
+}
+
+/// What Google writes into the certificates of an installer for the program that updates
+/// others: a text, its size in front, and zeros behind it.
+fn is_tag(value: &[u8]) -> bool {
+    let tag = value.strip_prefix(b"Gact2.0Omaha");
+    let tag = tag.and_then(|tag| tag.split_first_chunk());
+    tag.is_some_and(|(size, tag)| {
+        let tag = tag.split_at_checked(u16::from_be_bytes(*size).into());
+        tag.is_some_and(|(tag, rest)| is_text(tag) && is_empty(rest))
+    })
+}
+
 fn is_text(value: &[u8]) -> bool {
     let text = std::str::from_utf8(value);
     value.len() <= MAX_TEXT && text.is_ok_and(|text| !text.contains(char::is_control))
 }
 
+/// In the letters of languages: of any two bytes, a third are none of these.
 fn is_wide_text(value: &[u8]) -> bool {
     let (letters, rest) = value.as_chunks::<2>();
     let letters = letters.iter().map(|letter| u16::from_be_bytes(*letter));
-    let mut letters = char::decode_utf16(letters);
-    let is_right = letters.all(|letter| letter.is_ok_and(|letter| !letter.is_control()));
+    let is_letter = |letter: &char| {
+        let known = matches!(letter, '\0'..='\u{21ff}' | '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' | '\u{ff00}'..='\u{ffef}');
+        known && !letter.is_control()
+    };
+    let text: Option<String> = char::decode_utf16(letters)
+        .map(|letter| letter.ok().filter(is_letter))
+        .collect();
+    // Nobody looks for a key in letters like these.
+    let is_right = text.is_some_and(|text| !text.contains("-----BEGIN "));
     value.len() <= MAX_TEXT && rest.is_empty() && is_right
 }
 

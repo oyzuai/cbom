@@ -403,8 +403,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.
 - Of the signature of a Windows program or an msi only the certificates are listed,
-  not the sums that it is made of. Whether it is right is not looked at, so what
-  has the size of a key or a signature in the place of one is taken for it.
+  not the sums that it is made of. Whether it is right is not looked at (#82),
+  so what has the size of a key, a signature or a sum in the place of one is taken
+  for it. With RSA of 2,048 bits that is 256 bytes, which a small private key
+  fits in once it is packed.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.
