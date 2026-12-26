@@ -88,9 +88,9 @@ def keep_off_main(key):
         raise Refused("no rule keeps the App from changing main: it needs a ruleset with 'Restrict updates'")
     for rule in rules:
         ruleset = ask(f"repos/{REPOSITORY}/rulesets/{int(rule['ruleset_id'])}", key)
-        if ruleset.get("current_user_can_bypass", "never") == "never":
+        if ruleset.get("current_user_can_bypass") == "never":
             return
-    raise Refused("the App is named as one that may bypass the rule for main")
+    raise Refused("GitHub doesn't say that the App can never bypass the rule for main")
 
 
 if __name__ == "__main__":

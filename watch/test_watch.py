@@ -338,9 +338,10 @@ class SignIn(unittest.TestCase):
         self.assertEqual(self.asked[-1][1]["permissions"], {"contents": "write", "pull_requests": "write"})
 
     def test_only_while_a_rule_keeps_it_off_main(self):
-        self.ruleset = {"current_user_can_bypass": "exempt"}
-        self.refused("may bypass")
-        self.asked = []
+        for answer in ({"current_user_can_bypass": "exempt"}, {"current_user_can_bypass": None}, {}):
+            self.ruleset = answer
+            self.refused("can never bypass")
+            self.asked = []
         self.rules = self.rules[:1]
         self.refused("no rule keeps the App from changing main")
 
