@@ -3001,6 +3001,88 @@
         "kind": "digest",
         "evidence": "certificate"
       }
+    ],
+    "java-servers": [
+      {
+        "name": "AES",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDSA-P-256",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "PBKDF2-SHA-512",
+        "kind": "password",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "config"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      }
     ]
   },
   "cases": [
@@ -5151,6 +5233,15 @@
       "unread": [
         "has code of its own"
       ]
+    },
+    {
+      "artifact": "java-servers.tar.gz",
+      "stack": "Java server settings",
+      "shape": "Jetty, WildFly and Liberty",
+      "planted": [
+        "java-servers"
+      ],
+      "coverage": "covered"
     }
   ],
   "joined": [
