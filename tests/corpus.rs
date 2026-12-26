@@ -48,9 +48,9 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust.
+    /// Not of a program that is always read in part, as in Rust and C.
     fn tells_what_is_missing(&self) -> bool {
-        self.stack != "Rust"
+        !matches!(&*self.stack, "Rust" | "C and C++")
     }
 }
 
@@ -581,6 +581,11 @@ fn tls_of_java_goes_by_its_runtime() {
     let (_, said) = answer(Some("27.0.9"));
     assert!(
         said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
+        "{said}"
+    );
+    let (_, said) = answer(Some("26.0.5"));
+    assert!(
+        said.starts_with("\"covered\"") && said.contains("is Java 26.0.5, and that line"),
         "{said}"
     );
     let (groups, said) = answer(Some("99"));
@@ -1153,6 +1158,10 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - The source of C and C++ is read without the headers of others and without\n\
+         \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
+         \x20 macro is followed only within its own file. A call outside of any function\n\
+         \x20 counts if nothing in front of it looks like a type.\n\
          - Code that is only made during a build, by a macro or a build script, is not\n\
          \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
@@ -1214,4 +1223,69 @@ fn no_two_lists_have_one_name() {
         assert!(seen.insert(name), "{name} is there twice");
     }
     assert!(!seen.is_empty());
+}
+
+/// What the TLS of a script offers is up to the Node.js that is there with it.
+#[test]
+fn tls_of_a_script_goes_by_its_node() {
+    let script = include_bytes!("../watch/probes/node/client.js");
+    let answer = |version: Option<&str>, openssl: &str| {
+        let folder = format!("{}-node-{version:?}{openssl}", std::process::id());
+        let folder = std::env::temp_dir().join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("client.js"), script).unwrap();
+        if let Some(version) = version {
+            // The start of a program for Linux, and what a Node.js has in it.
+            let mut node = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0\x01\0\0\0".to_vec();
+            node.resize(52, 0);
+            node.extend(b"\x40\0\x38\0\0\0\x40\0\0\0\0\0");
+            node.extend(b"https://nodejs.org/download/release/");
+            node.extend(format!("\0{openssl} 1 Dec 2026\0").bytes());
+            let address = "https://nodejs.org/download/release/v";
+            node.extend(format!("{address}{version}/node-v{version}.tar.gz\0").bytes());
+            fs::write(folder.join("node"), node).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
+        let tls = findings(&answer).iter().find(|one| one["name"] == "TLS");
+        let record = &answer["detectors"][0];
+        let said = format!("{} {}", record["reason"], record["parts"]);
+        (tls.unwrap()["groups"].to_string(), said)
+    };
+    let hybrid = "X25519MLKEM768";
+    let (groups, said) = answer(None, "");
+    assert_eq!(groups, "null");
+    assert!(said.contains("which isn't in here"), "{said}");
+    for (version, is_hybrid) in [
+        ("22.19.0", false),
+        ("22.20.0", true),
+        ("23.11.1", false),
+        ("24.4.1", false),
+        ("24.5.0", true),
+        ("26.15.1", true),
+    ] {
+        let (groups, said) = answer(Some(version), "OpenSSL 3.5.1");
+        assert!(groups.contains("X25519"), "{version}: {groups} {said}");
+        assert_eq!(groups.contains(hybrid), is_hybrid, "{version}: {groups}");
+        assert!(!said.contains("isn't in here"), "{version}: {said}");
+    }
+    let (_, said) = answer(Some("26.999.0"), "OpenSSL 3.5.1");
+    assert!(
+        said.contains("is Node.js 26.999.0, and of that line only"),
+        "{said}"
+    );
+    let (_, said) = answer(Some("20.20.2"), "OpenSSL 3.0.19");
+    assert!(said.contains("is Node.js 20.20.2, and that line"), "{said}");
+    let (_, said) = answer(Some("99.0.0"), "OpenSSL 3.5.1");
+    assert!(said.contains("is Node.js 99.0.0, and only"), "{said}");
+    let (groups, said) = answer(Some("17.9.1"), "OpenSSL 3.0.2");
+    assert_eq!(groups, "null");
+    assert!(
+        said.contains("what Node.js 17.9.1 offers isn't known"),
+        "{said}"
+    );
+    // Another library behind the same address doesn't offer the same.
+    let other = "OpenSSL 1.1.1 (compatible; BoringSSL)";
+    assert_eq!(answer(Some("24.5.0"), other).0, "null");
 }

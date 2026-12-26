@@ -1,6 +1,10 @@
+//! Programs that are packed into the one that runs them.
+//!
 //! A .NET program published as a single file: the program that starts it with
 //! its assemblies behind it. The layout is that of the .NET SDK, versions 1
 //! (.NET Core 3), 2 (.NET 5) and 6 (.NET 6 and later).
+
+use object::{Object, ObjectSection};
 
 /// Marks where the program keeps the place of the files packed into it.
 const MARK: [u8; 32] = [
@@ -12,6 +16,7 @@ const MAX_FILES: u32 = 100_000;
 const MAX_MARKS: usize = 4;
 const SEVERAL: &str = "says in more than one place which files are packed into it";
 const DAMAGED: &str = "is a single-file .NET program whose list of files could not be read";
+const NO_DART: &str = "has a Dart program behind it that could not be read";
 
 pub struct Packed<'a> {
     pub name: String,
@@ -48,7 +53,38 @@ pub fn files(bytes: &[u8]) -> (Vec<Packed<'_>>, Option<&'static str>) {
             None => wrong = Some(DAMAGED),
         }
     }
+    match dart(bytes) {
+        Some(Some(program)) => files.push(program),
+        Some(None) => wrong = wrong.or(Some(NO_DART)),
+        None => {}
+    }
     (files, wrong)
+}
+
+/// What `dart compile exe` makes is the program that runs Dart, with a library
+/// behind it, and at the end where that begins. On a Mac the library is in a
+/// section instead. `None` if it is something else.
+fn dart(bytes: &[u8]) -> Option<Option<Packed<'_>>> {
+    let library = if bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+        let program = object::File::parse(bytes).ok()?;
+        let section = program.section_by_name_bytes(b"__dart_app_snap")?;
+        section.data().ok().filter(|library| !library.is_empty())
+    } else {
+        let (rest, mark) = bytes.split_last_chunk()?;
+        let (all, start) = rest.split_last_chunk()?;
+        if u64::from_le_bytes(*mark) != 0xf6f6_dcdc {
+            return None;
+        }
+        let start = usize::try_from(u64::from_le_bytes(*start)).ok();
+        let start = start.filter(|start| *start > 0);
+        start.and_then(|start| all.get(start..))
+    };
+    Some(library.map(|bytes| Packed {
+        name: "(Dart program)".to_owned(),
+        bytes,
+        compressed: false,
+        skipped: None,
+    }))
 }
 
 fn list(bytes: &[u8], at: u64) -> Option<Vec<Packed<'_>>> {

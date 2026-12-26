@@ -83,6 +83,8 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -141,6 +143,10 @@ the lists under the table say what is known to go wrong.
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
 | Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
+| Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 | – | – |
+| Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 
 ## Not found
 
@@ -162,6 +168,12 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Windows, without its names).
 - 3DES-CBC in Store. The call that names it is in the encrypted code.
   In: iOS (The same as an app store encrypts it).
+- AES-GCM. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- RIPEMD-160. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- X25519. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
 
 ## Found in part
 
@@ -250,12 +262,12 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
-| C, C++ | Programs, libraries, archives | **Started** | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | Not yet |
@@ -301,6 +313,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
+| Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
 | Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
 
 ## Known limits
@@ -364,6 +377,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C and C++ is read without the headers of others and without
+  knowing how it is built: both sides of an `#ifdef` count, and a constant or
+  macro is followed only within its own file. A call outside of any function
+  counts if nothing in front of it looks like a type.
 - Code that is only made during a build, by a macro or a build script, is not
   in the source. It is found in what was built.
 - A program put behind the end of a picture is taken for a part of the picture.

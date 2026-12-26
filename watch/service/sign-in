@@ -1,0 +1,18 @@
+#!/bin/sh
+# Asks for the App ID and the private key of the GitHub App, tries them, and keeps them
+# only if they work. Run it as root. The key isn't shown while it is pasted.
+set -eu
+umask 077
+new=$(mktemp -d)
+trap 'stty echo 2>/dev/null || true; rm -rf "${new:?}"' EXIT
+trap 'exit 1' INT TERM
+printf 'App ID: '
+read -r app
+echo "$app" > "$new/app"
+echo 'Now paste the whole private key, and press Enter:'
+stty -echo 2>/dev/null || true
+sed '/-----END/q' > "$new/key"
+stty echo 2>/dev/null || true
+CREDENTIALS_DIRECTORY="$new" /usr/bin/python3 /opt/cbom-watch/signin.py
+install -d -m 0700 /etc/cbom-watch
+install -m 0600 "$new/app" "$new/key" /etc/cbom-watch/

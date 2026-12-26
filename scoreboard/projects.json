@@ -1,0 +1,878 @@
+[
+ {
+  "name": "minio",
+  "version": "9.0.4",
+  "stack": "java",
+  "blind": true,
+  "source": {
+   "url": "https://repo1.maven.org/maven2/io/minio/minio/9.0.4/minio-9.0.4-sources.jar",
+   "sha256": "2d09b6a7ae943a3c4ebd9fc6c0548796abe2a61f2d13605c9c881229cf11b20c"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/io/minio/minio/9.0.4/minio-9.0.4.jar",
+   "sha256": "2512f63b9a6b2a0d5165dadaff8e1e2d6b50509dee484db7fea83232b2a91b3f"
+  },
+  "answers": {
+   "HMAC": {
+    "in": "io/minio/Signer.java",
+    "text": "Mac.getInstance(\"HmacSHA256\")"
+   },
+   "MD5": {
+    "in": "io/minio/Checksum.java",
+    "text": "getInstance(\"MD5\")"
+   },
+   "SHA-1": {
+    "in": "io/minio/Checksum.java",
+    "text": "getInstance(\"SHA-1\")"
+   },
+   "SHA-256": {
+    "in": "io/minio/Checksum.java",
+    "text": "MessageDigest.getInstance(\"SHA-256\")"
+   },
+   "TLS": {
+    "in": "io/minio/Http.java",
+    "text": "SSLContext.getInstance(\"TLS\")"
+   }
+  }
+ },
+ {
+  "name": "postgresql",
+  "version": "42.7.15",
+  "stack": "java",
+  "blind": true,
+  "note": "Its jar also has a library for SCRAM inside, whose source isn't in it. What that adds (SHA-1, SHA-2, HMAC and PBKDF2) is neither counted nor held against anyone.",
+  "source": {
+   "url": "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15-sources.jar",
+   "sha256": "7005f8e282dfcd38d0af5dc35357fdffe4c0a9266befb05406016e971735b8d3"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar",
+   "sha256": "9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881"
+  },
+  "only_built": [
+   "SHA-1",
+   "SHA-224",
+   "SHA-256",
+   "SHA-384",
+   "SHA-512",
+   "HMAC",
+   "PBKDF2"
+  ],
+  "answers": {
+   "MD5": {
+    "in": "org/postgresql/util/MD5Digest.java",
+    "text": "getInstance(\"MD5\")"
+   },
+   "RSA": {
+    "in": "org/postgresql/PGProperty.java",
+    "text": "\"RSA\""
+   },
+   "TLS": {
+    "in": "org/postgresql/ssl/LibPQFactory.java",
+    "text": "SSLContext.getInstance(\"TLS\")"
+   }
+  }
+ },
+ {
+  "name": "mariadb-java-client",
+  "version": "4.0.0",
+  "stack": "java",
+  "blind": true,
+  "source": {
+   "url": "https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/4.0.0/mariadb-java-client-4.0.0-sources.jar",
+   "sha256": "fdace2c76d6ea9881c3fcbd7786aee53720c898dec74e28a5a64e63f9440c20b"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/4.0.0/mariadb-java-client-4.0.0.jar",
+   "sha256": "bb1211dac59ef4c54b7a8ad4755a913d36d2e81b34ca1d4cb9ffa9d5633df01f"
+  },
+  "answers": {
+   "Ed25519": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/Ed25519Signer.java",
+    "text": "getByName(\"Ed25519\")"
+   },
+   "HMAC": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/ParsecPasswordPlugin.java",
+    "text": "PBKDF2WithHmacSHA512"
+   },
+   "PBKDF2": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/ParsecPasswordPlugin.java",
+    "text": "PBKDF2WithHmacSHA512"
+   },
+   "RSA": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/CachingSha2PasswordPlugin.java",
+    "text": "KeyFactory.getInstance(\"RSA\")"
+   },
+   "SHA-1": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/NativePasswordPlugin.java",
+    "text": "getInstance(\"SHA-1\")"
+   },
+   "SHA-256": {
+    "in": "org/mariadb/jdbc/client/impl/StandardClient.java",
+    "text": "getInstance(\"SHA-256\")"
+   },
+   "SHA-512": {
+    "in": "org/mariadb/jdbc/plugin/authentication/standard/Ed25519Signer.java",
+    "text": "getInstance(\"SHA-512\")"
+   },
+   "TLS": {
+    "in": "org/mariadb/jdbc/plugin/TlsSocketPlugin.java",
+    "text": "SSLContext.getInstance(\"TLS\")"
+   }
+  }
+ },
+ {
+  "name": "zip4j",
+  "version": "2.12.0",
+  "stack": "java",
+  "blind": true,
+  "source": {
+   "url": "https://repo1.maven.org/maven2/net/lingala/zip4j/zip4j/2.12.0/zip4j-2.12.0-sources.jar",
+   "sha256": "c952a7ba2c4504662d716a65ad2f2f36977b3df111d87a85f46492ed31a70167"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/net/lingala/zip4j/zip4j/2.12.0/zip4j-2.12.0.jar",
+   "sha256": "952cb751cd8ea7ec0397edc598ba8c9c772bdb4ab8caf4aa36f32653f0ce8cfa"
+  },
+  "answers": {
+   "AES": {
+    "in": "net/lingala/zip4j/crypto/AesCipherUtil.java",
+    "text": "Cipher.getInstance(\"AES/ECB/NoPadding\")"
+   },
+   "HMAC": {
+    "in": "net/lingala/zip4j/crypto/PBKDF2/MacBasedPRF.java",
+    "text": "Mac.getInstance(macAlgorithm)"
+   },
+   "PBKDF2": {
+    "in": "net/lingala/zip4j/crypto/AesCipherUtil.java",
+    "text": "getInstance(\"PBKDF2With\""
+   },
+   "PKZIP cipher": {
+    "in": "net/lingala/zip4j/crypto/engine/ZipCryptoEngine.java",
+    "text": "class ZipCryptoEngine"
+   },
+   "SHA-1": {
+    "in": "net/lingala/zip4j/util/InternalZipConstants.java",
+    "text": "\"HmacSHA1\""
+   }
+  }
+ },
+ {
+  "name": "poi",
+  "version": "6.0.1",
+  "stack": "java",
+  "blind": true,
+  "note": "Its algorithms are in two lists, and the encrypted document says which one is used. All of them count, since the program does ask for them.",
+  "source": {
+   "url": "https://repo1.maven.org/maven2/org/apache/poi/poi/6.0.1/poi-6.0.1-sources.jar",
+   "sha256": "91709c57c89171e130bb09f93d448ec0b74e86abf1a841349bc9e051d9d7b963"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/org/apache/poi/poi/6.0.1/poi-6.0.1.jar",
+   "sha256": "fbe7a04ba7e060b12422ac23186ca004f99055d9fcfb3a895be42c887a4fa54d"
+  },
+  "answers": {
+   "3DES": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "des3(null, \"DESede\""
+   },
+   "AES": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "CipherProvider.aes, \"AES\", 0x660E"
+   },
+   "DES": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "des(null, \"DES\""
+   },
+   "HMAC": {
+    "in": "org/apache/poi/poifs/crypt/CryptoFunctions.java",
+    "text": "Mac.getInstance(hashAlgorithm.jceHmacId)"
+   },
+   "MD2": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"MD2\", "
+   },
+   "MD4": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"MD4\", "
+   },
+   "MD5": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"MD5\", "
+   },
+   "RC2": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "rc2(null, \"RC2\""
+   },
+   "RC4": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "CipherProvider.rc4,    \"RC4\""
+   },
+   "RIPEMD-128": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"RipeMD128\""
+   },
+   "RIPEMD-160": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"RipeMD160\""
+   },
+   "RIPEMD-256": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"RipeMD256\""
+   },
+   "RSA": {
+    "in": "org/apache/poi/poifs/crypt/CipherAlgorithm.java",
+    "text": "rsa(null, \"RSA\""
+   },
+   "SHA-1": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"SHA-1\", 0x8004"
+   },
+   "SHA-224": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"SHA-224\", "
+   },
+   "SHA-256": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"SHA-256\", 0x800C"
+   },
+   "SHA-384": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"SHA-384\", 0x800D"
+   },
+   "SHA-512": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"SHA-512\", 0x800E"
+   },
+   "Whirlpool": {
+    "in": "org/apache/poi/poifs/crypt/HashAlgorithm.java",
+    "text": "\"Whirlpool\""
+   },
+   "XOR obfuscation": {
+    "in": "org/apache/poi/poifs/crypt/xor/XORDecryptor.java",
+    "text": "class XORDecryptor"
+   }
+  }
+ },
+ {
+  "name": "pypdf",
+  "version": "7.4.2",
+  "stack": "python",
+  "blind": true,
+  "source": {
+   "url": "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl",
+   "sha256": "50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7"
+  },
+  "built": {
+   "url": "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl",
+   "sha256": "50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7"
+  },
+  "answers": {
+   "AES": {
+    "in": "pypdf/_crypt_providers/_cryptography.py",
+    "text": "Cipher(AES(key), mode=CBC"
+   },
+   "MD5": {
+    "in": "pypdf/_encryption.py",
+    "text": "hashlib.md5("
+   },
+   "RC4": {
+    "in": "pypdf/_crypt_providers/_pycryptodome.py",
+    "text": "ARC4.ARC4Cipher("
+   },
+   "SHA-1": {
+    "in": "pypdf/generic/_base.py",
+    "text": "hashlib.sha1"
+   },
+   "SHA-256": {
+    "in": "pypdf/_encryption.py",
+    "text": "hashlib.sha256("
+   },
+   "SHA-384": {
+    "in": "pypdf/_encryption.py",
+    "text": "hashlib.sha384"
+   },
+   "SHA-512": {
+    "in": "pypdf/_encryption.py",
+    "text": "hashlib.sha512"
+   }
+  }
+ },
+ {
+  "name": "msoffcrypto-tool",
+  "version": "6.1.2",
+  "stack": "python",
+  "blind": true,
+  "source": {
+   "url": "https://files.pythonhosted.org/packages/2e/6b/2565bec54ff58538587358adf379d40ce323a4a63b6b07f43fc6e30349ce/msoffcrypto_tool-6.1.2-py3-none-any.whl",
+   "sha256": "8fdacbde6c57ba0b3b04eee8c18846da13c939bbdc74510d9feb6aade4b46584"
+  },
+  "built": {
+   "url": "https://files.pythonhosted.org/packages/2e/6b/2565bec54ff58538587358adf379d40ce323a4a63b6b07f43fc6e30349ce/msoffcrypto_tool-6.1.2-py3-none-any.whl",
+   "sha256": "8fdacbde6c57ba0b3b04eee8c18846da13c939bbdc74510d9feb6aade4b46584"
+  },
+  "answers": {
+   "AES": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "algorithms.AES("
+   },
+   "HMAC": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "hmac.new("
+   },
+   "MD5": {
+    "in": "msoffcrypto/method/rc4.py",
+    "text": "md5("
+   },
+   "RC4": {
+    "in": "msoffcrypto/method/rc4.py",
+    "text": "ARC4("
+   },
+   "RSA": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "PKCS1v15()"
+   },
+   "SHA-1": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "\"SHA1\": sha1"
+   },
+   "SHA-256": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "\"SHA256\": sha256"
+   },
+   "SHA-384": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "\"SHA384\": sha384"
+   },
+   "SHA-512": {
+    "in": "msoffcrypto/method/ecma376_agile.py",
+    "text": "\"SHA512\": sha512"
+   },
+   "XOR obfuscation": {
+    "in": "msoffcrypto/method/xor_obfuscation.py",
+    "text": "class DocumentXOR"
+   }
+  }
+ },
+ {
+  "name": "python-jose",
+  "version": "3.5.0",
+  "stack": "python",
+  "blind": false,
+  "source": {
+   "url": "https://files.pythonhosted.org/packages/d9/c3/0bd11992072e6a1c513b16500a5d07f91a24017c5909b02c72c62d7ad024/python_jose-3.5.0-py2.py3-none-any.whl",
+   "sha256": "abd1202f23d34dfad2c3d28cb8617b90acf34132c7afd60abd0b0b7d3cb55771"
+  },
+  "built": {
+   "url": "https://files.pythonhosted.org/packages/d9/c3/0bd11992072e6a1c513b16500a5d07f91a24017c5909b02c72c62d7ad024/python_jose-3.5.0-py2.py3-none-any.whl",
+   "sha256": "abd1202f23d34dfad2c3d28cb8617b90acf34132c7afd60abd0b0b7d3cb55771"
+  },
+  "answers": {
+   "AES": {
+    "in": "jose/backends/cryptography_backend.py",
+    "text": "algorithms.AES"
+   },
+   "ECDSA": {
+    "in": "jose/backends/cryptography_backend.py",
+    "text": "ec.ECDSA("
+   },
+   "HMAC": {
+    "in": "jose/backends/native.py",
+    "text": "hmac.new("
+   },
+   "RSA": {
+    "in": "jose/backends/cryptography_backend.py",
+    "text": "rsa.RSAPublicNumbers"
+   },
+   "SHA-1": {
+    "in": "jose/backends/cryptography_backend.py",
+    "text": "hashes.SHA1()"
+   },
+   "SHA-256": {
+    "in": "jose/backends/ecdsa_backend.py",
+    "text": "hashlib.sha256"
+   },
+   "SHA-384": {
+    "in": "jose/backends/ecdsa_backend.py",
+    "text": "hashlib.sha384"
+   },
+   "SHA-512": {
+    "in": "jose/backends/ecdsa_backend.py",
+    "text": "hashlib.sha512"
+   }
+  }
+ },
+ {
+  "name": "jsch",
+  "version": "2.28.10",
+  "stack": "java",
+  "blind": false,
+  "source": {
+   "url": "https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.10/jsch-2.28.10-sources.jar",
+   "sha256": "f7edec58e4226a0b5dce91e59f9e196f56b01949d07ea30758815826f95fd867"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.10/jsch-2.28.10.jar",
+   "sha256": "df69bf8c042e9335fdd11542eab6f27413105f4b9789c56f0ffaf5c72a2abc38"
+  },
+  "answers": {
+   "3DES": {
+    "in": "com/jcraft/jsch/jce/TripleDESCBC.java",
+    "text": "\"DESede/CBC/NoPadding\""
+   },
+   "AES": {
+    "in": "com/jcraft/jsch/jce/AES128CBC.java",
+    "text": "\"AES/CBC/NoPadding\""
+   },
+   "Argon2": {
+    "in": "com/jcraft/jsch/bc/Argon2.java",
+    "text": "new Argon2BytesGenerator"
+   },
+   "bcrypt": {
+    "in": "com/jcraft/jsch/jbcrypt/JBCrypt.java",
+    "text": "class JBCrypt"
+   },
+   "Blowfish": {
+    "in": "com/jcraft/jsch/jce/BlowfishCBC.java",
+    "text": "\"Blowfish/CBC/NoPadding\""
+   },
+   "CAST5": {
+    "in": "com/jcraft/jsch/bc/CAST128CBC.java",
+    "text": "new CAST5Engine"
+   },
+   "ChaCha20": {
+    "in": "com/jcraft/jsch/bc/ChaCha20Poly1305.java",
+    "text": "new ChaChaEngine"
+   },
+   "DH": {
+    "in": "com/jcraft/jsch/jce/DH.java",
+    "text": "KeyAgreement.getInstance(\"DH\")"
+   },
+   "DSA": {
+    "in": "com/jcraft/jsch/jce/SignatureDSA.java",
+    "text": "KeyFactory.getInstance(\"DSA\")"
+   },
+   "ECDH": {
+    "in": "com/jcraft/jsch/jce/ECDHN.java",
+    "text": "getInstance(\"ECDH\")"
+   },
+   "ECDSA": {
+    "in": "com/jcraft/jsch/jce/SignatureECDSAN.java",
+    "text": "withECDSA"
+   },
+   "Ed25519": {
+    "in": "META-INF/versions/15/com/jcraft/jsch/jce/SignatureEd25519.java",
+    "text": "\"Ed25519\""
+   },
+   "Ed448": {
+    "in": "META-INF/versions/15/com/jcraft/jsch/jce/SignatureEd448.java",
+    "text": "\"Ed448\""
+   },
+   "HMAC": {
+    "in": "com/jcraft/jsch/jce/HMACSHA256.java",
+    "text": "\"HmacSHA256\""
+   },
+   "MD5": {
+    "in": "com/jcraft/jsch/jce/MD5.java",
+    "text": "getInstance(\"MD5\")"
+   },
+   "ML-KEM": {
+    "in": "META-INF/versions/24/com/jcraft/jsch/jce/MLKEM.java",
+    "text": "getInstance(\"ML-KEM\")"
+   },
+   "PBKDF2": {
+    "in": "com/jcraft/jsch/jce/PBKDF2.java",
+    "text": "\"PBKDF2With"
+   },
+   "Poly1305": {
+    "in": "com/jcraft/jsch/bc/ChaCha20Poly1305.java",
+    "text": "new Poly1305"
+   },
+   "RC4": {
+    "in": "com/jcraft/jsch/jce/ARCFOUR.java",
+    "text": "Cipher.getInstance(\"RC4\")"
+   },
+   "RIPEMD-160": {
+    "in": "com/jcraft/jsch/bc/HMACRIPEMD160.java",
+    "text": "new RIPEMD160Digest"
+   },
+   "RSA": {
+    "in": "com/jcraft/jsch/jce/SignatureRSAN.java",
+    "text": "KeyFactory.getInstance(\"RSA\")"
+   },
+   "scrypt": {
+    "in": "com/jcraft/jsch/JSch.java",
+    "text": "scrypt"
+   },
+   "SEED": {
+    "in": "com/jcraft/jsch/bc/SEEDCBC.java",
+    "text": "new SEEDEngine"
+   },
+   "SHA-1": {
+    "in": "com/jcraft/jsch/jce/SHA1.java",
+    "text": "getInstance(\"SHA-1\")"
+   },
+   "SHA-224": {
+    "in": "com/jcraft/jsch/jce/SHA224.java",
+    "text": "getInstance(\"SHA-224\")"
+   },
+   "SHA-256": {
+    "in": "com/jcraft/jsch/jce/SHA256.java",
+    "text": "getInstance(\"SHA-256\")"
+   },
+   "SHA-384": {
+    "in": "com/jcraft/jsch/jce/SHA384.java",
+    "text": "getInstance(\"SHA-384\")"
+   },
+   "SHA-512": {
+    "in": "com/jcraft/jsch/jbcrypt/BCrypt.java",
+    "text": "getInstance(\"SHA-512\")"
+   },
+   "SNTRUP761": {
+    "in": "com/jcraft/jsch/bc/SNTRUP761.java",
+    "text": "new SNTRUPrimeKEMExtractor"
+   },
+   "Twofish": {
+    "in": "com/jcraft/jsch/bc/TwofishCBC.java",
+    "text": "new TwofishEngine"
+   },
+   "X25519": {
+    "in": "com/jcraft/jsch/DH25519.java",
+    "text": "\"X25519\""
+   },
+   "X448": {
+    "in": "com/jcraft/jsch/DH448.java",
+    "text": "\"X448\""
+   }
+  }
+ },
+ {
+  "name": "xmlsec",
+  "version": "4.0.4",
+  "stack": "java",
+  "blind": false,
+  "note": "The document says which algorithm is used, so all that it can ask for count.",
+  "source": {
+   "url": "https://repo1.maven.org/maven2/org/apache/santuario/xmlsec/4.0.4/xmlsec-4.0.4-sources.jar",
+   "sha256": "1af387187bdb559ec34b089957546a6d27e947e98503e95e870b39336b6b3504"
+  },
+  "built": {
+   "url": "https://repo1.maven.org/maven2/org/apache/santuario/xmlsec/4.0.4/xmlsec-4.0.4.jar",
+   "sha256": "8b2f8483b662ba5462126074dadf4d4f33966d8e8244889c6a81d53789da5402"
+  },
+  "answers": {
+   "3DES": {
+    "in": "org/apache/xml/security/algorithms/JCEMapper.java",
+    "text": "\"DESede\""
+   },
+   "AES": {
+    "in": "org/apache/xml/security/algorithms/JCEMapper.java",
+    "text": "\"AES/CBC/ISO10126Padding\""
+   },
+   "Camellia": {
+    "in": "org/apache/xml/security/algorithms/JCEMapper.java",
+    "text": "\"Camellia/CBC/ISO10126Padding\""
+   },
+   "ConcatKDF": {
+    "in": "org/apache/xml/security/encryption/keys/content/derivedKey/ConcatKDF.java",
+    "text": "class ConcatKDF implements"
+   },
+   "DH": {
+    "in": "org/apache/xml/security/keys/content/DEREncodedKeyValue.java",
+    "text": "\"DiffieHellman\", \"DH\", \"XDH\""
+   },
+   "DSA": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMSignatureMethod.java",
+    "text": "\"SHA1withDSA\""
+   },
+   "ECDH": {
+    "in": "org/apache/xml/security/utils/KeyUtils.java",
+    "text": "\"EC\".equalsIgnoreCase(keyAlgorithm) ? \"DH\""
+   },
+   "ECDSA": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMSignatureMethod.java",
+    "text": "\"SHA256withECDSA\""
+   },
+   "Ed25519": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMSignatureMethod.java",
+    "text": "\"Ed25519\""
+   },
+   "Ed448": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMSignatureMethod.java",
+    "text": "\"Ed448\""
+   },
+   "HKDF": {
+    "in": "org/apache/xml/security/encryption/keys/content/derivedKey/HKDF.java",
+    "text": "class HKDF implements"
+   },
+   "HMAC": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMHMACSignatureMethod.java",
+    "text": "\"HmacSHA256\""
+   },
+   "MD5": {
+    "in": "org/apache/xml/security/algorithms/JCEMapper.java",
+    "text": "\"MD5\""
+   },
+   "RIPEMD-160": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"RIPEMD160\""
+   },
+   "RSA": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMSignatureMethod.java",
+    "text": "\"SHA256withRSA\""
+   },
+   "SEED": {
+    "in": "org/apache/xml/security/algorithms/JCEMapper.java",
+    "text": "\"SEED\""
+   },
+   "SHA-1": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA-1\""
+   },
+   "SHA-224": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA-224\""
+   },
+   "SHA-256": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA-256\""
+   },
+   "SHA-3": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA3-256\""
+   },
+   "SHA-384": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA-384\""
+   },
+   "SHA-512": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"SHA-512\""
+   },
+   "Whirlpool": {
+    "in": "org/apache/jcp/xml/dsig/internal/dom/DOMDigestMethod.java",
+    "text": "\"WHIRLPOOL\""
+   },
+   "X25519": {
+    "in": "org/apache/xml/security/utils/KeyUtils.java",
+    "text": "X25519(\"x25519\""
+   },
+   "X448": {
+    "in": "org/apache/xml/security/utils/KeyUtils.java",
+    "text": "X448(\"x448\""
+   }
+  }
+ },
+ {
+  "name": "paramiko",
+  "version": "5.1.0",
+  "stack": "python",
+  "blind": false,
+  "source": {
+   "url": "https://files.pythonhosted.org/packages/13/45/fa0e8d70cb25d2dae06bc238e580a84834f6ca53a4e2408cccc19a78db7b/paramiko-5.1.0-py3-none-any.whl",
+   "sha256": "d9fe6d67a9d0bbf3eb85b051d26ab850b678c02d060f32915b944e5ca6d0d9e1"
+  },
+  "built": {
+   "url": "https://files.pythonhosted.org/packages/13/45/fa0e8d70cb25d2dae06bc238e580a84834f6ca53a4e2408cccc19a78db7b/paramiko-5.1.0-py3-none-any.whl",
+   "sha256": "d9fe6d67a9d0bbf3eb85b051d26ab850b678c02d060f32915b944e5ca6d0d9e1"
+  },
+  "answers": {
+   "3DES": {
+    "in": "paramiko/pkey.py",
+    "text": "TripleDES"
+   },
+   "AES": {
+    "in": "paramiko/pkey.py",
+    "text": "algorithms.AES"
+   },
+   "bcrypt": {
+    "in": "paramiko/ed25519key.py",
+    "text": "bcrypt.kdf"
+   },
+   "DH": {
+    "in": "paramiko/kex_gex.py",
+    "text": "pow(self.g"
+   },
+   "ECDH": {
+    "in": "paramiko/kex_ecdh_nist.py",
+    "text": "ec.ECDH()"
+   },
+   "ECDSA": {
+    "in": "paramiko/ecdsakey.py",
+    "text": "ec.ECDSA"
+   },
+   "Ed25519": {
+    "in": "paramiko/ed25519key.py",
+    "text": "nacl.signing"
+   },
+   "HMAC": {
+    "in": "paramiko/hostkeys.py",
+    "text": "HMAC("
+   },
+   "MD5": {
+    "in": "paramiko/pkey.py",
+    "text": "md5"
+   },
+   "ML-KEM": {
+    "in": "paramiko/kex_mlkem.py",
+    "text": "MLKEM768PrivateKey.generate()"
+   },
+   "RSA": {
+    "in": "paramiko/rsakey.py",
+    "text": "rsa.generate_private_key"
+   },
+   "SHA-1": {
+    "in": "paramiko/config.py",
+    "text": "sha1("
+   },
+   "SHA-256": {
+    "in": "paramiko/kex_curve25519.py",
+    "text": "hashlib.sha256"
+   },
+   "SHA-384": {
+    "in": "paramiko/kex_ecdh_nist.py",
+    "text": "sha384"
+   },
+   "SHA-512": {
+    "in": "paramiko/kex_ecdh_nist.py",
+    "text": "sha512"
+   },
+   "X25519": {
+    "in": "paramiko/kex_curve25519.py",
+    "text": "X25519PrivateKey.generate()"
+   }
+  }
+ },
+ {
+  "name": "asyncssh",
+  "version": "2.25.0",
+  "stack": "python",
+  "blind": false,
+  "source": {
+   "url": "https://files.pythonhosted.org/packages/5f/cd/f1b802b2ad284986ef9a296528f8f9389bc7db00619dd2fa97b3f128e91f/asyncssh-2.25.0-py3-none-any.whl",
+   "sha256": "2626c70f7af6f1fece861d5cd00126cf438746f3df5260faf60c4a2dbc2b3cb4"
+  },
+  "built": {
+   "url": "https://files.pythonhosted.org/packages/5f/cd/f1b802b2ad284986ef9a296528f8f9389bc7db00619dd2fa97b3f128e91f/asyncssh-2.25.0-py3-none-any.whl",
+   "sha256": "2626c70f7af6f1fece861d5cd00126cf438746f3df5260faf60c4a2dbc2b3cb4"
+  },
+  "answers": {
+   "3DES": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'TripleDES'"
+   },
+   "AES": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'aes128-cbc'"
+   },
+   "bcrypt": {
+    "in": "asyncssh/public_key.py",
+    "text": "bcrypt.kdf"
+   },
+   "Blowfish": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'Blowfish'"
+   },
+   "CAST5": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'CAST5'"
+   },
+   "ChaCha20": {
+    "in": "asyncssh/crypto/chacha.py",
+    "text": "ChaCha20("
+   },
+   "DH": {
+    "in": "asyncssh/crypto/dh.py",
+    "text": "_DHParameterNumbers(p, g)"
+   },
+   "DSA": {
+    "in": "asyncssh/crypto/dsa.py",
+    "text": "_DSAPrivateNumbers(x, pub)"
+   },
+   "ECDH": {
+    "in": "asyncssh/crypto/ec.py",
+    "text": "ec.ECDH()"
+   },
+   "ECDSA": {
+    "in": "asyncssh/crypto/ec.py",
+    "text": "ec.ECDSA"
+   },
+   "Ed25519": {
+    "in": "asyncssh/crypto/ed.py",
+    "text": "ed25519.Ed25519PrivateKey"
+   },
+   "Ed448": {
+    "in": "asyncssh/crypto/ed.py",
+    "text": "Ed448PrivateKey"
+   },
+   "HMAC": {
+    "in": "asyncssh/known_hosts.py",
+    "text": "hmac.new("
+   },
+   "MD5": {
+    "in": "asyncssh/kex.py",
+    "text": "md5("
+   },
+   "ML-KEM": {
+    "in": "asyncssh/crypto/pq.py",
+    "text": "b'mlkem768'"
+   },
+   "PBKDF2": {
+    "in": "asyncssh/crypto/kdf.py",
+    "text": "PBKDF2HMAC"
+   },
+   "Poly1305": {
+    "in": "asyncssh/crypto/chacha.py",
+    "text": "Poly1305.generate_tag("
+   },
+   "RC4": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'ARC4'"
+   },
+   "RSA": {
+    "in": "asyncssh/crypto/rsa.py",
+    "text": "rsa.generate_private_key"
+   },
+   "SEED": {
+    "in": "asyncssh/crypto/cipher.py",
+    "text": "'seed-cbc'"
+   },
+   "SHA-1": {
+    "in": "asyncssh/config.py",
+    "text": "sha1("
+   },
+   "SHA-224": {
+    "in": "asyncssh/kex_dh.py",
+    "text": "sha224"
+   },
+   "SHA-256": {
+    "in": "asyncssh/mac.py",
+    "text": "hmac-sha2-256"
+   },
+   "SHA-384": {
+    "in": "asyncssh/kex_dh.py",
+    "text": "sha384,"
+   },
+   "SHA-512": {
+    "in": "asyncssh/kex_dh.py",
+    "text": "sha512,"
+   },
+   "SNTRUP761": {
+    "in": "asyncssh/crypto/pq.py",
+    "text": "b'sntrup761'"
+   },
+   "UMAC": {
+    "in": "asyncssh/crypto/umac.py",
+    "text": "_nettle"
+   },
+   "X25519": {
+    "in": "asyncssh/crypto/ed.py",
+    "text": "X25519PrivateKey"
+   },
+   "X448": {
+    "in": "asyncssh/crypto/ed.py",
+    "text": "X448PrivateKey"
+   }
+  }
+ }
+]

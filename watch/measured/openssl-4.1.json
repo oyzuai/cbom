@@ -528,26 +528,6 @@
  "new": [],
  "since": null,
  "gaps": [
-  "silent about openssl asn1parse",
-  "silent about openssl ciphers",
-  "silent about openssl crl",
-  "silent about openssl crl2pkcs7",
-  "silent about openssl dhparam",
-  "silent about openssl dsa",
-  "silent about openssl ec",
-  "silent about openssl ecparam",
-  "silent about openssl ocsp",
-  "silent about openssl pkcs12",
-  "silent about openssl pkcs7",
-  "silent about openssl pkcs8",
-  "silent about openssl pkey",
-  "silent about openssl prime",
-  "silent about openssl rand",
-  "silent about openssl rehash",
-  "silent about openssl rsa",
-  "silent about openssl speed",
-  "silent about openssl verify",
-  "silent about openssl x509",
   "doesn't say what TLS offers with nothing set"
  ]
 }

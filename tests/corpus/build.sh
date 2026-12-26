@@ -8,6 +8,7 @@
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
+# dart.sh needs the Dart SDK, whose folder is in DART.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -125,9 +126,18 @@ zig cc -target aarch64-linux-gnu -shared openssl.c -o libcrypto.so
 zig cc -target aarch64-linux-gnu -s -O2 -isystem "$(openssl_headers)" "$c/planted.c" ./libcrypto.so -o c-linux-arm64
 zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c-windows-amd64.exe
 zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
+# The same program as source, and as what ships of it.
+shipped="$here/src/joined"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -cf "$out/c-source.tar" -C "$shipped" c
+mkdir shipped
+for file in main.c seal.c login.cpp; do
+  (cd "$shipped" && gcc -g -gz -O2 -ffunction-sections -ffile-prefix-map="$shipped"=. -c "c/$file" -o "$work/c/shipped/$file.o")
+done
+g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
 "$here/apple.sh" "$out"
+"$here/dart.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release
@@ -260,6 +270,7 @@ tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/windows.tar.gz
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/azure.tar.gz" -C "$settings/azure" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/pulumi.tar.gz" -C "$settings/pulumi" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-settings.tar.gz" -C "$settings/java" .
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/java-servers.tar.gz" -C "$settings/java-servers" .
 tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -czf "$out/machines.tar.gz" -C "$settings/machines" .
 # It makes a plan without an account, since nothing in it asks for one.
 cp -r "$settings/terraform" "$work/terraform"
