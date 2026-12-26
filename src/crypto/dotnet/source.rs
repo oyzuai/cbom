@@ -9,7 +9,7 @@ use super::{
     api::{self, Constant, Overload, API},
     checks, cipher,
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    implements,
+    implements, numbers,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -17,7 +17,8 @@ use crate::{
     crypto::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{tls, Algorithm},
-        name as short, settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+        name as short, rust, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+        MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -1010,6 +1011,22 @@ impl<'a> Follower<'a> {
         }
         if has_own {
             into.missed(path, OWN);
+        }
+        for (name, kind, line) in &unit.marks {
+            let symbol = self.symbol(file, *kind);
+            if self.budget.spend(16 + symbol.len()).is_none() {
+                return;
+            }
+            let place = Occurrence {
+                evidence: Evidence::Source,
+                location: path.clone(),
+                line: Some(*line),
+                symbol: numbers::symbol(name),
+                caller: Some(symbol),
+                source: None,
+            };
+            let algorithm = rust::algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
         }
         let others = self.usings[file].iter().filter_map(|using| match using {
             Using::Alias(name, of) => Some((*name, of)),

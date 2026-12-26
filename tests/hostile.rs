@@ -120,6 +120,7 @@ fn damaged_rust_programs() {
 #[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
+    survives("own.dll", 3000);
     survives("dotnet-single-file.zst", 200);
 }
 
@@ -6324,7 +6325,16 @@ fn source_that_is_all_numbers_is_cheap() {
     for all in [&numbers, &texts, &long] {
         let source = format!("class A {{ Object[] a = {{{all}}}; }}");
         is_cheap_source("A.java", source.as_bytes());
+        is_cheap_source("A.cs", source.as_bytes());
     }
+    // Those of the last class are looked at for each one before it.
+    let sha = "0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0,";
+    let source = format!(
+        "{} class B {{ uint[] a = {{ {} }}; }}",
+        "class A { int a; }".repeat(100_000),
+        sha.repeat(20_000)
+    );
+    is_cheap_source("A.cs", source.as_bytes());
     for all in [
         "9**9,".repeat(700_000),
         "9".repeat(3_900_000),

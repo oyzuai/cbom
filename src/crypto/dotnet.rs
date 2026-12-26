@@ -5,6 +5,7 @@ mod addresses;
 mod api;
 mod checks;
 mod declare;
+mod numbers;
 mod source;
 mod tokens;
 
@@ -16,7 +17,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
-    name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    name as short, rust, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use std::{
@@ -27,6 +28,7 @@ use std::{
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
 const METHOD: u32 = 0x0600_0000;
+const FIELD: u32 = 0x0400_0000;
 const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
 const BOUNCY_CASTLE: &str = "Org.BouncyCastle.";
 const DAMAGED: &str = "is not an assembly that can be read";
@@ -215,6 +217,8 @@ struct Assembly<'a> {
     methods: Vec<Method<'a>>,
     /// The texts in its code.
     texts: &'a [u8],
+    /// What the fields start with that have a table in the file, by their numbers.
+    data: BTreeMap<u32, &'a [u8]>,
 }
 
 impl Assembly<'_> {
@@ -562,6 +566,39 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             }
         }
     }
+    // How large the types are that the compiler makes for tables of any length.
+    let mut sizes = BTreeMap::new();
+    for row in 0..rows[0x0f] {
+        let row = start(0x0f) + row * widths[0x0f];
+        let size = u32_at(tables, row + 2).zip(read(row + 6, to(0, &[0x02])));
+        let Some((size, kind)) = size else { break };
+        budget.spend(4)?;
+        sizes.insert(kind, size);
+    }
+    let mut data = BTreeMap::new();
+    for row in 0..rows[0x1d] {
+        let row = start(0x1d) + row * widths[0x1d];
+        let place = u32_at(tables, row).zip(read(row + 4, to(0, &[0x04])));
+        let Some((address, field)) = place else { break };
+        budget.spend(4)?;
+        if field == 0 || field > rows[0x04] {
+            continue;
+        }
+        let of = signature(start(0x04) + (field - 1) * widths[0x04] + 2 + string);
+        // A value of one of its own types, or a number.
+        let size = match of {
+            Some([0x06, 0x11, of @ ..]) => compressed(of)
+                .filter(|(_, of)| of & 3 == 0)
+                .and_then(|(_, of)| sizes.get(&(of >> 2)).copied()),
+            Some([0x06, 0x0a | 0x0b]) => Some(8),
+            Some([0x06, 0x08 | 0x09]) => Some(4),
+            _ => None,
+        };
+        let held = image.at(address).zip(size);
+        if let Some(held) = held.and_then(|(held, size)| held.get(..size)) {
+            data.insert(FIELD | u32::try_from(field).ok()?, held);
+        }
+    }
     let mut chosen = Vec::new();
     for row in 0..rows[0x2b] {
         let method = to(1, &[0x06, 0x0a]);
@@ -581,6 +618,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
         methods,
         texts,
+        data,
     })
 }
 
@@ -753,6 +791,23 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             source: None,
         };
         into.found(*algorithm, None, place);
+    }
+    for (kind, name) in numbers::of_assembly(&assembly, file.budget).ok_or(SPENT)? {
+        if kind.space.starts_with(BOUNCY_CASTLE) {
+            continue;
+        }
+        file.budget.spend(kind.symbol.len()).ok_or(SPENT)?;
+        // Nothing shows that anything uses it.
+        let place = Occurrence {
+            evidence: Evidence::LibraryName,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: numbers::symbol(name),
+            caller: Some(kind.symbol.clone()),
+            source: None,
+        };
+        let algorithm = rust::algorithm(name).expect("marks have known names");
+        into.found(algorithm, None, place);
     }
     for method in &assembly.methods {
         let kind = &method.kind;
