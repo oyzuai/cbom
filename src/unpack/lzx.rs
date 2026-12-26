@@ -320,9 +320,9 @@ impl<'a> Bits<'a> {
         (self.now | self.word().unwrap_or(0) << (16 - self.count)) >> 16
     }
 
-    /// At most 16.
+    /// At most 17, which the furthest matches need.
     fn take(&mut self, count: u32) -> io::Result<u32> {
-        if count > self.count {
+        while count > self.count {
             self.now |= self.word().ok_or_else(damaged)? << (16 - self.count);
             self.at += 2;
             self.count += 16;

@@ -3,7 +3,7 @@
 
 use super::{
     compress::{Input, Stream, Streams},
-    Meter, Out,
+    damaged, Meter, Out,
 };
 use flate2::bufread::DeflateDecoder;
 use lzma_rust2::{
@@ -34,20 +34,40 @@ impl<'a, R: Read> Layer<'a> for Plain<R> {
     }
 }
 
-/// What pays for all that comes out of it.
-pub struct Paid<'a>(pub Content<'a>, pub Meter);
+/// A decoder that pays for all that comes out of it. It isn't asked again once it
+/// failed, because some of them never answer then.
+pub struct Paid<'a> {
+    content: Content<'a>,
+    meter: Meter,
+    has_failed: bool,
+}
+
+impl<'a> Paid<'a> {
+    pub fn new(content: Content<'a>, meter: Meter) -> Self {
+        Self {
+            content,
+            meter,
+            has_failed: false,
+        }
+    }
+}
 
 impl Read for Paid<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let count = self.0.read(into)?;
-        self.1.pay(count)?;
+        if self.has_failed {
+            return Err(damaged());
+        }
+        let count = self.content.read(into);
+        self.has_failed = count.is_err();
+        let count = count?;
+        self.meter.pay(count)?;
         Ok(count)
     }
 }
 
 impl<'a> Layer<'a> for Paid<'a> {
     fn below(self: Box<Self>) -> io::Result<Vec<Input<Content<'a>>>> {
-        self.0.below()
+        self.content.below()
     }
 }
 

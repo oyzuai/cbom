@@ -100,7 +100,7 @@ fn opened<'a>(
             }
         }
     };
-    Ok(Ok(Box::new(Paid(output, out.meter()))))
+    Ok(Ok(Box::new(Paid::new(output, out.meter()))))
 }
 
 pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
@@ -372,13 +372,13 @@ impl<'a> Text<'a> {
     fn next(&self, at: &mut usize, most: usize) -> (String, bool) {
         let mut units = Vec::new();
         let start = *at;
-        while let Some(unit) = self.unit(*at) {
+        while units.len() < most {
+            let Some(unit) = self.unit(*at) else {
+                break;
+            };
             *at += 1;
             if unit == 0 {
                 break;
-            }
-            if units.len() >= most {
-                continue;
             }
             // What is only known when it runs is written as a number.
             let is_old = !self.wide && unit >= 252;

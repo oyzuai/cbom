@@ -604,7 +604,7 @@ impl<'a> Make<'a, '_> {
                 }
             }
             let output = Box::new(Bcj2Reader::new(inputs, size));
-            return Ok(Ok(Box::new(Paid(output, self.meter.clone()))));
+            return Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))));
         }
         if step.inputs != 1 {
             return Err(damaged());
@@ -627,7 +627,7 @@ impl<'a> Make<'a, '_> {
             };
             let streams = compress::open(kind, &[], input, u64::MAX, &self.meter);
             let output = Box::new(streams.ok_or_else(damaged)?);
-            return Ok(Ok(Box::new(Paid(output, self.meter.clone()))));
+            return Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))));
         }
         let input = Input::new(input);
         let output: Content = match &step.how[..] {
@@ -663,7 +663,7 @@ impl<'a> Make<'a, '_> {
             [6, 0xf1, 7, 1] => return Ok(Err("is behind a password")),
             _ => return Ok(Err("is compressed in a way that is not read yet")),
         };
-        Ok(Ok(Box::new(Paid(output, self.meter.clone()))))
+        Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))))
     }
 }
 

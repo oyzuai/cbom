@@ -130,6 +130,7 @@ pub fn open<'a, R: Read + 'a>(
         meter: meter.clone(),
         now: None,
         next: Some(Input::new(input)),
+        has_failed: false,
     })
 }
 
@@ -272,6 +273,8 @@ pub struct Streams<'a, R> {
     meter: Meter,
     now: Option<Box<dyn Stream<R> + 'a>>,
     next: Option<Input<R>>,
+    /// Some decoders never answer when they are asked again after that.
+    has_failed: bool,
 }
 
 impl<'a, R: Read + 'a> Streams<'a, R> {
@@ -358,9 +361,14 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
         if into.is_empty() {
             return Ok(0);
         }
+        if self.has_failed {
+            return Err(damaged());
+        }
         loop {
             if let Some(stream) = &mut self.now {
-                let count = stream.read(into)?;
+                let count = stream.read(into);
+                self.has_failed = count.is_err();
+                let count = count?;
                 if count > 0 {
                     return Ok(count);
                 }

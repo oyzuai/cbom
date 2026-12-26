@@ -529,6 +529,17 @@ fn an_archive_cannot_hide_a_file_behind_a_stream() {
     assert!(!unread(&scan("a.7z", &filled)).contains("(behind"));
 }
 
+/// The rest of a damaged file is skipped, and some decoders never end when they are
+/// asked again after they failed.
+#[test]
+fn a_damaged_stream_in_an_archive_ends() {
+    // LZMA2 that is packed: how large it is before and after, and then it ends.
+    let packed = [0xe0, 5, 0xf7, 4, 0xb3, 0x7f, 0, 0];
+    let archive = one(&[0x21, 0x21, 1, 2], &packed, 5);
+    let answer = unread(&scan("a.7z", &archive));
+    assert!(answer.contains("is damaged"), "{answer}");
+}
+
 /// Everything that an archive lists belongs to something.
 #[test]
 fn an_archive_cannot_list_what_it_does_not_have() {
@@ -623,6 +634,77 @@ fn a_cabinet_cannot_hide_a_file() {
     }
     let quantum = cabinet(2, &[(CERTIFICATE, 5)], "", [&[], &[]]);
     is_reported("a.cab", &quantum, "!/(folder 1): is compressed in a way");
+}
+
+/// More than a MiB that isn't packed, then a file that is there only as matches with
+/// what stands near its start. Such a distance needs more bits than one word has.
+#[test]
+fn a_cabinet_can_go_far_back() {
+    const BLOCK: usize = 32 << 10;
+    // Number and how many bits it has, from the highest bit on.
+    let packed = |bits: &[(usize, usize)]| {
+        let each = |(number, count): &(usize, usize)| {
+            let number = *number;
+            (0..*count).rev().map(move |bit| number >> bit & 1)
+        };
+        let mut bits: Vec<_> = bits.iter().flat_map(each).collect();
+        bits.resize(bits.len().next_multiple_of(16), 0);
+        let words = bits.chunks(16).map(|word| {
+            let word = word.iter().fold(0, |word, bit| word << 1 | *bit as u16);
+            word.to_le_bytes()
+        });
+        words.collect::<Vec<_>>().concat()
+    };
+    let mut file = CERTIFICATE.to_vec();
+    file.resize(file.len().next_multiple_of(8), b'\n');
+    let mut before = vec![0; 40 * BLOCK];
+    before[4096..4096 + file.len()].copy_from_slice(&file);
+    // No calls, which kind and size this has, and three distances.
+    let start = packed(&[(0, 1), (3, 3), (before.len(), 24)]);
+    let start = [&start[..], &[1, 0, 0, 0].repeat(3), &before[..BLOCK]].concat();
+
+    // A tree for the lengths of the codes: 0, 16 (one more than before) and the
+    // two for many zeros, with two bits each.
+    let tree = (0..20).map(|code| (2 * usize::from([0, 16, 17, 18].contains(&code)), 4));
+    let tree: Vec<_> = tree.collect();
+    let (one, zeros) = ([(1, 2)], |count: usize| {
+        let mut bits = [(3, 2), (31, 5)].repeat(count / 51);
+        bits.extend(vec![(0, 2); count % 51]);
+        bits
+    });
+    // Eight bytes from the distance before, and from the 43rd kind of distances.
+    let (again, far) = (6, 8 * 43 + 6);
+    let mut trees = [&tree[..], &zeros(256)].concat();
+    trees.extend(
+        [
+            &tree[..],
+            &zeros(again),
+            &one,
+            &zeros(far - again - 1),
+            &one,
+        ]
+        .concat(),
+    );
+    trees.extend(zeros(8 * 50 - far - 1));
+    trees.extend([&tree[..], &zeros(249)].concat());
+
+    // Some zeros first, so that the distance starts at each bit of a word once.
+    for zeros in 0..16 {
+        let size = 8 * zeros + file.len();
+        let distance = before.len() + 8 * zeros - 4096 + 2 - (9 << 17);
+        let mut bits = [&[(1, 3), (size, 24)], &trees[..], &vec![(0, 1); zeros]].concat();
+        bits.extend([(1, 1), (distance, 17)]);
+        bits.extend(vec![(0, 1); file.len() / 8 - 1]);
+        let end = packed(&bits);
+        let mut blocks = vec![(&start[..], BLOCK)];
+        blocks.extend(before[BLOCK..].chunks(BLOCK).map(|block| (block, BLOCK)));
+        blocks.push((&end, size));
+        let mut cabinet = cabinet(0x1503, &blocks, "far.pem", [&[], &[]]);
+        let from = before.len() + 8 * zeros;
+        let place = [file.len() as u32, from as u32].map(u32::to_le_bytes);
+        cabinet[48..56].copy_from_slice(place.as_flattened());
+        is_shown("a.cab", &cabinet, "a.cab!/far.pem");
+    }
 }
 
 #[test]

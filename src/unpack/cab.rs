@@ -287,12 +287,13 @@ impl Blocks<'_> {
     }
 
     fn next(&mut self) -> io::Result<()> {
+        // None follows one that is damaged.
+        let left = std::mem::take(&mut self.left);
         let head: [u8; 8] = array(self.disk, self.at)?;
         let (size, whole) = (u16_at(&head, 4), usize::from(u16_at(&head, 6)));
         let packed = self.at + 8 + self.kept;
         let packed = bytes(self.disk, packed, size.into(), &self.meter)?;
         self.at += 8 + self.kept + u64::from(size);
-        self.left -= 1;
         // One without a size goes on in another cabinet.
         if whole == 0 || whole > BLOCK {
             return Err(damaged());
@@ -321,6 +322,7 @@ impl Blocks<'_> {
         let rest = packed.get(used..).unwrap_or_default();
         self.has_more |= rest.iter().any(|byte| *byte != 0);
         (self.given, self.end) = (BLOCK, BLOCK + whole);
+        self.left = left - 1;
         Ok(())
     }
 }
