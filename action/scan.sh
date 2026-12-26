@@ -57,13 +57,13 @@ source=()
 # Written elsewhere first, so that neither is a part of what is read.
 "$program" scan ${source[@]+"${source[@]}"} --output "$work/cbom" -- ${artifacts[@]+"${artifacts[@]}"}
 "$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
-mkdir -p "$(dirname "$OUTPUT")" "$(dirname "$SARIF")"
-mv "$work/cbom" "$OUTPUT"
-mv "$work/sarif" "$SARIF"
+mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
+mv -- "$work/cbom" "$OUTPUT"
+mv -- "$work/sarif" "$SARIF"
 
-algorithms=$(grep -c '"type": "cryptographic-asset"' "$OUTPUT" || true)
+algorithms=$(grep -c '"type": "cryptographic-asset"' -- "$OUTPUT" || true)
 complete=true
-! grep -q '"aggregate": "\(incomplete\|unknown\)"' "$OUTPUT" || complete=false
+! grep -q '"aggregate": "\(incomplete\|unknown\)"' -- "$OUTPUT" || complete=false
 {
   printf 'cbom=%s\n' "${OUTPUT//$'\n'/}"
   printf 'sarif=%s\n' "${SARIF//$'\n'/}"

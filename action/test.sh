@@ -51,6 +51,8 @@ cd ..
 run 0 "algorithms=" SOURCE=repo/lib
 grep -q '"uri": "repo/lib/ex/' cbom.sarif
 # Whatever a name says, it is only a name.
+run 0 "cbom=-out/-a.json" ARTIFACT=clean.jar OUTPUT=-out/-a.json SARIF=-b.sarif
+[ -s ./-out/-a.json ] && [ -s ./-b.sarif ]
 run 1 'nothere' ARTIFACT='$(touch bad); nothere`touch bad`'
 run 1 '--help' ARTIFACT='--help'
 [ ! -e bad ]
