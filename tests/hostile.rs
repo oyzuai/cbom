@@ -3844,6 +3844,11 @@ fn a_certificate_behind_a_part_that_is_wrong_is_told() {
     for _ in 0..30 {
         deep = closed(0x30, &deep);
     }
+    // At the last level is a text whose second part is an open one.
+    let behind = |levels: usize| {
+        let inner = text(&[&[0x30, 0][..], &open(0x30, &second)].concat());
+        (0..levels).fold(inner, |inner, _| closed(0x30, &inner))
+    };
     // The key and what it is signed with are in pieces.
     let bits = {
         let body = &second[4..];
@@ -3887,6 +3892,8 @@ fn a_certificate_behind_a_part_that_is_wrong_is_told() {
             1,
             both(&closed(0x24, &[text(&[0x30, 5]), text(&second)].concat())),
         ),
+        ("22 levels, open behind another", 1, both(&behind(22))),
+        ("23 levels, open behind another", 1, both(&behind(23))),
         ("bits", 2, both(&bits)),
         ("no end", 1, wrong(&[0x30, 0x80, 5, 0])),
         ("an open number", 1, wrong(&[4, 0x80, 1, 0, 0])),

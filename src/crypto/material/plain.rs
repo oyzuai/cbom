@@ -164,12 +164,13 @@ fn joined_bits(pieces: &[u8]) -> Option<Vec<u8>> {
     Some(text)
 }
 
-/// If a text is made of parts to its end, and not of any bytes that happen to
-/// begin like one.
+/// If a text is made of parts to its end, or to one with an open length, and not
+/// of any bytes that happen to begin like a part.
 pub(super) fn is_structure(text: &[u8]) -> bool {
+    if text.first() != Some(&SEQUENCE) {
+        return false;
+    }
     let mut rest = Der(text);
-    text.starts_with(&[SEQUENCE, 0x80])
-        || (text.first() == Some(&SEQUENCE)
-            && std::iter::from_fn(|| rest.item()).last().is_some()
-            && rest.0.is_empty())
+    while rest.item().is_some() {}
+    rest.0.is_empty() || matches!(Der::start(rest.0), Some((_, None)))
 }
