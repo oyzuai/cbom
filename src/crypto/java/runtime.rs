@@ -4,7 +4,7 @@
 
 use super::super::{
     algorithms::tls,
-    knowledge::{checked, list, parsed, text},
+    knowledge::{checked, parsed, Offers},
     Cryptography, File,
 };
 use serde_json::Value;
@@ -45,45 +45,16 @@ impl std::fmt::Display for Version {
 /// Each Java that is there, and where.
 pub(in crate::crypto) type Runtimes = BTreeMap<Version, String>;
 
-/// A key exchange that TLS offers when nobody chooses, and from which release up
-/// to which other one, which doesn't.
-struct Offer {
-    group: &'static str,
-    within: Vec<(Version, Option<Version>)>,
-}
-
-static OFFERS: LazyLock<Vec<Offer>> = LazyLock::new(|| {
+static OFFERS: LazyLock<Offers<Version>> = LazyLock::new(|| {
     static KNOWLEDGE: LazyLock<Value> =
         LazyLock::new(|| parsed(include_str!("../../../knowledge/java.json")));
-    let version = |value| Version::read(text(value)).expect("this is a version");
-    let offers = list(&KNOWLEDGE["offers"]);
-    offers
-        .map(|offer| Offer {
-            group: text(&offer["group"]),
-            within: list(&offer["in"])
-                .map(|span| {
-                    let end = &span[1];
-                    (version(&span[0]), (!end.is_null()).then(|| version(end)))
-                })
-                .collect(),
-        })
-        .collect()
+    Offers::of(&KNOWLEDGE, Version::read)
 });
 
 static CHECKED: LazyLock<Vec<Version>> = LazyLock::new(|| {
     let known = checked("java").map(|one| Version::read(one).expect("this is a version"));
     known.collect()
 });
-
-fn groups(version: &Version) -> impl Iterator<Item = &'static str> + use<'_> {
-    let is_in = move |(from, until): &(Version, Option<Version>)| {
-        version >= from && until.as_ref().is_none_or(|until| version < until)
-    };
-    let offers = OFFERS
-        .iter()
-        .filter(move |offer| offer.within.iter().any(is_in));
-    offers.map(|offer| offer.group)
-}
 
 /// Whether this is what a Java says about itself, in the file `release`.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
@@ -159,10 +130,11 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     }
     let mut unknown = None;
     for version in runtimes.keys() {
-        finding.groups.extend(groups(version));
-        if groups(version).next().is_none() {
+        let groups = OFFERS.groups(version);
+        if groups.is_empty() {
             unknown = Some(version);
         }
+        finding.groups.extend(groups);
     }
     if let Some(version) = unknown {
         into.note(
@@ -196,7 +168,7 @@ mod tests {
 
     #[test]
     fn what_tls_offers_goes_by_the_release() {
-        let offers = |text: &str| groups(&Version::read(text).unwrap()).collect::<Vec<_>>();
+        let offers = |text: &str| OFFERS.groups(&Version::read(text).unwrap());
         for (version, count, is_hybrid) in [
             ("1.8.0_512", 0, false),
             ("11.0.33", 10, false),

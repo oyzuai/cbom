@@ -17,6 +17,7 @@ and the folder beside it.
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
 | Lines | `openssl.cnf`, `.env`, `.ini` |
 | Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
+| Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
 | Shell | `openssl`, `ssh-keygen`, `gpg`, `keytool`, `cryptsetup`, `curl` and others |
@@ -214,7 +215,34 @@ or in `JAVA_OPTS` have the same form, so one reader has them all.
 Tomcat's `Connector` uses TLS only with `SSLEnabled="true"`. `scheme="https"` and `secure`
 tell of a proxy in front. A `CredentialHandler` says how passwords are kept, and an
 `EncryptInterceptor` how servers talk to each other. `web.xml` can ask that a page is only
-given over TLS. The XML of Jetty, WildFly and Liberty is still reported as not read.
+given over TLS.
+
+## Jetty, WildFly and Liberty
+
+They are told apart by the first elements of their XML, since two of them call theirs
+`server.xml` or begin with `<server>`.
+
+- **Jetty.** Its XML calls the server's own code, and `SslContextFactory` is what holds
+  the settings for TLS. Every Jetty comes with such a file, which only counts when its
+  module is on and in which each value is a property. So TLS is a finding there only if
+  something is written in it, and is otherwise reported as chosen when it starts.
+  `--module=https` in `start.d` turns it on. What `ExcludeProtocols` and
+  `ExcludeCipherSuites` list is not used, and what a pattern (`TLS_ECDHE.*`) lets in is
+  up to the server. The files that describe modules (`.mod`) aren't read.
+- **WildFly**, and with it JBoss EAP. A `server-ssl-context` or `https-listener` is TLS.
+  How passwords are kept is in the mappers of a realm, and how somebody signs in is in
+  `mechanism-name`. What they take when nothing is said comes from their schemas:
+  `simple-digest-mapper` is MD5, `scram-mapper` is SHA-256. A `credential-store` doesn't
+  say how it encrypts, so that is reported. Scripts for `jboss-cli` make the same parts
+  with `:add(…)`, and go to the same rules. `write-attribute` says one setting only, so
+  nothing is concluded from what it leaves out, and `:remove` is no use of anything.
+- **Liberty.** What it takes by itself comes from the descriptions in its own code: a
+  `jwtBuilder` signs with RS256, `openidConnectClient` with HS256. A setting can be an
+  attribute or an element of its own. Passwords that begin with `{aes}` are encrypted and
+  those with `{hash}` come from PBKDF2, while `{xor}` only hides them. `ltpa` signs and
+  encrypts without a setting for it, which is reported. A port for https without
+  anything in the file that turns TLS on is reported too, as the feature can be in
+  another file.
 
 ## Scripts of Windows
 
@@ -245,6 +273,35 @@ The type of a message says what it is: `DownstreamTlsContext` is TLS even with n
 it. `[A|B]` in a list of suites is a group of equal ones. Settings that Envoy gets from
 another program when it runs (`ads_config`, `lds_config`) are reported, and so are files
 that it watches and that weren't read.
+
+## Not read yet
+
+Files in these forms are reported as not read when they name cryptography, so nothing is
+hidden. They are in the order in which it seems best to add them, most used first. The
+percentages are how many developers use the program, from the
+[Stack Overflow survey of 2025](https://survey.stackoverflow.co/2025/technology/). There
+are no such numbers for the others, so their place is a judgement.
+
+| | What | Files | What they say |
+| --- | --- | --- | --- |
+| 1 | Accounts and policy of Linux, in most images | `/etc/login.defs`, `/etc/pam.d/*`, `/etc/crypto-policies/state/CURRENT.pol`, `/etc/crypttab` | How passwords are kept, what the whole system allows, how disks are encrypted |
+| 2 | PostgreSQL (56%) | `postgresql.conf`, `pg_hba.conf` | Versions and ciphers of TLS, MD5 or SCRAM for passwords |
+| 3 | Redis and Valkey (28%, 2%), MongoDB (24%) | `redis.conf`, `mongod.conf`, which is YAML | TLS, encryption of what is stored |
+| 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
+| 5 | systemd | `*.service` | The command and variables of each program |
+| 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
+| 7 | Mail: Exim, Postfix, Dovecot | `exim.conf`, `main.cf`, `master.cf`, `dovecot.conf` | TLS, how passwords are kept |
+| 8 | Proxies: Traefik in TOML, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Versions, ciphers and groups of TLS. A reader for TOML would serve many others |
+| 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
+| 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |
+| 11 | More servers for Java: Spring's XML, WebLogic, traditional WebSphere, ActiveMQ | `applicationContext.xml`, `config.xml`, `security.xml`, `broker.xml` | TLS, how passwords are kept |
+| 12 | Messages and logs: RabbitMQ, Kafka's sign-in, Mosquitto, Logstash | `rabbitmq.conf`, `jaas.conf`, `mosquitto.conf`, `logstash.conf` | TLS, SCRAM |
+| 13 | Code in settings: Lua in nginx, Varnish | `content_by_lua_block`, `*.vcl` | Digests and tokens |
+| 14 | Network devices and clocks | Settings of Cisco and Juniper, `snmpd.conf`, `ntp.conf` | IPsec, SNMP, keys for time |
+
+Some forms are read, but a value in them isn't followed: what Hiera and the attributes of
+a node give to Puppet and Chef, and a variable that the same script sets (`set H=MD5` in
+a batch file, `$h = 'MD5'` in PowerShell). These are reported as chosen when it runs.
 
 ## Secrets
 

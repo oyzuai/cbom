@@ -8,8 +8,10 @@
 
 mod apple;
 mod calls;
+mod lines;
 mod loaded;
 mod names;
+pub(super) mod source;
 mod swift;
 pub(super) mod wasm;
 
@@ -17,17 +19,19 @@ pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
-    marks, rust, Cryptography, Evidence, File, Occurrence,
+    dart, marks, rust, Cryptography, Evidence, File, Occurrence,
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
-use names::{function, implementation, spelled, windows, By, Known, Meaning, LATER};
+pub(super) use names::{function, By, Meaning, LATER};
+use names::{implementation, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
     Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
     SegmentFlags, SymbolKind,
 };
+pub(super) use source::by_argument;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -88,10 +92,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
+    let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
     match Names::read(&object, file) {
         Ok(names) => {
+            is_dart = dart::is_program(names.offers.iter());
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }
@@ -100,6 +106,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Err(why) => return Err(why),
     }
     apple::signed(into, file);
+    if is_dart {
+        // Texts behind the program are none of its own.
+        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
+        let loaded = match &loaded[..] {
+            [] => &[file.bytes],
+            loaded => loaded,
+        };
+        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
+    }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
@@ -373,13 +388,17 @@ fn found(
         true => Evidence::DependencyCall,
         false => Evidence::OwnCall,
     };
+    // Who asks, and where that is in the source.
+    type Site = (Option<String>, Option<String>);
+    let nobody: Site = (None, None);
     let shown = |name: &str| crate::printable(&super::name(name));
-    let place = |evidence, symbol: &str, caller: Option<&str>| {
-        let swift = caller.and_then(|name| {
+    let place = |evidence, symbol: &str, (caller, source): &Site| {
+        let swift = caller.as_deref().and_then(|name| {
             let name = name.strip_prefix('_').unwrap_or(name);
             name.starts_with("$s").then(|| swift::plain(name))
         });
         let told = caller
+            .as_ref()
             .zip(rust)
             .filter(|_| swift.is_none())
             .map(|(caller, rust)| rust.told(caller, file.budget));
@@ -394,9 +413,11 @@ fn found(
             symbol: shown(symbol),
             caller: match told {
                 Some((name, _)) => Some(name),
-                None => swift.or(caller.map(swift::plain)).map(|name| shown(&name)),
+                None => swift
+                    .or(caller.as_deref().map(names::readable))
+                    .map(|name| shown(&name)),
             },
-            source: None,
+            source: source.clone(),
         }
     };
     let mut reasons = BTreeSet::new();
@@ -436,36 +457,40 @@ fn found(
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
+    let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
+    let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
-        let caller = |call: &calls::Call| code.as_ref().and_then(|code| code.function(call.at));
-        let mut callers: BTreeSet<Option<&str>> = calls.iter().map(caller).collect();
+        let caller = |call: &calls::Call| -> Site {
+            let function = code.as_ref().and_then(|code| code.function(call.at));
+            (function.map(str::to_owned), lines.get(&call.at).cloned())
+        };
+        let mut callers: BTreeSet<Site> = calls.iter().map(caller).collect();
         if callers.is_empty() || callers.len() > 1 {
             // Those that have a name say more than one that has none.
-            callers.remove(&None);
+            callers.remove(&nobody);
         }
         if callers.is_empty() {
-            callers.insert(None);
+            callers.insert(nobody.clone());
         }
-        let mut uses =
-            |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Option<&str>>| {
-                for (algorithm, function) in all {
-                    if *evidence == Evidence::Linked {
-                        own.push(*algorithm);
-                    }
-                    for caller in callers {
-                        let name = swift::plain(name);
-                        into.found(*algorithm, *function, place(*evidence, &name, *caller));
-                    }
+        let mut uses = |into: &mut Cryptography, all: &[Known], callers: &BTreeSet<Site>| {
+            for (algorithm, function) in all {
+                if *evidence == Evidence::Linked {
+                    own.push(*algorithm);
                 }
-            };
+                for caller in callers {
+                    let name = swift::plain(name);
+                    into.found(*algorithm, *function, place(*evidence, &name, caller));
+                }
+            }
+        };
         match meaning {
             Meaning::Uses(all) => uses(into, all, &callers),
             Meaning::Tls(version) => {
                 for caller in &callers {
-                    let finding = into.found(tls(), None, place(*evidence, name, *caller));
+                    let finding = into.found(tls(), None, place(*evidence, name, caller));
                     finding.versions.extend(version);
                 }
             }
@@ -489,11 +514,11 @@ fn found(
                     };
                     let version = number.and_then(apple::version);
                     all_told &= version.is_some();
-                    let finding = into.found(tls(), None, place(*evidence, name, caller(call)));
+                    let finding = into.found(tls(), None, place(*evidence, name, &caller(call)));
                     finding.versions.extend(version);
                 }
                 if !all_told {
-                    into.found(tls(), None, place(*evidence, name, None));
+                    into.found(tls(), None, place(*evidence, name, &nobody));
                     reasons.insert(TLS_VERSION);
                 }
             }
@@ -511,7 +536,7 @@ fn found(
                         continue;
                     };
                     if let Some(version) = names::version(number) {
-                        let place = place(*evidence, name, caller(call));
+                        let place = place(*evidence, name, &caller(call));
                         into.found(tls(), None, place).versions.insert(version);
                     }
                 }
@@ -555,12 +580,12 @@ fn found(
             Some(Meaning::Uses(all)) => {
                 for (algorithm, _) in all {
                     own.push(algorithm);
-                    into.found(algorithm, None, place(Evidence::LibraryName, name, None));
+                    into.found(algorithm, None, place(Evidence::LibraryName, name, &nobody));
                 }
                 any = true;
             }
             Some(Meaning::Tls(version)) => {
-                let finding = into.found(tls(), None, place(Evidence::LibraryName, name, None));
+                let finding = into.found(tls(), None, place(Evidence::LibraryName, name, &nobody));
                 finding.versions.extend(version);
                 any = true;
             }
@@ -575,7 +600,7 @@ fn found(
     for name in names.offers.iter().chain(names.has.keys()) {
         if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
-            into.found(algorithm, None, place(Evidence::Linked, name, None));
+            into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
         }
     }
     let any_named = any || !own.is_empty();
@@ -588,7 +613,11 @@ fn found(
     match unnamed {
         Some((all, by_processor)) => {
             for algorithm in all {
-                into.found(algorithm, None, place(Evidence::Linked, "constants", None));
+                into.found(
+                    algorithm,
+                    None,
+                    place(Evidence::Linked, "constants", &nobody),
+                );
                 any = true;
             }
             if by_processor {
@@ -604,7 +633,11 @@ fn found(
     if chooses {
         for (text, all) in candidates(object, file) {
             for (algorithm, _) in all {
-                into.found(algorithm, None, place(Evidence::LibraryName, &text, None));
+                into.found(
+                    algorithm,
+                    None,
+                    place(Evidence::LibraryName, &text, &nobody),
+                );
             }
         }
     }
@@ -613,6 +646,9 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    if !uses_one {
+        super::node::runtime::read(into, file);
+    }
     if !any_named && !uses_one {
         if let Some(library) = built_in(file.bytes) {
             into.missed(

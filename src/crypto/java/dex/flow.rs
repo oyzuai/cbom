@@ -432,9 +432,10 @@ impl<'a> Run<'a, '_> {
             0x23 => self.set(state, low, place)?,
             // An array that is made with what is in it.
             0x24 | 0x25 => {
-                for register in self.given(at, first, opcode == 0x25)? {
+                for (index, register) in (0..).zip(self.given(at, first, opcode == 0x25)?) {
                     let value = self.get(state, register)?;
-                    self.flow.store(&place, &value, &self.room)?;
+                    let index = Value::One(Source::Number(index));
+                    self.flow.store(&place, &index, &value, &self.room)?;
                 }
                 state[last] = place;
             }
@@ -455,8 +456,12 @@ impl<'a> Run<'a, '_> {
             }
             0x4d => {
                 let array = self.get(state, usize::from(second & 0xff))?;
+                let index = match self.get(state, usize::from(second >> 8))? {
+                    Value::One(Source::Nothing) => Value::One(Source::Number(0)),
+                    index => index,
+                };
                 let value = self.get(state, wide)?;
-                self.flow.store(&array, &value, &self.room)?;
+                self.flow.store(&array, &index, &value, &self.room)?;
             }
             0x52..=0x58 | 0x60..=0x66 => {
                 let to = if opcode < 0x60 { low } else { wide };

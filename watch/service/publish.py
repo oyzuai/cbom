@@ -3,14 +3,14 @@
 the keys for GitHub, so it never runs a release or anything that one made. What the watch
 hands over is read as data, and checked first.
 
-There are two keys, so that not even both together can change `main`: `push` can only
-push, which the rules of the repository forbid for `main`, and `github` can only open
-pull requests. Merging needs a right that neither has.
+It signs in as a GitHub App (signin.py). What keeps that App from changing `main` is a
+rule of the repository, and without the rule nothing here runs.
 
     publish.py source STATE SOURCE      the newest source
     publish.py results STATE RESULTS    a pull request, if anything is new
 """
 
+import base64
 import json
 import os
 import re
@@ -20,13 +20,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPOSITORY = "oyzuai/cbom"
-ADDRESS = f"git@github.com:{REPOSITORY}.git"
-HOSTS = Path(__file__).parent / "known_hosts"
+import signin
+
+REPOSITORY = signin.REPOSITORY
+ADDRESS = f"https://github.com/{REPOSITORY}.git"
 START = "watch/results-"
 MOST = 2 << 20
 SHAPE = {
@@ -34,29 +34,24 @@ SHAPE = {
     "settings": list, "names": dict, "untried": dict, "new": list, "since": (str, type(None)), "gaps": list,
 }
 VERSION = r"\d[\w.+-]{0,40}"
+# For an hour, from signin.py.
+KEY = ""
 BOT = {"NAME": "release watch", "EMAIL": "release-watch@users.noreply.github.com"}
 
 
-def credential(name):
-    return Path(os.environ["CREDENTIALS_DIRECTORY"]) / name
-
-
 def git(*arguments, at):
-    ssh = f"ssh -F none -i '{credential('push')}' -o IdentitiesOnly=yes -o BatchMode=yes"
-    ssh += f" -o StrictHostKeyChecking=yes -o UserKnownHostsFile='{HOSTS}'"
-    env = {"PATH": os.environ["PATH"], "HOME": str(at), "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": ssh}
+    # Not as an argument, which every user of the machine could read.
+    header = base64.b64encode(f"x-access-token:{KEY}".encode()).decode()
+    env = {"PATH": os.environ["PATH"], "HOME": str(at), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1",
+           "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+           "GIT_CONFIG_VALUE_0": f"Authorization: Basic {header}"}
     env |= {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in BOT.items()}
     done = subprocess.run(["git", *arguments], cwd=at, env=env, check=True, stdout=subprocess.PIPE, text=True, timeout=600)
     return done.stdout.strip()
 
 
 def github(path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(f"https://api.github.com/repos/{REPOSITORY}/{path}", data)
-    request.add_header("Authorization", f"Bearer {credential('github').read_text().strip()}")
-    request.add_header("Accept", "application/vnd.github+json")
-    with urllib.request.urlopen(request, timeout=60) as answer:
-        return json.load(answer)
+    return signin.ask(f"repos/{REPOSITORY}/{path}", KEY, body)
 
 
 def clone(state):
@@ -184,4 +179,8 @@ def publish(state, folder):
 
 if __name__ == "__main__":
     what, state, folder = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    try:
+        KEY = signin.sign_in(Path(os.environ["CREDENTIALS_DIRECTORY"]), write=what == "results")
+    except signin.Refused as why:
+        sys.exit(f"Not signed in to GitHub: {why}.")
     {"source": source, "results": publish}[what](state, folder)

@@ -1,0 +1,20 @@
+{
+ "oyzu-cbom": {
+  "version": "at commit cb05b07",
+  "about": "our own. It got the source and the finished jar or wheel, and the columns count what it saw in each. Only what the code asks for counts, not what is merely named somewhere.",
+  "command": ["{program}", "scan", "--output", "{output}", "--source", "{source}", "{built}"],
+  "columns": {"oyzu-cbom, source": ["source"], "oyzu-cbom, built": ["own-call"]}
+ },
+ "cbomkit": {
+  "version": "3.0.0-beta.3",
+  "about": "`cbomkit scan code`, which got the source. Its `scan dir`, for finished files, found nothing in these projects.",
+  "command": ["{program}", "scan", "code", "{source}", "-o", "{output}"],
+  "columns": {"CBOMkit": null}
+ },
+ "cdxgen": {
+  "version": "12.9.3",
+  "about": "its command `cbom`, which got the source. It works best on a full checkout that it can build, and here it only had the source files, so it may do better on your own project.",
+  "command": ["{program}", "-t", "{stack}", "--no-install-deps", "--no-validate", "-o", "{output}", "{source}"],
+  "columns": {"cdxgen": null}
+ }
+}

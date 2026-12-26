@@ -1,0 +1,8 @@
+name: vault
+publish_to: none
+environment:
+  sdk: ^3.5.0
+dependencies:
+  crypto: 3.0.8
+  cryptography: 2.9.0
+  pointycastle: 3.9.1

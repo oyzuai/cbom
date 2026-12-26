@@ -27,6 +27,9 @@ In CycloneDX the artifact is then in a `compositions` entry with the aggregate
 `oyzu-cbom:not-read`. What it looks for at all is one property `oyzu-cbom:covers` for each
 kind, such as `java` or `certificates`.
 
+[SCOREBOARD.md](SCOREBOARD.md) has what it and two other open source tools find in the
+same twelve projects, held against what is really there.
+
 ## How sure a finding is
 
 Each occurrence says how it was seen, first in its `additionalContext`:

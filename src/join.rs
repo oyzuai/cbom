@@ -26,13 +26,18 @@ const SPENT: &str = "has more places than can be compared with what ships";
 const CODE: &[&str] = &[
     "class", "cjs", "js", "jsx", "lua", "mjs", "php", "pl", "pm", "py", "pyc", "rb", "ts", "tsx",
 ];
+/// Those of C, C++ and Objective-C, where the end of the name tells files apart.
+const C: &[&str] = &[
+    "c", "c++", "cc", "cpp", "cxx", "h", "h++", "hh", "hpp", "hxx", "inl", "ipp", "m", "mm", "tcc",
+];
 
 /// One use, as far as the join has to know it.
 struct Place {
     finding: usize,
     index: usize,
     evidence: Evidence,
-    /// The path of its file without the extension. Empty when it isn't known.
+    /// The path of its file, without the extension where that is the same for all
+    /// files of a language. Empty when it isn't known.
     file: Rc<str>,
     line: Option<u64>,
     caller: Option<Rc<str>>,
@@ -310,7 +315,9 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
             let is_net = [".cs", ".dll", ".exe"]
                 .iter()
                 .any(|end| location.ends_with(end));
-            let is_type = is_net && place["evidence"] == "library-name";
+            // One that is known by its numbers says whose they are.
+            let is_type =
+                is_net && place["evidence"] == "library-name" && place["caller"].is_null();
             let caller = match is_type {
                 true => place["symbol"].as_str().map(|name| format!("{name}.")),
                 false => place["caller"].as_str().map(plain),
@@ -365,6 +372,11 @@ fn stem(path: &str) -> String {
     let start = out.rfind('/').map_or(0, |at| at + 1);
     let name = &out[start..];
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    // `seal.h` is beside `seal.c`, and has code of its own.
+    let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
+    if C.iter().any(|one| extension.eq_ignore_ascii_case(one)) {
+        return out;
+    }
     let class = stem.split('$').next().filter(|class| !class.is_empty());
     let end = start + class.unwrap_or(stem).len();
     out.truncate(end);
@@ -851,6 +863,15 @@ mod tests {
         assert_eq!(joined(source(), built(bundled("o"))).0, ["unknown"]);
     }
 
+    /// The linker left `old` out, and the header isn't in the checkout.
+    #[test]
+    fn a_header_is_not_the_file_beside_it() {
+        let source = answer("partial", json!([written("seal.c", 6, "old")]));
+        let built = answer("partial", json!([own("inc/seal.h:6", "use_md5")]));
+        let (written, found) = joined(source, built);
+        assert_eq!((&*written[0], &*found[0]), ("unknown", "unknown"));
+    }
+
     /// The compiler put `seal` into `main`, and the program has no lines.
     #[test]
     fn code_that_was_moved_into_its_caller_is_found_by_its_package() {
@@ -863,6 +884,7 @@ mod tests {
     #[test]
     fn paths_are_compared_from_their_ends() {
         assert_eq!(stem("./a//b\\Login$Session.class"), "a/b/Login");
+        assert_eq!(stem("./inc/seal.h"), "inc/seal.h");
         assert!(same_file("auth/Login", "src/auth/Login"));
         assert!(!same_file("auth/Login", "src/oauth/Login"));
         assert!(!same_file("", "auth/Login"));

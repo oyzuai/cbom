@@ -9,6 +9,7 @@ const MAX_CODE: usize = 65_535;
 pub(super) enum Constant<'a> {
     Text(&'a [u8]),
     Int(i32),
+    Long(i64),
     /// The text's index, for a class or a string.
     Class(u16),
     String(u16),
@@ -351,16 +352,20 @@ fn constants<'a>(reader: &mut Reader<'a>) -> Option<Vec<Constant<'a>>> {
     let count = usize::from(reader.u2()?);
     let mut constants = vec![Constant::Other];
     while constants.len() < count {
-        let constant = match reader.u1()? {
+        let tag = reader.u1()?;
+        let constant = match tag {
             1 => {
                 let length = usize::from(reader.u2()?);
                 Constant::Text(reader.take(length)?)
             }
             3 => Constant::Int(reader.u4()? as i32),
             5 | 6 => {
-                reader.take(8)?;
-                // These two take up two places.
-                constants.push(Constant::Other);
+                let bytes = reader.take(8)?;
+                // These two take up two places, and the first is asked for.
+                constants.push(match tag {
+                    5 => Constant::Long(i64::from_be_bytes(bytes.try_into().ok()?)),
+                    _ => Constant::Other,
+                });
                 Constant::Other
             }
             7 => Constant::Class(reader.u2()?),

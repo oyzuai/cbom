@@ -6,6 +6,7 @@
 //! Nothing that can't be read is passed over. Links, folders and devices have
 //! nothing to read, and are the only entries that are left out.
 
+mod cab;
 pub mod compress;
 pub mod cpio;
 pub mod disk;
@@ -13,13 +14,21 @@ mod ext;
 mod fat;
 mod flatpak;
 mod iso;
+mod layers;
 mod lzo;
+mod lzx;
 mod machine;
+mod msi;
+mod nsis;
+mod ole;
 mod parts;
 pub mod program;
 pub mod rpm;
+mod sevenz;
+mod signature;
 mod squashfs;
 mod tree;
+mod used;
 
 use crate::{Budget, SPENT};
 use disk::{Disk, Part, Pieces};
@@ -67,6 +76,20 @@ pub trait Out {
     fn hold(&mut self, bytes: u64) -> io::Result<()>;
     /// How much more may be taken.
     fn memory(&self) -> u64;
+}
+
+/// Memory for one after the other, of which the largest counts.
+#[derive(Default)]
+struct Room(u64);
+
+impl Room {
+    fn take(&mut self, bytes: u64, out: &mut dyn Out) -> io::Result<()> {
+        if bytes > self.0 {
+            out.hold(bytes - self.0)?;
+            self.0 = bytes;
+        }
+        Ok(())
+    }
 }
 
 const ATTRIBUTES: &str = "are extended attributes, which are not read yet";
@@ -171,7 +194,16 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             }
         }));
     }
-    let kinds: [Kind; 5] = [
+    let kinds: [Kind; 9] = [
+        (cab::is_cab, |disk, out| {
+            cab::read(disk, &mut Default::default(), out)
+        }),
+        (ole::is_ole, msi::read),
+        (sevenz::is_sevenz, sevenz::read),
+        (nsis::is_nsis, |disk, out| {
+            let end = nsis::read(disk, out)?;
+            behind(disk, end, out)
+        }),
         (squashfs::is_squashfs, squashfs::read),
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
@@ -194,7 +226,17 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 14] = [
+const UNREAD: [(u64, &[u8], &str); 16] = [
+    (
+        0,
+        b"Inno Setup Setup Data (",
+        "are in an installer of Inno Setup, which is not read yet",
+    ),
+    (
+        0,
+        b"MSWIM\0\0\0",
+        "is an image of Windows (wim), which is not read yet",
+    ),
     (0, b"XFSB", "is an XFS file system, which is not read yet"),
     (
         65_600,
@@ -287,6 +329,19 @@ fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> 
         at += count as u64;
     }
     Ok(false)
+}
+
+fn is_empty(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+/// Text of Windows, in UTF-8 or in what was usual before, of which only the letters
+/// of Western Europe are told apart.
+fn text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
+    }
 }
 
 /// Updates for processors of Intel and AMD, which most systems start with.
