@@ -16,7 +16,7 @@
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
     {"name": "Ruby", "forms": "Gems, apps", "artifact": "Ruby", "source": true},
-    {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": null, "source": true},
+    {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": "Flutter", "source": true},
     {"name": "Elixir, Erlang", "forms": "BEAM files, releases, Hex packages", "artifact": null, "source": true},
     {"name": "Haskell, OCaml, Nim, Crystal, D, Ada", "forms": "Native programs", "artifact": null, "source": true},
     {"name": "Perl", "forms": "CPAN packages", "artifact": "Perl", "source": true},

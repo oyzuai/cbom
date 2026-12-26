@@ -8,6 +8,7 @@
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
+# dart.sh needs the Dart SDK, whose folder is in DART.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -133,6 +134,7 @@ g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
 "$here/apple.sh" "$out"
+"$here/dart.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release

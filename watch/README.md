@@ -73,13 +73,20 @@ gets a key that holds for an hour, and the step that only reads gets one that on
 
 Whoever can push a branch can also merge on GitHub, as far as the rules let them. The
 organization's rules want a pull request for `main` but no approval, so by themselves they
-wouldn't stop the App from merging its own. **A ruleset of this repository has to:** *Restrict
-updates* on `main`, with the owners of the organization as the only ones exempt. The watch
-looks for it before every run, and stops if the rule is gone, if the App may bypass it, or if
-the App can do or reach more than this.
+wouldn't stop the App from merging its own. **Two rulesets of this repository have to**, and
+only the owners of the organization are exempt from them:
 
-The App can still push to any other branch, and make tags and releases. So don't build or
-release from those without a review.
+- [`only-owners-change-main`](service/rules/only-owners-change-main.json): nobody else pushes
+  to `main` or merges into it.
+- [`only-owners-change-tags`](service/rules/only-owners-change-tags.json): nobody else makes,
+  moves or deletes a tag.
+
+The watch looks for both before every run, and stops if one is gone, if the App may bypass
+it, or if the App can do or reach more than this.
+
+The App can still push to any other branch or delete it, and change the text and files of a
+release whose tag is already there. No ruleset forbids that last one, so turn on immutable
+releases, which protect the files, before the first release here.
 
 On Ubuntu 24.04, as root and from a checkout:
 
@@ -91,7 +98,8 @@ systemctl enable --now cbom-watch.timer              # every hour
 sh watch/service/install.sh remove                   # takes all of it away
 ```
 
-Before `sign-in`, an owner of the organization makes the App:
+Before `sign-in`, an owner of the organization imports the two files under [Settings,
+Rules](https://github.com/oyzuai/cbom/settings/rules), and makes the App:
 
 1. [Create it](https://github.com/organizations/oyzuai/settings/apps/new?name=oyzu-cbom-release-watch&url=https%3A%2F%2Fgithub.com%2Foyzuai%2Fcbom&public=false&webhook_active=false&contents=write&pull_requests=write): the link has everything filled in.
 2. On the page that follows, note the App ID, and choose *Generate a private key*.

@@ -3110,6 +3110,33 @@
         "kind": "digest",
         "evidence": "source"
       }
+    ],
+    "dart": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "linked"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "linked"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "linked"
+      }
     ]
   },
   "cases": [
@@ -5382,6 +5409,51 @@
         "java-servers"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "flutter.apk",
+      "stack": "Flutter",
+      "shape": "Android app (apk)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "flutter.ipa",
+      "stack": "Flutter",
+      "shape": "iOS app (ipa)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "flutter-hidden.apk",
+      "stack": "Flutter",
+      "shape": "Android app with its names taken out (--obfuscate)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs",
+        "whose names were taken out"
+      ],
+      "misses": {
+        "AES-GCM": "The names of the packages were taken out",
+        "RIPEMD-160": "The names of the packages were taken out",
+        "X25519": "The names of the packages were taken out"
+      }
     }
   ],
   "joined": [

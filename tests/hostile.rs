@@ -6769,3 +6769,214 @@ fn a_library_for_many_processors_is_opened_for_each() {
     }
     is_cheap("libmany.a", &all);
 }
+
+/// A program that Dart compiled, with these texts in it.
+fn dart(texts: &[u8]) -> Vec<u8> {
+    dart_with(&[], texts)
+}
+
+/// The same with functions that it doesn't offer.
+fn dart_with(own: &[&str], texts: &[u8]) -> Vec<u8> {
+    let mut names = b"\0_kDartSnapshotData\0".to_vec();
+    let offered = [&[0; 24][..], &[1, 0, 0, 0, 0x11, 0, 5, 0], &[0; 16]].concat();
+    let mut had = vec![0; 24];
+    for name in own {
+        had.extend((names.len() as u32).to_le_bytes());
+        had.extend([2, 0, 4, 0]);
+        had.extend([0; 16]);
+        names.extend(name.bytes().chain([0]));
+    }
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &offered, 1, 24),
+        (2, 0, &had, 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+/// Every program that kept its names has a file of this library.
+const DART: &str = "dart:core-patch/array.dart\0";
+
+fn told_of_dart(texts: &str) -> Value {
+    let program = dart(format!("{DART}{texts}").as_bytes());
+    scan("libapp.so", &program, Limits::default())
+}
+
+#[test]
+fn a_dart_program_says_what_is_in_it_or_that_it_does_not() {
+    // A mode belongs to AES only if there is no other cipher.
+    let gcm = "package:pointycastle/block/modes/gcm.dart\0package:pointycastle/block/aes.dart\0";
+    let answer = told_of_dart(gcm);
+    assert!(finds(&answer, "AES-GCM"), "{answer}");
+    assert!(!unread(&answer).contains("not told"), "{answer}");
+    // Packages that are not known, one of which is only called like a known one.
+    let answer = told_of_dart("package:my_crypto/sha1.dart\0package:app/sha256.dart\0");
+    assert!(unread(&answer).contains("not known: my_crypto"), "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], json!([]), "{answer}");
+    let answer = told_of_dart("package:dart_otp/a.dart\0package:footprint/a.dart\0");
+    assert!(unread(&answer).contains("not known: dart_otp"), "{answer}");
+    assert!(!unread(&answer).contains("footprint"), "{answer}");
+    // The same in any other library says nothing.
+    let plain = with_names(&[], &[], gcm.as_bytes());
+    assert!(!finds(&scan("lib.so", &plain, Limits::default()), "AES"));
+
+    // Many packages or files, paths that never end, and parts that are all the
+    // same bytes.
+    for start in ["crypt", "pointycastle/digests/new"] {
+        let many: String = (0..200_000)
+            .map(|n| format!("package:{start}{n}/a.dart\0"))
+            .collect();
+        let said = is_cheap("libapp.so", &dart(many.as_bytes()));
+        assert!(said.contains("and others"), "{said}");
+    }
+    is_cheap("libapp.so", &dart(&b"package:".repeat(1 << 20)));
+    // One that is not compiled to the end.
+    let kernel = [&[0x90, 0xab, 0xcd, 0xef][..], gcm.as_bytes()].concat();
+    let answer = scan("kernel_blob.bin", &kernel, Limits::default());
+    assert!(unread(&answer).contains("for testing"), "{answer}");
+    assert!(finds(&answer, "library-name"), "{answer}");
+}
+
+#[test]
+fn a_dart_program_without_its_names_says_so() {
+    let hidden = "whose names were taken out";
+    // The library's own name stays, and so can a text or two of the app.
+    let texts = "dart:core\0package:\0file:///app/main.dart\0package:meta/meta.dart\0";
+    let program = dart(texts.as_bytes());
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains(hidden), "{answer}");
+    // Texts behind the part that is loaded are not in it.
+    let mut program = program;
+    let size = program.len() as u64;
+    program[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    program[56] = 1;
+    let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
+    program[64..120].copy_from_slice(&loaded.concat());
+    let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
+    let program = [&program[..], behind.as_bytes()].concat();
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
+fn what_dart_does_not_know_of_a_known_package_is_said() {
+    for (file, name) in [
+        ("pointycastle/digests/tiger", ""),
+        ("pointycastle/block/modes/ige", ""),
+        ("webcrypto/src/impl_ffi/impl_ffi.digest", ""),
+        ("hashlib/src/keccak512", ""),
+        ("hashlib/src/sha3_256", "SHA3-256"),
+        ("hashlib/src/algorithms/poly1305/poly1305_64bit", "Poly1305"),
+        ("cryptography/src/dart/argon2_impl_default", "Argon2"),
+        ("webcrypto/src/impl_ffi/impl_ffi.aescbc", "AES-CBC"),
+        ("pointycastle/key_generators/rsa_key_generator", "RSA"),
+    ] {
+        let answer = told_of_dart(&format!("package:{file}.dart\0"));
+        let said =
+            unread(&answer).contains(&format!("files whose cryptography is not known: {file}"));
+        assert_eq!(said, name.is_empty(), "{file} {answer}");
+        assert!(name.is_empty() || finds(&answer, name), "{file} {answer}");
+    }
+    // Files without an algorithm of their own.
+    let texts = "package:crypto/src/digest.dart\0package:pointycastle/src/api/digest.dart\0";
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains("not known"), "{answer}");
+}
+
+#[test]
+fn a_mode_without_its_one_cipher_is_said_in_dart() {
+    let modes = "package:pointycastle/block/modes/ecb.dart\0package:pointycastle/stream/ctr.dart\0";
+    let aes = "package:pointycastle/block/aes.dart\0";
+    let other = "package:pointycastle/block/rc2_engine.dart\0";
+    let said = "uses CTR, ECB with a cipher that is not told";
+    for ciphers in [String::new(), other.to_owned(), [aes, other].concat()] {
+        let answer = told_of_dart(&format!("{modes}{ciphers}"));
+        assert!(unread(&answer).contains(said), "{answer}");
+        assert!(!finds(&answer, "AES-ECB"), "{answer}");
+    }
+    let answer = told_of_dart(&format!("{modes}{aes}"));
+    assert!(!unread(&answer).contains(said), "{answer}");
+    assert!(
+        finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
+        "{answer}"
+    );
+}
+
+/// A library with OpenSSL inside can also offer a name that Dart looks for.
+#[test]
+fn a_name_of_dart_hides_no_cryptography_from_c() {
+    let own = ["AES_set_encrypt_key", "EVP_md5", "RSA_public_encrypt"];
+    let texts = DART.as_bytes();
+    for program in [with_names(&[], &own, texts), dart_with(&own, texts)] {
+        let answer = scan("libseal.so", &program, Limits::default());
+        for name in ["AES", "MD5", "RSA"] {
+            assert!(finds(&answer, name), "{name} {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_dart_program_behind_the_one_that_runs_it_is_opened() {
+    let runner = with_names(&["puts"], &[], b"text\0");
+    let program = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let mut bytes = [&runner[..], &program].concat();
+    bytes.extend((runner.len() as u64).to_le_bytes());
+    bytes.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // The mark alone, with a place that isn't there.
+    let end = bytes.len();
+    bytes[end - 16..end - 8].fill(0xff);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart program behind it that could not be read"),
+        "{answer}"
+    );
+}
+
+/// On a Mac it is in a section of the program instead.
+#[test]
+fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
+    let library = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let name = |name: &str| {
+        let mut field = name.as_bytes().to_vec();
+        field.resize(16, 0);
+        field
+    };
+    let program = |size: usize| {
+        let (start, size) = (184_u64, size as u64);
+        let mut bytes = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 152, 0, 0, 0x19, 152]
+            .map(u32::to_le_bytes)
+            .concat();
+        bytes.extend(name("__CUSTOM"));
+        bytes.extend([start, size, start, size].map(u64::to_le_bytes).concat());
+        bytes.extend([1_u32, 1, 1, 0].map(u32::to_le_bytes).concat());
+        bytes.extend([name("__dart_app_snap"), name("__CUSTOM")].concat());
+        bytes.extend([start, size].map(u64::to_le_bytes).concat());
+        bytes.extend(
+            [start as u32, 0, 0, 0, 0, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        bytes.extend(&library);
+        bytes
+    };
+    let answer = scan("tool", &program(library.len()), Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    let answer = scan("tool", &program(1 << 30), Limits::default());
+    let said = "Dart program behind it that could not be read";
+    assert!(unread(&answer).contains(said), "{answer}");
+}
