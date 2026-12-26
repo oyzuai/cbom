@@ -159,6 +159,8 @@ pub(super) fn is_telling(name: &str) -> bool {
     API.telling.contains(name)
         || super::checks::is_telling(name)
         || super::addresses::is_telling(name)
+        // They start programs, such as `openssl`.
+        || matches!(name, "Process" | "ProcessStartInfo")
 }
 
 impl Api {

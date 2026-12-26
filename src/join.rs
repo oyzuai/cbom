@@ -315,7 +315,9 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
             let is_net = [".cs", ".dll", ".exe"]
                 .iter()
                 .any(|end| location.ends_with(end));
-            let is_type = is_net && place["evidence"] == "library-name";
+            // One that is known by its numbers says whose they are.
+            let is_type =
+                is_net && place["evidence"] == "library-name" && place["caller"].is_null();
             let caller = match is_type {
                 true => place["symbol"].as_str().map(|name| format!("{name}.")),
                 false => place["caller"].as_str().map(plain),

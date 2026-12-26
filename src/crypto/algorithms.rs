@@ -119,6 +119,8 @@ const ALGORITHMS: &[Row] = &[
     ("ChaCha", "stream-cipher", Some("ChaCha"), None),
     ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    // CycloneDX has no family for it.
+    ("ConcatKDF", "kdf", None, None),
     ("DES", "block-cipher", Some("DES"), None),
     ("DH", "key-agree", Some("FFDH"), None),
     // Of Windows, which chooses the algorithms.
@@ -138,6 +140,8 @@ const ALGORITHMS: &[Row] = &[
     ("Ed448", "signature", Some("EdDSA"), Some("Ed448")),
     ("EdDSA", "signature", Some("EdDSA"), None),
     ("ElGamal", "pke", Some("ElGamal"), None),
+    // Of OpenSSL, which CycloneDX has no family for.
+    ("EVP_BytesToKey", "kdf", None, None),
     ("HKDF", "kdf", Some("HKDF"), None),
     ("HMAC", "mac", Some("HMAC"), None),
     ("HMAC-MD5", "mac", Some("HMAC"), Some("MD5")),
@@ -172,7 +176,10 @@ const ALGORITHMS: &[Row] = &[
     ("Poly1305", "mac", Some("Poly1305"), None),
     ("RC2", "block-cipher", Some("RC2"), None),
     ("RC4", "stream-cipher", Some("RC4"), None),
+    ("RIPEMD-128", "hash", Some("RIPEMD"), Some("128")),
     ("RIPEMD-160", "hash", Some("RIPEMD"), Some("160")),
+    ("RIPEMD-256", "hash", Some("RIPEMD"), Some("256")),
+    ("RIPEMD-320", "hash", Some("RIPEMD"), Some("320")),
     // A key alone doesn't say what it is for, and CycloneDX has no family for
     // that.
     ("RSA", "other", None, None),
@@ -212,6 +219,8 @@ const ALGORITHMS: &[Row] = &[
     ("XSalsa20-Poly1305", "ae", Some("Salsa20"), None),
     ("Whirlpool", "hash", Some("Whirlpool"), None),
     ("Salsa20", "stream-cipher", Some("Salsa20"), None),
+    ("Streamlined NTRU Prime", "kem", None, None),
+    ("Tiger", "hash", None, None),
     ("Twofish", "block-cipher", Some("Twofish"), None),
     ("UMAC", "mac", Some("UMAC"), None),
     // A mode was seen, and the cipher in it couldn't be told.
@@ -220,6 +229,8 @@ const ALGORITHMS: &[Row] = &[
     ("X25519", "key-agree", Some("ECDH"), Some("X25519")),
     ("X448", "key-agree", Some("ECDH"), Some("X448")),
     ("XChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    // The first encryption of zip files, which is broken.
+    ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
@@ -331,8 +342,13 @@ pub(super) fn hash(name: &str) -> Option<Algorithm> {
         "SHAKE256" => "SHAKE256",
         "BLAKE2B" | "BLAKE2B256" | "BLAKE2B384" | "BLAKE2B512" => "BLAKE2b",
         "BLAKE2S" | "BLAKE2S256" => "BLAKE2s",
+        "RIPEMD128" | "RMD128" => "RIPEMD-128",
         "RIPEMD160" | "RMD160" => "RIPEMD-160",
+        "RIPEMD256" | "RMD256" => "RIPEMD-256",
+        "RIPEMD320" | "RMD320" => "RIPEMD-320",
         "SM3" => "SM3",
+        "TIGER" => "Tiger",
+        "WHIRLPOOL" => "Whirlpool",
         _ => return None,
     })
 }
@@ -472,6 +488,9 @@ pub(super) fn bouncy_castle(class: &str) -> Option<(Algorithm, Option<&'static s
         "mldsasigner" => ("ML-DSA", None),
         "mldsakeypairgenerator" => ("ML-DSA", Some("keygen")),
         "slhdsasigner" => ("SLH-DSA", None),
+        "sntruprimekemgenerator" => ("Streamlined NTRU Prime", Some("encapsulate")),
+        "sntruprimekemextractor" => ("Streamlined NTRU Prime", Some("decapsulate")),
+        "sntruprimekeypairgenerator" => ("Streamlined NTRU Prime", Some("keygen")),
         _ => return None,
     };
     Some((named(name)?, function))

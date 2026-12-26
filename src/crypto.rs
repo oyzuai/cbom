@@ -16,6 +16,7 @@ mod algorithms;
 mod android;
 mod checks;
 mod dart;
+mod derivations;
 mod dotnet;
 mod go;
 mod java;

@@ -124,6 +124,14 @@ parameters, fields and what methods give back work alike in both.
   change it are reported as running a command that is only known when it runs. What gets
   a list is taken to add to its end, so one that starts with `git` stays quiet.
   `ProcessBuilder::new` and `builder.command().add(…)` are reported too.
+- A class that does an algorithm itself is known by the numbers that it can't do without
+  (`src/crypto/java/numbers.rs`, `src/crypto/marks.rs`), however they are written: as
+  hexadecimal, with a sign, or as a text of digits. In a checkout that is `source`. In a
+  finished jar or app it is `library-name`, since the numbers don't show who uses it.
+- HKDF, PBKDF2, ConcatKDF and their like are only a hash in a loop, without a number that
+  says which. A class that takes a `Mac` or `MessageDigest` and that is called so, or has a
+  method called so, is known as one (`src/crypto/derivations.rs`). So is a class within
+  one that is called so, and one that has both `extract` and `expand` and takes a `Mac`.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same
@@ -163,7 +171,16 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   files end there. A path alone (`/items`) is reported if no `BaseAddress` is seen.
 - Two projects of a checkout that both have the same method can't be told apart yet, and
   the answer for these is `unknown`.
-- Commands that C# code runs are not looked for yet. Nothing is said about these.
+- A type that does an algorithm itself is known by its numbers, as in Java
+  (`src/crypto/dotnet/numbers.rs`). In an assembly those are in the code and in the tables
+  that the compiler puts beside it.
+- A program that C# starts (`Process.Start`, `ProcessStartInfo`) is put together from texts,
+  lists, constants and what methods are given, and read by the reader for shell scripts.
+  The same code does that for built assemblies (`src/crypto/dotnet/commands.rs`). A part
+  that isn't known is reported as running a command that is only known when it runs. So
+  is a program whose name isn't known, as when an address is opened in a browser. So are
+  a class that is made from `Process`, `Process.Start` that is handed on without being
+  called, and `more.ForEach(words.Add)`.
 
 F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
 not read. Their assemblies are read.

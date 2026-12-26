@@ -1,8 +1,11 @@
 //! What can be in each register of a method when it is used. It is told in the
 //! same words as for the code of a class file, whose stack this code doesn't have.
 
-use super::super::flow::{
-    merge, merge_one, slots, types, ways, Call, Flow, Room, Source, Step, Value, Ways, UNKNOWN,
+use super::super::{
+    flow::{
+        merge, merge_one, slots, types, ways, Call, Flow, Room, Source, Step, Value, Ways, UNKNOWN,
+    },
+    COMPARES,
 };
 use super::{Names, Reader, Tables, MAX_TEXT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -566,7 +569,9 @@ impl<'a> Run<'a, '_> {
             0xfa | 0xfb => self.tables.kind(self.code.unit(at + 3)?)?,
             _ => kind,
         };
-        self.names_class(Some(owner));
+        if (owner, name) != COMPARES {
+            self.names_class(Some(owner));
+        }
         let own = !matches!(opcode, 0x71 | 0x77 | 0xfc | 0xfd);
         let registers = self.given(at, first, is_range)?;
         let (parameters, _) = types(kind)?;

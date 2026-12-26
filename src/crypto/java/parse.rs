@@ -7,10 +7,12 @@ use super::{
     checks::{self, Asked},
     names::choice,
     program::{Name, Program},
+    HASHES,
 };
 use crate::{
     crypto::{
         checks::body::{self, Body, Piece, Pieces},
+        marks::Table,
         name as short,
     },
     Budget, SPENT,
@@ -359,6 +361,15 @@ pub(super) struct Set {
     pub line: u32,
 }
 
+/// Whether a type is written as this class, `Mac` or `javax.crypto.Mac`.
+pub(super) fn is_named(written: &str, class: &str) -> bool {
+    let simple = class.rsplit('/').next().unwrap_or(class);
+    written == simple
+        || written.len() == class.len()
+            && written.ends_with(simple)
+            && written.replace('.', "/") == class
+}
+
 /// `Digests::make`.
 pub(super) struct Handle {
     pub on: Id,
@@ -388,6 +399,10 @@ pub(super) struct Unit {
     pub cases: Vec<(Name, u32, u32)>,
     /// Names of algorithms, and the class and line they are in.
     pub names: Vec<(Name, u32, u32)>,
+    /// Algorithms by the numbers that they need, and the class and line they are in.
+    pub marks: Vec<(&'static str, u32, u32)>,
+    /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
+    pub made_of: Vec<(Name, u32)>,
     /// The class that the values from each number on are in.
     spans: Vec<(Id, u32)>,
     nodes: Vec<Node>,
@@ -427,6 +442,7 @@ impl Unit {
             + size_of_val(self.cases.as_slice())
             + size_of_val(self.imports.as_slice())
             + size_of_val(self.names.as_slice())
+            + size_of_val(self.marks.as_slice())
             + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.spans.as_slice())
@@ -482,6 +498,8 @@ struct Parser<'a, 'b> {
     depth: usize,
     /// How many classes without a name each class has.
     nameless: HashMap<u32, usize>,
+    /// Algorithms by their numbers, and the tokens with those.
+    marks: Vec<(&'static str, u32)>,
 }
 
 const MODIFIERS: &[&str] = &[
@@ -564,6 +582,32 @@ pub(super) fn parse(
     program: &mut Program,
 ) -> Result<Unit> {
     let tokens = tokens(text.trim_start_matches('\u{feff}'))?;
+    let mut table = Table::default();
+    for (at, token) in tokens.iter().enumerate() {
+        match token.what {
+            What::Text(text) | What::Block(text) => table.text(text.as_bytes(), at as u32),
+            What::Number(text) => {
+                let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].what);
+                let starts = |what| !matches!(what, Some(What::Name(_) | What::Number(_)));
+                let is_negative = before(1) == Some(What::Sign(b'-')) && starts(before(2));
+                if let Some(number) = wide(text) {
+                    let number = number.cast_signed();
+                    let number = if is_negative {
+                        number.wrapping_neg()
+                    } else {
+                        number
+                    };
+                    table.number(number, at as u32);
+                    // `a - 680876936` adds the number of MD5 that is written so.
+                    if before(1) == Some(What::Sign(b'-')) && !is_negative {
+                        table.taken(number, at as u32);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    budget.spend(table.len()).ok_or(SPENT)?;
     let mut closes = vec![0; tokens.len()];
     let mut open = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -597,6 +641,7 @@ pub(super) fn parse(
         lambdas: 0,
         depth: 0,
         nameless: HashMap::new(),
+        marks: table.marks(),
     };
     parser.file(name)?;
     Ok(parser.unit)
@@ -912,17 +957,17 @@ impl<'a> Parser<'a, '_> {
             self.annotations()?;
             if self.takes(b'?')? {
                 if (self.takes_word("extends")? || self.takes_word("super")?)
-                    && self.deeper(Self::kind)?.is_none()
+                    && !self.type_argument()?
                 {
                     return Ok(false);
                 }
-            } else if self.deeper(Self::kind)?.is_none() {
+            } else if !self.type_argument()? {
                 return Ok(false);
             }
             // Of what a type stands for: `<T extends A & B>`.
             while self.is(b'&') || self.is_word("extends") {
                 self.next()?;
-                if self.deeper(Self::kind)?.is_none() {
+                if !self.type_argument()? {
                     return Ok(false);
                 }
             }
@@ -931,6 +976,18 @@ impl<'a> Parser<'a, '_> {
             }
             return self.takes(b'>');
         }
+    }
+
+    fn type_argument(&mut self) -> Result<bool> {
+        let kind = self.deeper(Self::kind)?;
+        if let (Some(kind), Some(class)) = (kind, self.class) {
+            let name = self.program.name(kind.name);
+            let is_hash = HASHES.iter().any(|hash| is_named(name, hash));
+            if is_hash && self.unit.made_of.last() != Some(&(kind.name, class)) {
+                self.unit.made_of.push((kind.name, class));
+            }
+        }
+        Ok(kind.is_some())
     }
 
     /// A class or whatever is like one, if one is declared here.
@@ -1045,7 +1102,25 @@ impl<'a> Parser<'a, '_> {
             }
             Ok(())
         };
+        let start = self.at as u32;
         self.scoped(read)?;
+        // Those of the classes in it are theirs already.
+        let end = self.at as u32;
+        let (own, others) = std::mem::take(&mut self.marks)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, at)| (start..end).contains(at));
+        self.marks = others;
+        for (name, at) in own {
+            if self
+                .unit
+                .marks
+                .last()
+                .is_none_or(|(last, of, _)| (*last, *of) != (name, class))
+            {
+                let line = self.tokens[at as usize].line;
+                self.unit.marks.push((name, class, line));
+            }
+        }
         (self.class, self.method, self.lambdas, self.members) = before;
         self.yields = yields;
         if let Some(outer) = self.class {
@@ -2244,6 +2319,19 @@ impl<'a> Parser<'a, '_> {
             }
         }
     }
+}
+
+/// The same with all 64 bits, in every way to write it.
+fn wide(number: &str) -> Option<u64> {
+    let number = number.replace('_', "").to_ascii_lowercase();
+    let number = number.trim_end_matches('l');
+    let (digits, base) = match number.as_bytes() {
+        [b'0', b'x', ..] => (&number[2..], 16),
+        [b'0', b'b', ..] => (&number[2..], 2),
+        [b'0', _, ..] => (&number[1..], 8),
+        _ => (number, 10),
+    };
+    u64::from_str_radix(digits, base).ok()
 }
 
 /// Whether this may be a constant that a library has for an algorithm.

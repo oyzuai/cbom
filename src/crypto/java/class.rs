@@ -9,6 +9,7 @@ const MAX_CODE: usize = 65_535;
 pub(super) enum Constant<'a> {
     Text(&'a [u8]),
     Int(i32),
+    Long(i64),
     /// The text's index, for a class or a string.
     Class(u16),
     String(u16),
@@ -288,6 +289,19 @@ impl<'a> Class<'a> {
         own.chain(self.named.constants.iter().copied())
     }
 
+    /// The class and name of each method that a class file calls.
+    pub(super) fn called(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
+        let constants = self.constants.iter();
+        constants.filter_map(|constant| match constant {
+            Constant::Member(owner, member) => {
+                let (name, kind) = self.name_and_type(*member)?;
+                let owner = self.class(*owner)?;
+                kind.starts_with('(').then_some((owner, name))
+            }
+            _ => None,
+        })
+    }
+
     /// All methods that it passes on as a value.
     pub(super) fn handles(&self) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> + '_ {
         let constants = self.constants.iter();
@@ -351,16 +365,20 @@ fn constants<'a>(reader: &mut Reader<'a>) -> Option<Vec<Constant<'a>>> {
     let count = usize::from(reader.u2()?);
     let mut constants = vec![Constant::Other];
     while constants.len() < count {
-        let constant = match reader.u1()? {
+        let tag = reader.u1()?;
+        let constant = match tag {
             1 => {
                 let length = usize::from(reader.u2()?);
                 Constant::Text(reader.take(length)?)
             }
             3 => Constant::Int(reader.u4()? as i32),
             5 | 6 => {
-                reader.take(8)?;
-                // These two take up two places.
-                constants.push(Constant::Other);
+                let bytes = reader.take(8)?;
+                // These two take up two places, and the first is asked for.
+                constants.push(match tag {
+                    5 => Constant::Long(i64::from_be_bytes(bytes.try_into().ok()?)),
+                    _ => Constant::Other,
+                });
                 Constant::Other
             }
             7 => Constant::Class(reader.u2()?),

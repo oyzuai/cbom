@@ -120,6 +120,7 @@ fn damaged_rust_programs() {
 #[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
+    survives("own.dll", 3000);
     survives("dotnet-single-file.zst", 200);
 }
 
@@ -2275,7 +2276,22 @@ fn java_names_that_lead_everywhere_end_somewhere() {
     let classes = many(5_000, &|index| {
         format!("class A{index} {{ void g(String a) {{}} }}\n")
     });
+    let derives = many(20_000, &|index| {
+        format!("class Hkdf{index} {{ byte[] pbkdf2(Mac a) {{ return a.doFinal(); }} }}\n")
+    });
     for (name, text) in [
+        (
+            "within.java",
+            format!(
+                "import javax.crypto.Mac;\n{}{}",
+                many(100, &|index| format!("class Hkdf{index} {{ Supplier<Mac> a;\n")),
+                many(100_000, &|index| format!("byte[] hkdf{index}() {{ return a.get().doFinal(); }}\n"))
+            ) + &"}".repeat(100),
+        ),
+        (
+            "derives.java",
+            format!("import javax.crypto.Mac;\n{derives}"),
+        ),
         (
             "above.java",
             many(20_000, &|index| {
@@ -2985,6 +3001,52 @@ fn csharp_syntax_that_never_ends_does() {
         (
             "query.cs",
             value(&("from a in b ".repeat(200_000) + "select a")),
+        ),
+        // Commands that are made of each other, or are started very often.
+        (
+            "commands.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F(string s) {{ {} {} }} }}",
+                "s += s + \"md5\" + s;".repeat(20_000),
+                "Process.Start(\"openssl\", s);".repeat(20_000)
+            ),
+        ),
+        (
+            "lists.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var w0 = new List<string>();
+                 {} Process.Start(\"openssl\", w900); }} }}",
+                (0..900)
+                    .map(|at| format!(
+                        "var w{} = new List<string>(w{at}) {{ \"md5\" }}; w{}.AddRange(w{at});",
+                        at + 1,
+                        at + 1
+                    ))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "started.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var i = new ProcessStartInfo(\"openssl\");
+                 {} {} }} }}",
+                "i.ArgumentList.Add(\"md5\"); i.Arguments += \"md5 \";".repeat(10_000),
+                "Process.Start(i);".repeat(20_000)
+            ),
+        ),
+        (
+            "calls.cs",
+            format!(
+                "using System.Diagnostics; class A {{ {} }}",
+                (0..5_000)
+                    .map(|at| format!(
+                        "void F{at}(string s, params string[] w) {{ F{}(s + s, w); F{}(\"a\", s, s);
+                         Process.Start(s, w); }}",
+                        (at + 1) % 5_000,
+                        (at * 7) % 5_000
+                    ))
+                    .collect::<String>()
+            ),
         ),
         ("builds.cs", using.to_owned() + &"#if A\n".repeat(200_000)),
         (
@@ -7111,6 +7173,37 @@ fn a_library_for_many_processors_is_opened_for_each() {
         all = members(&[("next.a", &universal(&[part; 16], &all))]);
     }
     is_cheap("libmany.a", &all);
+}
+
+/// Every number and text of a file is looked at, since code of an algorithm is known
+/// by them.
+#[test]
+fn source_that_is_all_numbers_is_cheap() {
+    let numbers = "0x67452301,".repeat(1_200_000);
+    let texts = "\"0123456789abcdef0123456789abcdef\",".repeat(300_000);
+    let long = format!("\"{}\"", "0123456789abcdef".repeat(800_000));
+    for all in [&numbers, &texts, &long] {
+        let source = format!("class A {{ Object[] a = {{{all}}}; }}");
+        is_cheap_source("A.java", source.as_bytes());
+        is_cheap_source("A.cs", source.as_bytes());
+    }
+    // Those of the last class are looked at for each one before it.
+    let sha = "0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0,";
+    let source = format!(
+        "{} class B {{ uint[] a = {{ {} }}; }}",
+        "class A { int a; }".repeat(100_000),
+        sha.repeat(20_000)
+    );
+    is_cheap_source("A.cs", source.as_bytes());
+    for all in [
+        "9**9,".repeat(700_000),
+        "9".repeat(3_900_000),
+        format!("0x{}", "f".repeat(3_900_000)),
+        format!("{},", "9".repeat(70)).repeat(50_000),
+    ] {
+        let said = is_cheap("a.py", format!("a = [{all}]").as_bytes());
+        assert!(said.contains("read completely"), "{said}");
+    }
 }
 
 /// A program that Dart compiled, with these texts in it.

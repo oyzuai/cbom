@@ -9,25 +9,27 @@
 
 use super::{
     archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, is_inside,
-    is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, opened,
-    parse,
-    parse::{Id, Node, Type, Unit},
+    is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, numbers,
+    opened, parse,
+    parse::{is_named, Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH,
-    MAX_PIECES, OPEN, TEXT, TEXTS,
+    says_enough, size, Asked, ADDRESS_BUILDERS, COMPARES, CONNECTION, CURVE, HASHES, LIBRARY, MAC,
+    MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
     crypto::{
         algorithms::tls,
         checks::{Checks, MAYBE},
+        derivations,
+        rust::algorithm,
         Cryptography, Evidence, Occurrence, MORE_PLACES,
     },
     Budget, File, SPENT,
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -456,6 +458,9 @@ pub(super) fn library_of(class: &str) -> Option<&'static str> {
     };
     LIBRARIES.iter().find(is_of).copied()
 }
+
+/// What is only asked of a hash or HMAC, or of something as it.
+const HASHED: &[&str] = &["digest", "doFinal"];
 
 /// Whoever makes a class of these has an algorithm, or a way to one, of its own.
 const PARTS: &[&str] = &[
@@ -1795,6 +1800,8 @@ impl<'a> Follower<'a> {
         }
         self.cases(into, file);
         self.names(into, file);
+        self.written_out(into, file);
+        self.derives(into, file);
     }
 
     /// A method of a known library that isn't known here is reported.
@@ -1890,6 +1897,165 @@ impl<'a> Follower<'a> {
         }
     }
 
+    /// The method of a class that is for what is outside of all others.
+    fn of_class(&self, file: usize, class: u32) -> Option<u32> {
+        let methods = self.unit(file).methods.iter();
+        let method = methods
+            .take_while(|method| method.class <= class)
+            .position(|method| method.class == class)?;
+        self.budget.spend(method);
+        u32::try_from(method).ok()
+    }
+
+    /// Algorithms that a class does itself.
+    fn written_out(&self, into: &mut Cryptography, file: usize) {
+        for (name, class, line) in &self.unit(file).marks {
+            let Some(method) = self.of_class(file, *class) else {
+                continue;
+            };
+            let spot = Spot {
+                file,
+                method,
+                line: Some(*line),
+                call: None,
+                is_class: true,
+            };
+            let place = self.seen(&into.java.program, &numbers::symbol(name), spot);
+            let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
+    }
+
+    /// Key derivations that a class does itself, with a hash of Java. What it and its
+    /// methods are called says which.
+    fn derives(&self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        let program = &into.java.program;
+        self.budget
+            .spend(unit.classes.len() + unit.methods.len() + unit.fields.len());
+        // What each class is called, and what it is in.
+        let mut called: Vec<BTreeSet<&'static str>> = Vec::new();
+        for about in &unit.classes {
+            let outer = about.outer.and_then(|outer| called.get(outer as usize));
+            let mut names = outer.cloned().unwrap_or_default();
+            names.extend(derivations::named(program.name(about.simple)));
+            called.push(names);
+        }
+        let mut methods: BTreeMap<u32, (u32, Vec<&str>)> = BTreeMap::new();
+        for (at, method) in (0..).zip(&unit.methods) {
+            let (_, all) = methods.entry(method.class).or_insert((at, Vec::new()));
+            if method.has_code {
+                all.push(program.name(method.name));
+            }
+        }
+        // The first method of each class, and what its steps say.
+        let mut about = BTreeMap::new();
+        for (class, (first, all)) in methods {
+            let names = all.iter().flat_map(|name| derivations::named(name));
+            called[class as usize].extend(names);
+            let steps = derivations::of_steps(all.into_iter());
+            about.insert(class, (first, steps));
+        }
+        let has_steps = about.values().any(|(_, steps)| steps.is_some());
+        if !has_steps && called.iter().all(BTreeSet::is_empty) {
+            return;
+        }
+        for (class, (line, has_mac)) in self.hashes(program, unit) {
+            let Some(&(method, steps)) = about.get(&class) else {
+                continue;
+            };
+            let mut names = std::mem::take(&mut called[class as usize]);
+            names.extend(steps.filter(|_| has_mac));
+            for name in names {
+                let spot = Spot {
+                    file,
+                    method,
+                    line: Some(line),
+                    call: None,
+                    is_class: true,
+                };
+                let place = self.seen(&into.java.program, &derivations::symbol(name), spot);
+                let algorithm = algorithm(name).expect("derivations have known names");
+                into.found(algorithm, None, place);
+            }
+        }
+    }
+
+    /// Where each class first takes a hash of Java, and whether it takes an HMAC.
+    fn hashes(&self, program: &Program, unit: &Unit) -> BTreeMap<u32, (u32, bool)> {
+        self.budget.spend(unit.calls.len() + unit.handles.len());
+        let mut is_imported = [false; HASHES.len()];
+        let mut is_static = is_imported;
+        for import in &unit.imports {
+            let path = program.name(import.path).replace('.', "/");
+            for (at, hash) in HASHES.iter().enumerate() {
+                let (package, _) = hash.rsplit_once('/').unwrap_or_default();
+                match import.is_static {
+                    true => {
+                        let made = path.strip_suffix("/getInstance").unwrap_or(&path);
+                        is_static[at] |= made == *hash;
+                    }
+                    false => is_imported[at] |= path == *hash || import.is_all && path == package,
+                }
+            }
+        }
+        let hash = |name: Name| {
+            let name = program.name(name);
+            let mut all = HASHES.iter().zip(is_imported);
+            all.position(|(hash, is_imported)| {
+                (is_imported || name.contains('.')) && is_named(name, hash)
+            })
+        };
+        let fields = unit.fields.iter();
+        let fields = fields.filter_map(|field| Some((field.name, hash(field.kind.name)?)));
+        let fields: BTreeMap<_, _> = fields.collect();
+        let made_of = unit.made_of.iter();
+        let made_of = made_of.filter_map(|(name, class)| Some((*class, hash(*name)?)));
+        let made_of: BTreeMap<_, _> = made_of.collect();
+        let given = |on: Id, class: u32| match unit.nodes()[on as usize] {
+            Node::Local(local) => hash(unit.variables[local as usize].kind.name),
+            Node::Name(name) => hash(name).or_else(|| fields.get(&name).copied()),
+            // `this.mac`, `javax.crypto.Mac`
+            Node::Field(of, name) => fields.get(&name).copied().or_else(|| {
+                let Node::Field(_, package) = unit.nodes()[of as usize] else {
+                    return None;
+                };
+                let end = format!("/{}/{}", program.name(package), program.name(name));
+                HASHES.iter().position(|hash| hash.ends_with(&end))
+            }),
+            // `macs.get().doFinal(…)`
+            Node::Call(_) => made_of.get(&class).copied(),
+            _ => None,
+        };
+        let mut out: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
+        let mut takes = |hash: Option<usize>, class: u32, line: u32| {
+            if let Some(hash) = hash {
+                let (_, has_mac) = out.entry(class).or_insert((line, false));
+                *has_mac |= HASHES[hash] == MAC;
+            }
+        };
+        for call in &unit.calls {
+            let class = unit.methods[call.method as usize].class;
+            let hash = match call.on {
+                Some(_) if program.name(call.name) == COMPARES.1 => None,
+                Some(on) => given(on, class).filter(|_| {
+                    let is_call = matches!(unit.nodes()[on as usize], Node::Call(_));
+                    !is_call || HASHED.contains(&program.name(call.name))
+                }),
+                None if program.name(call.name) == "getInstance" => {
+                    is_static.iter().position(|is_static| *is_static)
+                }
+                None => None,
+            };
+            takes(hash, class, call.line);
+        }
+        for handle in &unit.handles {
+            let class = unit.methods[handle.method as usize].class;
+            takes(given(handle.on, class), class, handle.line);
+        }
+        out
+    }
+
     /// Texts that something else in the checkout can take for a name.
     fn names(&mut self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
@@ -1901,16 +2067,12 @@ impl<'a> Follower<'a> {
                 into.missed(path, "names more algorithms than are listed");
                 return;
             }
-            // The class has a method for what is outside of all others.
-            let methods = unit.methods.iter();
-            let method = methods
-                .take_while(|method| method.class <= *class)
-                .position(|method| method.class == *class);
-            let Some(method) = method else { continue };
-            self.budget.spend(method);
+            let Some(method) = self.of_class(file, *class) else {
+                continue;
+            };
             let spot = Spot {
                 file,
-                method: method as u32,
+                method,
                 line: Some(*line),
                 call: None,
                 is_class: true,
