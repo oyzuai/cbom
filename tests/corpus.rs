@@ -1104,8 +1104,9 @@ the lists under the table say what is known to go wrong.
          \x20 checked, so a change there isn't noticed. What is in them is read as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
-         - What was deleted from a file system, and the extended attributes that a tar\n\
-         \x20 has of its files, are not looked at.\n\
+         - What was deleted from a file system, what stands behind the end of a file in\n\
+         \x20 its last block, and the extended attributes that a tar has of its files, are\n\
+         \x20 not looked at.\n\
          - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\

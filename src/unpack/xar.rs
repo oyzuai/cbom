@@ -61,6 +61,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     meter.pay(size as usize)?;
     let list = bytes(disk, start, packed, &meter)?;
     let text = zlib(&list, size)?;
+    // Not all that can stand in there is known below.
+    out.file("(list)", &mut &text[..]);
     let text = String::from_utf8_lossy(&text);
     let mut used = vec![(0, 28), (start, start + packed)];
     let start = start + packed;

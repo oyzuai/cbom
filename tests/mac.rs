@@ -158,6 +158,61 @@ fn an_image_cannot_hide_a_file() {
     is_reported("a.dmg", &image, "could not be read");
 }
 
+/// Everything that a list has is either known or shown.
+#[test]
+fn a_list_cannot_hide_a_file() {
+    let certificate = include_bytes!("corpus/cert.pem");
+    let mut padded = certificate.to_vec();
+    padded.resize(padded.len().next_multiple_of(120), b'\n');
+    // Rows behind the one that says that there are no more.
+    let rows = [&[0xff; 4][..], &[0; 36], &padded].concat();
+    let place = "!/(resources)/blkx/ (behind the end)";
+    has_certificate("a.dmg", &dmg(b"", &rows), place);
+    let list = format!(
+        "<plist><dict><key>other</key><data>{}</data></dict></plist>",
+        base64(&padded)
+    );
+    has_certificate("a.dmg", &listed(b"", &list), "!/(list)/1");
+    let mut image = dmg(b"", &[]);
+    assert!(!unread(&scan("a.dmg", &image)).contains("(end)"));
+    let end = image.len() - 512;
+    image[end + 240..end + 272].fill(7);
+    is_reported("a.dmg", &image, "!/(end)");
+
+    let text = std::str::from_utf8(certificate).unwrap();
+    let remark = xar(&format!("<xar><!-- {text} --><toc></toc></xar>"));
+    has_certificate("a.pkg", &remark, "!/(list)");
+}
+
+/// Pieces of a file that isn't there.
+#[test]
+fn a_file_system_cannot_have_lost_pieces() {
+    let mut hfs = image("scattered.img");
+    // Keys of ten bytes: of which fork, and the number of the file.
+    let keys = hfs.windows(8).enumerate();
+    let keys = keys.filter(|(_, key)| key[..6] == [0, 10, 0, 0, 0, 0]);
+    let keys: Vec<usize> = keys.map(|(at, _)| at).collect();
+    assert!(!keys.is_empty());
+    for at in keys {
+        hfs[at + 4] = 9;
+    }
+    is_reported("lost.img", &hfs, "!/(lost)/");
+
+    let mut apfs = image("apfs.img");
+    // The number of the contents with what kind of an entry it is, and the first place.
+    let keys = apfs.windows(16).enumerate();
+    let keys = keys.filter(|(_, key)| key[3..] == [0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let keys: Vec<usize> = keys.map(|(at, _)| at).collect();
+    assert!(!keys.is_empty());
+    for at in keys {
+        apfs[at + 3] = 9;
+    }
+    // One of them is in this block.
+    let certificate = include_bytes!("corpus/cert.pem");
+    apfs[12 * 4096..][..certificate.len()].copy_from_slice(certificate);
+    has_certificate("lost.img", &apfs, "!/(lost)/contents ");
+}
+
 /// Java opens a jar from its end, whatever is in front of it.
 #[test]
 fn a_jar_behind_an_image_is_read() {
@@ -275,16 +330,24 @@ fn dmg(content: &[u8], rows: &[u8]) -> Vec<u8> {
     .concat();
     // Nothing needs to be filled up in the text of this.
     list.resize(list.len().next_multiple_of(3), 0);
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let text = list.chunks(3).flat_map(|three| {
-        let all = u32::from_be_bytes([0, three[0], three[1], three[2]]);
-        [18, 12, 6, 0].map(|shift| LETTERS[(all >> shift & 63) as usize])
-    });
-    let text = String::from_utf8(text.collect()).unwrap();
+    let text = base64(&list);
     let list = format!(
         "<plist><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>\
          <key>Data</key><data>{text}</data></dict></array></dict></dict></plist>"
     );
+    listed(content, &list)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let text = bytes.as_chunks::<3>().0.iter().flat_map(|three| {
+        let all = u32::from_be_bytes([0, three[0], three[1], three[2]]);
+        [18, 12, 6, 0].map(|shift| LETTERS[(all >> shift & 63) as usize])
+    });
+    String::from_utf8(text.collect()).unwrap()
+}
+
+fn listed(content: &[u8], list: &str) -> Vec<u8> {
     let mut foot = b"koly\0\0\0\x04".to_vec();
     foot.resize(216, 0);
     foot.extend((content.len() as u64).to_be_bytes());

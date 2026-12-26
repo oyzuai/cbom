@@ -64,6 +64,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         out.missed("(disk)", "is partly in another file");
         return Ok(());
     }
+    if !is_foot(&foot) {
+        out.file("(end)", &mut &foot[..]);
+    }
     let (start, list) = (big64(&foot, 24), (big64(&foot, 216), big64(&foot, 224)));
     if list.1 == 0 || list.1 > MAX_LIST {
         out.missed("(disk)", "is a form of disk image that is not read yet");
@@ -81,7 +84,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         &String::from_utf8_lossy(&list),
         out,
         &mut |kind, name, data, out| match kind {
-            "blkx" => part(&data, start, &mut chunks, out),
+            "blkx" => part(&data, start, &mut chunks, name, out),
             "cSum" | "plst" | "size" | "uuid" if is_setting(&data) => Ok(()),
             _ => {
                 out.file(&format!("(resources)/{kind}/{name}"), &mut &data[..]);
@@ -130,6 +133,16 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     outside(disk, used, "unused", out)
 }
 
+/// Whether it has nothing but what is known: places, and two sums with their sizes.
+fn is_foot(foot: &[u8]) -> bool {
+    let sum = |at: usize| {
+        let size = big32(foot, at + 4).div_ceil(8).min(128) as usize;
+        super::is_empty(&foot[at + 8 + size..at + 136])
+    };
+    let is_empty = |from: usize, to: usize| super::is_empty(&foot[from..to]);
+    sum(80) && sum(352) && is_empty(232, 296) && is_empty(312, 352) && is_empty(500, 512)
+}
+
 /// Sums and settings of the image itself are a few numbers between many zeros.
 fn is_setting(data: &[u8]) -> bool {
     data.iter().filter(|byte| **byte != 0).count() <= 32
@@ -141,6 +154,11 @@ type Each<'a> = dyn FnMut(&str, &str, Vec<u8>, &mut dyn Out) -> io::Result<()> +
 /// Everything the list has under `resource-fork`: what kind it is, its number, and
 /// the bytes.
 fn resources(list: &str, out: &mut dyn Out, each: &mut Each) -> io::Result<()> {
+    let mut others = 0;
+    let mut other = |data: &[u8], out: &mut dyn Out| {
+        others += 1;
+        out.file(&format!("(list)/{others}"), &mut &*data);
+    };
     // The key that comes before each dictionary or list that is open now.
     let mut open: Vec<String> = Vec::new();
     let (mut key, mut words) = (String::new(), String::new());
@@ -158,15 +176,23 @@ fn resources(list: &str, out: &mut dyn Out, each: &mut Each) -> io::Result<()> {
             xml::Part::Text(text) => words.push_str(&text),
             xml::Part::Close("dict" | "array") => {
                 let is_one = open.len() == 4 && open[1] == "resource-fork";
-                if let Some(data) = data.take().filter(|_| is_one) {
-                    each(&open[2], &number, data, out)?;
+                match data.take() {
+                    Some(data) if is_one => each(&open[2], &number, data, out)?,
+                    Some(data) => other(&data, out),
+                    None => {}
                 }
                 open.pop().ok_or_else(damaged)?;
             }
             xml::Part::Close("key") => key = std::mem::take(&mut words),
-            xml::Part::Close("data") if key == "Data" => {
+            xml::Part::Close("data") => {
                 out.pay(words.len())?;
-                data = Some(base64(words.as_bytes()).ok_or_else(damaged)?);
+                let value = base64(words.as_bytes()).ok_or_else(damaged)?;
+                // Of two, or under another key, only what is used below is no file.
+                match (key == "Data").then(|| data.replace(value.clone())) {
+                    Some(None) => {}
+                    Some(Some(before)) => other(&before, out),
+                    None => other(&value, out),
+                }
             }
             xml::Part::Close("string") if key == "ID" => number = std::mem::take(&mut words),
             xml::Part::Close(_) => {}
@@ -205,7 +231,13 @@ struct Chunk {
 }
 
 /// The chunks of one part of the disk, whose bytes start from there in the file.
-fn part(list: &[u8], from: u64, all: &mut Vec<Chunk>, out: &mut dyn Out) -> io::Result<()> {
+fn part(
+    list: &[u8],
+    from: u64,
+    all: &mut Vec<Chunk>,
+    name: &str,
+    out: &mut dyn Out,
+) -> io::Result<()> {
     if !list.starts_with(b"mish") {
         return Err(damaged());
     }
@@ -216,7 +248,9 @@ fn part(list: &[u8], from: u64, all: &mut Vec<Chunk>, out: &mut dyn Out) -> io::
         return Err(damaged());
     }
     out.hold(96 * count as u64)?;
+    let mut used = 0;
     for row in &rows[..count] {
+        used += 1;
         let how = match big32(row, 0) {
             0 | 2 => How::Zeros,
             1 => How::Plain,
@@ -246,6 +280,11 @@ fn part(list: &[u8], from: u64, all: &mut Vec<Chunk>, out: &mut dyn Out) -> io::
         if chunk.size > 0 {
             all.push(chunk);
         }
+    }
+    let rest = list.get(204 + 40 * used..).unwrap_or_default();
+    if !super::is_empty(rest) {
+        let name = format!("(resources)/blkx/{name} {}", super::BEHIND);
+        out.file(&name, &mut &rest[..]);
     }
     Ok(())
 }

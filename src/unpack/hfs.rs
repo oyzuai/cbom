@@ -10,7 +10,7 @@ use super::{
 };
 use crate::shortened;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io,
 };
 
@@ -26,6 +26,7 @@ const EXTENTS: u32 = 3;
 const CATALOG: u32 = 4;
 const STARTUP: u32 = 7;
 const ATTRIBUTES: u32 = 8;
+const FIRST: u32 = 16;
 /// Where files are that have more than one name.
 const LINKED: &str = "HFS+ Private Data";
 
@@ -130,6 +131,10 @@ impl<'a> Volume<'a> {
             Ok(count)
         };
         let mut done = add(&fork.pieces)?;
+        if done >= fork.blocks && self.more.contains_key(&(number, kind)) {
+            // Nobody would see those.
+            return Err(damaged());
+        }
         if done < fork.blocks {
             let more = self.more.get(&(number, kind)).ok_or_else(damaged)?;
             for (first, pieces) in more {
@@ -332,6 +337,17 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             show_value(&volume, &format!("(lost)/{number}"), &name, &value, out)?;
         }
     }
+    // The numbers before are those of the disk itself, such as for blocks that are broken.
+    let known: HashSet<u32> = files.iter().map(|file| file.number).collect();
+    let is_lost = |number: &u32| *number >= FIRST && !known.contains(number);
+    let lost = volume.more.keys().map(|(number, _)| *number);
+    let lost: BTreeSet<u32> = lost.filter(is_lost).collect();
+    for number in lost {
+        out.missed(
+            &format!("(lost)/{number}"),
+            "has a place on the disk, and is in no folder",
+        );
+    }
     super::behind(disk, end, out)
 }
 
@@ -358,7 +374,7 @@ fn path(
 }
 
 fn attributes(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<Attributes> {
-    let mut all = Attributes::new();
+    let (mut all, mut has_more) = (Attributes::new(), false);
     volume.tree(ATTRIBUTES, fork, &mut |entry| {
         let length = usize::from(big16(entry, 0)) + 2;
         let known = entry.get(12..length).and_then(name).ok_or_else(damaged)?;
@@ -373,7 +389,10 @@ fn attributes(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<Att
             }
             0x20 => Value::There(Fork::new(about.get(8..88).ok_or_else(damaged)?)),
             // More pieces of one that came before, which is damaged without them.
-            0x30 => return Ok(()),
+            0x30 => {
+                has_more = true;
+                return Ok(());
+            }
             _ => return Err(damaged()),
         };
         out.hold((ENTRY + entry.len()) as u64)?;
@@ -381,6 +400,9 @@ fn attributes(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<Att
         list.push((known, value));
         Ok(())
     })?;
+    if has_more {
+        out.missed("(attributes)", "are in many pieces, which are not read yet");
+    }
     Ok(all)
 }
 

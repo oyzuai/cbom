@@ -306,7 +306,10 @@ fn volume(
             8 => {
                 let size = u64_at(value, 0) & ((1 << 56) - 1);
                 let pieces = volume.extents.entry(number).or_default();
-                pieces.insert(u64_at(key, 8), (u64_at(value, 8), size));
+                let piece = pieces.insert(u64_at(key, 8), (u64_at(value, 8), size));
+                if piece.is_some() {
+                    return Err(damaged());
+                }
             }
             9 => {
                 let name = match has_sums {
@@ -339,7 +342,7 @@ fn volume(
     }
     // One that was deleted while it was still open has no name any more.
     let is_lost =
-        |(number, file): &(&u64, &File)| file.mode == 0o100_000 && !shown.contains(number);
+        |(number, file): &(&u64, &File)| file.mode != 0o040_000 && !shown.contains(number);
     let mut lost: Vec<u64> = volume
         .files
         .iter()
@@ -354,6 +357,25 @@ fn volume(
     for number in volume.attributes.keys() {
         if !shown.contains(number) {
             volume.show_attributes(*number, &format!("{top}(lost)/{number}"), out)?;
+        }
+    }
+    // Contents that are of nothing.
+    let mut known: HashSet<u64> = volume.files.values().map(|file| file.contents).collect();
+    known.extend(
+        volume
+            .attributes
+            .values()
+            .flatten()
+            .filter_map(|(_, value)| match value {
+                Value::There(number, _) => Some(*number),
+                Value::Here(_) => None,
+            }),
+    );
+    for (number, pieces) in &volume.extents {
+        if !known.contains(number) {
+            let end = pieces.last_key_value();
+            let end = end.map_or(0, |(start, (_, length))| start.saturating_add(*length));
+            volume.give(*number, end, &format!("{top}(lost)/contents {number}"), out);
         }
     }
     Ok(())

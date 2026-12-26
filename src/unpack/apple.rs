@@ -200,8 +200,35 @@ fn unpacked(packed: &[u8], size: usize, how: How, meter: &Meter) -> io::Result<V
         How::Lzvn => lzfse::lzvn(packed, size, meter)?,
         How::Lzfse => lzfse::lzfse(packed, size, meter)?,
     };
-    match block.len() >= size {
-        true => Ok(block[..size].to_vec()),
-        false => Err(damaged()),
+    // Whatever else is there would be seen by nobody.
+    match block.split_at_checked(size) {
+        Some((block, rest)) if super::is_empty(rest) => Ok(block.to_vec()),
+        _ => Err(damaged()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Budget;
+    use std::rc::Rc;
+
+    #[test]
+    fn a_block_has_nothing_behind_its_end() {
+        let meter = Meter::new(&Rc::new(Budget::new(1 << 20)));
+        for (how, mark) in [
+            (How::Plain, &b""[..]),
+            (How::Deflate, b"\xff"),
+            (How::Lzvn, b"\x06"),
+            (How::Lzfse, b"\xff"),
+        ] {
+            let block = |rest: &[u8]| {
+                let packed = [mark, b"hello", rest].concat();
+                unpacked(&packed, 5, how, &meter)
+            };
+            assert_eq!(block(b"").unwrap(), b"hello");
+            assert_eq!(block(b"\0\0").unwrap(), b"hello");
+            assert!(block(b"key").is_err());
+        }
     }
 }

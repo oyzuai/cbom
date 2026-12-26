@@ -142,6 +142,17 @@ impl<'a> Bits<'a> {
         let window = u64::from_le_bytes(window) >> (self.left % 8);
         Ok((window & ((1 << count) - 1)) as usize)
     }
+
+    /// Nothing else stands where no bit was taken from.
+    fn end(&self) -> io::Result<()> {
+        let mut rest = Self { ..*self };
+        while rest.left > 0 {
+            if rest.take(rest.left.min(32) as u32)? != 0 {
+                return Err(damaged());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a state stands for: a symbol, and how to get to the next state.
@@ -239,6 +250,9 @@ fn counts(mut packed: &[u8]) -> io::Result<[u16; 360]> {
         there -= bits;
         *count = value as u16;
     }
+    if window != 0 || !super::is_empty(packed) {
+        return Err(damaged());
+    }
     Ok(counts)
 }
 
@@ -267,6 +281,7 @@ fn block(packed: &[u8], out: &mut Vec<u8>, end: usize) -> io::Result<usize> {
             bytes.push(machine.next(&mut bits)? as u8);
         }
     }
+    bits.end()?;
     let mut bits = Bits::new(packed.get(middle..last).ok_or_else(damaged)?, unused(1)?)?;
     let far: [u8; 64] = std::array::from_fn(|index| index as u8 / 4);
     let mut lengths = Machine::new(&counts[..20], &LENGTHS, 64, field(2, 32, 10))?;
@@ -290,6 +305,11 @@ fn block(packed: &[u8], out: &mut Vec<u8>, end: usize) -> io::Result<usize> {
         if count > 0 {
             again(out, distance, count, end)?;
         }
+    }
+    bits.end()?;
+    // Their number is one that can be divided by four, so a few can be left.
+    if bytes.len() > 3 {
+        return Err(damaged());
     }
     Ok(last)
 }
