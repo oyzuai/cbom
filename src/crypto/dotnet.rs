@@ -6,6 +6,7 @@ mod api;
 mod checks;
 mod commands;
 mod declare;
+mod derives;
 mod numbers;
 mod runtime;
 mod source;
@@ -19,7 +20,8 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
-    name as short, rust, settings, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    derivations, name as short, rust, settings, without_end, Cryptography, Evidence, File,
+    Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
@@ -835,7 +837,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         };
         into.found(*algorithm, None, place);
     }
-    for (kind, name) in numbers::of_assembly(&assembly, file.budget).ok_or(SPENT)? {
+    let marked = numbers::of_assembly(&assembly, file.budget).ok_or(SPENT)?;
+    let marked = marked
+        .into_iter()
+        .map(|(kind, name)| (kind, name, numbers::symbol(name)));
+    let derives = derives::of_assembly(&assembly, file.budget).ok_or(SPENT)?;
+    let derives = derives
+        .into_iter()
+        .map(|(kind, name)| (kind, name, derivations::symbol(name)));
+    for (kind, name, symbol) in marked.chain(derives) {
         if kind.space.starts_with(BOUNCY_CASTLE) {
             continue;
         }
@@ -845,7 +855,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             evidence: Evidence::LibraryName,
             location: file.path.to_owned(),
             line: None,
-            symbol: numbers::symbol(name),
+            symbol,
             caller: Some(kind.symbol.clone()),
             source: None,
         };

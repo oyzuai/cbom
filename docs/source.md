@@ -174,6 +174,9 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 - A type that does an algorithm itself is known by its numbers, as in Java
   (`src/crypto/dotnet/numbers.rs`). In an assembly those are in the code and in the tables
   that the compiler puts beside it.
+- A type that takes a hash or HMAC of .NET and is called HKDF, PBKDF2 or the like, or has
+  a method called so, derives keys itself, as in Java (`src/crypto/dotnet/derives.rs`). One
+  that leaves it to .NET's own type for that doesn't.
 - A program that C# starts (`Process.Start`, `ProcessStartInfo`) is put together from texts,
   lists, constants and what methods are given, and read by the reader for shell scripts.
   The same code does that for built assemblies (`src/crypto/dotnet/commands.rs`). A part
