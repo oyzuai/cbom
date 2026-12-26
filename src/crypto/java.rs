@@ -1920,6 +1920,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 let symbol = libraries::symbol(&owner, called);
                 into.found(algorithm, None, self.seen(&symbol, line(*at)));
             }
+            self.leaves(into, &owner, called);
             if let Some(symbol) = plain_tls(&owner, called) {
                 into.found(tls(), None, self.seen(symbol, line(*at)));
             }
@@ -2252,8 +2253,67 @@ impl<'a, 'b> Reading<'a, 'b> {
         true
     }
 
+    /// A method of a known library that isn't known here is reported.
+    fn leaves(&self, into: &mut Cryptography, owner: &str, called: &str) {
+        // `switch` over all constants asks for all of them, and names those it is about.
+        let is_switch = |member: &Member| member.name.starts_with("$SwitchMap$");
+        if libraries::is_left(owner, called)
+            && !libraries::is_same(self.class.name, owner)
+            && !(called == "values" && self.class.fields.iter().any(is_switch))
+        {
+            self.not_told(into, &libraries::symbol(owner, called));
+        }
+    }
+
+    fn not_told(&self, into: &mut Cryptography, what: &str) {
+        let what = name(what);
+        into.missed(
+            self.file.path,
+            format!("uses {what}, and what that does is not told yet"),
+        );
+    }
+
+    /// What is used of a known library without a call: a method that is handed on, as
+    /// `DigestUtils::md5Hex`, and a class that is made from one of it.
+    fn hands_on(&self, into: &mut Cryptography) {
+        for above in &self.class.above {
+            let above = self.original(above);
+            if libraries::has_methods(&above) && !libraries::is_same(self.class.name, &above) {
+                self.not_told(into, &libraries::symbol(&above, "<init>"));
+            }
+        }
+        // Any number of constants can be about one method.
+        let mut told = HashSet::new();
+        for (owner, name, kind) in self.class.handles() {
+            if !told.insert((owner, name, kind)) {
+                continue;
+            }
+            if self.file.budget.spend(16).is_none() {
+                return;
+            }
+            let known = self.libraries.and_then(|known| known.method(owner, name));
+            let (owner, name) = (self.original(owner), known.unwrap_or(name));
+            if libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner) {
+                continue;
+            }
+            let mut place = self.seen(&libraries::symbol(&owner, name), None);
+            // Those of an Android file are in one list, and not in the class.
+            if !self.class.named.handles.is_empty() {
+                (place.caller, place.source) = (None, None);
+            }
+            for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
+                into.found(algorithm, None, place.clone());
+            }
+            self.leaves(into, &owner, name);
+            if asks(&owner, name, kind, texts_of(kind).len()).is_some() {
+                chosen(into, self.file.path);
+            }
+        }
+    }
+
     /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
+        self.hands_on(into);
         let own = source::library_of(&self.original(self.class.name));
         into.java.present.extend(own);
         let within = self.libraries.map(|known| known.within(self.class.name));

@@ -465,6 +465,10 @@
     ],
     "java-known": [
       {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
         "name": "SHA-256",
         "kind": "digest"
       },
@@ -3342,6 +3346,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "uses DigestUtils, and what that does is not told yet",
         "uses com.nimbusds.jose, whose code is not here to be read",
         "uses io.jsonwebtoken, whose code is not here to be read"
       ]

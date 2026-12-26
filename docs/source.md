@@ -110,7 +110,9 @@ parameters, fields and what methods give back work alike in both.
 - A name that is written into an array after the array was given away isn't followed.
 - What well-known libraries do is told by the names of their methods and constants
   (`src/crypto/java/libraries.rs`), so `DigestUtils.md5Hex` is MD5 although the library
-  isn't in the checkout. A file that uses another library of a list for cryptography is
+  isn't in the checkout. So is one that is handed on, such as `DigestUtils::md5Hex`. A
+  method of these that isn't in the list is reported by its name, and a class that extends
+  one of them is too. A file that uses another library of a list for cryptography is
   reported as read in part, and so is one that asks a provider by `getService`, or has a
   class that is an algorithm itself.
 - Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is

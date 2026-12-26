@@ -1760,6 +1760,8 @@ impl<'a> Follower<'a> {
             let methods = class.map(|class| self.methods(class, handle.name));
             let methods = methods.unwrap_or_default();
             if let (true, Some(class)) = (methods.is_empty(), class) {
+                let spot = spot(handle.method, Some(handle.line), None);
+                self.hands_on(into, class, handle.name, spot);
                 let factory = self.factory(&into.java.program, class, handle.name);
                 if factory.is_some() {
                     chosen(into, &self.all.files[file].path);
@@ -1769,7 +1771,91 @@ impl<'a> Follower<'a> {
                 self.opens(&mut into.java.program, method);
             }
         }
+        for (at, class) in (0..).zip(&unit.classes) {
+            for above in &class.above {
+                let program = &mut into.java.program;
+                let above = self.resolve(program, (file, at), above.name);
+                let known = above.filter(|above| libraries::has_methods(program.name(*above)));
+                if let Some(above) = known.filter(|above| !self.all.classes.contains_key(above)) {
+                    self.not_told(into, above, None, file);
+                }
+            }
+        }
+        self.cases(into, file);
         self.names(into, file);
+    }
+
+    /// A method of a known library that isn't known here is reported.
+    fn leaves(&self, into: &mut Cryptography, class: Name, name: Name, file: usize) {
+        let program = &into.java.program;
+        if libraries::is_left(program.name(class), program.name(name)) {
+            self.not_told(into, class, Some(name), file);
+        }
+    }
+
+    fn not_told(&self, into: &mut Cryptography, class: Name, name: Option<Name>, file: usize) {
+        let program = &into.java.program;
+        let name = name.map_or("<init>", |name| program.name(name));
+        let what = crate::crypto::name(&libraries::symbol(program.name(class), name));
+        into.missed(
+            &self.all.files[file].path,
+            format!("uses {what}, and what that does is not told from source yet"),
+        );
+    }
+
+    /// `DigestUtils::md5Hex`, which is called by who gets it.
+    fn hands_on(&self, into: &mut Cryptography, class: Name, name: Name, spot: Spot) {
+        let program = &into.java.program;
+        let (path, called) = (program.name(class), program.name(name));
+        let mut does = libraries::by_call(path, called).unwrap_or_default();
+        does.extend(by_class(path).map(|(algorithm, _)| algorithm));
+        let place = self.seen(program, &libraries::symbol(path, called), spot);
+        for algorithm in does {
+            into.found(algorithm, None, place.clone());
+        }
+        self.leaves(into, class, name, spot.file);
+    }
+
+    /// `case HMAC_MD5:`, which doesn't say of which class that is. It is one that the
+    /// file imports.
+    fn cases(&self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        if unit.cases.is_empty() {
+            return;
+        }
+        let mut classes = BTreeSet::new();
+        for import in &unit.imports {
+            let program = &mut into.java.program;
+            let path = program.name(import.path).to_owned();
+            self.budget.spend(path.len() + 16);
+            let class = self.full(program, &path);
+            if libraries::has_constants(program.name(class))
+                && !self.all.classes.contains_key(&class)
+            {
+                classes.insert(class);
+            }
+        }
+        for (name, method, line) in &unit.cases {
+            for class in &classes {
+                if self.budget.spend(8).is_none() {
+                    return;
+                }
+                let program = &into.java.program;
+                let (class, name) = (program.name(*class), program.name(*name));
+                let symbol = libraries::symbol(class, name);
+                let spot = Spot {
+                    file,
+                    method: *method,
+                    line: Some(*line),
+                    call: None,
+                    is_class: false,
+                };
+                for algorithm in libraries::by_constant(class, name) {
+                    let place = self.seen(&into.java.program, &symbol, spot);
+                    into.found(algorithm, None, place);
+                }
+            }
+        }
     }
 
     /// A method that is passed on is called with who knows what.
@@ -1840,6 +1926,12 @@ impl<'a> Follower<'a> {
         }
         match target {
             Target::Outside(owner) => {
+                let program = &mut into.java.program;
+                // `super("SHA-256")` makes one, like `new`.
+                let name = match program.name(about.name) {
+                    "<super>" => program.number("<init>"),
+                    _ => about.name,
+                };
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // `Ed25519Sign.KeyPair.newKeyPair()`
@@ -1853,7 +1945,7 @@ impl<'a> Follower<'a> {
                     }
                     return;
                 }
-                let called = program.name(about.name);
+                let called = program.name(name);
                 let does = libraries::by_call(path, called).unwrap_or_default();
                 if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
@@ -1861,6 +1953,7 @@ impl<'a> Follower<'a> {
                         into.found(algorithm, None, place.clone());
                     }
                 }
+                self.leaves(into, owner, name, file);
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // Only these take any number of names, one after the other.
@@ -1869,7 +1962,7 @@ impl<'a> Follower<'a> {
                 } else {
                     1
                 };
-                let name = program.name(about.name);
+                let name = program.name(name);
                 if let Some((index, symbol)) = opened(path, name) {
                     if let Some(address) = self.address(program, path, (file, call), index) {
                         let asked = Asked {

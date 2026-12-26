@@ -41,6 +41,102 @@ const CONSTANTS: &[&str] = &[
     "org/apache/commons/codec/digest/MessageDigestAlgorithms",
 ];
 
+/// Classes of [`TOLD`] that do it by a method, each with those that do nothing by
+/// themselves or that `asks` knows. Any other method that is not told is reported.
+const METHODS: &[(&str, &[&str])] = &[
+    (
+        "com/auth0/jwt/algorithms/Algorithm",
+        &["getSigningKeyId", "none", "sign", "verify"],
+    ),
+    (
+        "com/google/common/hash/Hashing",
+        &[
+            "adler32",
+            "combineOrdered",
+            "combineUnordered",
+            "concatenating",
+            "consistentHash",
+            "crc32",
+            "crc32c",
+            "farmHashFingerprint64",
+            "fingerprint2011",
+            "goodFastHash",
+            "murmur3_128",
+            "murmur3_32",
+            "murmur3_32_fixed",
+        ],
+    ),
+    (
+        "org/apache/commons/codec/digest/DigestUtils",
+        &[
+            "<init>",
+            "digest",
+            "digestAsHex",
+            "getDigest",
+            "getMessageDigest",
+            "isAvailable",
+            "updateDigest",
+        ],
+    ),
+    ("org/apache/commons/codec/digest/HmacAlgorithms", &[]),
+    (
+        "org/apache/commons/codec/digest/HmacUtils",
+        &[
+            "<init>",
+            "getInitializedMac",
+            "hmac",
+            "hmacHex",
+            "isAvailable",
+            "updateHmac",
+        ],
+    ),
+    (
+        "org/apache/commons/codec/digest/MessageDigestAlgorithms",
+        &[],
+    ),
+    (
+        "org/springframework/security/crypto/argon2/Argon2PasswordEncoder",
+        &[],
+    ),
+    (
+        "org/springframework/security/crypto/encrypt/Encryptors",
+        &["noOpText"],
+    ),
+    (
+        "org/springframework/security/crypto/scrypt/SCryptPasswordEncoder",
+        &[],
+    ),
+    ("org/springframework/util/DigestUtils", &[]),
+];
+/// What every object and constant has.
+const COMMON: &[&str] = &[
+    "compareTo",
+    "equals",
+    "getClass",
+    "getDeclaringClass",
+    "getName",
+    "hashCode",
+    "name",
+    "ordinal",
+    "toString",
+];
+
+/// Whether a class does its cryptography by its methods, so that one made from it
+/// does as well.
+pub(super) fn has_methods(class: &str) -> bool {
+    METHODS.iter().any(|(known, _)| *known == class)
+}
+
+/// Whether this is a method of a known class that nobody has looked at.
+pub(super) fn is_left(class: &str, method: &str) -> bool {
+    let known = METHODS.iter().find(|(known, _)| *known == class);
+    known.is_some_and(|(_, others)| {
+        !others.contains(&method)
+            && !COMMON.contains(&method)
+            && by_call(class, method).is_none_or(|does| does.is_empty())
+    })
+}
+
 /// Whether what a class with this path does is told, whoever uses it.
 pub(super) fn is_told(path: &str) -> bool {
     TOLD.iter().any(|told| match told.ends_with('/') {
@@ -95,7 +191,7 @@ pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
         "org/springframework/security/crypto/argon2/Argon2PasswordEncoder" => all(&["Argon2"]),
         "org/springframework/security/crypto/scrypt/SCryptPasswordEncoder" => all(&["scrypt"]),
         "org/springframework/security/crypto/encrypt/Encryptors" => match method {
-            "standard" | "text" => all(&["AES-CBC", "PBKDF2"]),
+            "queryableText" | "standard" | "text" => all(&["AES-CBC", "PBKDF2"]),
             "stronger" | "delux" => all(&["AES-GCM", "PBKDF2"]),
             _ => None,
         },
