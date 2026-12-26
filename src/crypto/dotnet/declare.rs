@@ -137,7 +137,8 @@ pub(super) struct Unit {
     pub native: Vec<Word>,
     pub left_out: Option<&'static str>,
     /// Algorithms by the numbers that they need, and the type and line they are in.
-    pub marks: Vec<(&'static str, u32, u32)>,
+    /// Code can stand outside of all types.
+    pub marks: Vec<(&'static str, Option<u32>, u32)>,
 }
 
 /// Tokens, and where each bracket ends.
@@ -359,6 +360,8 @@ pub(super) fn declared(
     if parser.at < parser.code.tokens.len() {
         return Err(NOT_WHOLE);
     }
+    let left = std::mem::take(&mut parser.marks);
+    parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
     if !is_telling {
@@ -387,6 +390,10 @@ fn numbers(tokens: &[Token], words: &Words, budget: &Budget) -> Option<Table> {
                     false => number,
                 };
                 table.number(number, at as u32);
+                // `a - 680876936` adds the number of MD5 that is written so.
+                if before(1) == Some(What::Sign(b'-')) && !is_negative {
+                    table.taken(number, at as u32);
+                }
             }
             _ => {}
         }
@@ -839,15 +846,19 @@ impl Parser<'_> {
             .into_iter()
             .partition::<Vec<_>, _>(|(_, at)| inside.contains(at));
         self.marks = others;
+        self.marked(own, Some(kind));
+        Ok(true)
+    }
+
+    fn marked(&mut self, marks: Vec<(&'static str, u32)>, kind: Option<u32>) {
         let mut names = Vec::new();
-        for (name, at) in own {
+        for (name, at) in marks {
             if !names.contains(&name) {
                 names.push(name);
                 let line = self.code.line(at as usize);
                 self.unit.marks.push((name, kind, line));
             }
         }
-        Ok(true)
     }
 
     /// The name of a type or method that takes types as an assembly has it:

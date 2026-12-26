@@ -35,6 +35,7 @@ pub(super) fn of_class(class: &Class, budget: &Budget) -> Option<Table> {
 fn of_code(class: &Class, code: &[u8], table: &mut Table) -> Option<()> {
     let mut reader = Reader::new(code);
     let mut small = None;
+    let mut last = None;
     while reader.at < code.len() {
         let at = reader.at;
         let (opcode, _) = instruction(&mut reader, at)?;
@@ -53,9 +54,21 @@ fn of_code(class: &Class, code: &[u8], table: &mut Table) -> Option<()> {
                 }
                 continue;
             }
+            // `isub` and `lsub`
+            (0x64 | 0x65, _) => {
+                if let Some(number) = last.take() {
+                    table.taken(number, 0);
+                }
+                Constant::Other
+            }
             _ => Constant::Other,
         };
         small = None;
+        last = match constant {
+            Constant::Int(number) => Some(number.into()),
+            Constant::Long(number) => Some(number),
+            _ => None,
+        };
         match constant {
             Constant::Int(number) if (-0x8000..0x8000).contains(&number) => {
                 small = Some(number.into());
@@ -98,6 +111,16 @@ pub(super) fn of_dex<'a>(
 
 fn of_dex_code(code: &[u8], table: &mut Table) {
     table.raw(code, 0);
+    // `const` and `const-wide`, of which any may be subtracted.
+    for (at, start) in code.as_chunks::<2>().0.iter().enumerate() {
+        let bytes = &code[at * 2 + 2..];
+        if let (0x14, Some(number)) = (start[0], bytes.first_chunk()) {
+            table.taken(i32::from_le_bytes(*number).into(), 0);
+        }
+        if let (0x18, Some(number)) = (start[0], bytes.first_chunk()) {
+            table.taken(i64::from_le_bytes(*number), 0);
+        }
+    }
     // Small numbers can have four or eight bytes each there.
     let mut at = 0;
     while let Some(start) = code.get(at..at + 8) {

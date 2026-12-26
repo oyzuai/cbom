@@ -692,7 +692,8 @@ impl<'a> Follower<'a> {
                 || by_class(&package).is_some()
                 || is_to_connect(&package)
                 || libraries::is_told(&package)
-                || libraries::has_constants(&package);
+                || libraries::has_constants(&package)
+                || commands::STARTERS.contains(&&*package);
             if is_there {
                 let found = program.number(&package);
                 return Some(below(program, found));
@@ -1772,6 +1773,8 @@ impl<'a> Follower<'a> {
             let methods = class.map(|class| self.methods(class, handle.name));
             let methods = methods.unwrap_or_default();
             if let (true, Some(class)) = (methods.is_empty(), class) {
+                let spot = spot(handle.method, Some(handle.line), None);
+                self.hands_on(into, class, handle.name, spot);
                 let factory = self.factory(&into.java.program, class, handle.name);
                 if factory.is_some() {
                     chosen(into, &self.all.files[file].path);
@@ -1781,8 +1784,103 @@ impl<'a> Follower<'a> {
                 self.opens(&mut into.java.program, method);
             }
         }
+        for (at, class) in (0..).zip(&unit.classes) {
+            for above in &class.above {
+                let program = &mut into.java.program;
+                let above = self.resolve(program, (file, at), above.name);
+                let known = above.filter(|above| libraries::has_methods(program.name(*above)));
+                if let Some(above) = known.filter(|above| !self.all.classes.contains_key(above)) {
+                    self.not_told(into, above, None, file);
+                }
+            }
+        }
+        self.cases(into, file);
         self.names(into, file);
         self.written_out(into, file);
+    }
+
+    /// A method of a known library that isn't known here is reported.
+    fn leaves(&self, into: &mut Cryptography, class: Name, name: Name, file: usize) {
+        let program = &into.java.program;
+        if libraries::is_left(program.name(class), program.name(name)) {
+            self.not_told(into, class, Some(name), file);
+        }
+    }
+
+    fn not_told(&self, into: &mut Cryptography, class: Name, name: Option<Name>, file: usize) {
+        let program = &into.java.program;
+        let name = name.map_or("<init>", |name| program.name(name));
+        let what = crate::crypto::name(&libraries::symbol(program.name(class), name));
+        into.missed(
+            &self.all.files[file].path,
+            format!("uses {what}, and what that does is not told from source yet"),
+        );
+    }
+
+    /// `DigestUtils::md5Hex`, which is called by who gets it.
+    fn hands_on(&self, into: &mut Cryptography, class: Name, name: Name, spot: Spot) {
+        let program = &into.java.program;
+        let (path, called) = (program.name(class), program.name(name));
+        if commands::starts(path, called).is_some() {
+            let command = commands::Command {
+                words: Vec::new(),
+                is_line: false,
+                is_all: false,
+                is_changed: false,
+                from: None,
+                at: self.seen(program, "", spot),
+            };
+            return keep_command(into, command);
+        }
+        let mut does = libraries::by_call(path, called).unwrap_or_default();
+        does.extend(by_class(path).map(|(algorithm, _)| algorithm));
+        let place = self.seen(program, &libraries::symbol(path, called), spot);
+        for algorithm in does {
+            into.found(algorithm, None, place.clone());
+        }
+        self.leaves(into, class, name, spot.file);
+    }
+
+    /// `case HMAC_MD5:`, which doesn't say of which class that is. It is one that the
+    /// file imports.
+    fn cases(&self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        if unit.cases.is_empty() {
+            return;
+        }
+        let mut classes = BTreeSet::new();
+        for import in &unit.imports {
+            let program = &mut into.java.program;
+            let path = program.name(import.path).to_owned();
+            self.budget.spend(path.len() + 16);
+            let class = self.full(program, &path);
+            if libraries::has_constants(program.name(class))
+                && !self.all.classes.contains_key(&class)
+            {
+                classes.insert(class);
+            }
+        }
+        for (name, method, line) in &unit.cases {
+            for class in &classes {
+                if self.budget.spend(8).is_none() {
+                    return;
+                }
+                let program = &into.java.program;
+                let (class, name) = (program.name(*class), program.name(*name));
+                let symbol = libraries::symbol(class, name);
+                let spot = Spot {
+                    file,
+                    method: *method,
+                    line: Some(*line),
+                    call: None,
+                    is_class: false,
+                };
+                for algorithm in libraries::by_constant(class, name) {
+                    let place = self.seen(&into.java.program, &symbol, spot);
+                    into.found(algorithm, None, place);
+                }
+            }
+        }
     }
 
     /// A method that is passed on is called with who knows what.
@@ -1878,6 +1976,12 @@ impl<'a> Follower<'a> {
         }
         match target {
             Target::Outside(owner) => {
+                let program = &mut into.java.program;
+                // `super("SHA-256")` makes one, like `new`.
+                let name = match program.name(about.name) {
+                    "<super>" => program.number("<init>"),
+                    _ => about.name,
+                };
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // `Ed25519Sign.KeyPair.newKeyPair()`
@@ -1891,7 +1995,7 @@ impl<'a> Follower<'a> {
                     }
                     return;
                 }
-                let called = program.name(about.name);
+                let called = program.name(name);
                 let does = libraries::by_call(path, called).unwrap_or_default();
                 if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
@@ -1899,6 +2003,7 @@ impl<'a> Follower<'a> {
                         into.found(algorithm, None, place.clone());
                     }
                 }
+                self.leaves(into, owner, name, file);
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // Only these take any number of names, one after the other.
@@ -1907,7 +2012,7 @@ impl<'a> Follower<'a> {
                 } else {
                     1
                 };
-                let name = program.name(about.name);
+                let name = program.name(name);
                 if let Some(takes) = commands::starts(path, name) {
                     self.starts(into, (file, call), takes, spot);
                     return;
@@ -2005,15 +2110,23 @@ impl<'a> Follower<'a> {
     ) {
         let unit = self.unit(file);
         let arguments = unit.list(unit.calls[call as usize].arguments).to_vec();
-        let Some(first) = arguments.first().copied() else {
-            return;
-        };
         let command = |of: &Self, into: &Cryptography| commands::Command {
             words: Vec::new(),
             is_line: false,
             is_all: true,
+            is_changed: false,
             from: None,
             at: of.seen(&into.java.program, "", spot),
+        };
+        let Some(first) = arguments.first().copied() else {
+            // `builder.command().add("openssl")`
+            let is_made = unit.calls[call as usize].made.is_some();
+            if !is_made && self.gives_away(into, file, Node::Call(call)) != Some(false) {
+                let mut command = command(self, into);
+                command.is_all = false;
+                keep_command(into, command);
+            }
+            return;
         };
         // `new ProcessBuilder("openssl", "md5")`
         if takes == commands::Takes::Words && arguments.len() > 1 {
@@ -2048,10 +2161,25 @@ impl<'a> Follower<'a> {
             };
             let whole = if is_text {
                 command.is_line = takes == commands::Takes::Line;
+                // `CommandLine.parse("openssl").addArgument("md5")`
+                if command.is_line {
+                    let program = &into.java.program;
+                    let is_more = |other: &parse::Call| {
+                        other.method == unit.calls[call as usize].method
+                            && commands::is_more(program.name(other.name))
+                    };
+                    if self.budget.spend(unit.calls.len()).is_none() {
+                        return;
+                    }
+                    command.is_all = !unit.calls.iter().any(is_more);
+                }
                 self.adds(into, (file, value), spot, &mut command)
             } else {
                 self.words(into, (file, value), spot, 0, &mut command)
             };
+            if takes == commands::Takes::Program {
+                command.grows();
+            }
             command.is_all &= whole.is_some();
             keep_command(into, command);
         }
@@ -2079,18 +2207,28 @@ impl<'a> Follower<'a> {
             return (!self.changes(field)?).then_some(());
         }
         let value = self.only(file, id);
+        let variable = match unit.node(id) {
+            variable @ Node::Local(_) => Some(variable),
+            _ => None,
+        };
         let call = match unit.node(value) {
             Node::List(all) => {
                 for word in unit.list(all).to_vec() {
                     self.adds(into, (file, word), spot, command)?;
                 }
-                return Some(());
+                if let Some(variable) = variable {
+                    command.is_changed |= self.gives_away(into, file, variable)?;
+                }
+                return (!command.is_changed).then_some(());
             }
             Node::Call(call) => call,
             _ => return None,
         };
         let about = &unit.calls[call as usize];
         let arguments = unit.list(about.arguments).to_vec();
+        if about.is_nameless {
+            return None;
+        }
         let Target::Outside(owner) =
             self.target(&mut into.java.program, &self.known[file], file, call)
         else {
@@ -2099,6 +2237,7 @@ impl<'a> Follower<'a> {
         let program = &into.java.program;
         let (owner, name) = (program.name(owner), program.name(about.name));
         if about.made.is_some() && commands::is_list(owner) {
+            let before = command.words.len();
             let kinds = &self.known[file].kinds;
             // `new ArrayList<>(16)`
             let is_size = |id: &Id| {
@@ -2109,33 +2248,52 @@ impl<'a> Follower<'a> {
                 self.words(into, (file, *first), spot, depth + 1, command)?;
             }
             // What is added to it, in the order of the code.
-            let Node::Local(variable) = unit.node(id) else {
-                return Some(());
+            let Some(variable) = variable else {
+                return (command.words.len() > before).then_some(());
             };
             self.budget.spend(unit.calls.len())?;
             for call in &unit.calls {
-                let is_on = call
-                    .on
-                    .is_some_and(|on| unit.node(on) == Node::Local(variable));
-                if !is_on {
+                let is_on = |id: Id| unit.node(id) == variable;
+                let given = unit.list(call.arguments);
+                let name = into.java.program.name(call.name);
+                if !call.on.is_some_and(is_on) {
+                    // `Collections.addAll(words, "openssl", "md5")`
+                    if let ("addAll", [list, words @ ..]) = (name, given) {
+                        let is_array = |id: &Id| {
+                            !matches!(self.known[file].kinds[*id as usize], Kind::Of(_, 0))
+                                || matches!(unit.node(self.only(file, *id)), Node::List(_))
+                        };
+                        match words {
+                            _ if !is_on(*list) => {}
+                            [all] if is_array(all) => {
+                                self.words(into, (file, *all), spot, depth + 1, command)?;
+                            }
+                            words => {
+                                for word in words {
+                                    self.adds(into, (file, *word), spot, command)?;
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
-                let given = unit.list(call.arguments);
-                match (into.java.program.name(call.name), given) {
+                match (name, given) {
                     ("add" | "addLast", [word]) => {
                         self.adds(into, (file, *word), spot, command)?;
                     }
                     ("addAll", [more]) => {
                         self.words(into, (file, *more), spot, depth + 1, command)?;
                     }
-                    (
-                        "add" | "addAll" | "addFirst" | "set" | "remove" | "clear" | "removeLast",
-                        _,
-                    ) => return None,
+                    ("add" | "addAll", _) => command.is_changed = true,
+                    (name, _) if commands::rewrites(name) => command.is_changed = true,
                     _ => {}
                 }
             }
-            return Some(());
+            let is_whole = command.words.len() > before && !command.is_changed;
+            if is_whole && self.gives_away(into, file, variable)? {
+                command.grows();
+            }
+            return is_whole.then_some(());
         }
         let known = commands::lists(owner, name)?;
         match (known, about.on, &arguments[..]) {
@@ -2164,6 +2322,80 @@ impl<'a> Follower<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether a list or an array gets to anything that can put something into it. That
+    /// is the one in a variable or, where nothing may add to it either, the one that a
+    /// call gives back.
+    fn gives_away(&self, into: &mut Cryptography, file: usize, node: Node) -> Option<bool> {
+        let unit = self.unit(file);
+        let of = |id: Id| {
+            let other = unit.node(id);
+            let Node::Any(all) = other else {
+                return Some(other == node);
+            };
+            let all = unit.list(all);
+            self.budget.spend(all.len())?;
+            Some(all.iter().any(|id| unit.node(*id) == node))
+        };
+        self.budget
+            .spend(unit.variables.len() + unit.sets.len() + unit.handles.len())?;
+        // `other = words;`
+        for variable in &unit.variables {
+            // `for (String word : words)`
+            let kind = variable.kind;
+            if kind.arrays == 0 && into.java.program.name(kind.name) == "String" {
+                continue;
+            }
+            self.budget.spend(variable.values.len())?;
+            for value in &variable.values {
+                if of(*value)? {
+                    return Some(true);
+                }
+            }
+        }
+        for set in &unit.sets {
+            if of(set.value)? {
+                return Some(true);
+            }
+        }
+        let is_kept = |handle: &parse::Handle| unit.node(handle.on) == node;
+        if unit.handles.iter().any(is_kept) {
+            return Some(true);
+        }
+        let by_itself = matches!(node, Node::Call(_));
+        for (number, call) in (0..).zip(&unit.calls) {
+            let given = unit.list(call.arguments);
+            self.budget.spend(1 + given.len())?;
+            let name = into.java.program.name(call.name);
+            let is_on = by_itself && call.on.is_some_and(|on| unit.node(on) == node);
+            if is_on && (commands::rewrites(name) || matches!(name, "add" | "addAll" | "addLast")) {
+                return Some(true);
+            }
+            let mut is_given = false;
+            for id in given {
+                is_given |= of(*id)?;
+            }
+            if !is_given || commands::only_says(name) {
+                continue;
+            }
+            let program = &mut into.java.program;
+            let target = self.target(program, &self.known[file], file, number);
+            let Target::Outside(owner) = target else {
+                return Some(true);
+            };
+            let (owner, name) = (program.name(owner), program.name(call.name));
+            let only_reads = commands::starts(owner, name).is_some()
+                || commands::lists(owner, name).is_some()
+                || commands::is_list(owner)
+                || owner == "java/util/Arrays" && name != "fill"
+                || matches!(name, "addAll" | "containsAll" | "equals")
+                    && !(by_itself && owner == "java/util/Collections");
+            if !only_reads {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Whether something is put into a field after its start.

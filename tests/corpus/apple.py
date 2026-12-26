@@ -69,6 +69,32 @@ def part(magic, content):
     return struct.pack(">II", magic, 8 + len(content)) + content
 
 
+def split(der):
+    """The first value, taken apart into its tag and content, and what is behind it."""
+    size, start = der[1], 2
+    if size >= 0x80:
+        start += size - 0x80
+        size = int.from_bytes(der[2:start], "big")
+    return der[:1], der[start : start + size], der[start + size :]
+
+
+def with_open_lengths(message):
+    """How Apple's codesign writes a signature: the outer parts don't say how long
+    they are, and end with two zeros. It takes apart what `openssl cms` writes
+    today, at fixed places."""
+    def opened(tag, *parts):
+        return tag + b"\x80" + b"".join(parts) + bytes(2)
+
+    outer, content, _ = split(message)
+    kind = content[: 2 + content[1]]
+    inner, content, _ = split(content[len(kind) :])
+    data, content, _ = split(content)
+    # Its version and digests.
+    first = content[: 3 + 2 + content[4]]
+    about, what, rest = split(content[len(first) :])
+    return opened(outer, kind, opened(inner, opened(data, first, opened(about, what), rest)))
+
+
 def signed(program, name):
     """With the signature of a person, and not only the digests that the linker
     puts there."""
@@ -103,7 +129,7 @@ def signed(program, name):
         capture_output=True,
         check=True,
     ).stdout
-    message = part(0xFADE0B01, message)
+    message = part(0xFADE0B01, with_open_lengths(message))
     first = 12 + 2 * 8
     index = struct.pack(">I4I", 2, 0, first, 0x10000, first + len(directory))
     block = part(0xFADE0CC0, index + directory + message)

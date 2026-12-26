@@ -50,6 +50,7 @@ fn of_code(
     budget: &Budget,
 ) -> Option<()> {
     let mut small = None;
+    let mut last = None;
     let mut at = 0;
     while let Some(next) = step_at(code, at).filter(|next| *next <= code.len()) {
         let operand = &code[at + 1..next];
@@ -94,8 +95,16 @@ fn of_code(
                 }
                 None
             }
+            // `sub`
+            (0x59, _) => {
+                if let Some(number) = last {
+                    table.taken(number, 0);
+                }
+                None
+            }
             _ => None,
         };
+        last = number;
         small = number.filter(|number| (-0x8000..0x8000).contains(number));
         if let (Some(number), None) = (number, small) {
             table.number(number, 0);

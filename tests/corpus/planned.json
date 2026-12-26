@@ -16,7 +16,7 @@
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
     {"name": "Ruby", "forms": "Gems, apps", "artifact": "Ruby", "source": true},
-    {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": null, "source": true},
+    {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": "Flutter", "source": true},
     {"name": "Elixir, Erlang", "forms": "BEAM files, releases, Hex packages", "artifact": null, "source": true},
     {"name": "Haskell, OCaml, Nim, Crystal, D, Ada", "forms": "Native programs", "artifact": null, "source": true},
     {"name": "Perl", "forms": "CPAN packages", "artifact": "Perl", "source": true},
@@ -33,7 +33,7 @@
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
-    {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": null, "source": false},
+    {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": "Windows apps", "source": false},
     {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": "Mac", "source": false},
     {"name": "Android apps", "forms": "apk, aab, aar", "artifact": "Android", "source": false},
     {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": "iOS", "source": false},
@@ -56,6 +56,7 @@
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},
     {"name": "Settings of Java, Spring, Kafka and Tomcat", "forms": "Properties, java.security, server.xml, context.xml, web.xml", "artifact": "Java settings", "source": "Java settings"},
+    {"name": "Settings of Jetty, WildFly, JBoss EAP and Liberty", "forms": "XML, start.d, scripts for jboss-cli", "artifact": "Java server settings", "source": "Java server settings"},
     {"name": "Settings of IIS", "forms": "applicationHost.config, web.config, appcmd, netsh, PowerShell", "artifact": "IIS settings", "source": "IIS settings"}
   ]
 }

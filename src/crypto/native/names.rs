@@ -5,11 +5,11 @@ use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
 use super::{apple, swift};
 
 /// An algorithm, and what is done with it where that is known.
-pub(super) type Known = (Algorithm, Option<&'static str>);
+pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
 
 /// What it means that a program calls a function.
 #[derive(Clone, PartialEq, Debug)]
-pub(super) enum Meaning {
+pub(in crate::crypto) enum Meaning {
     Uses(Vec<Known>),
     /// The version of TLS, where the function is for one.
     Tls(Option<&'static str>),
@@ -27,7 +27,7 @@ pub(super) enum Meaning {
 
 /// How an argument names an algorithm.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum By {
+pub(in crate::crypto) enum By {
     Name,
     /// The same, and the next argument is the curve or the size.
     NameAndMore,
@@ -44,7 +44,7 @@ pub(super) enum By {
     WithOptions(u8),
 }
 
-pub(super) const LATER: &str =
+pub(in crate::crypto) const LATER: &str =
     "chooses an algorithm when it runs, or takes the one of a key, so not every one is told";
 const SUITES: &str = "names the cipher suites or groups of TLS, which are not read yet";
 
@@ -312,6 +312,8 @@ const STARTS: &[Row] = &[
     ("wc_InitSha224", &["SHA-224"], None),
     ("wc_InitSha256", &["SHA-256"], None),
     ("wc_InitSha384", &["SHA-384"], None),
+    ("wc_InitSha512_224", &["SHA-512/224"], None),
+    ("wc_InitSha512_256", &["SHA-512/256"], None),
     ("wc_InitSha512", &["SHA-512"], None),
     ("wc_InitSha3_256", &["SHA3-256"], None),
     ("wc_InitSha3_384", &["SHA3-384"], None),
@@ -400,6 +402,7 @@ const STARTS: &[Row] = &[
     ("nettle_sm3", &["SM3"], None),
     ("nettle_sm4", &["SM4"], None),
     ("nettle_twofish", &["Twofish"], None),
+    ("nettle_umac", &["UMAC"], None),
     // Apple's CommonCrypto.
     ("CC_MD2", &["MD2"], None),
     ("CC_MD4", &["MD4"], None),
@@ -441,6 +444,7 @@ const STARTS: &[Row] = &[
     ("OQS_KEM_ml_kem_1024", &["ML-KEM-1024"], None),
     ("OQS_KEM_ml_kem_512", &["ML-KEM-512"], None),
     ("OQS_KEM_ml_kem_768", &["ML-KEM-768"], None),
+    ("OQS_KEM_ntruprime_sntrup761", &["sntrup761"], None),
     ("OQS_SIG_ml_dsa_44", &["ML-DSA-44"], None),
     ("OQS_SIG_ml_dsa_65", &["ML-DSA-65"], None),
     ("OQS_SIG_ml_dsa_87", &["ML-DSA-87"], None),
@@ -615,7 +619,7 @@ const WINDOWS: &[(i64, &str)] = &[
 
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
-pub(super) fn function(name: &str) -> Option<Meaning> {
+pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
@@ -1027,6 +1031,49 @@ pub(super) fn windows(text: &str) -> Vec<Known> {
     sized(name).map(|one| (one, None)).into_iter().collect()
 }
 
+/// A function of C++ as its source has it: `app::Auth::login` instead of
+/// `_ZN3app4Auth5loginEv`. Those with templates stay as they are.
+pub(super) fn readable(name: &str) -> String {
+    let parts = || {
+        let rest = name.strip_prefix("_Z")?;
+        let (mut rest, nested) = match rest.strip_prefix('N') {
+            Some(rest) => (rest.trim_start_matches(['K', 'V', 'r', 'R', 'O']), true),
+            None => (rest.strip_prefix('L').unwrap_or(rest), false),
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        loop {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                break;
+            }
+            let length: usize = rest[..digits].parse().ok()?;
+            let (part, behind) = rest[digits..].split_at_checked(length)?;
+            parts.push(match part {
+                "_GLOBAL__N_1" => "(anonymous namespace)",
+                _ => part,
+            });
+            rest = behind.strip_prefix('L').unwrap_or(behind);
+            if !nested {
+                break;
+            }
+        }
+        let class = *parts.last()?;
+        let destroys = format!("~{class}");
+        let ends = match rest.as_bytes() {
+            // What makes and what destroys an object.
+            [b'C', _, b'E', ..] if nested => [class].to_vec(),
+            [b'D', _, b'E', ..] if nested => [&*destroys].to_vec(),
+            [b'E', ..] if nested => Vec::new(),
+            [b'I' | b'S', ..] => return None,
+            _ if nested => return None,
+            _ => Vec::new(),
+        };
+        parts.extend(ends);
+        Some(parts.join("::"))
+    };
+    parts().unwrap_or_else(|| name.to_owned())
+}
+
 /// A program's own functions, by names like `sha256_transform`, `MD5Update` or
 /// `aes_encrypt_block`: an algorithm, and what a part of one does.
 pub(super) fn implementation(name: &str) -> Option<Algorithm> {
@@ -1227,6 +1274,24 @@ mod tests {
             ("hash", &[]),
         ] {
             assert_eq!(names(&spelled(text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn functions_of_cpp_are_told_as_written() {
+        for (name, expected) in [
+            ("main", "main"),
+            ("_Z5loginPKc", "login"),
+            ("_ZL5loginv", "login"),
+            ("_ZN3app4Auth5loginEv", "app::Auth::login"),
+            ("_ZNK3app4AuthC2Ev", "app::Auth::Auth"),
+            ("_ZN3app4AuthD1Ev", "app::Auth::~Auth"),
+            ("_ZN12_GLOBAL__N_15loginEv", "(anonymous namespace)::login"),
+            ("_Z5loginIiEvT_", "_Z5loginIiEvT_"),
+            ("_ZN99x", "_ZN99x"),
+            ("_ZN3\u{e9}\u{e9}", "_ZN3\u{e9}\u{e9}"),
+        ] {
+            assert_eq!(readable(name), expected);
         }
     }
 
