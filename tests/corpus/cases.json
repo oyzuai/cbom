@@ -3753,7 +3753,8 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "its format is not known"
+        "its format is not known",
+        "(list): is text that names cryptography, and what it sets is not read yet"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it in the jar",
