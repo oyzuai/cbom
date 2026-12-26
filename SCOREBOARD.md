@@ -63,7 +63,7 @@ and not that the program asks for it.
 ## The tools
 
 - **oyzu-cbom** at commit cb05b07: our own. It got the source and the finished jar or wheel, and the columns count what it saw in each. Only what the code asks for counts, not what is merely named somewhere.
-- **oyzu-cbom-later** with all changes up to #101: the same, after it was made better with what the first look showed.
+- **oyzu-cbom-later** at commit 5409c69, with all changes up to #101: the same, after it was made better with what the first look showed.
 - **cbomkit** 3.0.0-beta.3: `cbomkit scan code`, which got the source. Its `scan dir`, for finished files, found nothing in these projects.
 - **cdxgen** 12.9.3: its command `cbom`, which got the source. It works best on a full checkout that it can build, and here it only had the source files, so it may do better on your own project.
 
