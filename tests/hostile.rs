@@ -206,6 +206,34 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "names in C",
+            format!(
+                "import ctypes, os\nc=ctypes.CDLL(\"libcrypto.so\")\na0=os.name\n{}{}",
+                each(12, &|n| format!(
+                    "a{}=\"\"{}\n",
+                    n + 1,
+                    format!("+a{n}").repeat(60)
+                )),
+                each(60_000, &|_| "getattr(c,a12)(1)\n".to_owned())
+            ),
+        ),
+        (
+            "libraries in C",
+            format!(
+                "import ctypes, ctypes.util, os\n{}{}",
+                each(6, &|n| each(40, &|m| {
+                    format!(
+                    "a{}=ctypes.util.find_library(a{n}+\"{m}\")\na{}=ctypes.util.find_library(a{n})\n",
+                    n + 1,
+                    n + 1
+                )
+                })),
+                each(60_000, &|n| format!(
+                    "getattr(ctypes.CDLL(a6),os.environ[\"{n}\"])(1)\n"
+                ))
+            ),
+        ),
+        (
             "all with all",
             format!(
                 "{import}{}{}",

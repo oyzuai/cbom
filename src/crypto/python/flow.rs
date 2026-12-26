@@ -9,7 +9,7 @@ use super::{
     changes::{owner, On, Whole},
     connections,
     folders::Folders,
-    libraries,
+    foreign, libraries,
     module::{Asks, At, How, Module, Node, ScopeKind},
     parser::{Pass, Take},
     Names, Sym,
@@ -57,6 +57,8 @@ pub(super) type Terms = Rc<Vec<Term>>;
 /// More than one name ever stands for in a real program.
 pub(super) const MAX_TERMS: usize = 64;
 /// The longest path of calls on calls that is followed.
+/// Parts of a name that are looked at for what it starts with.
+const MAX_STARTS: usize = 64;
 const MAX_PATH: usize = 300;
 const MAX_DEPTH: u32 = 150;
 /// How often the values of a circle are looked at.
@@ -590,7 +592,7 @@ impl<'p> Program<'p> {
                 }
             }
             Node::GetAttr(object, name) => {
-                let names = self.terms(module, name);
+                let (at, names) = (name, self.terms(module, name));
                 for term in self.terms(module, object).iter() {
                     for name in names.iter() {
                         match name {
@@ -599,6 +601,14 @@ impl<'p> Program<'p> {
                             }
                             // One of its functions, but not which.
                             _ => match term {
+                                Term::Library { path, from }
+                                    if foreign::is_library(self.names.text(*path)) =>
+                                {
+                                    let start = self.start(module, at, 0, &mut { MAX_STARTS }).0;
+                                    let path = format!("{}.{start}*", self.names.text(*path));
+                                    let (path, from) = (self.names.of(&path), *from);
+                                    out.push(Term::Library { path, from });
+                                }
                                 Term::Library { path, from: None } => {
                                     let path = format!("{}.*", self.names.text(*path));
                                     let path = self.names.of(&path);
@@ -696,6 +706,41 @@ impl<'p> Program<'p> {
                 }
             }
         }
+    }
+
+    /// What a text starts with, and whether that is all of it.
+    fn start(&mut self, module: u32, at: At, depth: usize, left: &mut usize) -> (String, bool) {
+        if let [Term::Text(text)] = self.terms(module, at)[..] {
+            return (self.names.text(text).to_owned(), true);
+        }
+        let mut out = String::new();
+        let here = &self.modules[module as usize];
+        if depth > 8 || *left == 0 {
+            return (out, false);
+        }
+        *left -= 1;
+        match here.nodes[at as usize] {
+            Node::Join(from, count) => {
+                for part in here.part(from, count) {
+                    let (text, is_all) = self.start(module, *part, depth + 1, left);
+                    out.push_str(&text);
+                    if !is_all || out.len() > MAX_PATH {
+                        break;
+                    }
+                }
+            }
+            Node::Var(start, name) => {
+                let scope = self.scope_of(module, start, name);
+                let all = scope.and_then(|scope| here.defs.get(&(scope, name)));
+                if let Some([only]) = all.map(|all| &all[..]) {
+                    return self.start(module, *only, depth + 1, left);
+                }
+            }
+            _ => {}
+        }
+        // It becomes a part of a name.
+        out.truncate(out.floor_char_boundary(MAX_PATH / 2));
+        (out, false)
     }
 
     fn result(&mut self, function: Term, call: (u32, u32), out: &mut Vec<Term>) {
