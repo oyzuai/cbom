@@ -116,6 +116,8 @@ fn signature(bytes: &[u8], form: Form) -> Result<Signature<'_>, &'static str> {
         values: Vec::new(),
         wrong: None,
         sums: 0,
+        signers: 0,
+        sealed: 0,
     };
     reader.signed(whole.content, 0);
     match reader.wrong {
