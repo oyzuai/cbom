@@ -76,7 +76,9 @@ it is, and has a reader for each:
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
   Algorithms that a class does itself are told by the numbers in its code
-  (`java/numbers.rs`), with the same list as for programs.
+  (`java/numbers.rs`), with the same list as for programs. HKDF and its like have no
+  such numbers. A class that takes a hash or HMAC of Java is known as one by what it or
+  a method of it is called (`crypto/derivations.rs`), so not when names were shortened.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the

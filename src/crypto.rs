@@ -15,6 +15,7 @@ mod address;
 mod algorithms;
 mod android;
 mod checks;
+mod derivations;
 mod dotnet;
 mod go;
 mod java;

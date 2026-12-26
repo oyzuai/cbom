@@ -14,13 +14,14 @@ use super::{
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, LIBRARY, MAX_CHOICES, MAX_DEPTH,
-    MAX_PIECES, OPEN, TEXT, TEXTS,
+    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, HASHES, LIBRARY, MAX_CHOICES,
+    MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
     crypto::{
         algorithms::tls,
         checks::{Checks, MAYBE},
+        derivations,
         rust::algorithm,
         Cryptography, Evidence, Occurrence, MORE_PLACES,
     },
@@ -28,7 +29,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -1783,6 +1784,7 @@ impl<'a> Follower<'a> {
         }
         self.names(into, file);
         self.written_out(into, file);
+        self.derives(into, file);
     }
 
     /// A method that is passed on is called with who knows what.
@@ -1819,6 +1821,81 @@ impl<'a> Follower<'a> {
             };
             let place = self.seen(&into.java.program, &numbers::symbol(name), spot);
             let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
+    }
+
+    /// Key derivations that a class does itself, with a hash of Java. What it and its
+    /// methods are called says which.
+    fn derives(&self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        let program = &into.java.program;
+        let has_hash = unit.imports.iter().any(|import| {
+            let path = program.name(import.path);
+            match import.is_all {
+                true => path == "javax.crypto" || path == "java.security",
+                false => HASHES.contains(&&*path.replace('.', "/")),
+            }
+        });
+        if !has_hash {
+            return;
+        }
+        self.budget
+            .spend(unit.classes.len() + unit.methods.len() + unit.fields.len() + unit.calls.len());
+        let mut names = BTreeSet::new();
+        for (class, about) in (0..).zip(&unit.classes) {
+            let name = derivations::named(program.name(about.simple));
+            names.extend(name.map(|name| (class, name)));
+        }
+        let mut first = BTreeMap::new();
+        for (at, method) in (0..).zip(&unit.methods) {
+            first.entry(method.class).or_insert(at);
+            if method.has_code {
+                let name = derivations::named(program.name(method.name));
+                names.extend(name.map(|name| (method.class, name)));
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        // Where each class takes its hash.
+        let is_hash = |name: Name| {
+            let name = program.name(name);
+            matches!(
+                name.rsplit('.').next().unwrap_or(name),
+                "Mac" | "MessageDigest"
+            )
+        };
+        let fields = unit.fields.iter().filter(|field| is_hash(field.kind.name));
+        let fields: BTreeSet<_> = fields.map(|field| field.name).collect();
+        let mut hashes = BTreeMap::new();
+        for call in &unit.calls {
+            let on = call.on.map(|on| unit.nodes()[on as usize]);
+            let takes = match on {
+                Some(Node::Local(local)) => is_hash(unit.variables[local as usize].kind.name),
+                Some(Node::Name(name) | Node::Field(_, name)) => {
+                    is_hash(name) || fields.contains(&name)
+                }
+                _ => false,
+            };
+            if takes {
+                let class = unit.methods[call.method as usize].class;
+                hashes.entry(class).or_insert(call.line);
+            }
+        }
+        for (class, name) in names {
+            let (Some(line), Some(&method)) = (hashes.get(&class), first.get(&class)) else {
+                continue;
+            };
+            let spot = Spot {
+                file,
+                method,
+                line: Some(*line),
+                call: None,
+                is_class: true,
+            };
+            let place = self.seen(&into.java.program, &derivations::symbol(name), spot);
+            let algorithm = algorithm(name).expect("derivations have known names");
             into.found(algorithm, None, place);
         }
     }
