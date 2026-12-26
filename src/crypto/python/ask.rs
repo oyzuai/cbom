@@ -918,7 +918,7 @@ impl Asker<'_, '_> {
     /// How long the key is, where the code says how it is made.
     fn key_bits(&mut self, key: Term) -> Option<i64> {
         match key {
-            Term::Bytes(length) => Some(i64::from(length) * 8),
+            Term::Bytes(length, _) => Some(i64::from(length) * 8),
             Term::Library {
                 path,
                 from: Some(from),

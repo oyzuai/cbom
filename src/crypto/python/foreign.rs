@@ -23,7 +23,9 @@ const OPENED: &[&str] = &[
     "ctypes.oledll.LoadLibrary()",
     "ctypes.pydll.LoadLibrary()",
     "ctypes.windll.LoadLibrary()",
+    "ctypes.LibraryLoader().LoadLibrary()",
     "cffi.FFI().dlopen()",
+    "cffi.FFI().verify()",
 ];
 /// These have each library by its name, as in `ctypes.windll.bcrypt`.
 const LOADERS: &[&str] = &[
@@ -31,7 +33,17 @@ const LOADERS: &[&str] = &[
     "ctypes.oledll.",
     "ctypes.pydll.",
     "ctypes.windll.",
+    "ctypes.LibraryLoader().",
 ];
+/// What makes a function of C from `("MD5", library)`.
+const PROTOTYPES: &[&str] = &[
+    "ctypes.CFUNCTYPE()",
+    "ctypes.PYFUNCTYPE()",
+    "ctypes.WINFUNCTYPE()",
+];
+/// These have a compiler make a part of the program from C that is in a text.
+const COMPILED: &[&str] = &["cffi.FFI().set_source", "cffi.FFI().verify"];
+const IN_C: &str = "has a part in C that is compiled by cffi, which is not read";
 const CHOSEN: &str =
     "calls functions of a C library for cryptography whose names are only known when it runs";
 /// The names of libraries that have no other word for cryptography in them.
@@ -45,6 +57,32 @@ pub(super) fn is_library(path: &str) -> bool {
     let loaded = LOADERS.iter().find_map(|start| path.strip_prefix(start));
     OPENED.contains(&path)
         || loaded.is_some_and(|name| !name.contains(['.', '(']) && name != "LoadLibrary")
+}
+
+/// Whether something is taken out of this by a name in brackets.
+pub(super) fn has_items(path: &str) -> bool {
+    is_library(path)
+        || LOADERS
+            .iter()
+            .any(|start| start.strip_suffix('.') == Some(path))
+}
+
+pub(super) fn is_prototype(path: &str) -> bool {
+    PROTOTYPES.contains(&path)
+}
+
+/// Whether `from ctypes import *` and its like give this name.
+pub(super) fn is_listed(path: &str) -> bool {
+    let is_start = |known: &&str| {
+        let rest = known.strip_prefix(path);
+        rest.is_some_and(|rest| rest.starts_with(['.', '(']))
+    };
+    path == "ctypes.util.find_library"
+        || path.starts_with("ctypes.c_")
+        || [OPENED, LOADERS, PROTOTYPES]
+            .into_iter()
+            .flatten()
+            .any(is_start)
 }
 
 /// The library and the function that a path is made of.
@@ -62,6 +100,9 @@ impl Asker<'_, '_> {
         from: Option<(u32, u32)>,
         call: Option<(u32, u32)>,
     ) -> bool {
+        if COMPILED.contains(&path) && call.is_some() {
+            self.missed(IN_C);
+        }
         let Some((library, name)) = split(path) else {
             return false;
         };
@@ -113,6 +154,7 @@ impl Asker<'_, '_> {
         for term in terms.iter() {
             let known = match term {
                 Term::Text(text) => by_argument(Err(self.program.names.text(*text)), by),
+                Term::Bytes(_, said) => by_argument(Err(self.program.names.text(*said)), by),
                 Term::Int(number) => by_argument(Ok(*number), by),
                 _ => Vec::new(),
             };

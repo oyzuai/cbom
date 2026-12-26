@@ -234,6 +234,18 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "functions in C by many names",
+            format!(
+                "import ctypes\n{}{}{}",
+                each(60, &|n| format!(
+                    "n=\"f{n}\"\nl=ctypes.CDLL(\"{n}\").a{n}\n"
+                )),
+                each(60, &|n| format!("l=ctypes.cdll[\"a{n}\"]\nt=(n,l)\n")),
+                each(20_000, &|_| "ctypes.CFUNCTYPE(None)(t)(1)\nl[n](1)\n"
+                    .to_owned())
+            ),
+        ),
+        (
             "all with all",
             format!(
                 "{import}{}{}",
