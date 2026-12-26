@@ -11,23 +11,9 @@ use oyzu_cbom::{
     walk::{self, Limits},
     Detector, File, Look, Outcome, State,
 };
-use packs::{built, is_cheap, is_reported, scan, survives, unread};
+use packs::{built, image, is_cheap, is_reported, scan, survives, unread};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Path,
-};
-
-/// One of those that `tests/corpus/images.sh` writes.
-fn image(name: &str) -> Vec<u8> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images");
-    let packed = fs::read(folder.join(format!("{name}.zst"))).unwrap();
-    let mut bytes = Vec::new();
-    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
-    decoder.read_to_end(&mut bytes).unwrap();
-    bytes
-}
+use std::{fs, io::Write, path::Path};
 
 /// Each has the same three files on every one of its parts.
 const FORMS: [(&str, usize); 23] = [
