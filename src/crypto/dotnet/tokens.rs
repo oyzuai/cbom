@@ -585,11 +585,14 @@ impl<'a> Scanner<'a, '_> {
         let text = text.replace('_', "").to_ascii_lowercase();
         let digits = text.trim_end_matches(['u', 'l']);
         let value = if let Some(hex) = digits.strip_prefix("0x") {
-            i64::from_str_radix(hex, 16)
+            // All 64 bits can be in it.
+            u64::from_str_radix(hex, 16).map(u64::cast_signed)
         } else if let Some(bits) = digits.strip_prefix("0b") {
             i64::from_str_radix(bits, 2)
         } else {
-            digits.parse()
+            digits
+                .parse()
+                .or_else(|_| digits.parse().map(u64::cast_signed))
         };
         value.map_or(What::Literal, What::Number)
     }
@@ -651,8 +654,9 @@ impl<'a> Scanner<'a, '_> {
                 if opens {
                     if !is_list {
                         self.push(What::Sign(b'('), line)?;
-                        // How it starts is enough to know an address.
-                        let start = &value[..value.floor_char_boundary(8)];
+                        // How it starts is enough to know an address, and what ChaCha
+                        // starts from.
+                        let start = &value[..value.floor_char_boundary(16)];
                         let start = self.words.number(start);
                         self.push(What::Text(start), line)?;
                         is_list = true;
@@ -694,9 +698,13 @@ impl<'a> Scanner<'a, '_> {
             return self.push(What::Sign(b')'), line);
         }
         let value = if raw.is_some() { value.trim() } else { &value };
-        let word = match value.len() <= MAX_TEXT {
-            true => self.words.number(value),
-            false => setting.unwrap_or(EMPTY),
+        let word = match value.get(..MAX_TEXT) {
+            // What a long number starts with tells what it is for.
+            Some(start) if start.bytes().all(|digit| digit.is_ascii_hexdigit()) => {
+                self.words.number(start)
+            }
+            Some(_) if value.len() > MAX_TEXT => setting.unwrap_or(EMPTY),
+            _ => self.words.number(value),
         };
         self.push(What::Text(word), line)
     }

@@ -167,6 +167,9 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   files end there. A path alone (`/items`) is reported if no `BaseAddress` is seen.
 - Two projects of a checkout that both have the same method can't be told apart yet, and
   the answer for these is `unknown`.
+- A type that does an algorithm itself is known by its numbers, as in Java
+  (`src/crypto/dotnet/numbers.rs`). In an assembly those are in the code and in the tables
+  that the compiler puts beside it.
 - Commands that C# code runs are not looked for yet. Nothing is said about these.
 
 F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as

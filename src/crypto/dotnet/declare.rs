@@ -9,7 +9,7 @@ use super::{
     checks,
     tokens::{self, *},
 };
-use crate::{Budget, SPENT};
+use crate::{crypto::marks::Table, Budget, SPENT};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
 const MAX_TYPES: usize = 32;
@@ -133,6 +133,9 @@ pub(super) struct Unit {
     /// Libraries of other languages that it calls.
     pub native: Vec<Word>,
     pub left_out: Option<&'static str>,
+    /// Algorithms by the numbers that they need, and the type and line they are in.
+    /// Code can stand outside of all types.
+    pub marks: Vec<(&'static str, Option<u32>, u32)>,
 }
 
 /// Tokens, and where each bracket ends.
@@ -306,6 +309,8 @@ struct Parser<'a> {
     words: &'a mut Words,
     budget: &'a Budget,
     space: Vec<Word>,
+    /// Algorithms by their numbers, and the tokens with those.
+    marks: Vec<(&'static str, u32)>,
 }
 
 #[derive(Default)]
@@ -332,6 +337,7 @@ pub(super) fn declared(
         }
         _ => false,
     });
+    let table = numbers(&tokens, words, budget).ok_or(SPENT)?;
     let code = Code::new(tokens)?;
     let mut parser = Parser {
         code,
@@ -343,17 +349,52 @@ pub(super) fn declared(
         words,
         budget,
         space: Vec::new(),
+        marks: table.marks(),
     };
     parser.spaces(0)?;
     if parser.at < parser.code.tokens.len() {
         return Err(NOT_WHOLE);
     }
+    let left = std::mem::take(&mut parser.marks);
+    parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
     if !is_telling {
         unit.shorten()?;
     }
     Ok(unit)
+}
+
+/// The numbers and texts of a file, with the tokens that they are.
+fn numbers(tokens: &[Token], words: &Words, budget: &Budget) -> Option<Table> {
+    let mut table = Table::default();
+    for (at, token) in tokens.iter().enumerate() {
+        match token.what {
+            What::Text(word) => {
+                let text = words.text(word).as_bytes();
+                // Many places can have the same long text.
+                budget.spend(text.len())?;
+                table.text(text, at as u32);
+            }
+            What::Number(number) => {
+                let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].what);
+                let starts = |what| !matches!(what, Some(What::Name(_) | What::Number(_)));
+                let is_negative = before(1) == Some(What::Sign(b'-')) && starts(before(2));
+                let number = match is_negative {
+                    true => number.wrapping_neg(),
+                    false => number,
+                };
+                table.number(number, at as u32);
+                // `a - 680876936` adds the number of MD5 that is written so.
+                if before(1) == Some(What::Sign(b'-')) && !is_negative {
+                    table.taken(number, at as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+    budget.spend(table.len())?;
+    Some(table)
 }
 
 impl Unit {
@@ -364,6 +405,7 @@ impl Unit {
             + self.fields.len() * (size_of::<Field>() + 32)
             + self.methods.len() * (size_of::<Method>() + 128)
             + self.bodies.len() * (size_of::<Body>() + 64)
+            + size_of_val(self.marks.as_slice())
     }
 
     /// Only keeps what other files can ask for. It has no code of interest.
@@ -780,6 +822,7 @@ impl Parser<'_> {
             return Ok(true);
         }
         let close = self.code.close(self.at);
+        let inside = self.at as u32..close as u32;
         self.at += 1;
         if form != Form::Enum {
             while self.at < close {
@@ -792,7 +835,25 @@ impl Parser<'_> {
             }
         }
         self.at = close + 1;
+        self.budget.spend(self.marks.len()).ok_or(SPENT)?;
+        // Those of the types in it are theirs already.
+        let (own, others) = std::mem::take(&mut self.marks)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, at)| inside.contains(at));
+        self.marks = others;
+        self.marked(own, Some(kind));
         Ok(true)
+    }
+
+    fn marked(&mut self, marks: Vec<(&'static str, u32)>, kind: Option<u32>) {
+        let mut names = Vec::new();
+        for (name, at) in marks {
+            if !names.contains(&name) {
+                names.push(name);
+                let line = self.code.line(at as usize);
+                self.unit.marks.push((name, kind, line));
+            }
+        }
     }
 
     /// The name of a type or method that takes types as an assembly has it:

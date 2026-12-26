@@ -838,6 +838,63 @@ fn java_code_of_an_algorithm_is_known_by_its_numbers() {
     }
 }
 
+#[test]
+fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Own.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/own/Own.cs");
+    let written = found_by_line(&read(source));
+    let names: BTreeSet<_> = written.iter().map(|(_, name)| name.as_str()).collect();
+    let line = |text| source.lines().position(|line| line.contains(text)).unwrap() as u64 + 1;
+    assert_eq!(names.len(), 8);
+    for (text, name) in [
+        ("0x63, 0x7c", "AES"),
+        ("-680876936", "MD5"),
+        ("305419896", "ZipCrypto"),
+        ("\"0FFFFFFF", "DH"),
+        ("666643", "Ed25519"),
+    ] {
+        assert!(
+            written.contains(&(line(text), name.to_owned())),
+            "{written:?}"
+        );
+    }
+    for (text, name) in [
+        // The first bit is set in the last of these.
+        ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
+        ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
+        ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
+    ] {
+        let found = found_by_line(&read(&format!("class A {{ {text} }}")));
+        // It can stand in no type as well.
+        assert_eq!(found_by_line(&read(text)), found, "{text}");
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names.join(" "), name, "{text}");
+    }
+    // A long number is known by how it starts.
+    let prime = format!(
+        "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1{}",
+        "0".repeat(700)
+    );
+    let found = found_by_line(&read(&format!("class A {{ string a = \"{prime}\"; }}")));
+    assert_eq!(found.len(), 1);
+
+    let answer = scan("own.dll", false);
+    let callers: BTreeSet<_> = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["caller"].as_str().unwrap())
+        .collect();
+    let of = ["", "+Digest", "+Md5", "+Password", "+Sha512", "+Zip"];
+    let of = of.map(|name| format!("Planted.Own{name}"));
+    assert_eq!(callers, of.iter().map(String::as_str).collect());
+}
+
 const RUNS: &str = "runs a command that is only known when it runs";
 
 #[test]

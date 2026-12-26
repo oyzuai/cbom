@@ -501,7 +501,7 @@
         "kind": "signature"
       }
     ],
-    "java-own": [
+    "own": [
       {
         "name": "AES",
         "kind": "cipher",
@@ -3441,7 +3441,7 @@
       "stack": "Java",
       "shape": "Jar with algorithms of its own",
       "planted": [
-        "java-own"
+        "own"
       ],
       "coverage": "covered"
     },
@@ -3645,6 +3645,15 @@
       "stack": ".NET",
       "shape": "Assembly without cryptography",
       "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "own.dll",
+      "stack": ".NET",
+      "shape": "Assembly with algorithms of its own",
+      "planted": [
+        "own"
+      ],
       "coverage": "covered"
     },
     {
@@ -5019,7 +5028,7 @@
       "stack": "Android",
       "shape": "App with algorithms of its own",
       "planted": [
-        "java-own"
+        "own"
       ],
       "coverage": "covered"
     },
