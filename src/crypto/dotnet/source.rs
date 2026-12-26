@@ -1013,8 +1013,9 @@ impl<'a> Follower<'a> {
             into.missed(path, OWN);
         }
         for (name, kind, line) in &unit.marks {
-            let symbol = self.symbol(file, *kind);
-            if self.budget.spend(16 + symbol.len()).is_none() {
+            let caller = kind.map(|kind| self.symbol(file, kind));
+            let size = caller.as_ref().map_or(0, |caller| caller.len());
+            if self.budget.spend(16 + size).is_none() {
                 return;
             }
             let place = Occurrence {
@@ -1022,7 +1023,7 @@ impl<'a> Follower<'a> {
                 location: path.clone(),
                 line: Some(*line),
                 symbol: numbers::symbol(name),
-                caller: Some(symbol),
+                caller,
                 source: None,
             };
             let algorithm = rust::algorithm(name).expect("marks have known names");

@@ -1,0 +1,6 @@
+embed-server --server-config=standalone.xml
+# A key for this machine
+/subsystem=elytron/key-store=main:generate-key-pair(alias=server, algorithm=RSA, key-size=3072, \
+    credential-reference={clear-text=hunter2})
+/subsystem=elytron/client-ssl-context=out:add(trust-manager=main, protocols=["TLSv1.2"])
+stop-embedded-server

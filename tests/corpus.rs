@@ -48,9 +48,9 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust.
+    /// Not of a program that is always read in part, as in Rust and C.
     fn tells_what_is_missing(&self) -> bool {
-        self.stack != "Rust"
+        !matches!(&*self.stack, "Rust" | "C and C++")
     }
 }
 
@@ -583,6 +583,11 @@ fn tls_of_java_goes_by_its_runtime() {
         said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
         "{said}"
     );
+    let (_, said) = answer(Some("26.0.5"));
+    assert!(
+        said.starts_with("\"covered\"") && said.contains("is Java 26.0.5, and that line"),
+        "{said}"
+    );
     let (groups, said) = answer(Some("99"));
     assert!(groups.contains(hybrid), "{groups}");
     assert!(
@@ -758,14 +763,33 @@ fn a_known_library_is_told_where_it_is_called() {
         ("import org.apache.commons.codec.digest.*; class A { Object a = java.security.MessageDigest\
           .getInstance(MessageDigestAlgorithms.SHA_384); }", "SHA-384"),
         ("import io.jsonwebtoken.Jwts.SIG; class A { Object a = SIG.EdDSA; }", "EdDSA"),
+        // Without a call.
+        ("import org.apache.commons.codec.digest.DigestUtils; class A { F a = DigestUtils::md5Hex; }", "MD5"),
+        ("import com.auth0.jwt.algorithms.Algorithm; class A { F a = Algorithm::HMAC256; }", "HMAC-SHA-256"),
+        ("import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder; \
+          class A { F a = BCryptPasswordEncoder::new; }", "bcrypt"),
+        ("import org.springframework.security.crypto.scrypt.SCryptPasswordEncoder; \
+          class A { F a = SCryptPasswordEncoder::defaultsForSpringSecurity_v5_8; }", "scrypt"),
+        ("import org.apache.commons.codec.digest.HmacAlgorithms; class A { int f(HmacAlgorithms a) \
+          { switch (a) { case HMAC_MD5: return 1; } return 0; } }", "HMAC-MD5"),
+        ("import org.shop.HmacAlgorithms; class A { int f(HmacAlgorithms a) \
+          { return switch (a) { case HMAC_MD5 -> 1; default -> 0; }; } }", ""),
+        ("import org.springframework.security.crypto.encrypt.Encryptors; \
+          class A { Object a = Encryptors.queryableText(p, s); }", "AES-CBC PBKDF2"),
     ] {
         let answer = java_source(text, "A.java");
         let found: BTreeSet<String> = found_by_line(&answer).into_iter().map(|(_, name)| name).collect();
         let names: BTreeSet<String> = names.split_whitespace().map(str::to_owned).collect();
         assert_eq!(found, names, "{text}");
     }
-    // A class doesn't say in which line it uses a constant.
-    let constants = ["HMAC-SHA-384", "AES-GCM-256", "ECDSA-P-384", "SHA-384"];
+    // A class doesn't say in which line it uses a constant, or hands a method on.
+    let constants = [
+        "SHA-1",
+        "HMAC-SHA-384",
+        "AES-GCM-256",
+        "ECDSA-P-384",
+        "SHA-384",
+    ];
     let expected = expected
         .into_iter()
         .map(|(line, name)| match constants.contains(&&*name) {
@@ -781,12 +805,12 @@ fn java_code_of_an_algorithm_is_known_by_its_numbers() {
     let lines = [
         (8, "AES"),
         (17, "MD5"),
-        (26, "SHA-1"),
-        (38, "SHA-512"),
-        (43, "ZipCrypto"),
-        (56, "DH"),
-        (64, "Ed25519"),
-        (75, "bcrypt"),
+        (27, "SHA-1"),
+        (43, "SHA-512"),
+        (48, "ZipCrypto"),
+        (61, "DH"),
+        (69, "Ed25519"),
+        (80, "bcrypt"),
     ];
     let expected = lines.map(|(line, name)| (line, name.to_owned())).into();
     let answer = java_source(source, "Own.java");
@@ -798,6 +822,7 @@ fn java_code_of_an_algorithm_is_known_by_its_numbers() {
             "(int) 3614090360L, -389564586, 04410070333, -1044525330",
             "MD5",
         ),
+        ("a - 680876936 - 389564586 + 606105819 - 1044525330", "MD5"),
         ("99, 124, 119, 123, 242, 107, 111, 197", "AES"),
         ("99, 124, 119, 123, -14, 107, 111, -59", "AES"),
         ("99, 124, 119, 123, 14, 107, 111, 59", ""),
@@ -841,9 +866,13 @@ fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
         // The first bit is set in the last of these.
         ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
         ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
-        ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", ""),
+        ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
     ] {
         let found = found_by_line(&read(&format!("class A {{ {text} }}")));
+        // It can stand in no type as well.
+        assert_eq!(found_by_line(&read(text)), found, "{text}");
         let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
         assert_eq!(names.join(" "), name, "{text}");
     }
@@ -910,6 +939,105 @@ fn a_program_that_java_starts_is_read_with_its_words() {
         assert_eq!(found, names, "{body}");
         let parts = answer["detectors"][0]["parts"].to_string();
         assert_eq!(parts.contains(RUNS), !reason.is_empty(), "{body}: {parts}");
+    }
+}
+
+/// The comments of the source say which commands can't be known there.
+#[test]
+fn a_command_that_something_else_fills_is_open() {
+    let source = include_str!("corpus/src/java/filled/ex/Filled.java");
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let open = open.count();
+    for answer in [
+        java_source(source, "Filled.java"),
+        scan("filled.jar", false),
+    ] {
+        assert_eq!(found_by_line(&answer), uses(source));
+        let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+        let times = parts.map(|part| {
+            let count = text(part).split_once(" times, ");
+            count.map_or(1, |(count, _)| count.parse().unwrap())
+        });
+        assert_eq!(times.sum::<usize>(), open, "{answer}");
+    }
+    for (body, is_open) in [
+        (
+            "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
+            true,
+        ),
+        (
+            "new ProcessBuilder(new ArrayList<>() {{ add(\"openssl\"); }});",
+            true,
+        ),
+        ("new ProcessBuilder(new ArrayList<>());", true),
+        (
+            "new ProcessBuilder(new ArrayList<>(List.of(\"git\")));",
+            false,
+        ),
+        ("var e = new ArrayList<>(c); new ProcessBuilder(e);", false),
+        (
+            "Runtime.getRuntime().exec(s); F f = Runtime.getRuntime()::exec;",
+            true,
+        ),
+        ("F f = Runtime.getRuntime()::exec;", true),
+        ("this.words = c; new ProcessBuilder(c);", false),
+        ("new ProcessExecutor().command(\"git\", \"status\");", false),
+        ("new ProcessBuilder(c); LOG.info(\"{}\", c);", false),
+    ] {
+        let text = format!(
+            "import java.util.*; import org.zeroturnaround.exec.*; class A {{ List<String> words;\
+             void f(String s) {{ List<String> c = new ArrayList<>(); c.add(\"git\"); {body} }} }}"
+        );
+        let parts = java_source(&text, "A.java")["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), is_open, "{body}: {parts}");
+    }
+}
+
+/// Nothing that a known library is used for is left out without a word.
+#[test]
+fn what_is_not_known_of_a_known_library_is_reported() {
+    let codec = "import org.apache.commons.codec.digest.DigestUtils; \
+                 import org.apache.commons.codec.digest.HmacAlgorithms;";
+    for (text, what) in [
+        (
+            "class A extends DigestUtils { Object a = md5Hex(b); }",
+            "DigestUtils",
+        ),
+        (
+            "class A { Object a = HmacAlgorithms.values(); }",
+            "HmacAlgorithms.values",
+        ),
+        (
+            "class A { Object a = HmacAlgorithms.valueOf(b); }",
+            "HmacAlgorithms.valueOf",
+        ),
+        (
+            "class A { Object a = DigestUtils.newerThanThis(b); }",
+            "DigestUtils.newerThanThis",
+        ),
+        (
+            "class A { F a = DigestUtils::newerThanThis; }",
+            "DigestUtils.newerThanThis",
+        ),
+        ("class A { boolean a = DigestUtils.isAvailable(b); }", ""),
+        (
+            "class A { String f(HmacAlgorithms a) { return a.getName(); } }",
+            "",
+        ),
+    ] {
+        let answer = {
+            let mut detector = Cryptography::of_source([]);
+            let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+            let source = format!("{codec} {text}");
+            walk::bytes(source.as_bytes(), "A.java", all, Limits::default())
+        };
+        let parts = answer["detectors"].to_string();
+        let told = format!("uses {what}, and what that does is not told");
+        assert_eq!(parts.contains(&told), !what.is_empty(), "{text}: {parts}");
+        assert!(
+            !what.is_empty() || !parts.contains("not told"),
+            "{text}: {parts}"
+        );
     }
 }
 
@@ -1298,6 +1426,10 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - The source of C and C++ is read without the headers of others and without\n\
+         \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
+         \x20 macro is followed only within its own file. A call outside of any function\n\
+         \x20 counts if nothing in front of it looks like a type.\n\
          - Code that is only made during a build, by a macro or a build script, is not\n\
          \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
@@ -1359,4 +1491,69 @@ fn no_two_lists_have_one_name() {
         assert!(seen.insert(name), "{name} is there twice");
     }
     assert!(!seen.is_empty());
+}
+
+/// What the TLS of a script offers is up to the Node.js that is there with it.
+#[test]
+fn tls_of_a_script_goes_by_its_node() {
+    let script = include_bytes!("../watch/probes/node/client.js");
+    let answer = |version: Option<&str>, openssl: &str| {
+        let folder = format!("{}-node-{version:?}{openssl}", std::process::id());
+        let folder = std::env::temp_dir().join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("client.js"), script).unwrap();
+        if let Some(version) = version {
+            // The start of a program for Linux, and what a Node.js has in it.
+            let mut node = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0\x01\0\0\0".to_vec();
+            node.resize(52, 0);
+            node.extend(b"\x40\0\x38\0\0\0\x40\0\0\0\0\0");
+            node.extend(b"https://nodejs.org/download/release/");
+            node.extend(format!("\0{openssl} 1 Dec 2026\0").bytes());
+            let address = "https://nodejs.org/download/release/v";
+            node.extend(format!("{address}{version}/node-v{version}.tar.gz\0").bytes());
+            fs::write(folder.join("node"), node).unwrap();
+        }
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
+        let tls = findings(&answer).iter().find(|one| one["name"] == "TLS");
+        let record = &answer["detectors"][0];
+        let said = format!("{} {}", record["reason"], record["parts"]);
+        (tls.unwrap()["groups"].to_string(), said)
+    };
+    let hybrid = "X25519MLKEM768";
+    let (groups, said) = answer(None, "");
+    assert_eq!(groups, "null");
+    assert!(said.contains("which isn't in here"), "{said}");
+    for (version, is_hybrid) in [
+        ("22.19.0", false),
+        ("22.20.0", true),
+        ("23.11.1", false),
+        ("24.4.1", false),
+        ("24.5.0", true),
+        ("26.15.1", true),
+    ] {
+        let (groups, said) = answer(Some(version), "OpenSSL 3.5.1");
+        assert!(groups.contains("X25519"), "{version}: {groups} {said}");
+        assert_eq!(groups.contains(hybrid), is_hybrid, "{version}: {groups}");
+        assert!(!said.contains("isn't in here"), "{version}: {said}");
+    }
+    let (_, said) = answer(Some("26.999.0"), "OpenSSL 3.5.1");
+    assert!(
+        said.contains("is Node.js 26.999.0, and of that line only"),
+        "{said}"
+    );
+    let (_, said) = answer(Some("20.20.2"), "OpenSSL 3.0.19");
+    assert!(said.contains("is Node.js 20.20.2, and that line"), "{said}");
+    let (_, said) = answer(Some("99.0.0"), "OpenSSL 3.5.1");
+    assert!(said.contains("is Node.js 99.0.0, and only"), "{said}");
+    let (groups, said) = answer(Some("17.9.1"), "OpenSSL 3.0.2");
+    assert_eq!(groups, "null");
+    assert!(
+        said.contains("what Node.js 17.9.1 offers isn't known"),
+        "{said}"
+    );
+    // Another library behind the same address doesn't offer the same.
+    let other = "OpenSSL 1.1.1 (compatible; BoringSSL)";
+    assert_eq!(answer(Some("24.5.0"), other).0, "null");
 }

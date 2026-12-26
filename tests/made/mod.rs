@@ -264,6 +264,8 @@ pub struct Assembly<'a> {
     pub signature: &'a [u8],
     /// Where all methods say their code is, if not where it is.
     pub address: Option<u32>,
+    /// The .NET it was compiled for.
+    pub made_for: Option<u32>,
 }
 
 /// Call `Create`, and return.
@@ -281,6 +283,7 @@ impl Default for Assembly<'_> {
             member: "Create",
             signature: &[],
             address: None,
+            made_for: None,
         }
     }
 }
@@ -298,6 +301,7 @@ impl Assembly<'_> {
         let (space, kind) = (text(self.space), text(self.kind));
         let (used_space, used, create) = (text(self.uses.0), text(self.uses.1), text(self.member));
         let method = text(self.method);
+        let runtime = text("System.Runtime");
         // The size of every number follows from how many rows there are.
         let to = |tag: u32| if self.methods < 1 << (16 - tag) { 2 } else { 4 };
         let put = |out: &mut Vec<u8>, value: u32, width: usize| {
@@ -309,10 +313,15 @@ impl Assembly<'_> {
             let mut blob = vec![0];
             blob.extend((0xc000_0000 | self.signature.len() as u32).to_be_bytes());
             blob.extend(self.signature);
-            out.extend((1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10).to_le_bytes());
+            let assemblies = u32::from(self.made_for.is_some());
+            let tables = 1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10 | u64::from(assemblies) << 35;
+            out.extend(tables.to_le_bytes());
             out.extend([0; 8]);
             for count in [1, 1, self.methods as u32, 1] {
                 put(&mut out, count, 4);
+            }
+            if self.made_for.is_some() {
+                put(&mut out, assemblies, 4);
             }
             // TypeRef, TypeDef
             for (value, width) in [
@@ -336,6 +345,20 @@ impl Assembly<'_> {
             // MemberRef
             for (value, width) in [(1 << 3 | 1, to(3)), (create, 4), (1, 2)] {
                 put(&mut out, value, width);
+            }
+            if let Some(version) = self.made_for {
+                // AssemblyRef
+                for (value, width) in [
+                    (version, 4),
+                    (0, 4),
+                    (0, 4),
+                    (0, 2),
+                    (runtime, 4),
+                    (0, 4),
+                    (0, 2),
+                ] {
+                    put(&mut out, value, width);
+                }
             }
             out.resize(out.len().next_multiple_of(4), 0);
             let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();

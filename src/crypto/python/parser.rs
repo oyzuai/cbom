@@ -5,14 +5,15 @@
 
 use super::{
     lexer::{Bad, Kind, Token},
-    Names, Sym,
+    names_cryptography, Names, Sym,
 };
 
 pub(super) enum Expr {
     Name(Sym, u32),
     Text(Sym),
-    /// Only how long it is, since it can be a key.
-    Bytes(u32),
+    /// How long it is, and what it says if that is the name of an algorithm. Of
+    /// anything else it is not kept, since it can be a key.
+    Bytes(u32, Sym),
     Int(i64),
     Bool(bool),
     Nothing,
@@ -110,6 +111,8 @@ pub(super) enum Stmt {
 
 /// How deep the tree may get. Whoever goes through it does so by calling itself.
 const MAX_HEIGHT: u32 = 800;
+/// The longest name of an algorithm.
+const MAX_SAID: usize = 32;
 /// Expressions in expressions while they are read.
 const MAX_DEPTH: u32 = 210;
 
@@ -1071,6 +1074,7 @@ impl<'s> Parser<'s, '_> {
         let mut parts: Vec<Expr> = Vec::new();
         let mut text = String::new();
         let mut bytes = None;
+        let mut said = String::new();
         loop {
             let token = self.token();
             match token.kind {
@@ -1080,6 +1084,9 @@ impl<'s> Parser<'s, '_> {
                     if is_bytes {
                         // Each letter is a byte, whatever it is written as.
                         *bytes.get_or_insert(0) += value.chars().count() as u32;
+                        if said.len() + value.len() <= MAX_SAID {
+                            said.push_str(&value);
+                        }
                     } else {
                         text.push_str(&value);
                     }
@@ -1119,7 +1126,12 @@ impl<'s> Parser<'s, '_> {
             }
         }
         if let Some(length) = bytes {
-            return Ok(Expr::Bytes(length));
+            // Most are keys and data, and those are never kept.
+            let is_name = said.len() == length as usize
+                && said.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'/'))
+                && names_cryptography(&said);
+            let said = if is_name { said.as_str() } else { "" };
+            return Ok(Expr::Bytes(length, self.names.of(said)));
         }
         if parts.is_empty() || !text.is_empty() {
             parts.push(Expr::Text(self.names.of(&text)));
