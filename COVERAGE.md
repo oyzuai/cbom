@@ -381,7 +381,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program,
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.
-- Whether the signature of a Windows program or msi is right is not looked at.
+- The signature that a Windows program has in it is not read, and nothing says so.
+  That of an msi is shown as a file.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.

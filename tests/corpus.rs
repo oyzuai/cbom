@@ -1109,7 +1109,8 @@ the lists under the table say what is known to go wrong.
          - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
-         - Whether the signature of a Windows program or msi is right is not looked at.\n\
+         - The signature that a Windows program has in it is not read, and nothing says so.\n\
+         \x20 That of an msi is shown as a file.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
