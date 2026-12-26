@@ -7,6 +7,7 @@ mod checks;
 mod class;
 pub(super) mod dex;
 mod flow;
+mod libraries;
 mod mapping;
 mod names;
 mod parse;
@@ -139,6 +140,10 @@ pub(super) struct Later {
     /// Classes that are asked for an algorithm by a method that others could
     /// have given them, with the file that does.
     inherited: BTreeSet<(Name, String)>,
+    /// The libraries whose code was seen, and those that other code uses, with
+    /// the file that does.
+    present: BTreeSet<&'static str>,
+    used: BTreeSet<(&'static str, String)>,
 }
 
 /// An Android file, until it is known which mapping is about it.
@@ -550,6 +555,30 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
     ];
     // Others that take a name, by class and method.
     const OTHERS: &[(&str, &str, &str, &str)] = &[
+        (
+            "org/apache/commons/codec/digest/DigestUtils",
+            "<init>",
+            "MessageDigest",
+            "DigestUtils",
+        ),
+        (
+            "org/apache/commons/codec/digest/DigestUtils",
+            "getDigest",
+            "MessageDigest",
+            "DigestUtils.getDigest",
+        ),
+        (
+            "org/apache/commons/codec/digest/HmacUtils",
+            "<init>",
+            "Mac",
+            "HmacUtils",
+        ),
+        (
+            "org/apache/commons/codec/digest/HmacUtils",
+            "getInitializedMac",
+            "Mac",
+            "HmacUtils.getInitializedMac",
+        ),
         (
             "java/security/spec/ECGenParameterSpec",
             "<init>",
@@ -1883,10 +1912,19 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
+            let does = match libraries::is_same(self.class.name, &owner) {
+                true => None,
+                false => libraries::by_call(&owner, called),
+            };
+            for algorithm in does.into_iter().flatten() {
+                let symbol = libraries::symbol(&owner, called);
+                into.found(algorithm, None, self.seen(&symbol, line(*at)));
+            }
             if let Some(symbol) = plain_tls(&owner, called) {
                 into.found(tls(), None, self.seen(symbol, line(*at)));
             }
-            let asked = asks(&owner, called, call.kind, call.arguments.len());
+            let asked = asks(&owner, called, call.kind, call.arguments.len())
+                .filter(|_| !libraries::is_own(self.class.name, &owner));
             if let Some(mut asked) = asked.or_else(|| opens(&owner, called, call)) {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
@@ -2216,6 +2254,8 @@ impl<'a, 'b> Reading<'a, 'b> {
 
     /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
+        let own = source::library_of(&self.original(self.class.name));
+        into.java.present.extend(own);
         let within = self.libraries.map(|known| known.within(self.class.name));
         let within = within.unwrap_or_default();
         self.file.budget.spend(within.len() * self.cost());
@@ -2225,6 +2265,14 @@ impl<'a, 'b> Reading<'a, 'b> {
             .map(|name| Cow::Borrowed(library(name).unwrap_or(name)));
         let all: BTreeSet<_> = own.chain(within).collect();
         for name in all {
+            if self.evidence == Evidence::OwnCall && !libraries::is_told(&name) {
+                if let Some(library) = source::library_of(&name) {
+                    let used = (library, self.file.path.to_owned());
+                    if !into.java.used.contains(&used) && into.keep(used.1.len() + 64) {
+                        into.java.used.insert(used);
+                    }
+                }
+            }
             let last = name.rsplit('/').next().unwrap_or(&name);
             if let Some((algorithm, function)) = by_class(&name) {
                 into.found(algorithm, function, self.seen(last, None));
@@ -2234,7 +2282,14 @@ impl<'a, 'b> Reading<'a, 'b> {
         for (owner, name) in self.class.constants_used() {
             let own = self.libraries.and_then(|known| known.field(owner, name));
             let name = own.unwrap_or(name);
-            if !is_of_tink(&self.original(owner)) {
+            let owner = self.original(owner);
+            if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+                for algorithm in libraries::by_constant(&owner, name) {
+                    let symbol = libraries::symbol(&owner, name);
+                    into.found(algorithm, None, self.seen(&symbol, None));
+                }
+            }
+            if !is_of_tink(&owner) {
                 continue;
             }
             if let Some(algorithm) = tink_template(name) {
@@ -2770,6 +2825,14 @@ pub(super) fn finish(into: &mut Cryptography) {
     let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
+    for (library, path) in std::mem::take(&mut into.java.used) {
+        if !into.java.present.contains(library) {
+            into.missed(
+                &path,
+                format!("uses {library}, whose code is not here to be read"),
+            );
+        }
+    }
     for (class, path) in std::mem::take(&mut into.java.inherited) {
         if into.java.program.inherits(class, "getInstance", is_factory) {
             chosen(into, &path);

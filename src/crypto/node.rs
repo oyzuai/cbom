@@ -13,7 +13,7 @@ mod tokens;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm},
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
@@ -2173,55 +2173,6 @@ fn key_kind(name: &str) -> Vec<Algorithm> {
         _ => return token(name),
     };
     known.into_iter().collect()
-}
-
-/// The names of JSON Web Tokens, from RFC 7518 and those after it.
-fn token(name: &str) -> Vec<Algorithm> {
-    let with = |name: &str, detail: &str| {
-        let detail = curve(detail).or_else(|| detail.parse().ok().and_then(size));
-        named(name).map(|algorithm| algorithm.with(detail))
-    };
-    let plain = |name| named(name);
-    let all = match name {
-        "HS256" => [hmac("SHA256"), None],
-        "HS384" => [hmac("SHA384"), None],
-        "HS512" => [hmac("SHA512"), None],
-        "RS256" => [plain("RSASSA-PKCS1"), plain("SHA-256")],
-        "RS384" => [plain("RSASSA-PKCS1"), plain("SHA-384")],
-        "RS512" => [plain("RSASSA-PKCS1"), plain("SHA-512")],
-        "PS256" => [plain("RSASSA-PSS"), plain("SHA-256")],
-        "PS384" => [plain("RSASSA-PSS"), plain("SHA-384")],
-        "PS512" => [plain("RSASSA-PSS"), plain("SHA-512")],
-        "ES256" => [with("ECDSA", "P-256"), plain("SHA-256")],
-        "ES256K" => [plain("ECDSA-secp256k1"), plain("SHA-256")],
-        "ES384" => [with("ECDSA", "P-384"), plain("SHA-384")],
-        "ES512" => [with("ECDSA", "P-521"), plain("SHA-512")],
-        "EdDSA" => [plain("EdDSA"), None],
-        "Ed25519" => [plain("Ed25519"), None],
-        "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => [plain(name), None],
-        "RSA1_5" => [plain("RSAES-PKCS1"), None],
-        "RSA-OAEP" | "RSA-OAEP-256" | "RSA-OAEP-384" | "RSA-OAEP-512" => {
-            [plain("RSAES-OAEP"), None]
-        }
-        "ECDH-ES" => [plain("ECDH"), None],
-        "ECDH-ES+A128KW" => [plain("ECDH"), with("AES-KW", "128")],
-        "ECDH-ES+A192KW" => [plain("ECDH"), with("AES-KW", "192")],
-        "ECDH-ES+A256KW" => [plain("ECDH"), with("AES-KW", "256")],
-        "A128KW" => [with("AES-KW", "128"), None],
-        "A192KW" => [with("AES-KW", "192"), None],
-        "A256KW" => [with("AES-KW", "256"), None],
-        "A128GCM" | "A128GCMKW" => [with("AES-GCM", "128"), None],
-        "A192GCM" | "A192GCMKW" => [with("AES-GCM", "192"), None],
-        "A256GCM" | "A256GCMKW" => [with("AES-GCM", "256"), None],
-        "A128CBC-HS256" => [with("AES-CBC", "128"), hmac("SHA256")],
-        "A192CBC-HS384" => [with("AES-CBC", "192"), hmac("SHA384")],
-        "A256CBC-HS512" => [with("AES-CBC", "256"), hmac("SHA512")],
-        "PBES2-HS256+A128KW" => [plain("PBKDF2"), with("AES-KW", "128")],
-        "PBES2-HS384+A192KW" => [plain("PBKDF2"), with("AES-KW", "192")],
-        "PBES2-HS512+A256KW" => [plain("PBKDF2"), with("AES-KW", "256")],
-        _ => [None, None],
-    };
-    all.into_iter().flatten().collect()
 }
 
 /// The names of the Web Cryptography API, with what the object beside them says.

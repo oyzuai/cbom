@@ -376,6 +376,8 @@ pub(super) struct Unit {
     /// Where the check of certificates is turned off, or may be: the method, the
     /// line, what says so, and whether it is certain.
     pub unchecked: Vec<(u32, u32, Asked, bool)>,
+    /// What may be a constant, and the method and line it is in.
+    pub constants: Vec<(Id, u32, u32)>,
     /// Names of algorithms, and the class and line they are in.
     pub names: Vec<(Name, u32, u32)>,
     /// The class that the values from each number on are in.
@@ -416,6 +418,7 @@ impl Unit {
             + size_of_val(self.handles.as_slice())
             + size_of_val(self.imports.as_slice())
             + size_of_val(self.names.as_slice())
+            + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.spans.as_slice())
             + (size_of::<Variable>() + 8) * self.variables.len()
@@ -2025,13 +2028,27 @@ impl<'a> Parser<'a, '_> {
                     let known = self.scopes.iter().rev().find_map(|scope| scope.get(word));
                     match known {
                         Some(variable) => Node::Local(*variable),
-                        None => Node::Name(self.number_of(word)),
+                        None => {
+                            let name = self.number_of(word);
+                            return Ok(self.maybe_constant(word, Node::Name(name), line));
+                        }
                     }
                 }
             }
             _ => return Err(NOT_JAVA),
         };
         Ok(self.node(node))
+    }
+
+    fn maybe_constant(&mut self, word: &str, node: Node, line: u32) -> Id {
+        let id = self.node(node);
+        if word.starts_with(|c: char| c.is_ascii_uppercase())
+            && (word.contains(|c: char| c.is_ascii_digit())
+                || matches!(word, "ECDH_ES" | "EdDSA" | "RSA_OAEP"))
+        {
+            self.unit.constants.push((id, self.method, line));
+        }
+        id
     }
 
     /// `int[]::new`, `List<String>::size`: a type that can't be anything else,
@@ -2159,7 +2176,7 @@ impl<'a> Parser<'a, '_> {
                         }
                         _ => {
                             let name = self.number_of(word);
-                            self.node(Node::Field(value, name))
+                            self.maybe_constant(word, Node::Field(value, name), line)
                         }
                     };
                 }

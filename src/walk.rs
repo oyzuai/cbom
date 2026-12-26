@@ -591,6 +591,14 @@ impl Walk<'_, '_> {
             }
             return;
         }
+        if let Some(libraries) = archive::libraries(bytes) {
+            for (processor, library) in libraries.iter().flatten() {
+                self.inner(path, processor, None, &mut Cursor::new(library), depth);
+            }
+            if libraries.iter().all(Option::is_some) {
+                return;
+            }
+        }
         // The files that an Electron archive leaves out are in a folder beside it.
         let is_alone = !path.contains('/');
         let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);

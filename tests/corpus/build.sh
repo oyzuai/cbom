@@ -54,6 +54,9 @@ jar_of "$out/joined.jar" -C "$work/java/joined" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"
 jar_of "$out/checks.jar" -C "$work/java/checks" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/known" "$here/src/java/known/ex/Known.java"
+jar_of "$out/known.jar" -C "$work/java/known" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
@@ -124,6 +127,7 @@ zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c
 zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
+"$here/apple.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release
