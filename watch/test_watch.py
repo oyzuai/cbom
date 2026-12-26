@@ -314,16 +314,21 @@ class SignIn(unittest.TestCase):
         self.reached = [{"full_name": signin.REPOSITORY}]
         self.rules = [{"type": "pull_request", "ruleset_id": 1}, {"type": "update", "ruleset_id": 2}]
         self.ruleset = {"current_user_can_bypass": "never"}
+        self.tags = {**self.rule("only-owners-change-tags"), "id": 3, "current_user_can_bypass": "never"}
         patch = mock.patch.object(signin, "ask", self.ask)
         patch.start()
         self.addCleanup(patch.stop)
+
+    def rule(self, name):
+        return json.loads((watch.HERE / f"service/rules/{name}.json").read_text())
 
     def ask(self, path, bearer, body=None):
         self.asked.append((path, body))
         path = path.removeprefix(f"repos/{signin.REPOSITORY}/").split("?")[0]
         return {"installation": self.here, "installation/repositories": {"repositories": self.reached},
                 "app/installations/7/access_tokens": {"token": f"token-{len(self.asked)}"},
-                "rules/branches/main": self.rules, "rulesets/2": self.ruleset}[path]
+                "rules/branches/main": self.rules, "rulesets/2": self.ruleset, "rulesets/3": self.tags,
+                "rulesets": [{"id": 1, "target": "branch", "enforcement": "active"}, self.tags]}[path]
 
     def refused(self, why):
         with self.assertRaisesRegex(signin.Refused, why):
@@ -344,6 +349,22 @@ class SignIn(unittest.TestCase):
             self.asked = []
         self.rules = self.rules[:1]
         self.refused("no rule keeps the App from changing main")
+
+    def test_only_while_a_rule_keeps_it_off_tags(self):
+        some = {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}}
+        less = {"ref_name": {"include": ["~ALL"], "exclude": ["refs/tags/x"]}}
+        whole = self.tags
+        for change in ({"enforcement": "disabled"}, {"target": "branch"}, {"conditions": some}, {"conditions": less},
+                       {"rules": whole["rules"][:2]}, {"current_user_can_bypass": "exempt"}, {"current_user_can_bypass": None}):
+            self.tags = {**whole, **change}
+            self.asked = []
+            self.refused("from every tag")
+
+    def test_the_rules_only_exempt_owners(self):
+        owners = [{"actor_id": None, "actor_type": "OrganizationAdmin", "bypass_mode": "exempt"}]
+        for name in ("main", "tags"):
+            rule = self.rule(f"only-owners-change-{name}")
+            self.assertEqual((rule["enforcement"], rule["bypass_actors"]), ("active", owners))
 
     def test_an_app_that_can_do_or_reach_more(self):
         self.reached.append({"full_name": "oyzuai/platform"})

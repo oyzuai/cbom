@@ -2231,6 +2231,28 @@ impl<'a> Program<'a> {
         self.by_name.get(&(scope, *word)).copied()
     }
 
+    /// Whether the object that this key is written in has another key too.
+    pub fn has_beside(&self, key: u32, name: &[u8]) -> bool {
+        const NEAR: usize = 64;
+        if !self.has_word(name) {
+            return false;
+        }
+        let mut at = key;
+        for _ in 0..NEAR {
+            let Some(before) = at.checked_sub(1) else {
+                return false;
+            };
+            at = match self.kind(before) {
+                Some(Kind::Close) => self.pair(before),
+                Some(Kind::Open) => {
+                    return self.is_open(before, b"{") && self.property(before, name).0.is_some();
+                }
+                _ => before,
+            };
+        }
+        false
+    }
+
     /// Where the value of a property is, and whether something else that isn't
     /// known can take its place.
     pub fn property(&self, open: u32, name: &[u8]) -> (Option<(u32, u32)>, bool) {

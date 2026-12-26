@@ -4361,11 +4361,39 @@ fn names_in_scripts_are_followed_to_what_they_stand_for() {
             "SHA-256",
         ),
         ("require('tls').connect(a)", "TLS"),
+        // A key that is saved with a password.
+        (
+            "a.export({type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: b})",
+            "AES-CBC-256",
+        ),
+        (
+            "const {generateKeyPairSync: a} = require('crypto'); a('ed25519', {privateKeyEncoding: {passphrase: b, format: 'pem', cipher: 'des-ede3-cbc'}})",
+            "3DES-CBC",
+        ),
     ] {
         let (found, missed) = script("a.js", code);
         assert!(found.contains(&expected.to_owned()), "{code}: {found:?}");
         assert_eq!(missed, "null", "{code}");
     }
+    for (code, reason) in [
+        (
+            "require('crypto').createPrivateKey(a).export({cipher: b.c, passphrase: d})",
+            "chosen when it runs",
+        ),
+        (
+            "require('crypto').Certificate.verifySpkac(a)",
+            "its kind is not told",
+        ),
+    ] {
+        let (_, missed) = script("a.js", code);
+        assert!(missed.contains(reason), "{code}: {missed}");
+    }
+    // Without a password, `cipher` can be anything.
+    let (found, missed) = script(
+        "a.js",
+        "createHash; a({cipher: 'aes-256-cbc'}, {passphrase: b})",
+    );
+    assert_eq!((found.len(), &*missed), (0, "null"));
     let (found, missed) = script(
         "a.ts",
         "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
