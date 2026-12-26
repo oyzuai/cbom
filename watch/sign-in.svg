@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 270" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="On the server, the watch measures releases without a key. A separate user signs in as the GitHub App with a key for an hour, pushes a branch and opens a pull request. Rules for main and tags let only owners of the organization change them, so the App can't push or merge there, and a reviewer merges">
+  <style>
+    rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
+    text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
+    path { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#tip) }
+    .back { fill: #f8fafc; stroke: none }
+    .area { fill: none; stroke-dasharray: 5 4; stroke: #94a3b8 }
+    .person { fill: #fef3c7; stroke: #b45309 }
+    .rule { fill: #fee2e2; stroke: #b91c1c }
+    .no { stroke: #b91c1c; stroke-dasharray: 5 4 }
+  </style>
+  <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
+  <rect class="back" width="880" height="270"/>
+  <rect class="area" x="15" y="15" width="410" height="240" rx="8"/>
+  <text class="small" x="28" y="36">The server</text>
+  <rect class="area" x="455" y="15" width="410" height="240" rx="8"/>
+  <text class="small" x="468" y="36">oyzuai/cbom on GitHub</text>
+  <rect x="35" y="55" width="165" height="68" rx="6"/>
+  <text x="117" y="83" text-anchor="middle">cbom-watch</text>
+  <text class="small" x="117" y="103" text-anchor="middle">measures, has no key</text>
+  <rect x="240" y="55" width="165" height="68" rx="6"/>
+  <text x="322" y="83" text-anchor="middle">cbom-publish</text>
+  <text class="small" x="322" y="103" text-anchor="middle">has the App's key</text>
+  <path d="M200 89H238"/>
+  <rect x="475" y="55" width="165" height="68" rx="6"/>
+  <text x="557" y="83" text-anchor="middle">Branch and</text>
+  <text x="557" y="101" text-anchor="middle">pull request</text>
+  <path d="M405 89H473"/>
+  <rect class="person" x="680" y="55" width="165" height="68" rx="6"/>
+  <text x="762" y="83" text-anchor="middle">Reviewer</text>
+  <text class="small" x="762" y="103" text-anchor="middle">merges as an owner</text>
+  <path d="M640 89H678"/>
+  <rect class="rule" x="475" y="170" width="165" height="68" rx="6"/>
+  <text x="557" y="198" text-anchor="middle">Two rules</text>
+  <text class="small" x="557" y="218" text-anchor="middle">for main and every tag</text>
+  <rect x="680" y="170" width="165" height="68" rx="6"/>
+  <text x="762" y="209" text-anchor="middle">main and tags</text>
+  <path d="M762 123V168"/>
+  <path class="no" d="M322 123V204H473"/>
+  <text class="small" x="332" y="178">push or merge:</text>
+  <text class="small" x="332" y="194">refused</text>
+  <text class="small" x="35" y="150">Before every run it looks</text>
+  <text class="small" x="35" y="167">whether the rules are there,</text>
+  <text class="small" x="35" y="184">and stops if not.</text>
+</svg>

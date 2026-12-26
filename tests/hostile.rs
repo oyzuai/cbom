@@ -130,6 +130,8 @@ fn damaged_programs_of_c() {
     survives("c-darwin-arm64.zst", 3000);
     survives("c-windows-amd64.exe.zst", 1000);
     survives("libown.a", 2000);
+    survives("c-shipped.zst", 3000);
+    survives("c-source.tar", 3000);
 }
 
 #[test]
@@ -201,6 +203,46 @@ fn a_small_python_program_cannot_take_forever() {
             format!(
                 "{import}a0=\"a\"\n{}hashlib.new(a90000)",
                 each(100_000, &|n| format!("a{}=a{n}+a{n}\n", n + 1))
+            ),
+        ),
+        (
+            "names in C",
+            format!(
+                "import ctypes, os\nc=ctypes.CDLL(\"libcrypto.so\")\na0=os.name\n{}{}",
+                each(12, &|n| format!(
+                    "a{}=\"\"{}\n",
+                    n + 1,
+                    format!("+a{n}").repeat(60)
+                )),
+                each(60_000, &|_| "getattr(c,a12)(1)\n".to_owned())
+            ),
+        ),
+        (
+            "libraries in C",
+            format!(
+                "import ctypes, ctypes.util, os\n{}{}",
+                each(6, &|n| each(40, &|m| {
+                    format!(
+                    "a{}=ctypes.util.find_library(a{n}+\"{m}\")\na{}=ctypes.util.find_library(a{n})\n",
+                    n + 1,
+                    n + 1
+                )
+                })),
+                each(60_000, &|n| format!(
+                    "getattr(ctypes.CDLL(a6),os.environ[\"{n}\"])(1)\n"
+                ))
+            ),
+        ),
+        (
+            "functions in C by many names",
+            format!(
+                "import ctypes\n{}{}{}",
+                each(60, &|n| format!(
+                    "n=\"f{n}\"\nl=ctypes.CDLL(\"{n}\").a{n}\n"
+                )),
+                each(60, &|n| format!("l=ctypes.cdll[\"a{n}\"]\nt=(n,l)\n")),
+                each(20_000, &|_| "ctypes.CFUNCTYPE(None)(t)(1)\nl[n](1)\n"
+                    .to_owned())
             ),
         ),
         (
@@ -848,12 +890,12 @@ fn a_method_that_cannot_be_read_is_named() {
         (
             "System.Security.Cryptography",
             "HashAlgorithm",
-            "chosen by its name",
+            "chooses an algorithm by its name",
         ),
         (
             "System.Security.Cryptography",
             "Shiny",
-            "Shiny, which is not known",
+            "Shiny.Create is not known",
         ),
     ] {
         let bytes = Assembly {
@@ -873,6 +915,77 @@ fn a_method_that_cannot_be_read_is_named() {
         ..Assembly::default()
     };
     is_reported("a.dll", &half.build(), "not understood to the end");
+}
+
+#[test]
+fn a_dotnet_that_nobody_checked_is_reported() {
+    let state_of = |made_for| {
+        let bytes = Assembly {
+            made_for: Some(made_for),
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    assert_eq!(state(&state_of(11)), "covered");
+    let newer = state_of(99);
+    assert_eq!(state(&newer), "partial");
+    assert!(
+        unread(&newer).contains("compiled for .NET 99.0, and"),
+        "{newer}"
+    );
+    let runs = |version: &str| {
+        let folder = format!("shared/Microsoft.NETCore.App/{version}");
+        let library = format!("{folder}/System.Security.Cryptography.dll");
+        let bytes = Assembly::default().build();
+        let answer = scan("dotnet.zip", &zip(&[(&library, &bytes)]), Limits::default());
+        let record = &answer["detectors"][0];
+        format!(
+            "{} {} {}",
+            record["state"], record["reason"], record["parts"]
+        )
+    };
+    assert_eq!(runs("11.0.1"), "\"covered\" null null");
+    for (version, state, reason) in [
+        ("11.0.900", "covered", "is .NET 11.0.900, and of that line"),
+        ("8.0.30", "covered", "is .NET 8.0.30, and that line isn't"),
+        ("99.0.0-rc.1", "partial", "is .NET 99.0.0, and only"),
+    ] {
+        let said = runs(version);
+        let starts = said.starts_with(&format!("\"{state}\""));
+        assert!(starts && said.contains(reason), "{said}");
+    }
+}
+
+/// The report says which call it is, so someone can go and look.
+#[test]
+fn a_dotnet_call_that_says_too_little_is_named() {
+    let call = |space, kind, member, signature| {
+        let bytes = Assembly {
+            uses: (space, kind),
+            member,
+            signature,
+            ..Assembly::default()
+        };
+        scan("a.dll", &bytes.build(), Limits::default())
+    };
+    let cryptography = "System.Security.Cryptography";
+    let certificates = "System.Security.Cryptography.X509Certificates";
+    let ecb = call(cryptography, "SymmetricAlgorithm", "EncryptEcb", &[]);
+    assert!(
+        ecb.to_string().contains("uses ECB with a cipher that is"),
+        "{ecb}"
+    );
+    assert_eq!(state(&ecb), "covered");
+    // Two arguments: the format, and a password. One is without.
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 2]);
+    assert!(
+        unread(&export).contains(".NET's X509Certificate.Export can protect"),
+        "{export}"
+    );
+    let export = call(certificates, "X509Certificate", "Export", &[0x20, 1]);
+    assert_eq!(state(&export), "covered");
+    let mac = call(cryptography, "CryptographicOperations", "HmacData", &[]);
+    assert!(mac["findings"].to_string().contains("HMAC"), "{mac}");
 }
 
 #[test]
@@ -2235,6 +2348,15 @@ fn java_names_that_lead_everywhere_end_somewhere() {
             )),
         ),
         (
+            "given.java",
+            body(&many(8_000, &|index| {
+                format!(
+                    "List<String> w{index} = new ArrayList<>(); w{index}.add(\"openssl\");\
+                     g(w{index}); new ProcessBuilder(w{index}).command().add(\"md5\");"
+                )
+            })),
+        ),
+        (
             "either.java",
             body(&format!(
                 "new ProcessBuilder({}\"a\");",
@@ -2292,6 +2414,9 @@ fn csharp_source_is_read_as_csharp_reads_it() {
         ("ECDsa.Create(ECCurve.NamedCurves.nistP384);", &["ECDSA-P-384"]),
         ("var a = Aes.Create(); a.Mode = CipherMode.ECB;", &["AES", "AES-ECB"]),
         ("var a = new AesManaged { Mode = CipherMode.CFB };", &["AES", "AES-CFB"]),
+        ("var a = Aes.Create(); a.EncryptEcb(d, PaddingMode.None);", &["AES", "AES-ECB"]),
+        ("var a = Aes.Create(); a.TryDecryptCbc(d, d, d, out int n);", &["AES", "AES-CBC"]),
+        ("CryptographicOperations.HmacData(HashAlgorithmName.SHA256, d, d);", &["HMAC-SHA-256", "SHA-256"]),
         ("var (a, b) = (d, d); if (a is byte[] c && c.Length < 3) MD5.Create();", &["MD5"]),
         ("bool a = G < 1 && 2 > (d.Length); MD5.Create();", &["MD5"]),
         ("G<int, List<string>>(d); SHA1.Create();", &["SHA-1"]),
@@ -3722,6 +3847,220 @@ fn unknown_parts_of_a_signature_give_one_reason() {
     }
 }
 
+/// A certificate as DER.
+fn certificate() -> Vec<u8> {
+    let mut packed = Vec::new();
+    let archive = built("keys.tar.gz");
+    let mut archive = flate2::read::GzDecoder::new(&archive[..]);
+    archive.read_to_end(&mut packed).unwrap();
+    let mut blocks = packed.chunks(512);
+    blocks
+        .find(|block| block.starts_with(b"./ec.der\0"))
+        .unwrap();
+    let certificate = blocks.next().unwrap();
+    // It says how long it is, which is more than 255.
+    let size = 4 + usize::from(u16::from_be_bytes([certificate[2], certificate[3]]));
+    certificate[..size].to_vec()
+}
+
+/// A value that says how long it is.
+fn closed(tag: u8, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() as u32).to_be_bytes();
+    [&[tag, 0x84], &size[..], content].concat()
+}
+
+/// One that ends with two zeros instead (BER).
+fn open(tag: u8, content: &[u8]) -> Vec<u8> {
+    [&[tag, 0x80], content, &[0, 0]].concat()
+}
+
+/// A program for a Mac with this in its signature.
+fn signed_with(message: &[u8]) -> Vec<u8> {
+    let size = message.len() as u32;
+    let mut program = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 16, 0, 0]
+        .iter()
+        .chain(&[0x1d, 16, 48, size + 28])
+        .flat_map(|number| number.to_le_bytes())
+        .collect::<Vec<_>>();
+    let block = [
+        0xfade_0cc0,
+        size + 28,
+        1,
+        0x10000,
+        20,
+        0xfade_0b01,
+        size + 8,
+    ];
+    program.extend(block.iter().flat_map(|number: &u32| number.to_be_bytes()));
+    [&program, message].concat()
+}
+
+/// The fingerprints of what was found.
+fn certificates(answer: &Value) -> Vec<String> {
+    let findings = answer["findings"].to_string();
+    let found = findings.split("\"fingerprint\":\"").skip(1);
+    found.map(|rest| rest[..64].to_owned()).collect()
+}
+
+/// Apple's signatures and many key stores don't say how long their outer parts
+/// are. Those end with two zeros.
+#[test]
+fn a_key_store_with_open_lengths_is_read() {
+    let keys = &certificate()[..];
+    let texts = |size: usize| {
+        let parts = keys.chunks(size).flat_map(|part| closed(4, part));
+        parts.collect::<Vec<_>>()
+    };
+    let whole = open(0x30, &open(0xa0, &open(0x30, keys)));
+    // A text can be in parts, too.
+    let one = open(0x30, &open(0x24, &texts(keys.len())));
+    let many = open(0x30, &open(0x24, &texts(100)));
+    // And those as well, and what is in them can be open again.
+    let deep = open(0x30, &open(0x24, &open(0x24, &texts(100))));
+    let again = open(0x30, &open(0x24, &closed(4, &many)));
+    let real = certificates(&scan("a.p7b", &closed(0x30, keys), Limits::default()));
+    for store in [&whole, &one, &many, &deep, &again] {
+        let answer = scan("a.p7b", store, Limits::default());
+        assert_eq!(certificates(&answer), real, "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+        // One that doesn't end.
+        let answer = scan("a.p7b", &store[..store.len() - 2], Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+}
+
+/// One certificate that is found must not hide that another could not be.
+#[test]
+fn a_certificate_behind_a_part_that_is_wrong_is_told() {
+    let first = certificate();
+    let mut second = first.clone();
+    *second.last_mut().unwrap() ^= 1;
+    let both = |second: &[u8]| closed(0x30, &[&first, second].concat());
+    let text = |content: &[u8]| closed(4, content);
+    let (start, end) = second.split_at(10);
+    let wrong = |start: &[u8]| both(&[start, &second].concat());
+    let mut deep = second.clone();
+    for _ in 0..30 {
+        deep = closed(0x30, &deep);
+    }
+    // At the last level is a text whose second part is an open one.
+    let behind = |levels: usize| {
+        let inner = text(&[&[0x30, 0][..], &open(0x30, &second)].concat());
+        (0..levels).fold(inner, |inner, _| closed(0x30, &inner))
+    };
+    // The key and what it is signed with are in pieces.
+    let bits = {
+        let body = &second[4..];
+        let size = 4 + usize::from(u16::from_be_bytes([body[2], body[3]]));
+        let (inner, rest) = body.split_at(size);
+        let (kind, signed) = rest.split_at(2 + usize::from(rest[1]));
+        let (one, two) = signed[3..].split_at(9);
+        let pieces = [[&[0], one].concat(), [&[0], two].concat()];
+        let pieces = pieces.map(|piece| closed(3, &piece)).concat();
+        closed(0x30, &[inner, kind, &open(0x23, &pieces)].concat())
+    };
+    let stores = [
+        ("both", 2, both(&second)),
+        (
+            "nested",
+            2,
+            both(&closed(0x24, &closed(0x24, &text(&second)))),
+        ),
+        (
+            "deep",
+            2,
+            both(&closed(0x24, &closed(0x30, &closed(0x24, &text(&second))))),
+        ),
+        (
+            "two texts",
+            2,
+            both(&closed(0x24, &[text(&[5, 0]), text(&second)].concat())),
+        ),
+        (
+            "nested pieces",
+            2,
+            both(&open(0x24, &[text(start), open(0x24, &text(end))].concat())),
+        ),
+        (
+            "another part between",
+            1,
+            both(&open(0x24, &[text(start), vec![5, 0], text(end)].concat())),
+        ),
+        (
+            "a text that begins like another",
+            1,
+            both(&closed(0x24, &[text(&[0x30, 5]), text(&second)].concat())),
+        ),
+        ("22 levels, open behind another", 1, both(&behind(22))),
+        ("23 levels, open behind another", 1, both(&behind(23))),
+        ("bits", 2, both(&bits)),
+        ("no end", 1, wrong(&[0x30, 0x80, 5, 0])),
+        ("an open number", 1, wrong(&[4, 0x80, 1, 0, 0])),
+        ("too long", 1, wrong(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff])),
+        ("a long tag", 2, wrong(&[0x3f, 0x80, 0x01, 2, 5, 0])),
+        ("too deep", 1, both(&deep)),
+        (
+            "too deep in texts",
+            1,
+            both(&(0..30).fold(second.clone(), |inner, _| closed(0x30, &text(&inner)))),
+        ),
+    ];
+    for (what, count, store) in &stores {
+        for (name, bytes) in [("a.p7b", store.clone()), ("tool", signed_with(store))] {
+            let answer = scan(name, &bytes, Limits::default());
+            let found = certificates(&answer).len();
+            let told = unread(&answer).contains("a part of it could not be read");
+            // It can be a program without code, which is told for itself.
+            assert_eq!(told, *count == 1, "{what} in {name}: {answer}");
+            assert!(found >= *count, "{what} in {name}: {answer}");
+        }
+    }
+}
+
+/// A text that begins like a structure by chance is no part that is missing.
+#[test]
+fn any_bytes_beside_a_certificate_are_no_part_of_it() {
+    let mut digest = [7; 32];
+    (digest[0], digest[1]) = (0x30, 9);
+    for text in [closed(4, &digest), closed(0x24, &closed(4, b"some text"))] {
+        let store = closed(0x30, &[certificate(), text].concat());
+        let answer = scan("a.p7b", &store, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn structures_that_ask_for_much_end_soon() {
+    const MB: usize = 1 << 20;
+    let around = |start: &[u8], levels: usize, inner: &[u8]| {
+        let ends = vec![0; levels * start.len()];
+        [&start.repeat(levels), inner, &ends].concat()
+    };
+    let wide = around(&[0x30, 0x80], 23, &[5, 0].repeat(8 * MB - 100));
+    // Each text holds the next one, and all are kept while the last is read.
+    let mut copies = closed(4, &vec![0; 40 * MB]);
+    for _ in 0..25 {
+        copies = [&[0x30, 0][..], &open(0x24, &closed(4, &copies))].concat();
+    }
+    let stores = [
+        [0x30, 0x80].repeat(4 * MB),
+        around(&[0x30, 0x80], MB, &[]),
+        around(&[0x30, 0x80], 60, &[5, 0].repeat(4 * MB)),
+        open(0x30, &[0x24, 0x80, 0, 0].repeat(2 * MB)),
+        open(0x30, &open(0x24, &[4, 1, 0x30].repeat(4 * MB))),
+        open(0x30, &[4, 1, 0x30].repeat(4 * MB)),
+        wide,
+        copies,
+    ];
+    for (index, store) in stores.iter().enumerate() {
+        let start = Instant::now();
+        is_cheap("a.p7b", store);
+        is_cheap("tool", &signed_with(store));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(8), "{index}: {took:?}");
+    }
+}
+
 #[test]
 fn a_profile_is_one_to_its_end() {
     let dex = Dex::default().build();
@@ -4128,11 +4467,39 @@ fn names_in_scripts_are_followed_to_what_they_stand_for() {
             "SHA-256",
         ),
         ("require('tls').connect(a)", "TLS"),
+        // A key that is saved with a password.
+        (
+            "a.export({type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: b})",
+            "AES-CBC-256",
+        ),
+        (
+            "const {generateKeyPairSync: a} = require('crypto'); a('ed25519', {privateKeyEncoding: {passphrase: b, format: 'pem', cipher: 'des-ede3-cbc'}})",
+            "3DES-CBC",
+        ),
     ] {
         let (found, missed) = script("a.js", code);
         assert!(found.contains(&expected.to_owned()), "{code}: {found:?}");
         assert_eq!(missed, "null", "{code}");
     }
+    for (code, reason) in [
+        (
+            "require('crypto').createPrivateKey(a).export({cipher: b.c, passphrase: d})",
+            "chosen when it runs",
+        ),
+        (
+            "require('crypto').Certificate.verifySpkac(a)",
+            "its kind is not told",
+        ),
+    ] {
+        let (_, missed) = script("a.js", code);
+        assert!(missed.contains(reason), "{code}: {missed}");
+    }
+    // Without a password, `cipher` can be anything.
+    let (found, missed) = script(
+        "a.js",
+        "createHash; a({cipher: 'aes-256-cbc'}, {passphrase: b})",
+    );
+    assert_eq!((found.len(), &*missed), (0, "null"));
     let (found, missed) = script(
         "a.ts",
         "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
@@ -4751,6 +5118,439 @@ fn data_of_a_system_is_known_by_more_than_its_name() {
         let answer = scan("root.tar", &bytes, Limits::default());
         assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
     }
+}
+
+/// The names of what a source file asks for, with the function that does.
+fn asked(name: &str, source: &str) -> Vec<String> {
+    let answer = scan(name, source.as_bytes(), Limits::default());
+    let mut out = Vec::new();
+    for finding in answer["findings"]["cryptography"].as_array().unwrap() {
+        for place in finding["occurrences"].as_array().unwrap() {
+            if place["evidence"] == "source" {
+                let caller = place["caller"].as_str().unwrap_or("-");
+                let name = finding["name"].as_str().unwrap();
+                out.push(format!("{name} {caller} {}", place["line"]));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn source_of_c_is_read_as_a_compiler_would() {
+    for (source, expected) in [
+        ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        // Not code.
+        ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
+        ("const EVP_MD *EVP_md5(void);", &[]),
+        ("#if 0\nint f() { EVP_md5(); }\n#endif\nint x;", &[]),
+        ("#if 0\n#else\nint f() { EVP_md5(); }\n#endif", &["MD5 f 3"]),
+        // A type, a size and a name of the project's own.
+        ("int f() { MD5_CTX c; use(MD5_DIGEST_LENGTH, sha256sum); }", &[]),
+        // Handed on, and in a table.
+        ("int f() { return use(EVP_md5); }", &["MD5 f 1"]),
+        ("struct a b[] = {\n{ 1, EVP_md5 } };", &["MD5 - 2"]),
+        // Both sides of a choice, whose braces only fit one at a time.
+        (
+            "void f() {\n#ifdef A\nif (a) { EVP_md5();\n#else\nif (b) { EVP_sha1();\n#endif\n} }\nvoid g() { EVP_sha256(); }",
+            &["MD5 f 3", "SHA-1 f 5", "SHA-256 g 8"],
+        ),
+        // Names and values that come from elsewhere in the file.
+        (
+            "#define NAME \\\n \"aes-128\" /* */ \"-cbc\"\nint f() { EVP_get_cipherbyname(NAME); }",
+            &["AES-CBC-128 f 3"],
+        ),
+        (
+            "static const char name[] = \"sha256\";\nint f() { EVP_get_digestbyname(name); }",
+            &["SHA-256 f 2"],
+        ),
+        (
+            "int f(int a) { EVP_get_digestbyname(a ? \"md5\" : \"sha1\"); }",
+            &["MD5 f 1", "SHA-1 f 1"],
+        ),
+        ("int f() { gcry_md_open(&h, GCRY_MD_SHA256, 0); }", &["SHA-256 f 1"]),
+        ("int f() { EVP_PKEY_Q_keygen(0, 0, \"EC\", \"P-256\"); }", &["EC-P-256 f 1"]),
+        ("int f() { EC_KEY_new_by_curve_name(NID_X9_62_prime256v1); }", &["EC-P-256 f 1"]),
+        ("#include <nettle/sha2.h>\nint f() { sha256_init(&c); }", &["SHA-256 f 2"]),
+        // Names of functions, however they are declared.
+        (
+            "namespace a { struct B { int c() { EVP_md5(); } }; }",
+            &["MD5 a::B::c 1"],
+        ),
+        (
+            "a::B::~B() noexcept(true) { EVP_md5(); }",
+            &["MD5 a::B::~B 1"],
+        ),
+        (
+            "extern \"C\" { __attribute__((used)) API(int) f(int a) { EVP_md5(); } }",
+            &["MD5 f 1"],
+        ),
+        // The project's own.
+        (
+            "void sha256_transform(int *a) {\n}",
+            &["SHA-256 sha256_transform 1"],
+        ),
+        (
+            "int k[] = {\n0x428a2f98, 0x71374491,\n0xb5c0fbcf, 0xe9b5dba5 };",
+            &["SHA-256 - 2"],
+        ),
+        ("auto a = R\"x(\" EVP_md5() )\" )x\"; int f() { EVP_sha1(); }", &["SHA-1 f 1"]),
+    ] {
+        assert_eq!(asked("a.cpp", source), expected, "{source}");
+    }
+    for (source, reason) in [
+        (
+            "int f(char *a) { EVP_get_digestbyname(a); }",
+            "when it runs",
+        ),
+        ("int f() { /* EVP_md5(); }", "ends in the middle"),
+        ("CryptoPP::SHA256 hash;", "Crypto++"),
+    ] {
+        let answer = scan("a.cpp", source.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    // Another language with the same ending.
+    let answer = scan("a.m", b"x = md5('a');", Limits::default());
+    assert_eq!(state(&answer), "not-covered", "{answer}");
+}
+
+#[test]
+fn source_that_never_ends_ends_somewhere() {
+    let many = 300_000;
+    let long = "a".repeat(1_000_000);
+    for text in [
+        "EVP_get_digestbyname(".repeat(many),
+        "{".repeat(many),
+        "void f() {".repeat(many),
+        "#if 1\n{".repeat(many),
+        "#if 0\n".repeat(many),
+        "a(".repeat(many) + "{",
+        "API(a) ".repeat(many) + "{",
+        "#define A B B B B B B B B\n#define B A A A A A A A A\n".to_owned()
+            + &"void f() { EVP_get_digestbyname(A); }\n".repeat(many / 4),
+        "0x428a2f98,".repeat(many),
+        "x = ".repeat(many),
+        // Long names, which each use inside of them has.
+        format!("void {long}() {{ {} }}", "MD5_Init(&c); ".repeat(many / 4)),
+        format!(
+            "namespace {long} {{ {} }}",
+            "void MD5_Init() {} ".repeat(many / 4)
+        ),
+        format!("namespace {} {{ ", &long[..900]).repeat(5000) + &"void f() {} ".repeat(many / 4),
+        // Many tokens, and many sides of what is open.
+        ";".repeat(20_000_000),
+        format!(
+            "int f() {{ {} {}",
+            "{".repeat(9_000),
+            "\n#if 0\n#endif".repeat(many)
+        ),
+        format!(
+            "int f() {{ {} {}",
+            "{".repeat(9_000),
+            "\n#if 1".repeat(many)
+        ),
+    ] {
+        is_cheap("a.c", text.as_bytes());
+    }
+}
+
+/// Each of these builds, and calls it.
+#[test]
+fn no_way_to_write_a_function_hides_what_it_calls() {
+    let call = "g(EVP_md5());";
+    let body = |body| format!("#define BODY(x) {{ x }}\nint f(int n) {body}");
+    let begin = |body| format!("#define BEGIN {{\n#define END }}\nint f(int n) BEGIN {body} END");
+    for (name, text) in [
+        (
+            "a.c",
+            format!("int f() {{\n#ifdef NEVER\n}}\n#endif\n{call} }}"),
+        ),
+        ("a.c", format!("int f() <% {call} %>")),
+        ("a.c", format!("int f() ??< {call} ??>")),
+        (
+            "a.c",
+            format!("#define BEGIN {{\n#define END }}\nint f() BEGIN {call} END"),
+        ),
+        (
+            "a.c",
+            format!("int f() {{\n#if 0\n#elifdef OLD\n{call}\n#endif\n}}"),
+        ),
+        (
+            "a.c",
+            format!("int f() {{\n#if 0\n#elifndef NEW\n{call}\n#endif\n}}"),
+        ),
+        (
+            "a.c",
+            format!("%:if 0\n%:else\nint f() {{ {call} }}\n%:endif"),
+        ),
+        (
+            "a.c",
+            "int f() {\n#ifdef NEVER\n}\n#endif\nif (x) g(1); else EVP_md5(); }".into(),
+        ),
+        ("a.c", begin("EVP_md5(); return 0;")),
+        ("a.c", begin("(void)EVP_md5();")),
+        ("a.c", begin("if (UNLIKELY(n)) EVP_md5();")),
+        ("a.c", begin("return CAST(const EVP_MD *) EVP_md5();")),
+        ("a.c", begin("__extension__ EVP_md5();")),
+        // Functions that are handed on, and have no `_`.
+        (
+            "a.c",
+            "int f() { hash *h = MD5; return h(d, n, o); }".into(),
+        ),
+        ("a.c", "static hash *table[] = { SHA1, MD5 };".into()),
+        ("a.c", "int f() { return run(MD5); }".into()),
+        ("a.c", "static void *p = (void *)&MD5;".into()),
+        (
+            "a.cpp",
+            "namespace a { static H h(k * MD5_Init(&c)); }".into(),
+        ),
+        (
+            "a.cpp",
+            "namespace a { static H h(AS(const void *) EVP_md5()); }".into(),
+        ),
+        // Braces that are in another file, or in one macro.
+        ("a.c", body("BODY(int a = n; a * MD5_Init(&c); return a;)")),
+        (
+            "a.c",
+            body("BODY(int a = n; ok && MD5_Init(&c); return a;)"),
+        ),
+        ("a.c", body("BODY(int a = n; a * MD5_Init(c); return a;)")),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(&c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int ok = n; ok && MD5_Init(&c); return ok; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5_Init(c); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5(d, 2 * n, o); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(at(*c) * 1); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("\n#include \"open.inc\"\nint a = n; a * MD5_Init(&c);\n#include \"close.inc\""),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; EACH(i, n) MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s->o, s->c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(size * of(c)); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5(d, n - 2 * n, o); return a; CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(reinterpret_cast<MD5_CTX *>(p)); CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(as<MD5_CTX *>(p)); CLOSE"),
+        ),
+        (
+            "a.c",
+            "#define HASH MD5\nint f() { return HASH(d, 1, o); }".into(),
+        ),
+        ("a.c", "int f(hash *h) { return MD5 == h; }".into()),
+        // Compilers put lines together before they look at anything.
+        ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
+        ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
+        ("a.c", format!("int f() {{ /* a *\\\n/ {call} /* b */ }}")),
+        ("a.c", format!("int f() {{ /* a *\\\r\n/ {call} /* b */ }}")),
+        (
+            "a.c",
+            "int f(int n) <\\\n% if (UNLIKELY(n)) EVP_md5(); %\\\n>".into(),
+        ),
+        ("a.cpp", "static H h(EVP_md5());".into()),
+        ("a.cpp", "static H h(EVP_md5);".into()),
+        (
+            "a.cpp",
+            format!(
+                "const EVP_MD *m = {}EVP_md5(){};",
+                "(".repeat(40),
+                ")".repeat(40)
+            ),
+        ),
+        ("a.cpp", format!("std::vector<::app::Key> f() {{ {call} }}")),
+    ] {
+        let answer = scan(name, text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "MD5"), "{text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    // What only declares it is no use of it.
+    for text in [
+        "const EVP_MD *EVP_md5(void);",
+        "API(const EVP_MD *) EVP_md5(void);",
+        "struct Table { const EVP_MD *(*EVP_md5)(void); };",
+        "extern \"C\" { int MD5_Init(MD5_CTX *c); }",
+        "namespace a { class MD5 { MD5(); ~MD5(); }; }",
+        "class MD5 { public: MD5(); }; inline MD5::MD5(); MD5::~MD5();",
+        "typedef enum hash { MD5, SHA1 } hash;",
+        "typedef int (*MD5_Init)(void *c);",
+        "int MD5_Init(MD5_CTX *); int MD5_Final(unsigned char *out, MD5_CTX *c);",
+        "unsigned char *MD5(const unsigned char *d, size_t n, unsigned char *out);",
+        "int EVP_md5(int (*each)(void *, int), ...);",
+        "int EVP_md5(MD5_CTX *c __attribute__((unused)), key (*each)(void), char name[2 * 8]);",
+        "int EVP_md5(const Text &text = get(1) + 2, std::function<void(int)> each = nullptr);",
+        "int f(int MD5) { return p->MD5 + a.MD5 + Hash::MD5; }",
+        "__attribute__((cold)) extern int MD5_Init(MD5_CTX *c);",
+        "[[nodiscard]] static inline std::vector<int> a::MD5(const Text &text);",
+    ] {
+        let answer = scan("a.h", text.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "MD5"), "{text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+}
+
+#[test]
+fn source_that_compilers_read_in_two_ways_says_so() {
+    let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
+    let answer = scan("a.cpp", raw.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    for text in [
+        "#define H(x) EVP_##x()\nint f() { g(H(md5)); }",
+        "#define H(x) x##_sha256()\nint f() { g(H(EVP)); }",
+        "#define R\nint f() { const char *s = R\"x(\";\ng(EVP_md5()); //)x\";\n}",
+        "int f() { h(\"a??/\"); g(EVP_md5()); h(\"\"); }",
+        "#ifdef NEVER\n}\n#endif\nLIKELY MD5_Init(b * c);",
+    ] {
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{text}: {answer}");
+    }
+}
+
+#[test]
+fn names_in_source_and_programs_are_safe_to_show() {
+    let source = "int f\u{202e}evil\u{202c}() { g(EVP_md5()); }";
+    let answer = scan("a.c", source.as_bytes(), Limits::default());
+    assert!(finds(&answer, "MD5"));
+    let table = line_table(1, "\u{1b}[2J\u{202e}evil\0\0".as_bytes(), 1);
+    let program = scan("a", &with_lines(&table), Limits::default());
+    for answer in [answer, program] {
+        let answer = answer.to_string();
+        assert!(answer.contains("evil"), "{answer}");
+        assert!(
+            !answer.contains('\u{202e}') && !answer.contains("\\u001b"),
+            "{answer}"
+        );
+    }
+}
+
+/// The program that is planted with its lines, with another table of them.
+fn with_lines(table: &[u8]) -> Vec<u8> {
+    let mut program = built("c-shipped.zst");
+    let number = |program: &[u8], at: usize| {
+        u64::from_le_bytes(program[at..at + 8].try_into().unwrap()) as usize
+    };
+    let half = |program: &[u8], at: usize| {
+        usize::from(u16::from_le_bytes(program[at..at + 2].try_into().unwrap()))
+    };
+    let (sections, count, names) = (number(&program, 40), half(&program, 60), half(&program, 62));
+    let names = number(&program, sections + names * 64 + 24);
+    let section = (0..count).map(|index| sections + index * 64).find(|at| {
+        let name = u32::from_le_bytes(program[*at..at + 4].try_into().unwrap()) as usize;
+        program[names + name..].starts_with(b".debug_line\0")
+    });
+    let (section, end) = (section.unwrap(), program.len() as u64);
+    // Not packed, and behind everything else.
+    program[section + 8..section + 16].fill(0);
+    program[section + 24..section + 32].copy_from_slice(&end.to_le_bytes());
+    program[section + 32..section + 40].copy_from_slice(&(table.len() as u64).to_le_bytes());
+    program.extend(table);
+    program
+}
+
+/// A table of DWARF 5 with this many files, whose bytes are a name and the
+/// number of a folder, that goes over all addresses as often as it's told.
+fn line_table(files: u32, names: &[u8], rounds: usize) -> Vec<u8> {
+    let mut count = Vec::new();
+    let mut rest = files;
+    while rest > 127 {
+        count.push(rest as u8 | 128);
+        rest >>= 7;
+    }
+    count.push(rest as u8);
+    // One folder, `.`. Without a folder a name has one byte, which is no text.
+    let form: &[u8] = if files == 1 {
+        &[2, 1, 8, 2, 15]
+    } else {
+        &[1, 1, 11]
+    };
+    let sizes = [1, 1, 1, 0xfb, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
+    let header = [&sizes[..], &[1, 1, 8, 1, b'.', 0], form, &count, names].concat();
+    let mut round = vec![4, 0, 0, 9, 2];
+    round.extend(1_u64.to_le_bytes());
+    // A row, one far behind it, and the end.
+    round.extend([1, 2, 0x80, 0x80, 0x80, 0x80, 1, 1, 0, 1, 1]);
+    let mut body = vec![5, 0, 8, 0];
+    body.extend((header.len() as u32).to_le_bytes());
+    body.extend(header);
+    body.extend(round.repeat(rounds));
+    [&(body.len() as u32).to_le_bytes()[..], &body].concat()
+}
+
+#[test]
+fn tables_of_lines_that_ask_for_much_end_soon() {
+    let long = [&vec![b'a'; 4000][..], &[0, 0]].concat();
+    for table in [
+        // A byte for each file, and a hundred in memory.
+        line_table(1_000_000, &vec![1; 1_000_000], 1),
+        line_table(40_000_000, &vec![1; 40_000_000], 1),
+        line_table(1, &long, 1_000_000),
+        // More than any header may have, in one that doesn't say so.
+        vec![0xff; 1_000_000],
+    ] {
+        let mut program = with_lines(&table);
+        // A large file may ask for more.
+        program.resize(program.len() + 50_000_000, 0);
+        let said = is_cheap("a", &program);
+        assert!(!said.contains("too much work"), "{said}");
+    }
+}
+
+#[test]
+fn a_choice_that_source_only_tells_in_part_is_reported() {
+    let state_of = |code: &str| {
+        let answer = scan("a.c", code.as_bytes(), Limits::default());
+        assert!(finds(&answer, "SHA-384"), "{answer}");
+        state(&answer).to_owned()
+    };
+    let used = "return EVP_get_digestbyname(name); }";
+    let rest = "const char *name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {rest} {used}")), "covered");
+    let empty = "const char *name = NULL; name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {empty} {used}")), "covered");
+    // Settings can change it, or a caller of another function gives it.
+    let other = format!("int f() {{ {rest} name = setting(\"hash\"); {used}");
+    assert_eq!(state_of(&other), "partial");
+    let given = format!("int f(const char *name) {{ {used} int g() {{ {rest} }}");
+    assert_eq!(state_of(&given), "partial");
+    let many = "name = \"SHA384\"; ".repeat(9);
+    assert_eq!(state_of(&format!("int f() {{ {many} {used}")), "partial");
 }
 
 fn finds(answer: &Value, name: &str) -> bool {
@@ -5744,6 +6544,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let answer = scan("app", &wide(letters), Limits::default());
         assert!(unread(&answer).contains("same bytes"), "{answer}");
     }
+    let answer = scan("app", &shared, Limits::default());
+    assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
     let small = vec![r#"{"":0}"#; 2_000_000].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
@@ -6334,4 +7136,215 @@ fn source_that_is_all_numbers_is_cheap() {
         let said = is_cheap("a.py", format!("a = [{all}]").as_bytes());
         assert!(said.contains("read completely"), "{said}");
     }
+}
+
+/// A program that Dart compiled, with these texts in it.
+fn dart(texts: &[u8]) -> Vec<u8> {
+    dart_with(&[], texts)
+}
+
+/// The same with functions that it doesn't offer.
+fn dart_with(own: &[&str], texts: &[u8]) -> Vec<u8> {
+    let mut names = b"\0_kDartSnapshotData\0".to_vec();
+    let offered = [&[0; 24][..], &[1, 0, 0, 0, 0x11, 0, 5, 0], &[0; 16]].concat();
+    let mut had = vec![0; 24];
+    for name in own {
+        had.extend((names.len() as u32).to_le_bytes());
+        had.extend([2, 0, 4, 0]);
+        had.extend([0; 16]);
+        names.extend(name.bytes().chain([0]));
+    }
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &offered, 1, 24),
+        (2, 0, &had, 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+/// Every program that kept its names has a file of this library.
+const DART: &str = "dart:core-patch/array.dart\0";
+
+fn told_of_dart(texts: &str) -> Value {
+    let program = dart(format!("{DART}{texts}").as_bytes());
+    scan("libapp.so", &program, Limits::default())
+}
+
+#[test]
+fn a_dart_program_says_what_is_in_it_or_that_it_does_not() {
+    // A mode belongs to AES only if there is no other cipher.
+    let gcm = "package:pointycastle/block/modes/gcm.dart\0package:pointycastle/block/aes.dart\0";
+    let answer = told_of_dart(gcm);
+    assert!(finds(&answer, "AES-GCM"), "{answer}");
+    assert!(!unread(&answer).contains("not told"), "{answer}");
+    // Packages that are not known, one of which is only called like a known one.
+    let answer = told_of_dart("package:my_crypto/sha1.dart\0package:app/sha256.dart\0");
+    assert!(unread(&answer).contains("not known: my_crypto"), "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], json!([]), "{answer}");
+    let answer = told_of_dart("package:dart_otp/a.dart\0package:footprint/a.dart\0");
+    assert!(unread(&answer).contains("not known: dart_otp"), "{answer}");
+    assert!(!unread(&answer).contains("footprint"), "{answer}");
+    // The same in any other library says nothing.
+    let plain = with_names(&[], &[], gcm.as_bytes());
+    assert!(!finds(&scan("lib.so", &plain, Limits::default()), "AES"));
+
+    // Many packages or files, paths that never end, and parts that are all the
+    // same bytes.
+    for start in ["crypt", "pointycastle/digests/new"] {
+        let many: String = (0..200_000)
+            .map(|n| format!("package:{start}{n}/a.dart\0"))
+            .collect();
+        let said = is_cheap("libapp.so", &dart(many.as_bytes()));
+        assert!(said.contains("and others"), "{said}");
+    }
+    is_cheap("libapp.so", &dart(&b"package:".repeat(1 << 20)));
+    // One that is not compiled to the end.
+    let kernel = [&[0x90, 0xab, 0xcd, 0xef][..], gcm.as_bytes()].concat();
+    let answer = scan("kernel_blob.bin", &kernel, Limits::default());
+    assert!(unread(&answer).contains("for testing"), "{answer}");
+    assert!(finds(&answer, "library-name"), "{answer}");
+}
+
+#[test]
+fn a_dart_program_without_its_names_says_so() {
+    let hidden = "whose names were taken out";
+    // The library's own name stays, and so can a text or two of the app.
+    let texts = "dart:core\0package:\0file:///app/main.dart\0package:meta/meta.dart\0";
+    let program = dart(texts.as_bytes());
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains(hidden), "{answer}");
+    // Texts behind the part that is loaded are not in it.
+    let mut program = program;
+    let size = program.len() as u64;
+    program[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    program[56] = 1;
+    let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
+    program[64..120].copy_from_slice(&loaded.concat());
+    let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
+    let program = [&program[..], behind.as_bytes()].concat();
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
+fn what_dart_does_not_know_of_a_known_package_is_said() {
+    for (file, name) in [
+        ("pointycastle/digests/tiger", ""),
+        ("pointycastle/block/modes/ige", ""),
+        ("webcrypto/src/impl_ffi/impl_ffi.digest", ""),
+        ("hashlib/src/keccak512", ""),
+        ("hashlib/src/sha3_256", "SHA3-256"),
+        ("hashlib/src/algorithms/poly1305/poly1305_64bit", "Poly1305"),
+        ("cryptography/src/dart/argon2_impl_default", "Argon2"),
+        ("webcrypto/src/impl_ffi/impl_ffi.aescbc", "AES-CBC"),
+        ("pointycastle/key_generators/rsa_key_generator", "RSA"),
+    ] {
+        let answer = told_of_dart(&format!("package:{file}.dart\0"));
+        let said =
+            unread(&answer).contains(&format!("files whose cryptography is not known: {file}"));
+        assert_eq!(said, name.is_empty(), "{file} {answer}");
+        assert!(name.is_empty() || finds(&answer, name), "{file} {answer}");
+    }
+    // Files without an algorithm of their own.
+    let texts = "package:crypto/src/digest.dart\0package:pointycastle/src/api/digest.dart\0";
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains("not known"), "{answer}");
+}
+
+#[test]
+fn a_mode_without_its_one_cipher_is_said_in_dart() {
+    let modes = "package:pointycastle/block/modes/ecb.dart\0package:pointycastle/stream/ctr.dart\0";
+    let aes = "package:pointycastle/block/aes.dart\0";
+    let other = "package:pointycastle/block/rc2_engine.dart\0";
+    let said = "uses CTR, ECB with a cipher that is not told";
+    for ciphers in [String::new(), other.to_owned(), [aes, other].concat()] {
+        let answer = told_of_dart(&format!("{modes}{ciphers}"));
+        assert!(unread(&answer).contains(said), "{answer}");
+        assert!(!finds(&answer, "AES-ECB"), "{answer}");
+    }
+    let answer = told_of_dart(&format!("{modes}{aes}"));
+    assert!(!unread(&answer).contains(said), "{answer}");
+    assert!(
+        finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
+        "{answer}"
+    );
+}
+
+/// A library with OpenSSL inside can also offer a name that Dart looks for.
+#[test]
+fn a_name_of_dart_hides_no_cryptography_from_c() {
+    let own = ["AES_set_encrypt_key", "EVP_md5", "RSA_public_encrypt"];
+    let texts = DART.as_bytes();
+    for program in [with_names(&[], &own, texts), dart_with(&own, texts)] {
+        let answer = scan("libseal.so", &program, Limits::default());
+        for name in ["AES", "MD5", "RSA"] {
+            assert!(finds(&answer, name), "{name} {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_dart_program_behind_the_one_that_runs_it_is_opened() {
+    let runner = with_names(&["puts"], &[], b"text\0");
+    let program = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let mut bytes = [&runner[..], &program].concat();
+    bytes.extend((runner.len() as u64).to_le_bytes());
+    bytes.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // The mark alone, with a place that isn't there.
+    let end = bytes.len();
+    bytes[end - 16..end - 8].fill(0xff);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart program behind it that could not be read"),
+        "{answer}"
+    );
+}
+
+/// On a Mac it is in a section of the program instead.
+#[test]
+fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
+    let library = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let name = |name: &str| {
+        let mut field = name.as_bytes().to_vec();
+        field.resize(16, 0);
+        field
+    };
+    let program = |size: usize| {
+        let (start, size) = (184_u64, size as u64);
+        let mut bytes = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 152, 0, 0, 0x19, 152]
+            .map(u32::to_le_bytes)
+            .concat();
+        bytes.extend(name("__CUSTOM"));
+        bytes.extend([start, size, start, size].map(u64::to_le_bytes).concat());
+        bytes.extend([1_u32, 1, 1, 0].map(u32::to_le_bytes).concat());
+        bytes.extend([name("__dart_app_snap"), name("__CUSTOM")].concat());
+        bytes.extend([start, size].map(u64::to_le_bytes).concat());
+        bytes.extend(
+            [start as u32, 0, 0, 0, 0, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        bytes.extend(&library);
+        bytes
+    };
+    let answer = scan("tool", &program(library.len()), Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    let answer = scan("tool", &program(1 << 30), Limits::default());
+    let said = "Dart program behind it that could not be read";
+    assert!(unread(&answer).contains(said), "{answer}");
 }

@@ -13,6 +13,8 @@ mod dotnet;
 mod haproxy;
 mod iis;
 mod java;
+mod jetty;
+mod liberty;
 mod lines;
 mod meaning;
 mod names;
@@ -28,6 +30,7 @@ mod terraform;
 mod tomcat;
 mod tree;
 mod web;
+mod wildfly;
 mod xml;
 mod yaml;
 
@@ -68,6 +71,14 @@ pub(super) enum Format {
     Properties,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
+    /// XML of other servers for Java.
+    Jetty,
+    /// What it is started with.
+    JettyStart,
+    Liberty,
+    Wildfly,
+    /// For `jboss-cli`.
+    WildflyScript,
     /// XML for the classic .NET Framework.
     Dotnet,
 }
@@ -182,7 +193,12 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "security" if java::is_security(name, bytes) => Some(Format::Properties),
         // What the system allows, for Java.
         "config" if path.contains("crypto-policies/") => Some(Format::Properties),
-        "xml" | "default" if tomcat::is_server(name, bytes) => Some(Format::Tomcat),
+        "xml" | "default" => tomcat::server(name, bytes),
+        "cli" => {
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+            wildfly::is_script(&text).then_some(Format::WildflyScript)
+        }
+        "ini" if jetty::is_start(path, name, bytes) => Some(Format::JettyStart),
         "cnf" | "ini" | "env" => Some(Format::Lines),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
@@ -479,6 +495,11 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         }
         Format::Properties => java::properties(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
+        Format::JettyStart => jetty::start(reader, &text),
+        Format::Jetty => jetty::read(reader, &text),
+        Format::Liberty => liberty::read(reader, &text),
+        Format::Wildfly => wildfly::read(reader, &text),
+        Format::WildflyScript => wildfly::script(reader, &text),
         Format::Dotnet => dotnet::read(reader, &text),
     }
 }
@@ -669,6 +690,7 @@ const STARTS: &[&str] = &[
     "md5",
     "mldsa",
     "mlkem",
+    "olctls",
     "openpgp",
     "openssl",
     "pbes",
@@ -684,6 +706,7 @@ const STARTS: &[&str] = &[
     "rsassa",
     "salsa20",
     "scrypt",
+    "scramlogin",
     "secp",
     "sect163",
     "sect193",
@@ -702,6 +725,7 @@ const STARTS: &[&str] = &[
     "sntrup",
     "sphincs",
     "sslv",
+    "tlscipher",
     "tlsv",
     "tripledes",
     "truststore",
@@ -711,6 +735,7 @@ const STARTS: &[&str] = &[
     "x448",
     "xchacha20",
     "xsalsa20",
+    "yescrypt",
 ];
 /// Words that mean something else as the beginning of a longer one.
 const WHOLE: &[&str] = &[
@@ -836,12 +861,21 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             });
         }
     }
-    if named.is_some() {
+    if named.is_some() || is_wireguard(file.bytes) {
         into.missed(
             file.path,
             "is text that names cryptography, and what it sets is not read yet",
         );
     }
+}
+
+/// Settings of WireGuard never name what it uses, because there is no choice.
+fn is_wireguard(bytes: &[u8]) -> bool {
+    let has = |start: &[u8]| {
+        let mut lines = bytes.split(|byte| *byte == b'\n').take(1000);
+        lines.any(|line| line.trim_ascii().starts_with(start))
+    };
+    has(b"[Interface]") && (has(b"PrivateKey") || has(b"[Peer]"))
 }
 
 /// A key for SSH, if this line is one.

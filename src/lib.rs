@@ -94,6 +94,11 @@ impl Budget {
         self.scan.get()
     }
 
+    /// What the file may still ask for.
+    pub(crate) fn of_file(&self) -> usize {
+        usize::try_from(self.file.get().min(self.scan.get())).unwrap_or(usize::MAX)
+    }
+
     /// `None` once there is nothing left, and from then on.
     pub fn spend(&self, work: usize) -> Option<()> {
         let work = work as u64;

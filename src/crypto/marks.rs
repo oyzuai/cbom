@@ -317,6 +317,14 @@ impl Table {
         }
     }
 
+    /// A number that is subtracted, as compilers do to add a negative one. A small one
+    /// is none of a table.
+    pub(super) fn taken(&mut self, number: i64, from: u32) {
+        if i16::try_from(number).is_err() {
+            self.number(number.wrapping_neg(), from);
+        }
+    }
+
     /// Large numbers are often written as a text of their digits.
     pub(super) fn text(&mut self, text: &[u8], from: u32) {
         self.from.push((self.bytes.len(), from));

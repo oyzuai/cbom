@@ -30,4 +30,15 @@ public class Known {
             ES384, // uses: ECDSA-P-384 SHA-384
         };
     }
+
+    java.util.function.Supplier<Object> later() {
+        return Hashing::sha1; // uses: SHA-1
+    }
+
+    /** What it does with the methods it gets is not followed. */
+    static class Longer extends DigestUtils {
+        Longer() {
+            super("SHA3-512"); // uses: SHA3-512
+        }
+    }
 }
