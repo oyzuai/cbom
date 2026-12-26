@@ -690,6 +690,22 @@ fn kotlin() {
             "off",
         ),
         ("fun f()", "{ a.b(NoopHostnameVerifier.INSTANCE) }", "hostname-off"),
+        ("fun f()", "{ a.b(NoopHostnameVerifier()) }", "hostname-off"),
+        ("fun f()", "= TrustSelfSignedStrategy()", "off"),
+        ("fun f()", "= g { TrustSelfSignedStrategy() }", "off"),
+        // A function that is handed on by its name.
+        ("fun allow(host: String, session: SSLSession)", "= true\nval a = HostnameVerifier(::allow)", "hostname-off"),
+        ("fun allow(host: String, session: SSLSession)", "= next.verify(host, session)", "none"),
+        // By another name.
+        ("fun f()", "= V { _, _ -> true }", "hostname-off"),
+        ("fun f()", "= W { _, _ -> true }", "hostname-off"),
+        ("fun f()", "= a.b(V { _, _ -> true })", "hostname-off"),
+        ("fun f()", "= V { host, s -> next.verify(host, s) }", "none"),
+        ("override fun checkServerTrusted(a: Array<Cert>, b: String)", "{}", "off"),
+        ("override fun checkServerTrusted(a: Certs, b: String)", "{}", "off"),
+        ("override fun checkServerTrusted(a: Certs, b: String)", "{ next.checkServerTrusted(a, b) }", "none"),
+        // Another file says what this is.
+        ("override fun checkServerTrusted(a: Theirs, b: String)", "{}", "maybe"),
         // Settings of libraries.
         ("fun f()", "{ NetClientOptions().setTrustAll(true) }", "off"),
         ("fun f()", "{ NetClientOptions().setTrustAll(false) }", "none"),
@@ -703,7 +719,11 @@ fn kotlin() {
         let text = format!(
             "package a\nimport io.vertx.core.net.NetClientOptions\n\
              import org.apache.hc.client5.http.ssl.NoopHostnameVerifier\n\
-             class A {{\n{method} {body}\n}}\n"
+             import org.apache.hc.client5.http.ssl.TrustSelfSignedStrategy\n\
+             import java.security.cert.X509Certificate as Cert\n\
+             import javax.net.ssl.HostnameVerifier as V\n\
+             class A {{\n{method} {body}\n}}\n\
+             typealias Certs = Array<Cert>\ntypealias W = V\n"
         );
         check("a.kt", &[(&text, expected)]);
     }

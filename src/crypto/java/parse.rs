@@ -11,6 +11,7 @@ use super::{
 use crate::{
     crypto::{
         checks::body::{self, Body, Piece, Pieces},
+        marks::Table,
         name as short,
     },
     Budget, SPENT,
@@ -64,7 +65,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
         let from = line;
         let rest = &bytes[at..];
         let what = match byte {
-            b'\n' => {
+            byte if is_line_end(*byte, rest.get(1)) => {
                 line += 1;
                 at += 1;
                 continue;
@@ -74,7 +75,10 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
                 continue;
             }
             b'/' if rest.starts_with(b"//") => {
-                at += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                at += rest
+                    .iter()
+                    .position(|b| matches!(b, b'\n' | b'\r'))
+                    .unwrap_or(rest.len());
                 continue;
             }
             b'/' if rest.starts_with(b"/*") => {
@@ -101,7 +105,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
                 loop {
                     match bytes.get(at).ok_or(NOT_JAVA)? {
                         b'\\' => at += 2,
-                        b'\n' => return Err(NOT_JAVA),
+                        b'\n' | b'\r' => return Err(NOT_JAVA),
                         end if end == byte => break,
                         _ => at += 1,
                     }
@@ -141,8 +145,16 @@ fn is_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
-fn count_lines(bytes: &[u8]) -> u32 {
-    u32::try_from(bytes.iter().filter(|byte| **byte == b'\n').count()).unwrap_or(u32::MAX)
+/// A line ends with `\n`, `\r\n` or `\r`, and what is behind that is no comment.
+pub(super) fn is_line_end(byte: u8, next: Option<&u8>) -> bool {
+    byte == b'\n' || byte == b'\r' && next != Some(&b'\n')
+}
+
+pub(super) fn count_lines(bytes: &[u8]) -> u32 {
+    let behind = bytes.iter().skip(1).map(Some).chain([None]);
+    let ends = bytes.iter().zip(behind);
+    let count = ends.filter(|(byte, next)| is_line_end(**byte, *next));
+    u32::try_from(count.count()).unwrap_or(u32::MAX)
 }
 
 fn number(bytes: &[u8]) -> usize {
@@ -274,6 +286,8 @@ pub(super) enum Node {
     Call(u32),
     /// Any of these.
     Any(Ids),
+    /// An array of these.
+    List(Ids),
     /// All of these, one after the other.
     Join(Ids),
 }
@@ -291,6 +305,8 @@ pub(super) struct Call {
     pub on: Option<Id>,
     /// Of what is made, where that is what the call does.
     pub made: Option<Type>,
+    /// That has a class of its own, `new ArrayList<>() {…}`.
+    pub is_nameless: bool,
     pub name: Name,
     pub arguments: Ids,
     pub line: u32,
@@ -438,11 +454,13 @@ pub(super) struct Unit {
     pub names: Vec<(Name, u32, u32)>,
     pub is_kotlin: bool,
     /// Other names for types.
-    pub aliases: HashMap<Name, Name>,
+    pub aliases: HashMap<Name, Type>,
     /// What parameters have if a call gives nothing, with their variables.
     pub defaults: Vec<(u32, Id, u32)>,
     /// Arguments that say which parameter they are for.
     pub named: HashMap<Id, Name>,
+    /// Algorithms by the numbers that they need, and the class and line they are in.
+    pub marks: Vec<(&'static str, u32, u32)>,
     /// The class that the values from each number on are in.
     pub(super) spans: Vec<(Id, u32)>,
     pub(super) nodes: Vec<Node>,
@@ -482,6 +500,7 @@ impl Unit {
             + size_of_val(self.cases.as_slice())
             + size_of_val(self.imports.as_slice())
             + size_of_val(self.names.as_slice())
+            + size_of_val(self.marks.as_slice())
             + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.spans.as_slice())
@@ -539,6 +558,8 @@ struct Parser<'a, 'b> {
     depth: usize,
     /// How many classes without a name each class has.
     nameless: HashMap<u32, usize>,
+    /// Algorithms by their numbers, and the tokens with those.
+    marks: Vec<(&'static str, u32)>,
 }
 
 const MODIFIERS: &[&str] = &[
@@ -621,6 +642,32 @@ pub(super) fn parse(
     program: &mut Program,
 ) -> Result<Unit> {
     let tokens = tokens(text.trim_start_matches('\u{feff}'))?;
+    let mut table = Table::default();
+    for (at, token) in tokens.iter().enumerate() {
+        match token.what {
+            What::Text(text) | What::Block(text) => table.text(text.as_bytes(), at as u32),
+            What::Number(text) => {
+                let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].what);
+                let starts = |what| !matches!(what, Some(What::Name(_) | What::Number(_)));
+                let is_negative = before(1) == Some(What::Sign(b'-')) && starts(before(2));
+                if let Some(number) = wide(text) {
+                    let number = number.cast_signed();
+                    let number = if is_negative {
+                        number.wrapping_neg()
+                    } else {
+                        number
+                    };
+                    table.number(number, at as u32);
+                    // `a - 680876936` adds the number of MD5 that is written so.
+                    if before(1) == Some(What::Sign(b'-')) && !is_negative {
+                        table.taken(number, at as u32);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    budget.spend(table.len()).ok_or(SPENT)?;
     let mut closes = vec![0; tokens.len()];
     let mut open = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -654,6 +701,7 @@ pub(super) fn parse(
         lambdas: 0,
         depth: 0,
         nameless: HashMap::new(),
+        marks: table.marks(),
     };
     parser.file(name)?;
     Ok(parser.unit)
@@ -1098,7 +1146,25 @@ impl<'a> Parser<'a, '_> {
             }
             Ok(())
         };
+        let start = self.at as u32;
         self.scoped(read)?;
+        // Those of the classes in it are theirs already.
+        let end = self.at as u32;
+        let (own, others) = std::mem::take(&mut self.marks)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, at)| (start..end).contains(at));
+        self.marks = others;
+        for (name, at) in own {
+            if self
+                .unit
+                .marks
+                .last()
+                .is_none_or(|(last, of, _)| (*last, *of) != (name, class))
+            {
+                let line = self.tokens[at as usize].line;
+                self.unit.marks.push((name, class, line));
+            }
+        }
         (self.class, self.method, self.lambdas, self.members) = before;
         self.yields = yields;
         if let Some(outer) = self.class {
@@ -1742,7 +1808,7 @@ impl<'a> Parser<'a, '_> {
                 all.push(parser.value()?);
             }
             let all = parser.list(&all);
-            Ok(parser.node(Node::Any(all)))
+            Ok(parser.node(Node::List(all)))
         })
     }
 
@@ -2161,6 +2227,7 @@ impl<'a> Parser<'a, '_> {
             method,
             on,
             made,
+            is_nameless: false,
             name,
             arguments,
             line,
@@ -2195,6 +2262,9 @@ impl<'a> Parser<'a, '_> {
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);
         if self.is(b'{') {
+            if let Node::Call(call) = self.unit.node(made) {
+                self.unit.calls[call as usize].is_nameless = true;
+            }
             self.nameless(kind)?;
         }
         Ok(made)
@@ -2285,6 +2355,19 @@ impl<'a> Parser<'a, '_> {
             }
         }
     }
+}
+
+/// The same with all 64 bits, in every way to write it.
+fn wide(number: &str) -> Option<u64> {
+    let number = number.replace('_', "").to_ascii_lowercase();
+    let number = number.trim_end_matches('l');
+    let (digits, base) = match number.as_bytes() {
+        [b'0', b'x', ..] => (&number[2..], 16),
+        [b'0', b'b', ..] => (&number[2..], 2),
+        [b'0', _, ..] => (&number[1..], 8),
+        _ => (number, 10),
+    };
+    u64::from_str_radix(digits, base).ok()
 }
 
 /// Whether this may be a constant that a library has for an algorithm.

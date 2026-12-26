@@ -2,7 +2,7 @@
 //! have, what each function gives back, and what is asked for where.
 
 use super::{
-    parser::{Call, Def, Expr, Pass, Stmt, Take},
+    parser::{Call, Def, Expr, Pass, Stmt, Take, DH_PRIME, ED25519_ORDER},
     Names, Sym,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -166,6 +166,9 @@ const CONSTANTS: &[(i64, &str)] = &[
     (0x428a_2f98, "SHA-256"),
     (0x428a_2f98_d728_ae22, "SHA-512"),
     (0x243f_6a88, "Blowfish"),
+    (ED25519_ORDER, "Ed25519"),
+    (DH_PRIME, "DH"),
+    (0x0808_8405, "ZipCrypto"),
     (0x8000_0000_8000_8008_u64 as i64, "SHA3-256"),
 ];
 const AES_BOX: [i64; 6] = [0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b];
@@ -685,8 +688,13 @@ impl<'n> Builder<'n> {
                 return value;
             }
             Expr::Text(text) => {
-                if self.names.text(text).contains("expand 32-byte k") {
+                let written = self.names.text(text);
+                let is_bcrypt = written == "OrpheanBeholderScryDoubt";
+                if written.contains("expand 32-byte k") {
                     self.constant("ChaCha20");
+                }
+                if is_bcrypt {
+                    self.constant("bcrypt");
                 }
                 Node::Text(text)
             }

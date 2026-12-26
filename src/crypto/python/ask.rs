@@ -124,10 +124,15 @@ impl Asker<'_, '_> {
             self.line = line;
             self.missed(NAMES);
         }
+        // Nothing shows that anything uses them, but a checkout has them.
+        let evidence = match self.into.is_source {
+            true => Evidence::Source,
+            false => Evidence::LibraryName,
+        };
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
-                self.found(algorithm, None, "its constants", Evidence::LibraryName);
+                self.found(algorithm, None, "its constants", evidence);
             }
         }
         for put in &module.puts {
@@ -593,6 +598,7 @@ impl Asker<'_, '_> {
         let place = Place {
             path: &here.path,
             line: self.line,
+            source: None,
             caller: &caller,
             installed: here.installed,
             is_fed,

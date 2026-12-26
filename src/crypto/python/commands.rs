@@ -7,7 +7,7 @@ use super::{
     module::{At, Node},
     parser::Pass,
 };
-use crate::crypto::settings::{is_crypto, Start, OPEN, OPEN_NAMED};
+use crate::crypto::settings::{is_crypto, Start, Words, OPEN, OPEN_NAMED};
 
 /// How many commands one call can stand for.
 const MAX_COMMANDS: usize = 16;
@@ -102,47 +102,6 @@ pub(super) struct Settings {
     pub is_open: bool,
 }
 
-/// The words of a command, and whether these are all.
-#[derive(Clone)]
-struct Words {
-    /// Each with everything that it can be.
-    all: Vec<Vec<String>>,
-    is_all: bool,
-}
-
-impl Words {
-    fn commands(self, out: &mut Vec<Option<Start>>) {
-        let mut each = vec![Vec::new()];
-        let mut is_all = self.is_all;
-        for word in self.all {
-            let count = word.len();
-            if count == 0 || each.len() * count > MAX_COMMANDS {
-                is_all = false;
-                each.iter_mut()
-                    .for_each(|words| words.push(OPEN.to_string()));
-                continue;
-            }
-            if let [only] = &word[..] {
-                each.iter_mut().for_each(|words| words.push(only.clone()));
-                continue;
-            }
-            let mut next = Vec::with_capacity(each.len() * count);
-            for words in each {
-                for one in &word {
-                    let mut words: Vec<String> = words.clone();
-                    words.push(one.clone());
-                    next.push(words);
-                }
-            }
-            each = next;
-        }
-        out.extend(
-            each.into_iter()
-                .map(|words| Some(Start::Words(words, is_all))),
-        );
-    }
-}
-
 impl Program<'_> {
     /// Every command that a call can stand for, and `None` for one that can't be
     /// told.
@@ -219,7 +178,7 @@ impl Program<'_> {
                     words.all.remove(0);
                 }
                 words.all.insert(0, path);
-                words.commands(&mut out);
+                out.extend(words.commands(MAX_COMMANDS).into_iter().map(Some));
             }
         }
         out
@@ -362,7 +321,8 @@ impl Program<'_> {
             }
             Node::Join(from, count) => {
                 if let Some(words) = self.list(module, at, deep) {
-                    return words.commands(out);
+                    out.extend(words.commands(MAX_COMMANDS).into_iter().map(Some));
+                    return;
                 }
                 let terms = self.terms(module, at);
                 if !terms.iter().all(|term| matches!(term, Term::Text(_))) {
@@ -398,7 +358,8 @@ impl Program<'_> {
                         // `" ".join(command)`
                         ("join", [(Pass::Place, list)]) => {
                             if let Some(words) = self.list(module, *list, deep + 1) {
-                                return words.commands(out);
+                                out.extend(words.commands(MAX_COMMANDS).into_iter().map(Some));
+                                return;
                             }
                         }
                         _ => {}
@@ -417,7 +378,7 @@ impl Program<'_> {
                     out.push(Some(Start::Line(self.names.text(text).to_owned())));
                 }
                 Term::Many(module, at) => match self.whole_list(module, at, deep + 1) {
-                    Some(words) => words.commands(out),
+                    Some(words) => out.extend(words.commands(MAX_COMMANDS).into_iter().map(Some)),
                     None => out.push(None),
                 },
                 Term::Library {

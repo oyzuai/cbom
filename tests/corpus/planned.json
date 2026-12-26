@@ -34,7 +34,7 @@
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
-    {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": null, "source": false},
+    {"name": "Windows apps", "forms": "exe installers, msi, msix, drivers", "artifact": "Windows apps", "source": false},
     {"name": "Mac apps", "forms": "app, dmg, pkg", "artifact": "Mac", "source": false},
     {"name": "Android apps", "forms": "apk, aab, aar", "artifact": "Android", "source": false},
     {"name": "iOS apps", "forms": "ipa, xcframework", "artifact": "iOS", "source": false},

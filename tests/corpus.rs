@@ -710,39 +710,48 @@ fn connections_without_a_check_say_so() {
     );
 }
 
-/// The comments of the source say what each line uses.
-#[test]
-fn a_known_library_is_told_where_it_is_called() {
-    let source = include_str!("corpus/src/java/known/ex/Known.java");
+/// The lines of a source with what its comments say that each uses.
+fn uses(source: &str) -> BTreeSet<(u64, String)> {
     let mut expected = BTreeSet::new();
     for (index, line) in source.lines().enumerate() {
         let (_, names) = line.split_once("// uses: ").unwrap_or_default();
         expected.extend(
             names
-                .split(' ')
+                .split_whitespace()
                 .map(|name| (index as u64 + 1, name.to_owned())),
         );
     }
-    expected.retain(|(_, name)| !name.is_empty());
-    let told = |answer: &Value| -> BTreeSet<(u64, String)> {
-        let of = |finding: &Value| {
-            let name = text(&finding["name"]).to_owned();
-            let places = finding["occurrences"].as_array().unwrap().clone();
-            places.into_iter().map(move |place| (place, name.clone()))
-        };
-        let all = findings(answer).iter().flat_map(of);
-        all.map(|(place, name)| {
-            let line = place["source"]
-                .as_str()
-                .and_then(|source| source.rsplit(':').next()?.parse().ok());
-            (line.or(place["line"].as_u64()).unwrap_or_default(), name)
-        })
-        .collect()
+    expected
+}
+
+/// The same as it was found.
+fn found_by_line(answer: &Value) -> BTreeSet<(u64, String)> {
+    let of = |finding: &Value| {
+        let name = text(&finding["name"]).to_owned();
+        let places = finding["occurrences"].as_array().unwrap().clone();
+        places.into_iter().map(move |place| (place, name.clone()))
     };
+    let all = findings(answer).iter().flat_map(of);
+    all.map(|(place, name)| {
+        let line = place["source"]
+            .as_str()
+            .and_then(|source| source.rsplit(':').next()?.parse().ok());
+        (line.or(place["line"].as_u64()).unwrap_or_default(), name)
+    })
+    .collect()
+}
+
+fn java_source(text: &str, name: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
-    let answer = walk::bytes(source.as_bytes(), "Known.java", all, Limits::default());
-    assert_eq!(told(&answer), expected);
+    walk::bytes(text.as_bytes(), name, all, Limits::default())
+}
+
+#[test]
+fn a_known_library_is_told_where_it_is_called() {
+    let source = include_str!("corpus/src/java/known/ex/Known.java");
+    let expected = uses(source);
+    assert_eq!(found_by_line(&java_source(source, "Known.java")), expected);
     for (text, names) in [
         ("class A { Object a = org.apache.commons.codec.digest.DigestUtils.md5Hex(b); }", "MD5"),
         ("import static com.google.common.hash.Hashing.*; class A { Object a = sha256(); }", "SHA-256"),
@@ -768,10 +777,8 @@ fn a_known_library_is_told_where_it_is_called() {
         ("import org.springframework.security.crypto.encrypt.Encryptors; \
           class A { Object a = Encryptors.queryableText(p, s); }", "AES-CBC PBKDF2"),
     ] {
-        let mut detector = Cryptography::of_source([]);
-        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
-        let answer = walk::bytes(text.as_bytes(), "A.java", all, Limits::default());
-        let found: BTreeSet<String> = told(&answer).into_iter().map(|(_, name)| name).collect();
+        let answer = java_source(text, "A.java");
+        let found: BTreeSet<String> = found_by_line(&answer).into_iter().map(|(_, name)| name).collect();
         let names: BTreeSet<String> = names.split_whitespace().map(str::to_owned).collect();
         assert_eq!(found, names, "{text}");
     }
@@ -789,7 +796,209 @@ fn a_known_library_is_told_where_it_is_called() {
             true => (0, name),
             false => (line, name),
         });
-    assert_eq!(told(&scan("known.jar", false)), expected.collect());
+    assert_eq!(found_by_line(&scan("known.jar", false)), expected.collect());
+}
+
+#[test]
+fn java_code_of_an_algorithm_is_known_by_its_numbers() {
+    let source = include_str!("corpus/src/java/own/ex/Own.java");
+    let lines = [
+        (8, "AES"),
+        (17, "MD5"),
+        (27, "SHA-1"),
+        (43, "SHA-512"),
+        (48, "ZipCrypto"),
+        (61, "DH"),
+        (69, "Ed25519"),
+        (80, "bcrypt"),
+    ];
+    let expected = lines.map(|(line, name)| (line, name.to_owned())).into();
+    let answer = java_source(source, "Own.java");
+    assert_eq!(found_by_line(&answer), expected);
+    // In Java a number can have a sign, an ending and any base, and stand for less.
+    for (numbers, name) in [
+        ("0xd76a_a478, 0xe8c7b756, 0X242070DB, 0xc1bdceeeL", "MD5"),
+        (
+            "(int) 3614090360L, -389564586, 04410070333, -1044525330",
+            "MD5",
+        ),
+        ("a - 680876936 - 389564586 + 606105819 - 1044525330", "MD5"),
+        ("99, 124, 119, 123, 242, 107, 111, 197", "AES"),
+        ("99, 124, 119, 123, -14, 107, 111, -59", "AES"),
+        ("99, 124, 119, 123, 14, 107, 111, 59", ""),
+        ("0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344", ""),
+        ("0xd76aa478, 0xe8c7b756, 0x242070db", ""),
+    ] {
+        let text = format!("class A {{ long[] numbers = {{ {numbers} }}; }}");
+        let found: Vec<_> = found_by_line(&java_source(&text, "A.java"))
+            .into_iter()
+            .collect();
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names.join(" "), name, "{numbers}");
+    }
+}
+
+#[test]
+fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Own.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/own/Own.cs");
+    let written = found_by_line(&read(source));
+    let names: BTreeSet<_> = written.iter().map(|(_, name)| name.as_str()).collect();
+    let line = |text| source.lines().position(|line| line.contains(text)).unwrap() as u64 + 1;
+    assert_eq!(names.len(), 8);
+    for (text, name) in [
+        ("0x63, 0x7c", "AES"),
+        ("-680876936", "MD5"),
+        ("305419896", "ZipCrypto"),
+        ("\"0FFFFFFF", "DH"),
+        ("666643", "Ed25519"),
+    ] {
+        assert!(
+            written.contains(&(line(text), name.to_owned())),
+            "{written:?}"
+        );
+    }
+    for (text, name) in [
+        // The first bit is set in the last of these.
+        ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
+        ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
+        ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
+    ] {
+        let found = found_by_line(&read(&format!("class A {{ {text} }}")));
+        // It can stand in no type as well.
+        assert_eq!(found_by_line(&read(text)), found, "{text}");
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names.join(" "), name, "{text}");
+    }
+    // A long number is known by how it starts.
+    let prime = format!(
+        "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1{}",
+        "0".repeat(700)
+    );
+    let found = found_by_line(&read(&format!("class A {{ string a = \"{prime}\"; }}")));
+    assert_eq!(found.len(), 1);
+
+    let answer = scan("own.dll", false);
+    let callers: BTreeSet<_> = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["caller"].as_str().unwrap())
+        .collect();
+    let of = ["", "+Digest", "+Md5", "+Password", "+Sha512", "+Zip"];
+    let of = of.map(|name| format!("Planted.Own{name}"));
+    assert_eq!(callers, of.iter().map(String::as_str).collect());
+}
+
+const RUNS: &str = "runs a command that is only known when it runs";
+
+#[test]
+fn a_program_that_java_starts_is_read_with_its_words() {
+    let source = include_str!("corpus/src/java/commands/ex/Commands.java");
+    let expected = uses(source);
+    assert_eq!(expected.len(), 10);
+    let answers = [
+        java_source(source, "Commands.java"),
+        scan("commands.jar", false),
+        scan("commands.dex", false),
+    ];
+    for answer in &answers {
+        assert_eq!(found_by_line(answer), expected);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+    for (body, names, reason) in [
+        ("Runtime.getRuntime().exec(s);", "", RUNS),
+        ("new ProcessBuilder(s, \"md5\");", "MD5", RUNS),
+        ("new ProcessBuilder(w); w.add(s);", "MD5", ""),
+        ("w.remove(1); new ProcessBuilder(w);", "MD5", RUNS),
+        ("Runtime.getRuntime().exec(\"ls \" + s);", "", ""),
+        ("Object a = List.of(\"openssl\", \"md5\");", "", ""),
+        ("new ProcessBuilder(C);", "SHA-1", ""),
+        ("C[1] = s; new ProcessBuilder(C);", "SHA-1", RUNS),
+        (
+            "String[] c = b ? new String[] {\"md5sum\"} : new String[] {\"sha1sum\", s};\
+          new ProcessBuilder(c);",
+            "MD5 SHA-1",
+            "",
+        ),
+    ] {
+        let text = format!(
+            "import java.util.*; class A {{ static final String[] C = {{\"openssl\", \"sha1\"}};\
+             void f(boolean b, String s) {{ List<String> w = new ArrayList<>(List.of(\"openssl\"));\
+             w.add(\"md5\"); {body} }} }}"
+        );
+        let answer = java_source(&text, "A.java");
+        let lines = found_by_line(&answer).into_iter();
+        let found: BTreeSet<String> = lines.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+        let parts = answer["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), !reason.is_empty(), "{body}: {parts}");
+    }
+}
+
+/// How many of the comments of a source say that something can't be known there,
+/// and how often an answer says so.
+fn open_places(source: &str, answer: &Value) -> (usize, usize) {
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+    let times = parts.map(|part| {
+        let count = text(part).split_once(" times, ");
+        count.map_or(1, |(count, _)| count.parse().unwrap())
+    });
+    (open.count(), times.sum())
+}
+
+/// The comments of the source say which commands can't be known there.
+#[test]
+fn a_command_that_something_else_fills_is_open() {
+    let source = include_str!("corpus/src/java/filled/ex/Filled.java");
+    for answer in [
+        java_source(source, "Filled.java"),
+        scan("filled.jar", false),
+    ] {
+        assert_eq!(found_by_line(&answer), uses(source));
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
+    }
+    for (body, is_open) in [
+        ("new ProcessBuilder(\"cmd\", \"/c\", s);", true),
+        ("new ProcessBuilder(\"cmd\", \"/c\", \"dir\");", false),
+        (
+            "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
+            true,
+        ),
+        (
+            "new ProcessBuilder(new ArrayList<>() {{ add(\"openssl\"); }});",
+            true,
+        ),
+        ("new ProcessBuilder(new ArrayList<>());", true),
+        (
+            "new ProcessBuilder(new ArrayList<>(List.of(\"git\")));",
+            false,
+        ),
+        ("var e = new ArrayList<>(c); new ProcessBuilder(e);", false),
+        (
+            "Runtime.getRuntime().exec(s); F f = Runtime.getRuntime()::exec;",
+            true,
+        ),
+        ("F f = Runtime.getRuntime()::exec;", true),
+        ("this.words = c; new ProcessBuilder(c);", false),
+        ("new ProcessExecutor().command(\"git\", \"status\");", false),
+        ("new ProcessBuilder(c); LOG.info(\"{}\", c);", false),
+    ] {
+        let text = format!(
+            "import java.util.*; import org.zeroturnaround.exec.*; class A {{ List<String> words;\
+             void f(String s) {{ List<String> c = new ArrayList<>(); c.add(\"git\"); {body} }} }}"
+        );
+        let parts = java_source(&text, "A.java")["detectors"][0]["parts"].to_string();
+        assert_eq!(parts.contains(RUNS), is_open, "{body}: {parts}");
+    }
 }
 
 /// Nothing that a known library is used for is left out without a word.
@@ -836,6 +1045,135 @@ fn what_is_not_known_of_a_known_library_is_reported() {
         assert!(
             !what.is_empty() || !parts.contains("not told"),
             "{text}: {parts}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_csharp_starts_is_read_with_its_words() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Commands.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/commands/Commands.cs");
+    let expected = uses(source);
+    assert_eq!(expected.len(), 15);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    // Both name the methods in the same way.
+    let callers = |answer: &Value| -> BTreeSet<(String, String)> {
+        let of = |finding: &Value| {
+            let name = text(&finding["name"]).to_owned();
+            let places = finding["occurrences"].as_array().unwrap().clone();
+            let caller = |place: Value| text(&place["caller"]).to_owned();
+            places
+                .into_iter()
+                .map(move |place| (name.clone(), caller(place)))
+        };
+        findings(answer).iter().flat_map(of).collect()
+    };
+    assert_eq!(callers(&scan("commands.dll", false)), callers(&answer));
+    for (body, names, is_told) in [
+        ("Process.Start(s);", "", false),
+        ("Process.Start(s, \"md5\");", "MD5", false),
+        ("Process.Start(\"openssl\", s);", "", false),
+        ("Process.Start(\"openssl\", \"md5 \" + s);", "MD5", true),
+        ("Process.Start(\"openssl\", $\"{s} -md5\");", "", false),
+        ("Process.Start(\"notepad\", s);", "", true),
+        (
+            "i.ArgumentList.Add(\"md5\"); Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.ArgumentList.Add(\"md5\"); i.ArgumentList.Clear(); Process.Start(i);",
+            "MD5",
+            false,
+        ),
+        (
+            "i.Arguments = \"dgst\"; i.Arguments += \" -md5\"; Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.Arguments = b ? \"md5\" : \"sha1\"; new Process { StartInfo = i }.Start();",
+            "MD5 SHA-1",
+            true,
+        ),
+        (
+            "string[] w = [\"md5\", s]; Process.Start(\"openssl\", w);",
+            "MD5",
+            true,
+        ),
+        (
+            "string[] w = [\"dgst\", .. C]; Process.Start(\"openssl\", w);",
+            "SHA-1",
+            true,
+        ),
+        (
+            "const int size = 4096; Process.Start(\"openssl\", $\"genrsa {size}\");",
+            "RSA-4096",
+            true,
+        ),
+        ("var a = new[] { \"openssl\", \"md5\" };", "", true),
+        ("Other.Start(\"openssl\", \"md5\");", "", true),
+        ("B.Run(\"openssl\", \"md5\");", "MD5", true),
+    ] {
+        let text = format!(
+            "using System.Diagnostics; class A {{ static readonly string[] C = {{ \"-sha1\", \"a\" }};\
+             void F(bool b, string s) {{ var i = new ProcessStartInfo(\"openssl\"); {body} }} }}"
+        );
+        let other =
+            "class B { public static void Run(string t, string a) => Process.Start(t, a); }";
+        let text = match body.starts_with("B.") {
+            true => text + other,
+            false => text,
+        };
+        let answer = read(&text);
+        let lines = found_by_line(&answer).into_iter();
+        let found: BTreeSet<String> = lines.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+        let about = &answer["detectors"][0];
+        assert_eq!(about["state"] == "covered", is_told, "{body}: {about}");
+    }
+}
+
+#[test]
+fn a_program_that_csharp_starts_is_seen_by_every_name() {
+    let source = include_str!("corpus/src/dotnet/starts/Starts.cs");
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Starts.cs", all, Limits::default())
+    };
+    let expected = uses(source);
+    assert_eq!(expected.len(), 4);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    let names: BTreeSet<_> = expected.into_iter().map(|(_, name)| name).collect();
+    let built = scan("starts.dll", false);
+    let found = findings(&built).iter().map(|of| text(&of["name"]));
+    assert_eq!(found.map(str::to_owned).collect::<BTreeSet<_>>(), names);
+    for answer in [answer, built] {
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
+    }
+    // Others can have something of that name.
+    for text in [
+        "using System.Diagnostics; namespace A { class Process { public static void Start(\
+         string a, string b) {} } class T { void F() { Process.Start(\"openssl\", \"md5\"); } } }",
+        "using System.Diagnostics; class T { void Start(string a, string b) {} void F() {\
+         Start(\"openssl\", \"md5\"); Process.GetCurrentProcess(); } }",
+        "using System.Diagnostics; class T : Stopwatch { void F(Process p) { Start(); } }",
+    ] {
+        let answer = read(text);
+        assert_eq!(findings(&answer).len(), 0, "{text}");
+        assert_eq!(
+            answer["detectors"][0]["state"], "covered",
+            "{text}: {answer}"
         );
     }
 }
@@ -1205,11 +1543,11 @@ the lists under the table say what is known to go wrong.
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
          - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
-         \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         \x20 algorithm. This goes by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
-         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
@@ -1234,12 +1572,21 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files, packages and vhdx disks are not checked, so a\n\
+         - The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a\n\
          \x20 change there isn't noticed. What is in them is read as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, and the extended attributes that a tar\n\
          \x20 has of its files, are not looked at.\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
+         \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
+         \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
+         - Of the signature of a Windows program or an msi only the certificates are listed,\n\
+         \x20 not the sums that it is made of. Whether it is right is not looked at (#82),\n\
+         \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\
+         \x20 for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and\n\
+         \x20 a small private key fits in once it is packed. Nor is anything found that was\n\
+         \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\

@@ -190,6 +190,37 @@ impl<'a> Parser<'a, '_> {
         Ok(Some(out))
     }
 
+    /// The name of a type without where it is from, and how many arrays it is in.
+    /// The file can have another name for it.
+    fn simple(&self, kind: Type) -> (&str, u8) {
+        const MOST: usize = 16;
+        let Type {
+            mut name,
+            mut arrays,
+        } = kind;
+        // They can also stand for each other.
+        for _ in 0..MOST {
+            if let Some(kind) = self.unit.aliases.get(&name) {
+                (name, arrays) = (kind.name, arrays.saturating_add(kind.arrays));
+            } else if let Some(own) = self.renamed.get(&name) {
+                name = *own;
+                break;
+            } else {
+                break;
+            }
+        }
+        let name = self.program.name(name);
+        let last = name.rsplit(['.', '/', '$']).next().unwrap_or(name);
+        (last, arrays)
+    }
+
+    /// What a function without a name is for behind this word.
+    fn asked_by(&self, word: &str) -> Option<Asked> {
+        let name = self.program.find(word);
+        let known = name.map(|name| self.simple(Type { name, arrays: 0 }).0);
+        checks::asked_of(known.unwrap_or(word))
+    }
+
     fn tells(&mut self, asked: Asked, at: usize, body: Option<Body>, is_only: bool) {
         let verdict = match &body {
             Some(body) => asked.verdict(body),
@@ -214,25 +245,25 @@ impl<'a> Parser<'a, '_> {
         if !method.has_code || !(2..=4).contains(&method.parameters.len()) {
             return Ok(());
         }
-        let simple = |kind: Type| {
-            let name = self.program.name(kind.name);
-            name.rsplit(['.', '/', '$']).next().unwrap_or(name)
-        };
         let kinds = method.parameters.iter();
-        let kinds: Vec<_> = kinds.map(|kind| (simple(*kind), kind.arrays)).collect();
-        // `override fun verify(host: String, session: SSLSession) = true`
-        let back = match simple(method.returns) {
-            INFERRED if modifiers.is_override => "boolean",
+        let kinds: Vec<_> = kinds.map(|kind| self.simple(*kind)).collect();
+        // `fun verify(host: String, session: SSLSession) = true`
+        let back = match self.simple(method.returns).0 {
+            INFERRED => "boolean",
             back => back,
         };
         let name = self.program.name(method.name);
-        let Some(asked) = checks::asked_in_source(name, &kinds, back) else {
+        let asked = checks::asked_in_source(name, &kinds, back);
+        let is_known = asked.is_some();
+        // Another file can have a name of its own for the type.
+        let is_like_it = name == "checkServerTrusted" && modifiers.is_override;
+        let Some(asked) = asked.or(is_like_it.then_some(Asked::Manager)) else {
             return Ok(());
         };
         let method = std::mem::replace(&mut self.method, number);
         let is_block = self.tokens[from].what == What::Sign(b'{');
         let to = self.at - usize::from(is_block);
-        let read = self.decides(asked, from + 1, to, !is_block, true);
+        let read = self.decides(asked, from + 1, to, !is_block, is_known);
         self.method = method;
         read
     }
@@ -275,7 +306,7 @@ impl<'a> Parser<'a, '_> {
             _ => None,
         };
         // `HostnameVerifier { … }`
-        if let Some(asked) = name(1).and_then(checks::asked_of) {
+        if let Some(asked) = name(1).and_then(|name| self.asked_by(name)) {
             return Ok(Some((asked, true)));
         }
         // `loadTrustMaterial(null) { … }`, or among what is in the brackets.
@@ -286,7 +317,7 @@ impl<'a> Parser<'a, '_> {
             match before(back) {
                 Some(What::Sign(b')' | b']' | b'}')) => depth += 1,
                 Some(What::Sign(b'(')) if depth <= usize::from(is_behind) => {
-                    let asked = name(back + 1).and_then(checks::asked_of);
+                    let asked = name(back + 1).and_then(|name| self.asked_by(name));
                     return Ok(asked.map(|asked| (asked, is_only)));
                 }
                 Some(What::Sign(b'(' | b'[' | b'{')) if depth > 0 => depth -= 1,

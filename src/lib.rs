@@ -218,12 +218,7 @@ pub(crate) fn text_at<'a>(
 /// A text of the artifact for a terminal, which would act on some characters or
 /// show the text in another order.
 pub fn printable(text: &str) -> String {
-    let acts = |letter: char| {
-        letter.is_control()
-            || matches!(letter, '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{feff}')
-            || ('\u{2028}'..='\u{202e}').contains(&letter)
-            || ('\u{2066}'..='\u{2069}').contains(&letter)
-    };
+    let acts = |letter: char| letter.is_control() || is_unseen(letter);
     text.chars().fold(String::new(), |mut out, letter| {
         if acts(letter) {
             out.extend(letter.escape_unicode());
@@ -232,6 +227,19 @@ pub fn printable(text: &str) -> String {
         }
         out
     })
+}
+
+/// Letters that nobody sees, or that change how those around them are shown:
+/// Unicode's formats (Cf), what separates lines, and fillers. Those from U+E0000
+/// on can write a whole text that is hidden.
+fn is_unseen(letter: char) -> bool {
+    matches!(letter,
+        '\u{ad}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{180e}' | '\u{feff}'
+        | '\u{600}'..='\u{605}' | '\u{890}'..='\u{891}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+        | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
 }
 
 /// Finds texts at the same speed in anything. Looking for a rare letter first is

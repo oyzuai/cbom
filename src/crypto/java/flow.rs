@@ -174,6 +174,10 @@ pub(super) struct Flow<'a> {
     /// What is put into the array that is made at a place, or that a call gave
     /// back there.
     pub items: BTreeMap<u32, Value<'a>>,
+    /// The same by its place in the array, where all of its places are known.
+    pub placed: BTreeMap<(u32, i32), Value<'a>>,
+    /// Arrays where they aren't.
+    pub scattered: BTreeSet<u32>,
     /// Those of them that are a `URL` or `URI`, with the texts it is made of.
     /// Whoever else has one can't change it.
     pub addresses: BTreeSet<u32>,
@@ -262,6 +266,7 @@ impl<'a> Flow<'a> {
         for array in array.sources() {
             match array {
                 Source::Made(place) => {
+                    self.scattered.insert(place);
                     merge(&mut self.items, place, value, room)?;
                 }
                 Source::Parameter(_) | Source::Field(..) => {
@@ -278,10 +283,17 @@ impl<'a> Flow<'a> {
     pub(super) fn store(
         &mut self,
         array: &Value<'a>,
+        index: &Value<'a>,
         value: &Value<'a>,
         room: &Room,
     ) -> Option<()> {
         merge_one(&mut self.inside, value, room)?;
+        if let (Value::One(Source::Made(place)), Value::One(Source::Number(index))) = (array, index)
+        {
+            room.take(1)?;
+            merge(&mut self.placed, (*place, *index), value, room)?;
+            return merge(&mut self.items, *place, value, room);
+        }
         self.put(array, value, room)
     }
 
@@ -297,7 +309,7 @@ impl<'a> Flow<'a> {
             ("java/lang/System", "arraycopy", [from, _, to, ..]) => self.put(to, from, room),
             ("java/util/Arrays", "fill", [array, .., value])
             | ("java/lang/reflect/Array", "set", [array, .., value]) => {
-                self.store(array, value, room)
+                self.store(array, &UNKNOWN, value, room)
             }
             ("java/util/Arrays", "setAll" | "parallelSetAll", [array, ..]) => {
                 self.put(array, &UNKNOWN, room)
@@ -502,7 +514,7 @@ fn targets(code: &Code) -> Option<BTreeSet<usize>> {
 }
 
 /// The opcode, and where it can jump to. The reader is after it then.
-fn instruction(reader: &mut Reader, at: usize) -> Option<(u8, Vec<usize>)> {
+pub(super) fn instruction(reader: &mut Reader, at: usize) -> Option<(u8, Vec<usize>)> {
     let opcode = reader.u1()?;
     let to = |distance: i32| usize::try_from(i64::try_from(at).ok()? + i64::from(distance)).ok();
     let mut jumps = Vec::new();
@@ -666,9 +678,9 @@ impl<'a> Run<'a, '_> {
             }
             0x53 => {
                 let value = state.stack.pop()?;
-                state.pops(1)?;
+                let index = state.stack.pop()?;
                 let array = state.stack.pop()?;
-                self.flow.store(&array, &value, &self.room)?;
+                self.flow.store(&array, &index, &value, &self.room)?;
             }
             0x4f..=0x56 => state.pops(if matches!(opcode, 0x50 | 0x52) { 4 } else { 3 })?,
             0x57 => state.pops(1)?,

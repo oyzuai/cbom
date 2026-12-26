@@ -120,6 +120,7 @@ fn damaged_rust_programs() {
 #[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
+    survives("own.dll", 3000);
     survives("dotnet-single-file.zst", 200);
 }
 
@@ -1983,6 +1984,17 @@ fn kotlin_source(text: &str) -> Value {
     walk::bytes(text.as_bytes(), "A.kt", detectors, Limits::default())
 }
 
+/// A checkout with two files.
+fn two_sources(name: &str, own: &str, other: &str) -> Value {
+    let root = folder(name);
+    for (name, text) in [("a", own), ("z", other)] {
+        fs::write(root.join(name).with_extension("kt"), text).unwrap();
+    }
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::artifact(&root, "a", detectors, Limits::default())
+}
+
 #[test]
 fn kotlin_source_is_read_as_kotlin_reads_it() {
     let program = |members: &str| {
@@ -2153,6 +2165,95 @@ fn an_https_address_in_kotlin_is_tls() {
     // Without the import it is somebody else's.
     let other = kotlin_source("package a\nfun f(c: Cache) = c.get(\"https://example.com\")");
     assert_eq!((used(&other).len(), state(&other)), (0, "covered"));
+}
+
+/// What a file declares for another type, or by the same name, says nothing of a
+/// class of the platform.
+#[test]
+fn extensions_hide_no_call_in_kotlin() {
+    let imports = "import java.security.*\nimport javax.crypto.*\n\
+                   import org.apache.commons.codec.digest.DigestUtils\n";
+    let get = "fun f() = MessageDigest.getInstance(\"MD5\")";
+    for (own, call, found) in [
+        ("fun String.getInstance(n: String) = n", get, "MD5"),
+        ("fun Int.getInstance(n: String) = n", get, "MD5"),
+        ("fun Any.getInstance(n: String) = n", get, "MD5"),
+        ("fun <T> T.getInstance(n: String) = n", get, "MD5"),
+        ("fun MessageDigest.getInstance(n: String) = n", get, "MD5"),
+        ("class Pool\nfun Pool.getInstance(n: String) = n", get, "MD5"),
+        ("class Pool { companion object }\nfun Pool.Companion.getInstance(n: String) = n", get, "MD5"),
+        ("fun getInstance(n: String) = n", "fun f() = MessageDigest.run { getInstance(\"MD5\") }", "MD5"),
+        ("fun ByteArray.md5Hex(b: ByteArray) = \"\"", "fun f(b: ByteArray) = DigestUtils.md5Hex(b)", "MD5"),
+        ("fun DigestUtils(n: Int) = 1", "fun f() = DigestUtils(\"MD5\")", "MD5"),
+        (
+            "fun String.initialize(n: Int) = n\nfun initialize(n: Int) = n",
+            "fun f() = KeyPairGenerator.getInstance(\"RSA\").apply { initialize(1024) }",
+            "RSA-1024",
+        ),
+        // These are what is called.
+        (
+            "object Pool\nfun Pool.getInstance(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool.getInstance(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "open class Base\nclass Pool : Base()\nfun Base.of(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool().of(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "class Pool { companion object }\nfun Pool.Companion.of(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool.of(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "fun String.of() = MessageDigest.getInstance(this)",
+            "fun f() = \"MD5\".of()",
+            "MD5",
+        ),
+    ] {
+        let text = format!("package a\n{imports}{call}\n");
+        let answer = kotlin_source(&format!("{text}{own}\n"));
+        assert_eq!(used(&answer), [found], "{own}\n{call}: {answer}");
+        let other = format!("package z\n{imports}{own}\n");
+        let text = text.replacen("package a\n", "package a\nimport z.*\n", 1);
+        let answer = two_sources("extensions", &text, &other);
+        assert_eq!(used(&answer), [found], "{own}\n{call} in two files: {answer}");
+    }
+}
+
+/// A line can end with a `\r` alone, and a comment with it.
+#[test]
+fn a_comment_hides_no_code_behind_the_end_of_its_line() {
+    for end in ["\n", "\r\n", "\r"] {
+        let kotlin = format!(
+            "// a{end}fun f() =\n // b{end} java.security.MessageDigest.getInstance(\"MD5\")"
+        );
+        let java = format!(
+            "// a{end}class A {{ Object f() {{ // b{end} \n\
+             return java.security.MessageDigest.getInstance(\"MD5\"); }} }}"
+        );
+        for answer in [kotlin_source(&kotlin), java_source(&java)] {
+            assert_eq!(used(&answer), ["MD5"], "{end:?}");
+            let place = &answer["findings"]["cryptography"][0]["occurrences"][0];
+            assert_eq!(place["line"], 4, "{end:?}");
+        }
+    }
+}
+
+/// Letters that nobody sees can hide a text in a name.
+#[test]
+fn what_nobody_sees_in_a_name_is_told() {
+    let name = "f\u{200b}\u{2060}\u{ad}\u{180e}\u{e0041}\u{3164}i";
+    let kotlin = format!("fun `{name}`() = java.security.MessageDigest.getInstance(\"MD5\")");
+    let java = format!(
+        "class A {{ Object {name}() {{ return java.security.MessageDigest.getInstance(\"MD5\"); }} }}"
+    );
+    for answer in [kotlin_source(&kotlin), java_source(&java)] {
+        let place = &answer["findings"]["cryptography"][0]["occurrences"][0];
+        let caller = place["caller"].as_str().unwrap();
+        assert!(caller.is_ascii() && caller.contains("u{e0041}"), "{caller}");
+    }
 }
 
 /// What a library that isn't in the checkout does, as in `Known.java`.
@@ -2792,6 +2893,52 @@ fn java_names_that_lead_everywhere_end_somewhere() {
                 body(&"J a = x -> {};".repeat(20_000))
             ),
         ),
+        // Commands with very many words, that are started very often or are made of
+        // each other.
+        (
+            "words.java",
+            class(&format!(
+                "static final String[] C = {{{}}}; void f() {{ {} }}",
+                many(250, &|index| format!("\"a{index}\", ")),
+                "new ProcessBuilder(C);".repeat(20_000)
+            )),
+        ),
+        (
+            "added.java",
+            body(&format!(
+                "List<String> w = new ArrayList<>(); {} {}",
+                "w.add(\"openssl\"); w.addAll(w);".repeat(2_000),
+                "new ProcessBuilder(w);".repeat(2_000)
+            )),
+        ),
+        (
+            "given.java",
+            body(&many(8_000, &|index| {
+                format!(
+                    "List<String> w{index} = new ArrayList<>(); w{index}.add(\"openssl\");\
+                     g(w{index}); new ProcessBuilder(w{index}).command().add(\"md5\");"
+                )
+            })),
+        ),
+        (
+            "either.java",
+            body(&format!(
+                "new ProcessBuilder({}\"a\");",
+                "b ? \"openssl\" : \"md5\", ".repeat(20_000)
+            )),
+        ),
+        (
+            "lists.java",
+            body(&format!(
+                "List<String> w0 = new ArrayList<>(); w0.add(\"md5\"); {} new ProcessBuilder(w900);",
+                many(900, &|index| {
+                    let next = index + 1;
+                    format!(
+                        "List<String> w{next} = new ArrayList<>(w{index}); w{next}.addAll(w{index});"
+                    )
+                })
+            )),
+        ),
         (
             "anything.java",
             classes + &body(&"a.b().g(\"MD5\");".repeat(20_000)),
@@ -3402,6 +3549,52 @@ fn csharp_syntax_that_never_ends_does() {
         (
             "query.cs",
             value(&("from a in b ".repeat(200_000) + "select a")),
+        ),
+        // Commands that are made of each other, or are started very often.
+        (
+            "commands.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F(string s) {{ {} {} }} }}",
+                "s += s + \"md5\" + s;".repeat(20_000),
+                "Process.Start(\"openssl\", s);".repeat(20_000)
+            ),
+        ),
+        (
+            "lists.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var w0 = new List<string>();
+                 {} Process.Start(\"openssl\", w900); }} }}",
+                (0..900)
+                    .map(|at| format!(
+                        "var w{} = new List<string>(w{at}) {{ \"md5\" }}; w{}.AddRange(w{at});",
+                        at + 1,
+                        at + 1
+                    ))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "started.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var i = new ProcessStartInfo(\"openssl\");
+                 {} {} }} }}",
+                "i.ArgumentList.Add(\"md5\"); i.Arguments += \"md5 \";".repeat(10_000),
+                "Process.Start(i);".repeat(20_000)
+            ),
+        ),
+        (
+            "calls.cs",
+            format!(
+                "using System.Diagnostics; class A {{ {} }}",
+                (0..5_000)
+                    .map(|at| format!(
+                        "void F{at}(string s, params string[] w) {{ F{}(s + s, w); F{}(\"a\", s, s);
+                         Process.Start(s, w); }}",
+                        (at + 1) % 5_000,
+                        (at * 7) % 5_000
+                    ))
+                    .collect::<String>()
+            ),
         ),
         ("builds.cs", using.to_owned() + &"#if A\n".repeat(200_000)),
         (
@@ -6958,8 +7151,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         program
     };
     for letters in [0, 1, 2] {
-        let answer = scan("app", &wide(letters), Limits::default());
-        assert!(unread(&answer).contains("same bytes"), "{answer}");
+        let answer = is_cheap("app", &wide(letters));
+        assert!(answer.contains("same bytes"), "{answer}");
     }
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
@@ -6969,9 +7162,6 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let empty = [&empty[8..], &empty[..8]].concat();
     let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
     for program in [
-        wide(0),
-        wide(1),
-        wide(2),
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
@@ -7531,6 +7721,37 @@ fn a_library_for_many_processors_is_opened_for_each() {
         all = members(&[("next.a", &universal(&[part; 16], &all))]);
     }
     is_cheap("libmany.a", &all);
+}
+
+/// Every number and text of a file is looked at, since code of an algorithm is known
+/// by them.
+#[test]
+fn source_that_is_all_numbers_is_cheap() {
+    let numbers = "0x67452301,".repeat(1_200_000);
+    let texts = "\"0123456789abcdef0123456789abcdef\",".repeat(300_000);
+    let long = format!("\"{}\"", "0123456789abcdef".repeat(800_000));
+    for all in [&numbers, &texts, &long] {
+        let source = format!("class A {{ Object[] a = {{{all}}}; }}");
+        is_cheap_source("A.java", source.as_bytes());
+        is_cheap_source("A.cs", source.as_bytes());
+    }
+    // Those of the last class are looked at for each one before it.
+    let sha = "0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0,";
+    let source = format!(
+        "{} class B {{ uint[] a = {{ {} }}; }}",
+        "class A { int a; }".repeat(100_000),
+        sha.repeat(20_000)
+    );
+    is_cheap_source("A.cs", source.as_bytes());
+    for all in [
+        "9**9,".repeat(700_000),
+        "9".repeat(3_900_000),
+        format!("0x{}", "f".repeat(3_900_000)),
+        format!("{},", "9".repeat(70)).repeat(50_000),
+    ] {
+        let said = is_cheap("a.py", format!("a = [{all}]").as_bytes());
+        assert!(said.contains("read completely"), "{said}");
+    }
 }
 
 /// A program that Dart compiled, with these texts in it.

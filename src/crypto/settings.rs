@@ -323,6 +323,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         before: 0,
         flat: false,
         caller: None,
+        source: None,
         depth: 0,
         installed: false,
         said: 0,
@@ -341,10 +342,53 @@ pub(super) enum Start {
     Words(Vec<String>, bool),
 }
 
+/// The words of a command, and whether these are all.
+#[derive(Clone)]
+pub(super) struct Words {
+    /// Each with everything that it can be.
+    pub all: Vec<Vec<String>>,
+    pub is_all: bool,
+}
+
+impl Words {
+    /// Every command that these can be, if there aren't more than `most`.
+    pub(super) fn commands(self, most: usize) -> Vec<Start> {
+        let mut each = vec![Vec::new()];
+        let mut is_all = self.is_all;
+        for word in self.all {
+            let count = word.len();
+            if count == 0 || each.len() * count > most {
+                is_all = false;
+                each.iter_mut()
+                    .for_each(|words| words.push(OPEN.to_string()));
+                continue;
+            }
+            if let [only] = &word[..] {
+                each.iter_mut().for_each(|words| words.push(only.clone()));
+                continue;
+            }
+            let mut next = Vec::with_capacity(each.len() * count);
+            for words in each {
+                for one in &word {
+                    let mut words: Vec<String> = words.clone();
+                    words.push(one.clone());
+                    next.push(words);
+                }
+            }
+            each = next;
+        }
+        let starts = each.into_iter().map(|words| Start::Words(words, is_all));
+        starts.collect()
+    }
+}
+
 /// Where a program is started.
 pub(super) struct Place<'a> {
     pub path: &'a str,
+    /// Zero if it isn't known.
     pub line: u32,
+    /// The file that the line is of, if that is another one.
+    pub source: Option<&'a str>,
     pub caller: &'a str,
     /// It is in a package that others made.
     pub installed: bool,
@@ -370,9 +414,11 @@ pub(super) fn started(
     let mut reader = Reader {
         into,
         file: &file,
-        before: place.line.saturating_sub(1),
+        // There is none if the line isn't known.
+        before: place.line.wrapping_sub(1),
         flat: true,
-        caller: Some(place.caller.to_owned()),
+        caller: Some(place.caller.to_owned()).filter(|caller| !caller.is_empty()),
+        source: place.source.map(str::to_owned),
         depth: 0,
         installed: place.installed,
         said: 0,
@@ -387,11 +433,29 @@ pub(super) fn started(
     }
     match start {
         Some(Start::Line(text)) => shell::read(&mut reader, &text),
+        Some(Start::Words(words, _)) if in_windows(&words).is_some() => {
+            let line = in_windows(&words).unwrap_or_default().join(" ");
+            if budget.spend(line.len()).is_none() {
+                return reader.missed("", 1, TOO_MUCH);
+            }
+            batch::read(&mut reader, &line);
+        }
         Some(Start::Words(words, is_all)) => {
             shell::started(&mut reader, words, is_all, place.is_fed);
         }
         None => {}
     }
+}
+
+/// `cmd /c certutil …` has a line for the shell of Windows.
+fn in_windows(words: &[String]) -> Option<&[String]> {
+    let (name, rest) = words.split_first()?;
+    let name = name.to_ascii_lowercase();
+    if name.trim_end_matches(".exe") != "cmd" {
+        return None;
+    }
+    let is = |word: &String| word.eq_ignore_ascii_case("/c") || word.eq_ignore_ascii_case("/k");
+    rest.get(rest.iter().position(is)? + 1..)
 }
 
 /// A command in a program of another language, which has it in this line.
@@ -408,6 +472,7 @@ pub(super) fn command(
         before: line.saturating_sub(1),
         flat: true,
         caller,
+        source: None,
         depth: 1,
         installed: false,
         said: 0,
@@ -488,7 +553,7 @@ fn embedded(
     if reader.depth >= MAX_DEPTH || reader.file.budget.spend(text.len()).is_none() {
         return reader.missed(name, line, TOO_MUCH);
     }
-    let before = reader.at(line) - 1;
+    let before = reader.at(line).wrapping_sub(1);
     reader.into.text(name);
     let mut inner = Reader {
         into: &mut *reader.into,
@@ -496,6 +561,7 @@ fn embedded(
         before,
         flat: flat || reader.flat,
         caller: reader.caller.clone(),
+        source: reader.source.clone(),
         depth: reader.depth + 1,
         installed: reader.installed,
         said: 0,

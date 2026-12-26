@@ -7,8 +7,8 @@ mod checks;
 use super::{
     names::choice,
     parse::{
-        is_constant, Call, Class, Field, Handle, Id, Ids, Import, Method, Node, Set, Type, Unit,
-        Variable, PRIMITIVES,
+        count_lines, is_constant, is_line_end, Call, Class, Field, Handle, Id, Ids, Import, Method,
+        Node, Set, Type, Unit, Variable, PRIMITIVES,
     },
     program::{Name, Program},
 };
@@ -86,8 +86,9 @@ fn is_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
 }
 
-fn count_lines(text: &str) -> u32 {
-    u32::try_from(text.bytes().filter(|byte| *byte == b'\n').count()).unwrap_or(u32::MAX)
+/// Where a line ends, which can be written with any of `\n`, `\r\n` and `\r`.
+fn line_end(text: &str) -> usize {
+    text.find(['\n', '\r']).unwrap_or(text.len())
 }
 
 impl<'a> Tokens<'a> {
@@ -101,7 +102,7 @@ impl<'a> Tokens<'a> {
             out: Vec::new(),
         };
         if text.starts_with("#!") {
-            tokens.at = text.find('\n').unwrap_or(text.len());
+            tokens.at = line_end(text);
         }
         while tokens.at < text.len() {
             match tokens.inside.last() {
@@ -127,7 +128,7 @@ impl<'a> Tokens<'a> {
             is_first: std::mem::take(&mut self.is_first),
         });
         let taken = self.text.get(self.at..self.at + length);
-        self.line += count_lines(taken.ok_or(NOT_KOTLIN)?);
+        self.line += count_lines(taken.ok_or(NOT_KOTLIN)?.as_bytes());
         self.at += length;
         Ok(())
     }
@@ -139,7 +140,7 @@ impl<'a> Tokens<'a> {
         loop {
             match bytes.get(end).ok_or(NOT_KOTLIN)? {
                 b'\\' if !is_raw => end += 2,
-                b'\n' if !is_raw => return Err(NOT_KOTLIN),
+                b'\n' | b'\r' if !is_raw => return Err(NOT_KOTLIN),
                 b'"' if !is_raw || bytes[end..].starts_with(b"\"\"\"") => break,
                 b'$' if bytes.get(end + 1).is_some_and(|next| {
                     is_name(*next) && !next.is_ascii_digit() || *next == b'{'
@@ -184,7 +185,7 @@ impl<'a> Tokens<'a> {
         let text = &self.text[self.at..];
         let rest = text.as_bytes();
         match rest[0] {
-            b'\n' => {
+            byte if is_line_end(byte, rest.get(1)) => {
                 self.is_first = true;
                 self.line += 1;
                 self.at += 1;
@@ -195,12 +196,12 @@ impl<'a> Tokens<'a> {
                 Ok(())
             }
             b'/' if rest.starts_with(b"//") => {
-                self.at += text.find('\n').unwrap_or(text.len());
+                self.at += line_end(text);
                 Ok(())
             }
             b'/' if rest.starts_with(b"/*") => {
                 let length = comment(rest).ok_or(NOT_KOTLIN)?;
-                let lines = count_lines(&text[..length]);
+                let lines = count_lines(&rest[..length]);
                 self.line += lines;
                 self.is_first |= lines > 0;
                 self.at += length;
@@ -487,6 +488,8 @@ struct Parser<'a, 'b> {
     /// Values and variables that can only be numbers.
     numbers: HashSet<Id>,
     counts: HashSet<u32>,
+    /// What a name of an import is at the place that it is from.
+    renamed: HashMap<Name, Name>,
     /// What imports call constants that can be of a library.
     constants: HashSet<&'a str>,
     /// How many classes without a name each class has.
@@ -559,6 +562,7 @@ pub(super) fn parse(
         depth: 0,
         numbers: HashSet::new(),
         constants: HashSet::new(),
+        renamed: HashMap::new(),
         counts: HashSet::new(),
         nameless: HashMap::new(),
         setters: Vec::new(),
@@ -806,8 +810,11 @@ impl<'a> Parser<'a, '_> {
             if path.rsplit('.').next().is_some_and(is_constant) {
                 self.constants.extend(alias);
             }
-            let path = self.number_of(&path);
+            let last = path.rsplit('.').next().unwrap_or(&path);
+            let last = alias.map(|_| self.number_of(last));
             let alias = alias.map(|alias| self.number_of(alias));
+            self.renamed.extend(alias.zip(last));
+            let path = self.number_of(&path);
             self.unit.imports.push(Import {
                 path,
                 // It can be a class, or something that a package or object has.
@@ -817,6 +824,7 @@ impl<'a> Parser<'a, '_> {
             });
             self.takes(b';')?;
         }
+        self.type_names()?;
         let path = format!("{}{name}", self.unit.package);
         self.class(&path, "", None, Vec::new());
         self.unit.classes[0].is_file = true;
@@ -1186,11 +1194,38 @@ impl<'a> Parser<'a, '_> {
                 self.wants(b'=')?;
                 let kind = self.kind()?.ok_or(NOT_KOTLIN)?;
                 let alias = self.number_of(alias);
-                self.unit.aliases.insert(alias, kind.name);
+                self.unit.aliases.insert(alias, kind);
             }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Other names for types can stand behind what uses them.
+    fn type_names(&mut self) -> Result<()> {
+        let start = self.at;
+        for at in start..self.tokens.len() {
+            if self.tokens[at].what != What::Name("typealias") {
+                continue;
+            }
+            self.at = at + 1;
+            let (What::Name(alias) | What::Quoted(alias)) = self.next()? else {
+                continue;
+            };
+            // What is wrong with it is told when it is read.
+            if self.is(b'<') && !self.type_arguments().unwrap_or_default() {
+                continue;
+            }
+            if !self.takes(b'=')? {
+                continue;
+            }
+            if let Ok(Some(kind)) = self.kind() {
+                let alias = self.number_of(alias);
+                self.unit.aliases.insert(alias, kind);
+            }
+        }
+        self.at = start;
+        Ok(())
     }
 
     fn class_like(&mut self, modifiers: Modifiers) -> Result<()> {
@@ -2272,7 +2307,13 @@ impl<'a> Parser<'a, '_> {
                 let made = above.first().copied();
                 self.deeper(|parser| parser.nameless(above))?;
                 return Ok(match made {
-                    Some(_) => self.call(None, made, "<init>", &given, line),
+                    Some(_) => {
+                        let made = self.call(None, made, "<init>", &given, line);
+                        if let Node::Call(call) = self.unit.node(made) {
+                            self.unit.calls[call as usize].is_nameless = true;
+                        }
+                        made
+                    }
                     None => self.node(Node::Unknown),
                 });
             }
@@ -2528,6 +2569,7 @@ impl<'a> Parser<'a, '_> {
             arguments,
             line,
             receiver,
+            is_nameless: false,
         });
         let number = self.unit.calls.len() as u32 - 1;
         self.node(Node::Call(number))
