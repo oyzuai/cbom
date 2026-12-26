@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# What action.yml runs, on Linux, macOS and Windows. Everything it is given comes in
+# variables, so that no name can become a part of the script.
+set -euo pipefail
+
+fail() { echo "::error::$1"; exit 1; }
+
+# The release that `release.txt` names, if it is the very one: the version is on the
+# first line, and then the digests that `release/build.sh` wrote.
+released() {
+  local list=$HERE/action/release.txt system chip end name url file
+  [ -f "$list" ] || fail "oyzu-cbom has no release yet. Give the input program one that you built."
+  case ${RUNNER_OS:?} in
+    Linux) system=linux end=tar.gz ;;
+    macOS) system=macos end=tar.gz ;;
+    Windows) system=windows end=zip ;;
+    *) fail "There is no oyzu-cbom for $RUNNER_OS." ;;
+  esac
+  case ${RUNNER_ARCH:?} in
+    X64) chip=x86_64 ;;
+    ARM64) chip=aarch64 ;;
+    *) fail "There is no oyzu-cbom for $RUNNER_ARCH." ;;
+  esac
+  name=oyzu-cbom-$(head -n 1 "$list")-$chip-$system
+  url=${RELEASES:-https://github.com/oyzuai/cbom/releases/download}/v$(head -n 1 "$list")/$name.$end
+  file=$work/$name.$end
+  curl --fail --silent --show-error --location --retry 3 --output "$file" "$url" ||
+    fail "$url can't be fetched."
+  # The one line for this file, and it must be there.
+  (cd "$work" && grep -E "^[0-9a-f]{64} [ *]$name\.$end\$" "$list" | digest) ||
+    fail "$name.$end isn't the file that was released."
+  case $end in
+    zip) unzip -q "$file" -d "$work" ;;
+    *) tar -xzf "$file" -C "$work" ;;
+  esac
+  program=$work/$name/oyzu-cbom
+}
+
+digest() {
+  if command -v sha256sum >/dev/null; then sha256sum --check --quiet --strict -; else shasum -a 256 --check --quiet --strict -; fi
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+program=${PROGRAM:-}
+[ -n "$program" ] || released
+
+artifacts=()
+while IFS= read -r line; do
+  line=${line%$'\r'}
+  [ -z "$line" ] || artifacts+=("$line")
+done <<<"${ARTIFACT:-}"
+[ ${#artifacts[@]} -gt 0 ] || SOURCE=${SOURCE:-.}
+source=()
+[ -z "${SOURCE:-}" ] || source=(--source "$SOURCE")
+
+# Written elsewhere first, so that neither is a part of what is read.
+"$program" scan ${source[@]+"${source[@]}"} --output "$work/cbom" -- ${artifacts[@]+"${artifacts[@]}"}
+"$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
+mkdir -p "$(dirname "$OUTPUT")" "$(dirname "$SARIF")"
+mv "$work/cbom" "$OUTPUT"
+mv "$work/sarif" "$SARIF"
+
+algorithms=$(grep -c '"type": "cryptographic-asset"' "$OUTPUT" || true)
+complete=true
+! grep -q '"aggregate": "\(incomplete\|unknown\)"' "$OUTPUT" || complete=false
+{
+  printf 'cbom=%s\n' "${OUTPUT//$'\n'/}"
+  printf 'sarif=%s\n' "${SARIF//$'\n'/}"
+  echo "algorithms=$algorithms"
+  echo "complete=$complete"
+} >>"$GITHUB_OUTPUT"
+{
+  echo "### Cryptography found: $algorithms"
+  if [ $complete = false ]; then
+    echo
+    echo "Not everything could be read. The document says what wasn't, under \`oyzu-cbom:not-read\`."
+  fi
+} >>"$GITHUB_STEP_SUMMARY"

@@ -15,6 +15,7 @@ use oyzu_cbom::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -3309,6 +3310,91 @@ fn names_stay_plain_text_in_sarif() {
         let place = place.as_str().unwrap();
         assert!(place.split('/').all(|part| part != ".."), "{place}");
     }
+}
+
+/// GitHub refuses a list with more than 25,000 results, asks for a line of each and
+/// knows one again by its fingerprint.
+#[test]
+fn a_list_for_github_is_one_that_it_takes() {
+    let class = |names: usize| -> Vec<u8> {
+        let all: Vec<_> = (0..names)
+            .map(|at| {
+                (
+                    format!("A{at}.class"),
+                    asks(&format!("A{at}"), DIGEST, "MD5"),
+                )
+            })
+            .collect();
+        let all: Vec<_> = all
+            .iter()
+            .map(|(name, class)| (name.as_str(), &class[..]))
+            .collect();
+        zip(&all)
+    };
+    let answer = scan("a.jar", &class(10), Limits::default());
+    let more = scan("a.jar", &class(11), Limits::default());
+    let artifact = |answer| Artifact {
+        name: "a.jar",
+        sha256: None,
+        is_source: false,
+        answer,
+    };
+    let prints = |log: &Value| -> BTreeSet<String> {
+        let results = log["runs"][0]["results"].as_array().unwrap();
+        let of = |result: &Value| {
+            let place = &result["locations"][0]["physicalLocation"];
+            assert!(place["region"]["startLine"].as_u64() > Some(0), "{result}");
+            assert_eq!(result["level"], "note");
+            let print = &result["partialFingerprints"]["primaryLocationLineHash"];
+            print.as_str().unwrap().to_owned()
+        };
+        let all: BTreeSet<_> = results.iter().map(of).collect();
+        assert_eq!(all.len(), results.len());
+        all
+    };
+    let (old, new) = (
+        prints(&sarif::log(&[artifact(&answer)])),
+        prints(&sarif::log(&[artifact(&more)])),
+    );
+    assert!(old.is_subset(&new));
+    let many: Vec<_> = (0..3_000).map(|_| artifact(&answer)).collect();
+    let log = sarif::log(&many);
+    assert_eq!(prints(&log).len(), 25_000);
+    let said = log["runs"][0]["invocations"][0]["toolExecutionNotifications"].to_string();
+    assert!(said.contains("more places are not in this list"));
+}
+
+/// A checkout by itself, with the paths that GitHub knows its files by.
+#[test]
+fn source_is_read_without_an_artifact() {
+    let folder = folder("only-source").join("repository");
+    fs::create_dir_all(folder.join("lib")).unwrap();
+    let text = "class A { Object a = java.security.MessageDigest.getInstance(\"MD5\"); }";
+    fs::write(folder.join("lib/A.java"), text).unwrap();
+    let run = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        let ran = command
+            .current_dir(&folder)
+            .arg("scan")
+            .args(arguments)
+            .output();
+        let ran = ran.unwrap();
+        (
+            ran.status.code(),
+            String::from_utf8(ran.stdout).unwrap() + &String::from_utf8_lossy(&ran.stderr),
+        )
+    };
+    let (code, said) = run(&["--source", ".", "--format", "sarif"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains(r#""uri": "lib/A.java""#), "{said}");
+    let (code, said) = run(&["--source", "lib"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains(r#""name": "MD5""#) && !said.contains("ships"),
+        "{said}"
+    );
+    let (code, said) = run(&[]);
+    assert_eq!(code, Some(2), "{said}");
 }
 
 fn digest(bytes: &[u8]) -> String {
