@@ -1,6 +1,8 @@
 //! Whether a connection with TLS checks who is at the other end. One that doesn't
 //! is still encrypted, but anyone in between can read along.
 
+pub(super) mod body;
+
 /// What the code or a setting shows. That nothing was seen doesn't say that the
 /// check is on.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]

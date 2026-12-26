@@ -7,7 +7,7 @@
 use super::{
     addresses::{self, Gives, How, Place as Taker, Program, Value as From},
     api::{self, Constant, Overload, API},
-    cipher,
+    checks, cipher,
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
     implements,
     tokens::*,
@@ -1011,6 +1011,11 @@ impl<'a> Follower<'a> {
         if has_own {
             into.missed(path, OWN);
         }
+        let others = self.usings[file].iter().filter_map(|using| match using {
+            Using::Alias(name, of) => Some((*name, of)),
+            _ => None,
+        });
+        let names = checks::Names::new(self.words, others);
         for body in &unit.bodies {
             let symbol = self.symbol(file, body.kind);
             if self.budget.spend(16 + symbol.len()).is_none() {
@@ -1032,6 +1037,10 @@ impl<'a> Follower<'a> {
                 digest: None,
                 cipher: None,
             };
+            let unchecked = checks::written(&names, body, code, self.words, &self.budget);
+            for found in unchecked.unwrap_or_default() {
+                reader.unchecked(&found);
+            }
             let mut walker = Walker::new(self, file, body.kind, body.code);
             walker.reader = Some(&mut reader);
             walker.body(body);

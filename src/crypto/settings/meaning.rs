@@ -1389,7 +1389,7 @@ fn kept(value: &str) -> Option<&'static str> {
 }
 
 /// Whoever has one of these set for TLS speaks it.
-fn is_certificate(low: &str) -> bool {
+pub(super) fn is_certificate(low: &str) -> bool {
     matches!(low, "key" | "secret" | "secretname")
         || has_any(
             low,

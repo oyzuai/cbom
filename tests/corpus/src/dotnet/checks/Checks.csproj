@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DebugType>none</DebugType>
+    <NoWarn>CA2022;SYSLIB0014</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../dotnet-libraries/Libraries.csproj" />
+  </ItemGroup>
+</Project>

@@ -62,7 +62,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File, from: From) 
                     finding.versions.extend(version);
                 }
                 Some(Meaning::Unread(what)) => into.missed(file.path, what),
-                Some(Meaning::Control) => into.missed(file.path, VERSIONS),
+                Some(Meaning::Control | Meaning::Version(_)) => into.missed(file.path, VERSIONS),
                 Some(Meaning::Chooses(..) | Meaning::Later) => into.missed(file.path, LATER),
                 None if is_own => {
                     for part in parts(name) {

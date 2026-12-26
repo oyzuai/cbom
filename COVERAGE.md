@@ -17,7 +17,10 @@ the lists under the table say what is known to go wrong.
 | Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
+| Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Java | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar with its libraries merged in (shaded) | In part, and it says so | 6 of 6 | 7 of 8, 1 in part | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar with jars inside (Spring Boot) | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
@@ -32,6 +35,7 @@ the lists under the table say what is known to go wrong.
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – |
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
+| .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
@@ -74,7 +78,7 @@ the lists under the table say what is known to go wrong.
 | C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
-| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | 2 of 2 | 3 of 3 | – | – | 2 of 2 | – | – | – |
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
@@ -111,7 +115,9 @@ the lists under the table say what is known to go wrong.
 | Windows scripts | PowerShell, batch file and registry | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | – | – | 1 of 1 | – | – |
 | Azure templates | Bicep and JSON | In part, and it says so | 2 of 2 | 1 of 1 | 2 of 2 | 2 of 2 | – | 1 of 1 | – | – |
 | Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Puppet and Chef | Manifests, recipes, attributes | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 5 of 5 | – | 2 of 2 | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Android | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App bundle with a mapping file (aab) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
@@ -130,6 +136,10 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – |
+| iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
+| Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
 
@@ -149,6 +159,8 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - PBKDF2. Nothing that is left tells it.
   In: Rust (Program for Windows, without its names).
+- 3DES-CBC in Store. The call that names it is in the encrypted code.
+  In: iOS (The same as an app store encrypts it).
 
 ## Found in part
 
@@ -238,7 +250,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | Not yet |
-| Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
+| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
@@ -263,9 +275,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
-| Mac apps | app, dmg, pkg | Not yet | – |
+| Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
-| iOS apps | ipa, xcframework | Not yet | – |
+| iOS apps | ipa, xcframework | **Started** | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
 | Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
@@ -282,7 +294,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Bicep, Azure Resource Manager | Templates and their parameters | **Started** | **Started** |
 | Pulumi | Programs in YAML, settings of stacks | **Started** | **Started** |
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
-| Chef, Puppet | – | – | Not yet |
+| Chef, Puppet | Manifests, recipes, attributes, templates | **Started** | **Started** |
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |

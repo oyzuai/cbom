@@ -23,6 +23,7 @@ mod marks;
 mod material;
 mod native;
 mod node;
+mod plist;
 mod python;
 mod rust;
 mod scripts;
@@ -304,6 +305,8 @@ pub struct Cryptography {
 
 /// What a file is to this detector.
 enum Kind {
+    /// Apple's binary form of a list of settings.
+    Plist,
     Go,
     GoSource,
     Java,
@@ -637,6 +640,9 @@ impl Detector for Cryptography {
                     }
                     native::read(self, file)?;
                     self.missed(file.path, format!("has a Go program in it: {why}"));
+                } else {
+                    native::signed(self, file);
+                    native::encrypted(self, file);
                 }
             }
             Kind::GoSource => go::source(self, file)?,
@@ -648,6 +654,10 @@ impl Detector for Cryptography {
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::Plist => {
+                plist::read(self, file)?;
+                return Ok(());
+            }
             Kind::Wasm => {
                 let used = match node::is_of_others(file.path) {
                     true => Evidence::DependencyCall,
@@ -664,7 +674,8 @@ impl Detector for Cryptography {
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
                 scripts::read(self, file, &marks, language, form)?;
-                // `sshd_config.erb` is Ruby in the settings of SSH.
+                // `sshd_config.erb` is Ruby in the settings of SSH, and a recipe
+                // of Chef is settings in Ruby.
                 if let Some(format) = settings::around(file.path, file.bytes) {
                     settings::known(self, file, format, &marks);
                 }
@@ -696,6 +707,7 @@ impl Detector for Cryptography {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
                 if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
+                    plist::text(self, file);
                     settings::read(self, file, &marks);
                 }
                 return Ok(());
@@ -805,6 +817,8 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
         b"GIF87a",
         b"GIF89a",
         b"icns",
+        // Windows and buttons of Apple's systems.
+        b"NIBArchive",
         b"wOFF",
         b"wOF2",
         b"OTTO",
@@ -973,6 +987,9 @@ fn kind(file: &File) -> Kind {
     }
     if java::dex::is_dex(bytes) {
         return Kind::Android;
+    }
+    if plist::is_binary(bytes) {
+        return Kind::Plist;
     }
     if native::wasm::is_wasm(bytes) {
         return Kind::Wasm;

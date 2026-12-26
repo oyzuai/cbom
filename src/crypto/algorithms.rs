@@ -102,6 +102,8 @@ const ALGORITHMS: &[Row] = &[
     ("AES-OFB", "block-cipher", Some("AES"), None),
     ("AES-SIV", "ae", Some("AES"), None),
     ("AES-XTS", "block-cipher", Some("AES"), None),
+    // CycloneDX has no family for it.
+    ("ANSI X9.63 KDF", "kdf", None, None),
     ("ARIA", "block-cipher", Some("ARIA"), None),
     ("Argon2", "kdf", Some("Argon2"), None),
     // Which of them can't always be told.

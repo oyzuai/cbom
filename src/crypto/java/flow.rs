@@ -184,6 +184,75 @@ pub(super) struct Flow<'a> {
     /// Everything that is an item of some array.
     pub inside: Option<Value<'a>>,
     pub returned: Option<Value<'a>>,
+    /// The same for a method that gives back a small number, or yes or no.
+    pub answer: Option<Value<'a>>,
+}
+
+/// What can happen on the ways through a method that don't get past some places.
+#[derive(Default)]
+pub(super) struct Ways {
+    /// It comes to its end.
+    pub escapes: bool,
+    pub throws: bool,
+}
+
+/// Where an instruction leads to.
+pub(super) enum Step {
+    Ends,
+    Throws,
+    /// To any of these.
+    Goes(Vec<usize>),
+}
+
+/// Follow every way from the start. `step` says what is at a place, and where
+/// it goes if that fails.
+pub(super) fn ways(
+    stops: &[u32],
+    budget: &Budget,
+    mut step: impl FnMut(usize) -> Option<(Step, Vec<usize>)>,
+) -> Option<Ways> {
+    let mut found = Ways::default();
+    let mut waiting = vec![0];
+    let mut seen = BTreeSet::from([0]);
+    while let Some(at) = waiting.pop() {
+        let (step, mut next) = step(at)?;
+        match step {
+            Step::Ends => found.escapes = true,
+            Step::Throws => found.throws = true,
+            Step::Goes(to) => {
+                let is_stop = u32::try_from(at).is_ok_and(|at| stops.binary_search(&at).is_ok());
+                next.extend(to.into_iter().filter(|_| !is_stop));
+            }
+        }
+        budget.spend(1 + next.len())?;
+        waiting.extend(next.into_iter().filter(|next| seen.insert(*next)));
+    }
+    Some(found)
+}
+
+/// The same for the code of a class.
+pub(super) fn ways_past(stops: &[u32], code: &Code, budget: &Budget) -> Option<Ways> {
+    ways(stops, budget, |at| {
+        let mut reader = Reader::new(code.bytes);
+        reader.at = at;
+        let (opcode, mut to) = instruction(&mut reader, at)?;
+        budget.spend(1 + code.handlers.len())?;
+        let handlers = code.handlers.iter();
+        let around = handlers.filter(|handler| (handler.start..handler.end).contains(&at));
+        let fails = around.map(|handler| handler.target).collect();
+        let step = match opcode {
+            0xac..=0xb1 => Step::Ends,
+            0xbf => Step::Throws,
+            // Subroutines of old Java aren't followed.
+            0xa8 | 0xa9 | 0xc9 => return None,
+            0xa7 | 0xaa | 0xab | 0xc8 => Step::Goes(to),
+            _ => {
+                to.push(reader.at);
+                Step::Goes(to)
+            }
+        };
+        Some((step, fails))
+    })
 }
 
 impl<'a> Flow<'a> {
@@ -656,7 +725,11 @@ impl<'a> Run<'a, '_> {
                 merge_one(&mut self.flow.returned, &value, &self.room)?;
             }
             0xa9 => self.ends(state)?,
-            0xac..=0xaf | 0xb1 | 0xbf => {}
+            0xac => {
+                let value = state.stack.pop()?;
+                merge_one(&mut self.flow.answer, &value, &self.room)?;
+            }
+            0xad..=0xaf | 0xb1 | 0xbf => {}
             0xb2 | 0xb4 => {
                 let (owner, name, kind) = self.class.member(short()?)?;
                 if opcode == 0xb4 {

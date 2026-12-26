@@ -550,6 +550,11 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     true
 }
 
+/// Who signed something, from what goes with it (PKCS #7).
+pub(super) fn message(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
+    hunt(into, file, der, 0)
+}
+
 /// Everything in a structure that is a certificate or a key: signatures and
 /// key stores hold them several levels down.
 fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize) -> bool {

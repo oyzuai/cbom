@@ -1,7 +1,7 @@
 //! What a C# file is made of: names, texts, numbers and signs, without the
 //! comments and with only those parts that some build can have together.
 
-use super::api;
+use super::{api, checks};
 use crate::Budget;
 use std::{collections::HashMap, rc::Rc};
 
@@ -12,6 +12,8 @@ const MAX_INNER: usize = 32;
 const MAX_BRANCHES: usize = 64;
 /// No name of an algorithm is longer.
 const MAX_TEXT: usize = 256;
+/// Settings can be further back in a text that isn't kept.
+const MAX_READ: usize = 1 << 12;
 
 pub(super) const NOT_WHOLE: &str = "is not whole, so it could not be read as C#";
 const TOO_MUCH: &str = "has more code in it than is read of one file";
@@ -110,6 +112,8 @@ pub(super) struct Words {
     /// Whether .NET has something for cryptography by this name.
     telling: Vec<bool>,
     pub kept: usize,
+    /// Some text is a setting that turns the check of certificates off.
+    pub trusts: bool,
 }
 
 impl Default for Words {
@@ -119,6 +123,7 @@ impl Default for Words {
             texts: Vec::new(),
             telling: Vec::new(),
             kept: 0,
+            trusts: false,
         };
         for word in WORDS {
             words.number(word);
@@ -134,10 +139,12 @@ impl Words {
         }
         let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
         self.kept += text.len() + 96;
+        let trusts = checks::trusts(text);
         let text: Rc<str> = text.into();
         self.texts.push(text.clone());
         self.telling
-            .push(api::is_telling(&text) || super::implements(&text).is_some());
+            .push(api::is_telling(&text) || super::implements(&text).is_some() || trusts);
+        self.trusts |= trusts;
         self.numbers.insert(text, number);
         number
     }
@@ -664,8 +671,8 @@ impl<'a> Scanner<'a, '_> {
                     });
                     let length = length.unwrap_or(rest.len()).max(1);
                     let part = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
-                    if value.len() <= MAX_TEXT {
-                        value.push_str(&crate::shortened(part, MAX_TEXT + 1));
+                    if value.len() <= MAX_READ {
+                        value.push_str(&crate::shortened(part, MAX_READ + 1));
                     }
                     self.skip(length);
                 }
@@ -675,13 +682,21 @@ impl<'a> Scanner<'a, '_> {
         if self.rest().starts_with(b"u8") && !is_word(self.peek(2)) {
             self.at += 2;
         }
+        // The rest of the text isn't kept.
+        let is_cut = is_list || value.len() > MAX_TEXT;
+        let setting =
+            (is_cut && checks::trusts(&value)).then(|| self.words.number(checks::TRUSTING));
         if is_list {
+            if let Some(setting) = setting {
+                self.push(What::Sign(b','), line)?;
+                self.push(What::Text(setting), line)?;
+            }
             return self.push(What::Sign(b')'), line);
         }
         let value = if raw.is_some() { value.trim() } else { &value };
         let word = match value.len() <= MAX_TEXT {
             true => self.words.number(value),
-            false => EMPTY,
+            false => setting.unwrap_or(EMPTY),
         };
         self.push(What::Text(word), line)
     }

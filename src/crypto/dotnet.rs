@@ -3,6 +3,7 @@
 
 mod addresses;
 mod api;
+mod checks;
 mod declare;
 mod runtime;
 mod source;
@@ -15,6 +16,7 @@ use addresses::Shape;
 use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
+    checks::MAYBE,
     name as short, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
@@ -176,6 +178,8 @@ struct Method<'a> {
     token: u32,
     /// It returns a cipher, of this kind if the type says that.
     gives: Option<Option<Algorithm>>,
+    /// What says it if this is asked whether a certificate will do.
+    asked: Option<&'static str>,
     kind: Rc<Kind>,
     name: String,
     /// Who can call it, and whether another can take its place (II.23.1.10).
@@ -227,6 +231,14 @@ impl Assembly<'_> {
         }
     }
 
+    /// What a method of its own is called.
+    fn name_of(&self, token: u32) -> &str {
+        let at = self
+            .methods
+            .binary_search_by_key(&token, |method| method.token);
+        at.map_or("", |at| &self.methods[at].name)
+    }
+
     /// The first letters of a text, which can be of any length.
     fn start(&self, token: u32) -> String {
         let at = (token & 0x00ff_ffff) as usize;
@@ -238,6 +250,15 @@ impl Assembly<'_> {
         char::decode_utf16(units)
             .map(|letter| letter.unwrap_or('?'))
             .collect()
+    }
+
+    /// The bytes of a text, two for each character. Settings are shorter.
+    fn whole(&self, token: u32) -> &[u8] {
+        let at = (token & 0x00ff_ffff) as usize;
+        let text = self.texts.get(at..).unwrap_or_default();
+        let (from, length) = compressed(text).unwrap_or_default();
+        let text = text.get(from..).unwrap_or_default();
+        text.get(..length.min(4096)).unwrap_or_default()
     }
 
     /// The text that code has this number for, unless it is longer than any
@@ -418,6 +439,30 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             break;
         }
     }
+    // Whether a method is told what is wrong with a certificate.
+    let asked = |at: usize, name: &str, shape: &Shape| {
+        if shape.arguments.len() != 4 || shape.returns_first != 0x02 {
+            return None;
+        }
+        if name == checks::POLICY {
+            return Some(checks::POLICY);
+        }
+        if shape.arguments[3] != 0x11 {
+            return None;
+        }
+        let signature = signature(at)?;
+        let class = (1..=4).find_map(|length| {
+            let (rest, class) = signature.split_at_checked(signature.len().checked_sub(length)?)?;
+            let (read, class) = compressed(class)?;
+            (rest.ends_with(&[0x11]) && read == length).then_some(class)
+        })?;
+        let (tag, index) = (class & 3, class >> 2);
+        if tag != 1 || index == 0 || index > rows[0x01] {
+            return None;
+        }
+        let class = start(0x01) + (index - 1) * widths[0x01] + scope;
+        (text(class)? == checks::ERRORS).then_some(checks::CALLBACK)
+    };
     let native = strings.split(|byte| *byte == 0).filter_map(|name| {
         let name = std::str::from_utf8(name).ok()?;
         is_native(name).then_some(name)
@@ -509,7 +554,11 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
             let row = start(0x06) + (method - 1) * widths[0x06];
             // Methods without code are those of interfaces, and of others.
             let address = u32_at(tables, row)?;
+            let mut is_asked = None;
             if let Some(shape) = shape(row + 8 + string) {
+                if address != 0 {
+                    is_asked = asked(row + 8 + string, text(row + 8)?, &shape);
+                }
                 shapes.insert(METHOD | u32::try_from(method).ok()?, shape);
             }
             if address == 0 {
@@ -523,6 +572,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                 Some(code) => methods.push(Method {
                     token: METHOD | u32::try_from(method).ok()?,
                     gives: gives_cipher(row + 8 + string),
+                    asked: is_asked,
                     kind: owner.clone(),
                     name: short(text(row + 8)?),
                     flags: u16_at(tables, row + 6)?,
@@ -752,6 +802,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             digest: None,
             cipher: None,
         };
+        if evidence == Evidence::OwnCall {
+            for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
+                reader.unchecked(&found);
+            }
+        }
         let mut text = None;
         let mut number = None;
         // The numbers that each variable was set to, where each bit has a
@@ -941,6 +996,18 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// The check of certificates is turned off here, or may be.
+    fn unchecked(&mut self, found: &checks::Found) {
+        if !found.is_certain {
+            self.into.missed(&self.place.location, MAYBE);
+            return;
+        }
+        let mut place = self.place.clone();
+        place.symbol = found.symbol.to_owned();
+        place.line = found.line.or(place.line);
+        self.into.found_checked(found.checks, place);
+    }
+
     /// A text can be an address that stands for an algorithm.
     fn says(&mut self, text: &str) {
         if let Some(algorithm) = of_xml(text) {
