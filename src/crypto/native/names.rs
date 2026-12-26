@@ -2,6 +2,7 @@
 //! and numbers by which those libraries know algorithms.
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
+use super::{apple, swift};
 
 /// An algorithm, and what is done with it where that is known.
 pub(super) type Known = (Algorithm, Option<&'static str>);
@@ -16,6 +17,8 @@ pub(super) enum Meaning {
     Chooses(u8, By),
     /// A setting of TLS, chosen by the second argument.
     Control,
+    /// The lowest or highest version of TLS, by this argument.
+    Version(u8),
     /// Which algorithm depends on a key, or on what was set before.
     Later,
     /// It names cryptography in a way that isn't understood.
@@ -35,6 +38,10 @@ pub(super) enum By {
     /// The size of a key for this algorithm.
     Bits(&'static str),
     Number(&'static [(i64, &'static str)]),
+    /// One of Apple's ciphers, with its mode in this argument.
+    InMode(u8),
+    /// The same, with the mode among the options in this argument.
+    WithOptions(u8),
 }
 
 pub(super) const LATER: &str =
@@ -566,7 +573,7 @@ const GNUTLS_CIPHERS: &[(i64, &str)] = &[
     (36, "ChaCha20"),
     (39, "AES-GCM-192"),
 ];
-const APPLE_CIPHERS: &[(i64, &str)] = &[
+pub(super) const APPLE_CIPHERS: &[(i64, &str)] = &[
     (0, "AES"),
     (1, "DES"),
     (2, "3DES"),
@@ -611,7 +618,7 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(super) fn function(name: &str) -> Option<Meaning> {
-    use By::{Bits, Curve, Name, NameAndMore, Number, WideName};
+    use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
@@ -656,6 +663,15 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         | "EVP_PKEY_CTX_new_from_name"
         | "EVP_Q_digest"
         | "EVP_Q_mac" => Chooses(1, Name),
+        "sec_protocol_options_set_min_tls_protocol_version"
+        | "sec_protocol_options_set_max_tls_protocol_version"
+        | "sec_protocol_options_set_tls_min_version"
+        | "sec_protocol_options_set_tls_max_version"
+        | "SSLSetProtocolVersionMin"
+        | "SSLSetProtocolVersionMax" => Meaning::Version(1),
+        // It can also turn a version off.
+        "SSLSetProtocolVersionEnabled" => Unread(super::TLS_VERSION),
+        name if apple::is_tls(name) => Tls(None),
         "EVP_PKEY_Q_keygen" => Chooses(2, NameAndMore),
         "EVP_EC_gen" => Chooses(0, Curve),
         "EVP_PKEY_CTX_new_id" | "EVP_PKEY_new_raw_private_key" | "EVP_PKEY_new_raw_public_key" => {
@@ -677,8 +693,8 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         "gnutls_hmac_fast" => Chooses(0, Number(GNUTLS_MACS)),
         "gnutls_cipher_init" | "gnutls_aead_cipher_init" => Chooses(1, Number(GNUTLS_CIPHERS)),
         "CCCrypt" | "CCCryptorCreate" | "CCCryptorCreateWithMode" => match name {
-            "CCCryptorCreateWithMode" => Chooses(2, Number(APPLE_CIPHERS)),
-            _ => Chooses(1, Number(APPLE_CIPHERS)),
+            "CCCryptorCreateWithMode" => Chooses(2, InMode(1)),
+            _ => Chooses(1, WithOptions(2)),
         },
         "CCHmac" => Chooses(0, Number(APPLE_MACS)),
         "CCHmacInit" => Chooses(1, Number(APPLE_MACS)),
@@ -780,20 +796,18 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
 }
 
 fn start(name: &str) -> Option<Meaning> {
-    // Mangled names of C++ and Swift have those of the namespace in them.
+    if let Some(meaning) = swift::function(name).or_else(|| apple::constant(name)) {
+        return Some(meaning);
+    }
+    // Mangled names of C++ have those of the namespace in them.
     for (part, what) in [
         (
             "8CryptoPP",
             "uses Crypto++, whose algorithms are not listed yet",
         ),
         ("5Botan", "uses Botan, whose algorithms are not listed yet"),
-        (
-            "9CryptoKit",
-            "uses Apple's CryptoKit, which is not read yet",
-        ),
     ] {
-        let mangled = ["_Z", "$s", "$S"].iter().any(|mark| name.starts_with(mark));
-        if mangled && name.contains(part) {
+        if name.starts_with("_Z") && name.contains(part) {
             return Some(Meaning::Unread(what));
         }
     }

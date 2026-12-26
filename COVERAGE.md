@@ -77,7 +77,7 @@ the lists under the table say what is known to go wrong.
 | C and C++ | The same, not optimized and with its names | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Linux on ARM, with OpenSSL | In part, and it says so | 2 of 2 | 3 of 4, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
 | C and C++ | Program for Windows, with its own interfaces | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – | – |
-| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – |
+| C and C++ | Program for macOS, with CommonCrypto | In part, and it says so | 2 of 2 | 3 of 3 | – | – | 2 of 2 | – | – | – |
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
@@ -137,6 +137,10 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – |
+| iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
+| Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
+| Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
 
@@ -156,6 +160,8 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - PBKDF2. Nothing that is left tells it.
   In: Rust (Program for Windows, without its names).
+- 3DES-CBC in Store. The call that names it is in the encrypted code.
+  In: iOS (The same as an app store encrypts it).
 
 ## Found in part
 
@@ -245,7 +251,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | **Started** |
-| Swift, Objective-C | Programs, libraries, frameworks | Not yet | Not yet |
+| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
@@ -270,9 +276,9 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |
 | Windows apps | exe installers, msi, msix, drivers | Not yet | – |
-| Mac apps | app, dmg, pkg | Not yet | – |
+| Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
-| iOS apps | ipa, xcframework | Not yet | – |
+| iOS apps | ipa, xcframework | **Started** | – |
 | Browser and editor extensions | crx, xpi, vsix | Not yet | – |
 | Serverless functions | zip, layers | Not yet | – |
 | Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |

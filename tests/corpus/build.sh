@@ -131,6 +131,7 @@ done
 g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
+"$here/apple.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release

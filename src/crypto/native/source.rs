@@ -10,6 +10,7 @@ use super::{
         algorithms::{curve, named, size, tls},
         marks, Cryptography, Evidence, File, Occurrence,
     },
+    apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
 };
 use crate::shortened;
@@ -1063,6 +1064,22 @@ impl<'a> Reader<'a, '_> {
             Some(Meaning::Tls(version)) => {
                 let finding = self.into.found(tls(), None, place(word));
                 finding.versions.extend(version);
+            }
+            Some(Meaning::Version(argument)) => {
+                // Apple's names for them are not read yet.
+                let values = self.argument(at + 1, usize::from(argument))?;
+                let versions: Vec<_> = values
+                    .iter()
+                    .filter_map(|value| match value {
+                        Value::Number(number) => apple::version(*number),
+                        _ => None,
+                    })
+                    .collect();
+                if versions.is_empty() {
+                    self.reasons.insert(super::TLS_VERSION);
+                }
+                let finding = self.into.found(tls(), None, place(word));
+                finding.versions.extend(versions);
             }
             Some(Meaning::Unread(what)) => drop(self.reasons.insert(what)),
             Some(Meaning::Later) => drop(self.reasons.insert(LATER)),

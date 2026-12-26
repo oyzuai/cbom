@@ -6,12 +6,16 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod apple;
 mod calls;
 mod lines;
 mod loaded;
 mod names;
 pub(super) mod source;
+mod swift;
 pub(super) mod wasm;
+
+pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
@@ -34,6 +38,7 @@ use std::{
 const BROKEN: &str = "is not a program that can be read";
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
+const TLS_VERSION: &str = "sets the versions of TLS when it runs";
 const EMPTY: &str = "has code that is not in the file, as a packed program has";
 const OWN_CODE: &str =
     "has code of its own, and of the cryptography in that only what a known name or a fixed table shows is told, so RC4 or X25519 can be missed";
@@ -96,7 +101,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Err(why) if rust.is_some() => into.missed(file.path, why),
         Err(why) => return Err(why),
     }
+    apple::signed(into, file);
     match code {
+        _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
@@ -127,6 +134,10 @@ fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> cr
         file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
         if is_fat(bytes) {
             return Err(BROKEN.into());
+        }
+        // The walk opens libraries.
+        if bytes.starts_with(crate::archive::AR) {
+            continue;
         }
         each(&File { bytes, ..*file })?;
     }
@@ -367,10 +378,16 @@ fn found(
     // Who asks, and where that is in the source.
     type Site = (Option<String>, Option<String>);
     let nobody: Site = (None, None);
+    let shown = |name: &str| crate::printable(&super::name(name));
     let place = |evidence, symbol: &str, (caller, source): &Site| {
+        let swift = caller.as_deref().and_then(|name| {
+            let name = name.strip_prefix('_').unwrap_or(name);
+            name.starts_with("$s").then(|| swift::plain(name))
+        });
         let told = caller
             .as_ref()
             .zip(rust)
+            .filter(|_| swift.is_none())
             .map(|(caller, rust)| rust.told(caller, file.budget));
         let evidence = match (evidence, &told) {
             (Evidence::OwnCall, Some((_, true))) => Evidence::DependencyCall,
@@ -380,10 +397,13 @@ fn found(
             evidence,
             location: file.path.to_owned(),
             line: None,
-            symbol: symbol.to_owned(),
-            caller: told
-                .map(|(name, _)| name)
-                .or_else(|| caller.as_deref().map(names::readable)),
+            symbol: shown(symbol),
+            caller: match told {
+                Some((name, _)) => Some(name),
+                None => swift
+                    .or(caller.as_deref().map(names::readable))
+                    .map(|name| shown(&name)),
+            },
             source: source.clone(),
         }
     };
@@ -393,13 +413,17 @@ fn found(
     let mut own: Vec<Algorithm> = Vec::new();
 
     // What it calls, in the order of the names.
+    let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
         .iter()
         .map(|name| (name, used))
-        .chain(names.has.keys().map(|name| (name, Evidence::Linked)))
+        .chain(own_names.map(|name| (name, Evidence::Linked)))
         .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
         .collect();
+    if names.calls.iter().any(|name| apple::connects(name)) {
+        reasons.insert(apple::CONNECTS);
+    }
     let index: HashMap<String, usize> = called
         .iter()
         .enumerate()
@@ -444,7 +468,8 @@ fn found(
                     own.push(*algorithm);
                 }
                 for caller in callers {
-                    into.found(*algorithm, *function, place(*evidence, name, caller));
+                    let name = swift::plain(name);
+                    into.found(*algorithm, *function, place(*evidence, &name, caller));
                 }
             }
         };
@@ -456,11 +481,33 @@ fn found(
                     finding.versions.extend(version);
                 }
             }
+            Meaning::Later
+                if apple::is_told(name, names.calls.iter()) && !contains(file.bytes, b"algid:") => {
+            }
             Meaning::Later => {
                 reasons.insert(LATER);
             }
+            // Of its own code, it is said below that it isn't read.
+            Meaning::Unread(_) if *evidence == Evidence::Linked && name.starts_with("$s") => {}
             Meaning::Unread(what) => {
                 reasons.insert(what);
+            }
+            Meaning::Version(argument) => {
+                let mut all_told = !calls.is_empty();
+                for call in &calls {
+                    let number = match call.arguments[usize::from(*argument)] {
+                        Some(Argument::Number(number)) => Some(number),
+                        _ => None,
+                    };
+                    let version = number.and_then(apple::version);
+                    all_told &= version.is_some();
+                    let finding = into.found(tls(), None, place(*evidence, name, &caller(call)));
+                    finding.versions.extend(version);
+                }
+                if !all_told {
+                    into.found(tls(), None, place(*evidence, name, &nobody));
+                    reasons.insert(TLS_VERSION);
+                }
             }
             Meaning::Control => {
                 if calls.iter().all(|call| call.arguments[1].is_none()) {
@@ -472,7 +519,7 @@ fn found(
                         continue;
                     }
                     let Some(Argument::Number(number)) = call.arguments[2] else {
-                        reasons.insert("sets the versions of TLS when it runs");
+                        reasons.insert(TLS_VERSION);
                         continue;
                     };
                     if let Some(version) = names::version(number) {
@@ -490,6 +537,16 @@ fn found(
                         .map(|code| chosen(code, &call.arguments, *argument, *by))
                         .unwrap_or_default();
                     all_told &= !told.is_empty();
+                    let told = match by {
+                        // Its cipher can be known without its mode.
+                        By::InMode(_) | By::WithOptions(_) if told.is_empty() => {
+                            let by = By::Number(names::APPLE_CIPHERS);
+                            let code = code.as_ref();
+                            code.map(|code| chosen(code, &call.arguments, *argument, by))
+                                .unwrap_or_default()
+                        }
+                        _ => told,
+                    };
                     uses(into, &told, &BTreeSet::from([caller(call)]));
                 }
                 if let (false, By::Bits(name)) = (all_told, by) {
@@ -794,6 +851,24 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
                 .and_then(|bits| Some((named(name)?.with(Some(bits)), Some("keygen"))));
             known.into_iter().collect()
         }
+        By::InMode(mode) | By::WithOptions(mode) => {
+            // Without its mode, it isn't told what is asked for.
+            let known = || {
+                let row = names::APPLE_CIPHERS
+                    .iter()
+                    .find(|(key, _)| Some(*key) == number)?;
+                let cipher = named(row.1)?;
+                let mode = match arguments.get(usize::from(mode)).copied().flatten() {
+                    Some(Argument::Number(number)) => apple::mode(by, number),
+                    _ => None,
+                };
+                Some(match cipher.primitive {
+                    Some("block-cipher") => cipher.in_mode(mode?),
+                    _ => cipher,
+                })
+            };
+            known().map(|one| (one, None)).into_iter().collect()
+        }
         By::Number(table) => {
             let row = table.iter().find(|(key, _)| Some(*key) == number);
             let known = row.and_then(|(_, name)| names::sized(name));
@@ -919,7 +994,9 @@ impl Cryptography {
                 self.native.has.insert(name.to_ascii_lowercase());
             }
         }
-        for name in names.needs.iter().take(MAX_NEEDS) {
+        let is_apples = object.format() == object::BinaryFormat::MachO;
+        let ours = |name: &&String| !is_apples || !apple::is_of_system(name);
+        for name in names.needs.iter().take(MAX_NEEDS).filter(ours) {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned();
             let known = self.native.needs.contains_key(&name) || is_plain(&name) || is_known(&name);
             if !known && self.keep(name.len() + file.path.len()) {
