@@ -6,8 +6,8 @@ use super::{
     cab::Exactly,
     compress::{self, TOO_MUCH},
     damaged,
-    disk::{array, bytes, has, Disk, Pieces, Runs},
-    link,
+    disk::{self, array, bytes, has, Disk, Pieces, Runs},
+    link, signature,
     tree::BROKEN,
     used::outside,
     xml::{value, Part, Xml},
@@ -144,7 +144,15 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                                 "checksum" => "(checksum)".to_owned(),
                                 _ => path(&files, &file, out)?,
                             };
-                            content(disk, (at, file.packed), &file, &path, out);
+                            let part = disk::Part::new(disk, at, file.packed);
+                            // Others than PKCS #7 are only a number.
+                            let is_signature = matches!(name, "signature" | "x-signature")
+                                && part.size() == file.packed
+                                && has(&part, 0, &[0x30]);
+                            match is_signature {
+                                true => signature::file(&path, &part, true, out)?,
+                                false => content(disk, (at, file.packed), &file, &path, out),
+                            }
                         }
                     } else if name == "file" {
                         let path = path(&files, &file, out)?;

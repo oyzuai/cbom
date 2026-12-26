@@ -378,6 +378,46 @@ fn xar(list: &str) -> Vec<u8> {
     all
 }
 
+/// Apple's signatures go on until two zeros, and have room behind them.
+#[test]
+fn a_signature_of_a_pkg_cannot_hide_anything() {
+    let list = |kind: &str, size: usize| {
+        let about = format!("<offset>0</offset><size>{size}</size>");
+        format!("<xar><toc><{kind} style=\"CMS\">{about}</{kind}></toc></xar>")
+    };
+    let pkg = |kind: &str, signature: &[u8]| {
+        let mut all = xar(&list(kind, signature.len()));
+        all.truncate(all.len() - b"content".len());
+        [&all[..], signature].concat()
+    };
+    let signed = |inner: &[u8], behind: &[u8]| {
+        let kind = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0\x80";
+        [&kind[..], inner, &[0; 4], &[0; 99], behind].concat()
+    };
+    let text = std::str::from_utf8(include_bytes!("corpus/cert.pem")).unwrap();
+    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    packed.write_all(text.as_bytes()).unwrap();
+    let packed = packed.finish().unwrap();
+    let value = |bytes: &[u8]| {
+        let size = (bytes.len() as u16).to_be_bytes();
+        [&[4, 0x82][..], &size, bytes].concat()
+    };
+    let gzip = made::gzip(text.as_bytes());
+    let place = "!/(signature)/CMS/value";
+    for kind in ["signature", "x-signature"] {
+        let right = signed(&[0x30, 0x80, 2, 1, 1, 0, 0], b"");
+        let wrong = "is not where or what one should be";
+        assert!(!unread(&scan("a.pkg", &pkg(kind, &right))).contains(wrong));
+        let more = signed(&[0x30, 0x80, 2, 1, 1, 0, 0], b"more");
+        is_reported("a.pkg", &pkg(kind, &more), wrong);
+        has_certificate("a.pkg", &pkg(kind, &signed(&value(&gzip), b"")), place);
+        // In pieces, of which none is anything by itself.
+        let pieces = [&[0x24, 0x80][..], &value(&packed), &value(&packed), &[0, 0]].concat();
+        let answer = scan("a.pkg", &pkg(kind, &signed(&pieces, b"")));
+        assert!(answer.to_string().contains("3 times"), "{answer}");
+    }
+}
+
 /// Folders that are inside themselves, and blocks that lead back to where they were.
 #[test]
 fn what_goes_round_has_an_end() {
