@@ -70,8 +70,8 @@ the lists under the table say what is known to go wrong.
 | Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
-| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Wheel | In part, and it says so | 8 of 8 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 8 of 8 | 15 of 15 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
 | Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |

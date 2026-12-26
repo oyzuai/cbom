@@ -225,6 +225,67 @@ fn libraries_are_known_by_what_they_do() {
 }
 
 #[test]
+fn functions_of_c_libraries_mean_what_they_do_in_c() {
+    let load = "import ctypes, ctypes.util\nl = ctypes.CDLL('libcrypto.so.3')\n";
+    for (code, names) in [
+        ("l.MD5(d, len(d), None)", &["MD5"][..]),
+        ("l.EVP_EncryptInit_ex(c, l.EVP_aes_256_gcm(), None, k, i)", &["AES-GCM-256"]),
+        ("l.SHA256.argtypes = [ctypes.c_char_p]\nl.SHA256.restype = None", &[]),
+        ("run(l.SHA256)", &["SHA-256"]),
+        ("getattr(l, 'SHA' + '1')(d)", &["SHA-1"]),
+        ("ctypes.cdll.LoadLibrary(ctypes.util.find_library('crypto')).SHA1(d)", &["SHA-1"]),
+        ("l.EVP_get_digestbyname('sha512')", &["SHA-512"]),
+        ("l.EC_KEY_new_by_curve_name(415)", &["EC-P-256"]),
+        ("l.RSA_generate_key_ex(r, ctypes.c_int(1024), e, None)", &["RSA-1024"]),
+        ("ctypes.windll.bcrypt.BCryptOpenAlgorithmProvider(h, 'SHA256', None, 0)", &["SHA-256"]),
+        ("import cffi\ncffi.FFI().dlopen('libsodium.so').crypto_generichash(o, 1, d)", &["BLAKE2b"]),
+        ("l.OPENSSL_free(p)", &[]),
+        (
+            "N = {1: 'KEM_ntruprime_sntrup761'}\ndef f(n): getattr(l, 'OQS_' + N[n] + '_keypair')(p, s)",
+            &["sntrup761"],
+        ),
+        (
+            "def f(n):\n  p = f'nettle_umac{n}_'\n  set_key = getattr(l, p + 'set_key')\n  set_key(c, k)",
+            &["UMAC"],
+        ),
+        ("l['MD5'](d)", &["MD5"]),
+        ("f = l['SHA' + '1']\nf(d)", &["SHA-1"]),
+        ("l.__getattr__('MD5')(d)", &["MD5"]),
+        ("ctypes.cdll['libcrypto.so'].MD5(d)", &["MD5"]),
+        ("from ctypes import *\nCDLL('libcrypto.so').MD5(d)", &["MD5"]),
+        ("from ctypes import *\nm = cdll.LoadLibrary('a.so')\nm.EC_KEY_new_by_curve_name(c_int(415))", &["EC-P-256"]),
+        ("from ctypes import *\nwindll.bcrypt.BCryptOpenAlgorithmProvider(h, c_wchar_p('MD5'), None, 0)", &["MD5"]),
+        ("p = ctypes.CFUNCTYPE(ctypes.c_int)\nf = p(('MD5', l))\nf(d)", &["MD5"]),
+        ("class A(ctypes.CDLL): pass\nA('libcrypto.so').MD5(d)", &["MD5"]),
+        ("class A(ctypes.CDLL):\n  def MD5(self): pass\nA('a.so').MD5()", &[]),
+        ("ctypes.LibraryLoader(ctypes.CDLL).LoadLibrary('libcrypto.so').MD5(d)", &["MD5"]),
+        ("ctypes.LibraryLoader(ctypes.CDLL).crypto.MD5(d)", &["MD5"]),
+        ("l.EVP_get_digestbyname(b'sha512')", &["SHA-512"]),
+        // Of a project's own class, and of a library that has nothing to do with it.
+        ("class A:\n  def MD5(self): pass\nA().MD5()", &[]),
+        ("def f(n): getattr(ctypes.CDLL('libpng.so'), n)()", &[]),
+    ] {
+        is(&format!("{load}{code}"), names);
+    }
+    for (code, reason) in [
+        ("l.EVP_get_digestbyname(n)", "chooses an algorithm when it runs"),
+        ("l.EVP_PKEY_sign(c, s, n, d, m)", "chooses an algorithm when it runs"),
+        ("def f(n): getattr(l, n)(d)", "whose names are only known when it runs"),
+        ("def f(n): l[n](d)", "whose names are only known when it runs"),
+        ("def f(n): ctypes.CFUNCTYPE(None)((n, l))(d)", "whose names are only known when it runs"),
+        ("import cffi\nm = cffi.FFI().verify('#include <openssl/md5.h>')", "compiled by cffi"),
+        ("import cffi\nf = cffi.FFI()\nf.set_source('_x', '#include <openssl/md5.h>')", "compiled by cffi"),
+        ("l.EVP_get_digestbyname(b'something')", "chooses an algorithm when it runs"),
+        (
+            "def f(n):\n  for x in ('nettle', 'libnettle'):\n    m = ctypes.CDLL(ctypes.util.find_library(x))\n  getattr(m, n)()",
+            "whose names are only known when it runs",
+        ),
+    ] {
+        is_open(&format!("{load}{code}"), reason);
+    }
+}
+
+#[test]
 fn what_cannot_be_told_is_said() {
     let chosen = "an algorithm is chosen when it runs";
     is_open("import hashlib, os\nhashlib.new(os.environ['H'])", chosen);
