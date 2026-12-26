@@ -9,7 +9,7 @@
 
 use super::{
     archive, ask, asks, by_class, checks, choice, chosen, connecting, curve, is_inside,
-    is_key_builder, is_name, is_piece, is_text, library, names, opened, parse,
+    is_key_builder, is_name, is_piece, is_text, libraries, library, names, opened, parse,
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -435,6 +435,18 @@ const LIBRARIES: &[&str] = &[
     "software.amazon.cryptography",
 ];
 
+/// The one of these that a class is of, by its path with slashes.
+pub(super) fn library_of(class: &str) -> Option<&'static str> {
+    let is_of = |library: &&&str| {
+        let mut rest = class.bytes();
+        library.bytes().all(|part| match rest.next() {
+            Some(b'/') => part == b'.',
+            byte => byte == Some(part),
+        }) && matches!(rest.next(), None | Some(b'/' | b'$'))
+    };
+    LIBRARIES.iter().find(is_of).copied()
+}
+
 /// Whoever makes a class of these has an algorithm, or a way to one, of its own.
 const PARTS: &[&str] = &[
     "AlgorithmParameterGeneratorSpi",
@@ -563,6 +575,11 @@ impl<'a> Follower<'a> {
                             above == name && program.find(class).is_some()
                         })
             });
+            let is_whole = import.is_all && !import.is_static;
+            let found = found.filter(|library| {
+                let path = if is_whole { **library } else { name };
+                !libraries::is_told(&path.replace('.', "/"))
+            });
             // Who has the library's code has what it does as well.
             let found = found.filter(|library| !self.libraries.contains(*library));
             said.extend(found);
@@ -661,7 +678,9 @@ impl<'a> Follower<'a> {
             let package = format!("{}/{first}", path.replace('.', "/"));
             let is_there = PLATFORM.contains(&&*package)
                 || by_class(&package).is_some()
-                || is_to_connect(&package);
+                || is_to_connect(&package)
+                || libraries::is_told(&package)
+                || libraries::has_constants(&package);
             if is_there {
                 let found = program.number(&package);
                 return Some(below(program, found));
@@ -923,6 +942,9 @@ impl<'a> Follower<'a> {
                     }
                     let path = format!("{}${}", program.name(class), program.name(name));
                     self.budget.spend(path.len());
+                    if libraries::has_constants(&path) {
+                        return (Kind::Class(program.number(&path)), None);
+                    }
                     match program.find(&path) {
                         Some(path) if self.all.classes.contains_key(&path) => Kind::Class(path),
                         _ => Kind::Unknown,
@@ -1145,7 +1167,13 @@ impl<'a> Follower<'a> {
         above.or_else(|| {
             let classes = self.imported(program, at.0, name).into_iter();
             let mut outside = classes.filter(|class| !self.all.classes.contains_key(class));
-            outside.find_map(|class| self.factory(program, class, name))
+            outside.find_map(|class| {
+                let is_known = |program: &Program| {
+                    libraries::by_call(program.name(class), program.name(name)).is_some()
+                };
+                self.factory(program, class, name)
+                    .or_else(|| is_known(program).then_some(class))
+            })
         })
     }
 
@@ -1653,6 +1681,19 @@ impl<'a> Follower<'a> {
             }
             self.call(into, file, call, &mut libraries);
         }
+        for (id, method, line) in &unit.constants {
+            let program = &mut into.java.program;
+            let Some((class, name)) = self.stands_for(program, file, *id) else {
+                continue;
+            };
+            let (class, name) = (program.name(class), program.name(name));
+            let symbol = libraries::symbol(class, name);
+            let spot = spot(*method, Some(*line), None);
+            for algorithm in libraries::by_constant(class, name) {
+                let place = self.seen(&into.java.program, &symbol, spot);
+                into.found(algorithm, None, place);
+            }
+        }
         for (method, line, asked, is_certain) in &unit.unchecked {
             let spot = spot(*method, Some(*line), None);
             self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
@@ -1719,6 +1760,8 @@ impl<'a> Follower<'a> {
             let methods = class.map(|class| self.methods(class, handle.name));
             let methods = methods.unwrap_or_default();
             if let (true, Some(class)) = (methods.is_empty(), class) {
+                let spot = spot(handle.method, Some(handle.line), None);
+                self.hands_on(into, class, handle.name, spot);
                 let factory = self.factory(&into.java.program, class, handle.name);
                 if factory.is_some() {
                     chosen(into, &self.all.files[file].path);
@@ -1728,7 +1771,91 @@ impl<'a> Follower<'a> {
                 self.opens(&mut into.java.program, method);
             }
         }
+        for (at, class) in (0..).zip(&unit.classes) {
+            for above in &class.above {
+                let program = &mut into.java.program;
+                let above = self.resolve(program, (file, at), above.name);
+                let known = above.filter(|above| libraries::has_methods(program.name(*above)));
+                if let Some(above) = known.filter(|above| !self.all.classes.contains_key(above)) {
+                    self.not_told(into, above, None, file);
+                }
+            }
+        }
+        self.cases(into, file);
         self.names(into, file);
+    }
+
+    /// A method of a known library that isn't known here is reported.
+    fn leaves(&self, into: &mut Cryptography, class: Name, name: Name, file: usize) {
+        let program = &into.java.program;
+        if libraries::is_left(program.name(class), program.name(name)) {
+            self.not_told(into, class, Some(name), file);
+        }
+    }
+
+    fn not_told(&self, into: &mut Cryptography, class: Name, name: Option<Name>, file: usize) {
+        let program = &into.java.program;
+        let name = name.map_or("<init>", |name| program.name(name));
+        let what = crate::crypto::name(&libraries::symbol(program.name(class), name));
+        into.missed(
+            &self.all.files[file].path,
+            format!("uses {what}, and what that does is not told from source yet"),
+        );
+    }
+
+    /// `DigestUtils::md5Hex`, which is called by who gets it.
+    fn hands_on(&self, into: &mut Cryptography, class: Name, name: Name, spot: Spot) {
+        let program = &into.java.program;
+        let (path, called) = (program.name(class), program.name(name));
+        let mut does = libraries::by_call(path, called).unwrap_or_default();
+        does.extend(by_class(path).map(|(algorithm, _)| algorithm));
+        let place = self.seen(program, &libraries::symbol(path, called), spot);
+        for algorithm in does {
+            into.found(algorithm, None, place.clone());
+        }
+        self.leaves(into, class, name, spot.file);
+    }
+
+    /// `case HMAC_MD5:`, which doesn't say of which class that is. It is one that the
+    /// file imports.
+    fn cases(&self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        if unit.cases.is_empty() {
+            return;
+        }
+        let mut classes = BTreeSet::new();
+        for import in &unit.imports {
+            let program = &mut into.java.program;
+            let path = program.name(import.path).to_owned();
+            self.budget.spend(path.len() + 16);
+            let class = self.full(program, &path);
+            if libraries::has_constants(program.name(class))
+                && !self.all.classes.contains_key(&class)
+            {
+                classes.insert(class);
+            }
+        }
+        for (name, method, line) in &unit.cases {
+            for class in &classes {
+                if self.budget.spend(8).is_none() {
+                    return;
+                }
+                let program = &into.java.program;
+                let (class, name) = (program.name(*class), program.name(*name));
+                let symbol = libraries::symbol(class, name);
+                let spot = Spot {
+                    file,
+                    method: *method,
+                    line: Some(*line),
+                    call: None,
+                    is_class: false,
+                };
+                for algorithm in libraries::by_constant(class, name) {
+                    let place = self.seen(&into.java.program, &symbol, spot);
+                    into.found(algorithm, None, place);
+                }
+            }
+        }
     }
 
     /// A method that is passed on is called with who knows what.
@@ -1799,6 +1926,12 @@ impl<'a> Follower<'a> {
         }
         match target {
             Target::Outside(owner) => {
+                let program = &mut into.java.program;
+                // `super("SHA-256")` makes one, like `new`.
+                let name = match program.name(about.name) {
+                    "<super>" => program.number("<init>"),
+                    _ => about.name,
+                };
                 let program = &into.java.program;
                 let path = program.name(owner);
                 // `Ed25519Sign.KeyPair.newKeyPair()`
@@ -1812,13 +1945,24 @@ impl<'a> Follower<'a> {
                     }
                     return;
                 }
+                let called = program.name(name);
+                let does = libraries::by_call(path, called).unwrap_or_default();
+                if !does.is_empty() {
+                    let place = self.seen(program, &libraries::symbol(path, called), spot);
+                    for algorithm in does {
+                        into.found(algorithm, None, place.clone());
+                    }
+                }
+                self.leaves(into, owner, name, file);
+                let program = &into.java.program;
+                let path = program.name(owner);
                 // Only these take any number of names, one after the other.
                 let most = if is_key_builder(path) {
                     arguments.len()
                 } else {
                     1
                 };
-                let name = program.name(about.name);
+                let name = program.name(name);
                 if let Some((index, symbol)) = opened(path, name) {
                     if let Some(address) = self.address(program, path, (file, call), index) {
                         let asked = Asked {
@@ -1837,6 +1981,13 @@ impl<'a> Follower<'a> {
                 }
                 if let Some(asked) = asks(path, name, TAKES, 1) {
                     for argument in arguments.iter().take(most) {
+                        // `MessageDigestAlgorithms.SHA_256` is told as what it is.
+                        if self
+                            .stands_for(&mut into.java.program, file, *argument)
+                            .is_some()
+                        {
+                            continue;
+                        }
                         self.ask(into, &asked, (file, call), *argument, spot);
                     }
                 }
@@ -1893,6 +2044,27 @@ impl<'a> Follower<'a> {
                 }
             }
         }
+    }
+
+    /// The class and name of a constant that is an algorithm of a library.
+    fn stands_for(&self, program: &mut Program, file: usize, id: Id) -> Option<(Name, Name)> {
+        self.budget.spend(2)?;
+        let (class, name) = match self.unit(file).node(id) {
+            Node::Field(on, name) => match self.known[file].kinds[on as usize] {
+                Kind::Class(class) => (class, name),
+                _ => return None,
+            },
+            // From `import static …SignatureAlgorithm.HS256`.
+            Node::Name(name) => {
+                let mut classes = self.imported(program, file, name).into_iter();
+                let class = classes.find(|class| libraries::has_constants(program.name(*class)))?;
+                (class, name)
+            }
+            _ => return None,
+        };
+        let is_outside = !self.all.classes.contains_key(&class);
+        let found = libraries::by_constant(program.name(class), program.name(name));
+        (is_outside && !found.is_empty()).then_some((class, name))
     }
 
     /// The check of certificates is turned off somewhere, or may be.

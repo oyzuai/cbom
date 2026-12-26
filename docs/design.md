@@ -75,6 +75,8 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  Well-known libraries are known by their methods (`java/libraries.rs`), as
+  `DigestUtils.sha256Hex`, also where the library itself isn't in the artifact.
   What TLS offers is up to the Java that runs them, so that is told by the file
   `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
   answer says that it isn't known.
