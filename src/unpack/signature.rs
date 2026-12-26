@@ -34,6 +34,11 @@ const DSA: &[u8] = b"\x2a\x86\x48\xce\x38\x04";
 /// Those of real programs have some ten thousand bytes.
 pub const MAX: usize = 4 << 20;
 const MAX_DEPTH: usize = 64;
+/// How many signatures there can be, one beside or in the other. Real programs have one or
+/// two, and each of those one more with the time.
+pub const MAX_SIGNATURES: usize = 16;
+/// How many certificates all of them have.
+const MAX_SEALED: usize = 64;
 /// Real ones have none or a few.
 const MAX_VALUES: usize = 1 << 12;
 /// Each of the two numbers, with 521 bits on the largest curve.
@@ -45,6 +50,7 @@ const MAX_NAME: usize = 32;
 
 /// What it is called when it is no signature.
 pub const WRONG: &str = "is not where or what one should be";
+pub const TOO_MUCH: &str = "has more in it than is looked at";
 
 /// A signature, and what in it can be anything.
 pub type Signature<'a> = (&'a [u8], Vec<&'a [u8]>);
@@ -154,6 +160,8 @@ struct Reader<'a> {
     wrong: Option<&'static str>,
     /// How many sums there can still be in what is read now.
     sums: usize,
+    signers: usize,
+    sealed: usize,
 }
 
 /// Each of these reads the parts of one thing. A part that isn't expected there is read
@@ -227,13 +235,12 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
+            // Programs have one for each signature.
             let mut signers = self.take(&mut data, SET).unwrap_or_default();
-            while let Some(part) = self.next(&mut signers) {
-                match part.kind {
-                    SEQUENCE => self.signer(part.content, depth),
-                    _ => self.part(part, depth),
-                }
+            if let Some(signer) = self.take(&mut signers, SEQUENCE) {
+                self.signer(signer, depth);
             }
+            self.parts(signers, depth);
             self.parts(data, depth);
             self.parts(inner, depth);
         }
@@ -243,6 +250,11 @@ impl<'a> Reader<'a> {
     /// A certificate, or something else that is signed like one: what it says, how it was
     /// signed, and the signature.
     fn sealed(&mut self, mut bytes: &'a [u8], is_certificate: bool, depth: usize) {
+        self.sealed += 1;
+        if self.sealed > MAX_SEALED {
+            self.wrong = Some(TOO_MUCH);
+            return;
+        }
         if let Some(body) = self.take(&mut bytes, SEQUENCE) {
             match is_certificate {
                 true => self.certificate(body, depth),
@@ -267,8 +279,10 @@ impl<'a> Reader<'a> {
         }
         let mut more = self.take(&mut bytes, FOURTH).unwrap_or_default();
         let mut all = self.take(&mut more, SEQUENCE).unwrap_or_default();
+        // Each is there once.
+        let mut left = KEYS.to_vec();
         while let Some(part) = self.next(&mut all) {
-            self.sums = KEYS.contains(&name(part.content)).into();
+            self.sums = take_name(&mut left, name(part.content)).into();
             self.part(part, depth);
             self.sums = 0;
         }
@@ -280,6 +294,11 @@ impl<'a> Reader<'a> {
     /// signature, and what isn't signed.
     fn signer(&mut self, mut bytes: &'a [u8], depth: usize) {
         if self.is_deep(depth) {
+            return;
+        }
+        self.signers += 1;
+        if self.signers > MAX_SIGNATURES {
+            self.wrong = Some(TOO_MUCH);
             return;
         }
         let depth = depth + 1;
@@ -294,9 +313,14 @@ impl<'a> Reader<'a> {
         self.parts(bytes, depth);
     }
 
-    /// Each has a name and its values.
+    /// Each has a name and its values. What is known of some is only so for the first with
+    /// that name, and for the side of the signature that it belongs to.
     fn about(&mut self, bytes: &mut &'a [u8], kind: u8, depth: usize) {
         let mut all = self.take(bytes, kind).unwrap_or_default();
+        let mut left = match kind {
+            FIRST => [&[SUM][..], &CERTIFICATES].concat(),
+            _ => [&[COUNTER][..], &NESTED].concat(),
+        };
         while let Some(part) = self.next(&mut all) {
             if part.kind != SEQUENCE {
                 self.part(part, depth);
@@ -305,16 +329,18 @@ impl<'a> Reader<'a> {
             let mut inside = part.content;
             let name = self.take(&mut inside, NAME).unwrap_or_default();
             self.value(NAME, name);
+            let is_known = take_name(&mut left, name);
             self.sums = match name {
+                _ if !is_known || kind != FIRST => 0,
                 SUM => 1,
-                _ if CERTIFICATES.contains(&name) => MAX_CERTIFICATES,
-                _ => 0,
+                _ => MAX_CERTIFICATES,
             };
             let mut values = self.take(&mut inside, SET).unwrap_or_default();
             while let Some(value) = self.next(&mut values) {
                 match value.kind {
+                    SEQUENCE if !is_known || kind == FIRST => self.part(value, depth),
                     SEQUENCE if name == COUNTER => self.signer(value.content, depth),
-                    SEQUENCE if NESTED.contains(&name) => self.signed(value.content, depth),
+                    SEQUENCE => self.signed(value.content, depth),
                     _ => self.part(value, depth),
                 }
             }
@@ -395,9 +421,15 @@ impl<'a> Reader<'a> {
             }
         }
         if self.values.len() > MAX_VALUES {
-            self.wrong = Some("has more in it than is looked at");
+            self.wrong = Some(TOO_MUCH);
         }
     }
+}
+
+/// Whether it is one of these, which it then no longer is.
+fn take_name(left: &mut Vec<&[u8]>, name: &[u8]) -> bool {
+    let at = left.iter().position(|one| *one == name);
+    at.map(|at| left.swap_remove(at)).is_some()
 }
 
 /// What something is called, which it begins with.

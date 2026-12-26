@@ -953,6 +953,16 @@ fn a_program_cannot_hide_what_is_attached() {
         )
     };
     let right = [7; 256];
+    let numbers = |count| {
+        let one = list(&[&part(6, b"\x55\x1d\x0e"), &part(4, &part(4, &sum))]);
+        part(0xa3, &list(&[&one.repeat(count)]))
+    };
+    let message = b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04";
+    let message = list(&[&part(6, message), &part(0x31, &part(4, &sum))]);
+    let signed_of = |count| {
+        let about = part(0xa0, &message.repeat(count));
+        list(&[&[2, 1, 1, 0x30, 0, 0x30, 0], &about, how, &part(4, &right)])
+    };
     for (bytes, is_known) in [
         (data(&of(&key, &[], &right), &by(&right, &[])), true),
         (data(&of(&key, &number(b"\x55\x1d\x0e"), &right), &[]), true),
@@ -967,6 +977,16 @@ fn a_program_cannot_hide_what_is_attached() {
         (data(&[], &by(&right, &about(&[7; 20]))), true),
         (data(&[], &by(&inside(&long), &[])), false),
         (data(&[], &by(&[7; 224], &[])), false),
+        // Each of these once, and nothing about the signature that isn't signed.
+        (data(&of(&key, &numbers(1), &right), &[]), true),
+        (data(&of(&key, &numbers(2), &right), &[]), false),
+        (data(&[], &signed_of(1)), true),
+        (data(&[], &signed_of(2)), false),
+        (data(&[], &by(&right, &part(0xa1, &message))), false),
+        (
+            data(&[], &[by(&right, &[]), by(&right, &[])].concat()),
+            false,
+        ),
     ] {
         let answer = scan("a.exe", &signed_by(&bytes));
         let count = unread(&answer).contains("(signature)/value")

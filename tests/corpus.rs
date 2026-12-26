@@ -1116,8 +1116,9 @@ the lists under the table say what is known to go wrong.
          - Of the signature of a Windows program or an msi only the certificates are listed,\n\
          \x20 not the sums that it is made of. Whether it is right is not looked at (#82),\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\
-         \x20 for it. With RSA of 2,048 bits that is 256 bytes, which a small private key\n\
-         \x20 fits in once it is packed.\n\
+         \x20 for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and\n\
+         \x20 a small private key fits in once it is packed. Nor is anything found that was\n\
+         \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
