@@ -347,6 +347,7 @@ fn password(plain: &str) -> Option<Algorithms> {
         // PBKDF2 under another name, and an HMAC with what comes out (RFC 5802).
         "SCRAMSHA1" => [with("PBKDF2", Some("SHA-1")), all(&["HMAC-SHA-1"])].concat(),
         "SCRAMSHA256" => [with("PBKDF2", Some("SHA-256")), all(&["HMAC-SHA-256"])].concat(),
+        "SCRAMSHA384" => [with("PBKDF2", Some("SHA-384")), all(&["HMAC-SHA-384"])].concat(),
         "SCRAMSHA512" => [with("PBKDF2", Some("SHA-512")), all(&["HMAC-SHA-512"])].concat(),
         _ => {
             let digest = plain.strip_prefix("PBKDF2")?;
