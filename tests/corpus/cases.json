@@ -3084,6 +3084,33 @@
         "evidence": "config"
       }
     ],
+    "c-shipped": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
+    "c-source": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "source"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest",
+        "evidence": "source"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "source"
+      }
+    ],
     "dart": [
       {
         "name": "AES-GCM",
@@ -4281,6 +4308,27 @@
       ]
     },
     {
+      "artifact": "c-shipped.zst",
+      "stack": "C and C++",
+      "shape": "Program with the lines of its source",
+      "planted": [
+        "c-shipped"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own"
+      ]
+    },
+    {
+      "artifact": "c-source.tar",
+      "stack": "C and C++",
+      "shape": "Source of the same program",
+      "planted": [
+        "c-source"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "chart.tgz",
       "stack": "Helm and Kubernetes",
       "shape": "Chart made by `helm package`",
@@ -5351,6 +5399,11 @@
       "stack": "Rust",
       "source": "rust",
       "artifact": "rust-joined.zst"
+    },
+    {
+      "stack": "C and C++",
+      "source": "c",
+      "artifact": "c-shipped.zst"
     }
   ]
 }

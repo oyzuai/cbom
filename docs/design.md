@@ -309,7 +309,14 @@ can be anything, so a program with code of its own is always reported as read in
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
-loads it reads.
+loads it reads. Where a program still has what a debugger needs,
+`native/lines.rs` gives each call the file and line of its source.
+
+*The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
+same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
+their names. Which side of an `#ifdef` is built can't be known, so both are read, and
+each side starts with the braces that were open before it. Functions are named as in
+the program, `app::Auth::login`, so that the two can be matched.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 

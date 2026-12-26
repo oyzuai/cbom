@@ -32,8 +32,8 @@ An address that is only known when the program runs can hide a use of TLS and no
 else, so it only makes the answer `unknown` for TLS.
 A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
 because the program only has the number.
-A compiled Rust program is always read in part, so what its source has and it doesn't show
-is `unknown` too.
+A compiled program in Rust, C or C++ is always read in part, so what its source has and it
+doesn't show is `unknown` too.
 With several artifacts, what is in any of them ships.
 
 ## What is matched
@@ -43,7 +43,8 @@ the other: `AES` in a program matches `AES-GCM` in its source, and both stay in 
 answer. After that the best of these counts:
 
 1. `content`: the same certificate.
-2. `line`: the same file and line.
+2. `line`: the same file and line. In C, C++ and Objective-C the end of the name counts
+   too, because `seal.h` beside `seal.c` has code of its own.
 3. `caller`: the same function or method. A name that says no package, such as `open`
    in JavaScript or C, only counts in the same file, or in a bundle.
 4. `file`: the same file.

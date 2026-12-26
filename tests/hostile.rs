@@ -130,6 +130,8 @@ fn damaged_programs_of_c() {
     survives("c-darwin-arm64.zst", 3000);
     survives("c-windows-amd64.exe.zst", 1000);
     survives("libown.a", 2000);
+    survives("c-shipped.zst", 3000);
+    survives("c-source.tar", 3000);
 }
 
 #[test]
@@ -4775,6 +4777,439 @@ fn data_of_a_system_is_known_by_more_than_its_name() {
         let answer = scan("root.tar", &bytes, Limits::default());
         assert_eq!(state(&answer) == "covered", inert, "{path}: {answer}");
     }
+}
+
+/// The names of what a source file asks for, with the function that does.
+fn asked(name: &str, source: &str) -> Vec<String> {
+    let answer = scan(name, source.as_bytes(), Limits::default());
+    let mut out = Vec::new();
+    for finding in answer["findings"]["cryptography"].as_array().unwrap() {
+        for place in finding["occurrences"].as_array().unwrap() {
+            if place["evidence"] == "source" {
+                let caller = place["caller"].as_str().unwrap_or("-");
+                let name = finding["name"].as_str().unwrap();
+                out.push(format!("{name} {caller} {}", place["line"]));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn source_of_c_is_read_as_a_compiler_would() {
+    for (source, expected) in [
+        ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        // Not code.
+        ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
+        ("const EVP_MD *EVP_md5(void);", &[]),
+        ("#if 0\nint f() { EVP_md5(); }\n#endif\nint x;", &[]),
+        ("#if 0\n#else\nint f() { EVP_md5(); }\n#endif", &["MD5 f 3"]),
+        // A type, a size and a name of the project's own.
+        ("int f() { MD5_CTX c; use(MD5_DIGEST_LENGTH, sha256sum); }", &[]),
+        // Handed on, and in a table.
+        ("int f() { return use(EVP_md5); }", &["MD5 f 1"]),
+        ("struct a b[] = {\n{ 1, EVP_md5 } };", &["MD5 - 2"]),
+        // Both sides of a choice, whose braces only fit one at a time.
+        (
+            "void f() {\n#ifdef A\nif (a) { EVP_md5();\n#else\nif (b) { EVP_sha1();\n#endif\n} }\nvoid g() { EVP_sha256(); }",
+            &["MD5 f 3", "SHA-1 f 5", "SHA-256 g 8"],
+        ),
+        // Names and values that come from elsewhere in the file.
+        (
+            "#define NAME \\\n \"aes-128\" /* */ \"-cbc\"\nint f() { EVP_get_cipherbyname(NAME); }",
+            &["AES-CBC-128 f 3"],
+        ),
+        (
+            "static const char name[] = \"sha256\";\nint f() { EVP_get_digestbyname(name); }",
+            &["SHA-256 f 2"],
+        ),
+        (
+            "int f(int a) { EVP_get_digestbyname(a ? \"md5\" : \"sha1\"); }",
+            &["MD5 f 1", "SHA-1 f 1"],
+        ),
+        ("int f() { gcry_md_open(&h, GCRY_MD_SHA256, 0); }", &["SHA-256 f 1"]),
+        ("int f() { EVP_PKEY_Q_keygen(0, 0, \"EC\", \"P-256\"); }", &["EC-P-256 f 1"]),
+        ("int f() { EC_KEY_new_by_curve_name(NID_X9_62_prime256v1); }", &["EC-P-256 f 1"]),
+        ("#include <nettle/sha2.h>\nint f() { sha256_init(&c); }", &["SHA-256 f 2"]),
+        // Names of functions, however they are declared.
+        (
+            "namespace a { struct B { int c() { EVP_md5(); } }; }",
+            &["MD5 a::B::c 1"],
+        ),
+        (
+            "a::B::~B() noexcept(true) { EVP_md5(); }",
+            &["MD5 a::B::~B 1"],
+        ),
+        (
+            "extern \"C\" { __attribute__((used)) API(int) f(int a) { EVP_md5(); } }",
+            &["MD5 f 1"],
+        ),
+        // The project's own.
+        (
+            "void sha256_transform(int *a) {\n}",
+            &["SHA-256 sha256_transform 1"],
+        ),
+        (
+            "int k[] = {\n0x428a2f98, 0x71374491,\n0xb5c0fbcf, 0xe9b5dba5 };",
+            &["SHA-256 - 2"],
+        ),
+        ("auto a = R\"x(\" EVP_md5() )\" )x\"; int f() { EVP_sha1(); }", &["SHA-1 f 1"]),
+    ] {
+        assert_eq!(asked("a.cpp", source), expected, "{source}");
+    }
+    for (source, reason) in [
+        (
+            "int f(char *a) { EVP_get_digestbyname(a); }",
+            "when it runs",
+        ),
+        ("int f() { /* EVP_md5(); }", "ends in the middle"),
+        ("CryptoPP::SHA256 hash;", "Crypto++"),
+    ] {
+        let answer = scan("a.cpp", source.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    // Another language with the same ending.
+    let answer = scan("a.m", b"x = md5('a');", Limits::default());
+    assert_eq!(state(&answer), "not-covered", "{answer}");
+}
+
+#[test]
+fn source_that_never_ends_ends_somewhere() {
+    let many = 300_000;
+    let long = "a".repeat(1_000_000);
+    for text in [
+        "EVP_get_digestbyname(".repeat(many),
+        "{".repeat(many),
+        "void f() {".repeat(many),
+        "#if 1\n{".repeat(many),
+        "#if 0\n".repeat(many),
+        "a(".repeat(many) + "{",
+        "API(a) ".repeat(many) + "{",
+        "#define A B B B B B B B B\n#define B A A A A A A A A\n".to_owned()
+            + &"void f() { EVP_get_digestbyname(A); }\n".repeat(many / 4),
+        "0x428a2f98,".repeat(many),
+        "x = ".repeat(many),
+        // Long names, which each use inside of them has.
+        format!("void {long}() {{ {} }}", "MD5_Init(&c); ".repeat(many / 4)),
+        format!(
+            "namespace {long} {{ {} }}",
+            "void MD5_Init() {} ".repeat(many / 4)
+        ),
+        format!("namespace {} {{ ", &long[..900]).repeat(5000) + &"void f() {} ".repeat(many / 4),
+        // Many tokens, and many sides of what is open.
+        ";".repeat(20_000_000),
+        format!(
+            "int f() {{ {} {}",
+            "{".repeat(9_000),
+            "\n#if 0\n#endif".repeat(many)
+        ),
+        format!(
+            "int f() {{ {} {}",
+            "{".repeat(9_000),
+            "\n#if 1".repeat(many)
+        ),
+    ] {
+        is_cheap("a.c", text.as_bytes());
+    }
+}
+
+/// Each of these builds, and calls it.
+#[test]
+fn no_way_to_write_a_function_hides_what_it_calls() {
+    let call = "g(EVP_md5());";
+    let body = |body| format!("#define BODY(x) {{ x }}\nint f(int n) {body}");
+    let begin = |body| format!("#define BEGIN {{\n#define END }}\nint f(int n) BEGIN {body} END");
+    for (name, text) in [
+        (
+            "a.c",
+            format!("int f() {{\n#ifdef NEVER\n}}\n#endif\n{call} }}"),
+        ),
+        ("a.c", format!("int f() <% {call} %>")),
+        ("a.c", format!("int f() ??< {call} ??>")),
+        (
+            "a.c",
+            format!("#define BEGIN {{\n#define END }}\nint f() BEGIN {call} END"),
+        ),
+        (
+            "a.c",
+            format!("int f() {{\n#if 0\n#elifdef OLD\n{call}\n#endif\n}}"),
+        ),
+        (
+            "a.c",
+            format!("int f() {{\n#if 0\n#elifndef NEW\n{call}\n#endif\n}}"),
+        ),
+        (
+            "a.c",
+            format!("%:if 0\n%:else\nint f() {{ {call} }}\n%:endif"),
+        ),
+        (
+            "a.c",
+            "int f() {\n#ifdef NEVER\n}\n#endif\nif (x) g(1); else EVP_md5(); }".into(),
+        ),
+        ("a.c", begin("EVP_md5(); return 0;")),
+        ("a.c", begin("(void)EVP_md5();")),
+        ("a.c", begin("if (UNLIKELY(n)) EVP_md5();")),
+        ("a.c", begin("return CAST(const EVP_MD *) EVP_md5();")),
+        ("a.c", begin("__extension__ EVP_md5();")),
+        // Functions that are handed on, and have no `_`.
+        (
+            "a.c",
+            "int f() { hash *h = MD5; return h(d, n, o); }".into(),
+        ),
+        ("a.c", "static hash *table[] = { SHA1, MD5 };".into()),
+        ("a.c", "int f() { return run(MD5); }".into()),
+        ("a.c", "static void *p = (void *)&MD5;".into()),
+        (
+            "a.cpp",
+            "namespace a { static H h(k * MD5_Init(&c)); }".into(),
+        ),
+        (
+            "a.cpp",
+            "namespace a { static H h(AS(const void *) EVP_md5()); }".into(),
+        ),
+        // Braces that are in another file, or in one macro.
+        ("a.c", body("BODY(int a = n; a * MD5_Init(&c); return a;)")),
+        (
+            "a.c",
+            body("BODY(int a = n; ok && MD5_Init(&c); return a;)"),
+        ),
+        ("a.c", body("BODY(int a = n; a * MD5_Init(c); return a;)")),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(&c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int ok = n; ok && MD5_Init(&c); return ok; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5_Init(c); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int i; EACH(i, n) MD5(d, 2 * n, o); return i; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(at(*c) * 1); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("\n#include \"open.inc\"\nint a = n; a * MD5_Init(&c);\n#include \"close.inc\""),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; EACH(i, n) MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s->o, s->c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(size * of(c)); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5(d, n - 2 * n, o); return a; CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(reinterpret_cast<MD5_CTX *>(p)); CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(as<MD5_CTX *>(p)); CLOSE"),
+        ),
+        (
+            "a.c",
+            "#define HASH MD5\nint f() { return HASH(d, 1, o); }".into(),
+        ),
+        ("a.c", "int f(hash *h) { return MD5 == h; }".into()),
+        // Compilers put lines together before they look at anything.
+        ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
+        ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
+        ("a.c", format!("int f() {{ /* a *\\\n/ {call} /* b */ }}")),
+        ("a.c", format!("int f() {{ /* a *\\\r\n/ {call} /* b */ }}")),
+        (
+            "a.c",
+            "int f(int n) <\\\n% if (UNLIKELY(n)) EVP_md5(); %\\\n>".into(),
+        ),
+        ("a.cpp", "static H h(EVP_md5());".into()),
+        ("a.cpp", "static H h(EVP_md5);".into()),
+        (
+            "a.cpp",
+            format!(
+                "const EVP_MD *m = {}EVP_md5(){};",
+                "(".repeat(40),
+                ")".repeat(40)
+            ),
+        ),
+        ("a.cpp", format!("std::vector<::app::Key> f() {{ {call} }}")),
+    ] {
+        let answer = scan(name, text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "MD5"), "{text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    // What only declares it is no use of it.
+    for text in [
+        "const EVP_MD *EVP_md5(void);",
+        "API(const EVP_MD *) EVP_md5(void);",
+        "struct Table { const EVP_MD *(*EVP_md5)(void); };",
+        "extern \"C\" { int MD5_Init(MD5_CTX *c); }",
+        "namespace a { class MD5 { MD5(); ~MD5(); }; }",
+        "class MD5 { public: MD5(); }; inline MD5::MD5(); MD5::~MD5();",
+        "typedef enum hash { MD5, SHA1 } hash;",
+        "typedef int (*MD5_Init)(void *c);",
+        "int MD5_Init(MD5_CTX *); int MD5_Final(unsigned char *out, MD5_CTX *c);",
+        "unsigned char *MD5(const unsigned char *d, size_t n, unsigned char *out);",
+        "int EVP_md5(int (*each)(void *, int), ...);",
+        "int EVP_md5(MD5_CTX *c __attribute__((unused)), key (*each)(void), char name[2 * 8]);",
+        "int EVP_md5(const Text &text = get(1) + 2, std::function<void(int)> each = nullptr);",
+        "int f(int MD5) { return p->MD5 + a.MD5 + Hash::MD5; }",
+        "__attribute__((cold)) extern int MD5_Init(MD5_CTX *c);",
+        "[[nodiscard]] static inline std::vector<int> a::MD5(const Text &text);",
+    ] {
+        let answer = scan("a.h", text.as_bytes(), Limits::default());
+        assert!(!finds(&answer, "MD5"), "{text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+}
+
+#[test]
+fn source_that_compilers_read_in_two_ways_says_so() {
+    let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
+    let answer = scan("a.cpp", raw.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    for text in [
+        "#define H(x) EVP_##x()\nint f() { g(H(md5)); }",
+        "#define H(x) x##_sha256()\nint f() { g(H(EVP)); }",
+        "#define R\nint f() { const char *s = R\"x(\";\ng(EVP_md5()); //)x\";\n}",
+        "int f() { h(\"a??/\"); g(EVP_md5()); h(\"\"); }",
+        "#ifdef NEVER\n}\n#endif\nLIKELY MD5_Init(b * c);",
+    ] {
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{text}: {answer}");
+    }
+}
+
+#[test]
+fn names_in_source_and_programs_are_safe_to_show() {
+    let source = "int f\u{202e}evil\u{202c}() { g(EVP_md5()); }";
+    let answer = scan("a.c", source.as_bytes(), Limits::default());
+    assert!(finds(&answer, "MD5"));
+    let table = line_table(1, "\u{1b}[2J\u{202e}evil\0\0".as_bytes(), 1);
+    let program = scan("a", &with_lines(&table), Limits::default());
+    for answer in [answer, program] {
+        let answer = answer.to_string();
+        assert!(answer.contains("evil"), "{answer}");
+        assert!(
+            !answer.contains('\u{202e}') && !answer.contains("\\u001b"),
+            "{answer}"
+        );
+    }
+}
+
+/// The program that is planted with its lines, with another table of them.
+fn with_lines(table: &[u8]) -> Vec<u8> {
+    let mut program = built("c-shipped.zst");
+    let number = |program: &[u8], at: usize| {
+        u64::from_le_bytes(program[at..at + 8].try_into().unwrap()) as usize
+    };
+    let half = |program: &[u8], at: usize| {
+        usize::from(u16::from_le_bytes(program[at..at + 2].try_into().unwrap()))
+    };
+    let (sections, count, names) = (number(&program, 40), half(&program, 60), half(&program, 62));
+    let names = number(&program, sections + names * 64 + 24);
+    let section = (0..count).map(|index| sections + index * 64).find(|at| {
+        let name = u32::from_le_bytes(program[*at..at + 4].try_into().unwrap()) as usize;
+        program[names + name..].starts_with(b".debug_line\0")
+    });
+    let (section, end) = (section.unwrap(), program.len() as u64);
+    // Not packed, and behind everything else.
+    program[section + 8..section + 16].fill(0);
+    program[section + 24..section + 32].copy_from_slice(&end.to_le_bytes());
+    program[section + 32..section + 40].copy_from_slice(&(table.len() as u64).to_le_bytes());
+    program.extend(table);
+    program
+}
+
+/// A table of DWARF 5 with this many files, whose bytes are a name and the
+/// number of a folder, that goes over all addresses as often as it's told.
+fn line_table(files: u32, names: &[u8], rounds: usize) -> Vec<u8> {
+    let mut count = Vec::new();
+    let mut rest = files;
+    while rest > 127 {
+        count.push(rest as u8 | 128);
+        rest >>= 7;
+    }
+    count.push(rest as u8);
+    // One folder, `.`. Without a folder a name has one byte, which is no text.
+    let form: &[u8] = if files == 1 {
+        &[2, 1, 8, 2, 15]
+    } else {
+        &[1, 1, 11]
+    };
+    let sizes = [1, 1, 1, 0xfb, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
+    let header = [&sizes[..], &[1, 1, 8, 1, b'.', 0], form, &count, names].concat();
+    let mut round = vec![4, 0, 0, 9, 2];
+    round.extend(1_u64.to_le_bytes());
+    // A row, one far behind it, and the end.
+    round.extend([1, 2, 0x80, 0x80, 0x80, 0x80, 1, 1, 0, 1, 1]);
+    let mut body = vec![5, 0, 8, 0];
+    body.extend((header.len() as u32).to_le_bytes());
+    body.extend(header);
+    body.extend(round.repeat(rounds));
+    [&(body.len() as u32).to_le_bytes()[..], &body].concat()
+}
+
+#[test]
+fn tables_of_lines_that_ask_for_much_end_soon() {
+    let long = [&vec![b'a'; 4000][..], &[0, 0]].concat();
+    for table in [
+        // A byte for each file, and a hundred in memory.
+        line_table(1_000_000, &vec![1; 1_000_000], 1),
+        line_table(40_000_000, &vec![1; 40_000_000], 1),
+        line_table(1, &long, 1_000_000),
+        // More than any header may have, in one that doesn't say so.
+        vec![0xff; 1_000_000],
+    ] {
+        let mut program = with_lines(&table);
+        // A large file may ask for more.
+        program.resize(program.len() + 50_000_000, 0);
+        let said = is_cheap("a", &program);
+        assert!(!said.contains("too much work"), "{said}");
+    }
+}
+
+#[test]
+fn a_choice_that_source_only_tells_in_part_is_reported() {
+    let state_of = |code: &str| {
+        let answer = scan("a.c", code.as_bytes(), Limits::default());
+        assert!(finds(&answer, "SHA-384"), "{answer}");
+        state(&answer).to_owned()
+    };
+    let used = "return EVP_get_digestbyname(name); }";
+    let rest = "const char *name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {rest} {used}")), "covered");
+    let empty = "const char *name = NULL; name = \"SHA384\";";
+    assert_eq!(state_of(&format!("int f() {{ {empty} {used}")), "covered");
+    // Settings can change it, or a caller of another function gives it.
+    let other = format!("int f() {{ {rest} name = setting(\"hash\"); {used}");
+    assert_eq!(state_of(&other), "partial");
+    let given = format!("int f(const char *name) {{ {used} int g() {{ {rest} }}");
+    assert_eq!(state_of(&given), "partial");
+    let many = "name = \"SHA384\"; ".repeat(9);
+    assert_eq!(state_of(&format!("int f() {{ {many} {used}")), "partial");
 }
 
 fn finds(answer: &Value, name: &str) -> bool {

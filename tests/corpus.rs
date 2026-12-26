@@ -48,9 +48,9 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust.
+    /// Not of a program that is always read in part, as in Rust and C.
     fn tells_what_is_missing(&self) -> bool {
-        self.stack != "Rust"
+        !matches!(&*self.stack, "Rust" | "C and C++")
     }
 }
 
@@ -1095,6 +1095,10 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - The source of C and C++ is read without the headers of others and without\n\
+         \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
+         \x20 macro is followed only within its own file. A call outside of any function\n\
+         \x20 counts if nothing in front of it looks like a type.\n\
          - Code that is only made during a build, by a macro or a build script, is not\n\
          \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\

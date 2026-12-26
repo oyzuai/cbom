@@ -82,6 +82,8 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program with its own SHA-256 and no names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Static library with its own SHA-256 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
+| C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – |
+| C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
@@ -259,7 +261,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
-| C, C++ | Programs, libraries, archives | **Started** | Not yet |
+| C, C++ | Programs, libraries, archives | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -374,6 +376,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C and C++ is read without the headers of others and without
+  knowing how it is built: both sides of an `#ifdef` count, and a constant or
+  macro is followed only within its own file. A call outside of any function
+  counts if nothing in front of it looks like a type.
 - Code that is only made during a build, by a macro or a build script, is not
   in the source. It is found in what was built.
 - A program put behind the end of a picture is taken for a part of the picture.
