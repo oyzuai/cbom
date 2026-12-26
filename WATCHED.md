@@ -9,7 +9,7 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 - **Open**: the program says nothing, says something wrong, or it couldn't be tried. Most of
   these are no mistakes: reading the date of a certificate has no algorithm. They stay
   open until someone writes that down in `watch/decided.toml`, or for Go,
-  Java and .NET in `knowledge/`.
+  Java, .NET and Node.js in `knowledge/`.
 
 | Library | Release | Names | Named | Said | Open | Checked |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -21,17 +21,17 @@ against what `oyzu-cbom` says. A release only counts as **checked** when nothing
 | Java (Eclipse Temurin) | 21.0.13.1+2 | 849 | 463 | 383 | 0 | yes |
 | Java (Eclipse Temurin) | 17.0.21.1+2 | 816 | 446 | 367 | 0 | yes |
 | Java (Eclipse Temurin) | 11.0.33.1+1 | 625 | 363 | 259 | 0 | yes |
-| Node.js | 26.15.1 | 437 | 251 | 155 | 26 | no |
-| Node.js | 25.9.0 | 372 | 208 | 134 | 25 | no |
-| Node.js | 24.24.0 | 437 | 251 | 155 | 26 | no |
-| Node.js | 23.11.1 | 364 | 209 | 126 | 24 | no |
-| Node.js | 22.24.0 | 368 | 212 | 127 | 24 | no |
+| Node.js | 26.15.1 | 437 | 262 | 144 | 0 | yes |
+| Node.js | 25.9.0 | 372 | 219 | 123 | 0 | yes |
+| Node.js | 24.24.0 | 437 | 262 | 144 | 0 | yes |
+| Node.js | 23.11.1 | 364 | 220 | 115 | 0 | yes |
+| Node.js | 22.24.0 | 368 | 223 | 116 | 0 | yes |
 | .NET | 11.0.1 | 1764 | 768 | 24 | 0 | yes |
 | .NET | 10.0.16 | 1607 | 622 | 24 | 0 | yes |
 | .NET | 9.0.23 | 1378 | 434 | 22 | 0 | yes |
-| OpenSSL | 4.1.1 | 409 | 208 | 177 | 21 | no |
-| OpenSSL | 4.0.4 | 408 | 208 | 176 | 21 | no |
-| OpenSSL | 3.6.5 | 397 | 206 | 167 | 21 | no |
+| OpenSSL | 4.1.1 | 409 | 208 | 177 | 1 | no |
+| OpenSSL | 4.0.4 | 408 | 208 | 176 | 1 | no |
+| OpenSSL | 3.6.5 | 397 | 206 | 167 | 1 | no |
 
 They were all measured on Linux for x86-64, with nothing set but what is named here.
 
@@ -140,14 +140,7 @@ New since 25.9.0: `crypto.createCipheriv(aes-128-cbc-cts, a, b)`, `crypto.create
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | nothing |
-
-<details><summary>26 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `crypto.`: `Certificate`, `KeyObject`, `X509Certificate`, `checkPrime`, `checkPrimeSync`, `createPrivateKey`, `createPublicKey`, `createSecretKey`, `generatePrime`, `generatePrimeSync`, `getFips`, `getRandomValues`, `prng`, `pseudoRandomBytes`, `randomBytes` and 10 more
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | the same |
 
 ## Node.js 25.9.0
 
@@ -155,14 +148,7 @@ New since 24.24.0: `crypto.createCipheriv(aes-128-cbc-hmac-sha1, a, b)`, `crypto
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | nothing |
-
-<details><summary>25 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `crypto.`: `Certificate`, `KeyObject`, `X509Certificate`, `checkPrime`, `checkPrimeSync`, `createPrivateKey`, `createPublicKey`, `createSecretKey`, `generatePrime`, `generatePrimeSync`, `getFips`, `getRandomValues`, `prng`, `pseudoRandomBytes`, `randomBytes` and 9 more
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | the same |
 
 ## Node.js 24.24.0
 
@@ -170,14 +156,7 @@ New since 23.11.1: `crypto.argon2`, `crypto.argon2Sync`, `crypto.createCipheriv(
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | nothing |
-
-<details><summary>26 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `crypto.`: `Certificate`, `KeyObject`, `X509Certificate`, `checkPrime`, `checkPrimeSync`, `createPrivateKey`, `createPublicKey`, `createSecretKey`, `generatePrime`, `generatePrimeSync`, `getFips`, `getRandomValues`, `prng`, `pseudoRandomBytes`, `randomBytes` and 10 more
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | the same |
 
 ## Node.js 23.11.1
 
@@ -185,27 +164,13 @@ New since 22.24.0: nothing. No longer there: `crypto.createCipheriv(aes128-wrap-
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519, P-256, X448, P-521, P-384, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | nothing |
-
-<details><summary>24 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `crypto.`: `Certificate`, `KeyObject`, `X509Certificate`, `checkPrime`, `checkPrimeSync`, `createPrivateKey`, `createPublicKey`, `createSecretKey`, `generatePrime`, `generatePrimeSync`, `getFips`, `getRandomValues`, `prng`, `pseudoRandomBytes`, `randomBytes` and 8 more
-
-</details>
+| nothing | X25519, P-256, X448, P-521, P-384, ffdhe2048, ffdhe3072, ffdhe4096, ffdhe6144, ffdhe8192 | the same |
 
 ## Node.js 22.24.0
 
 | With this set | TLS offers | Our program says |
 | --- | --- | --- |
-| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | nothing |
-
-<details><summary>24 open</summary>
-
-- doesn't say what TLS offers with nothing set
-- silent about `crypto.`: `Certificate`, `KeyObject`, `X509Certificate`, `checkPrime`, `checkPrimeSync`, `createPrivateKey`, `createPublicKey`, `createSecretKey`, `generatePrime`, `generatePrimeSync`, `getFips`, `getRandomValues`, `prng`, `pseudoRandomBytes`, `randomBytes` and 8 more
-
-</details>
+| nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | the same |
 
 ## .NET 11.0.1
 
@@ -231,10 +196,9 @@ New since 4.0.4: `openssl kdf -keylen 32 IKEV2KDF`. No longer there: nothing.
 | --- | --- | --- |
 | nothing | X25519MLKEM768, SecP256r1MLKEM768, SM2MLKEM768, X25519, P-256, X448, P-384, P-521, SM2, ffdhe2048, ffdhe3072 | nothing |
 
-<details><summary>21 open</summary>
+<details><summary>1 open</summary>
 
 - doesn't say what TLS offers with nothing set
-- silent about `openssl asn1parse`, `openssl ciphers`, `openssl crl`, `openssl crl2pkcs7`, `openssl dhparam`, `openssl dsa`, `openssl ec`, `openssl ecparam`, `openssl ocsp`, `openssl pkcs12`, `openssl pkcs7`, `openssl pkcs8`, `openssl pkey`, `openssl prime`, `openssl rand` and 5 more
 
 </details>
 
@@ -246,10 +210,9 @@ New since 3.6.5: `openssl dgst -CSHAKE-128 file`, `openssl dgst -CSHAKE-256 file
 | --- | --- | --- |
 | nothing | X25519MLKEM768, SecP256r1MLKEM768, SM2MLKEM768, X25519, P-256, X448, P-384, P-521, SM2, ffdhe2048, ffdhe3072 | nothing |
 
-<details><summary>21 open</summary>
+<details><summary>1 open</summary>
 
 - doesn't say what TLS offers with nothing set
-- silent about `openssl asn1parse`, `openssl ciphers`, `openssl crl`, `openssl crl2pkcs7`, `openssl dhparam`, `openssl dsa`, `openssl ec`, `openssl ecparam`, `openssl ocsp`, `openssl pkcs12`, `openssl pkcs7`, `openssl pkcs8`, `openssl pkey`, `openssl prime`, `openssl rand` and 5 more
 
 </details>
 
@@ -259,9 +222,8 @@ New since 3.6.5: `openssl dgst -CSHAKE-128 file`, `openssl dgst -CSHAKE-256 file
 | --- | --- | --- |
 | nothing | X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 | nothing |
 
-<details><summary>21 open</summary>
+<details><summary>1 open</summary>
 
 - doesn't say what TLS offers with nothing set
-- silent about `openssl asn1parse`, `openssl ciphers`, `openssl crl`, `openssl crl2pkcs7`, `openssl dhparam`, `openssl dsa`, `openssl ec`, `openssl ecparam`, `openssl ocsp`, `openssl pkcs12`, `openssl pkcs7`, `openssl pkcs8`, `openssl pkey`, `openssl prime`, `openssl rand` and 5 more
 
 </details>

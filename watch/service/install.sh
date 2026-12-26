@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts the release watch on a machine with Ubuntu 24.04, as root. It starts nothing: the
-# timer is only turned on by hand, and without the token in /etc/cbom-watch/github the
-# watch can't begin. If a program is missing it says which, and changes nothing.
+# timer is only turned on by hand, and without the key of the GitHub App, which
+# /opt/cbom-watch/sign-in asks for, the watch can't begin. If a program is missing it says which, and changes nothing.
 #   install.sh             install.sh remove
 set -eu
 gvisor=20261224.0
@@ -27,7 +27,7 @@ fi
 
 # Only where the watch looks too, and not what this shell can find besides.
 missing=
-for program in git ssh ssh-keygen bzip2 curl python3 gcc make perl; do
+for program in git openssl bzip2 curl python3 gcc make perl; do
   PATH=/usr/bin:/bin command -v "$program" >/dev/null || missing="$missing $program"
 done
 if [ -x /usr/bin/python3 ] && ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
@@ -49,8 +49,7 @@ for user in cbom-watch cbom-publish; do
     useradd --system --user-group --home-dir "/var/lib/$user" --shell /usr/sbin/nologin "$user"
 done
 install -d -m 0755 /opt/cbom-watch /opt/cbom-watch/bin /opt/cbom-watch/gvisor
-install -m 0755 "$here/measure.sh" "$here/publish.py" /opt/cbom-watch/
-install -m 0644 "$here/known_hosts" /opt/cbom-watch/
+install -m 0755 "$here/measure.sh" "$here/publish.py" "$here/signin.py" "$here/sign-in" /opt/cbom-watch/
 new=$(mktemp -d)
 trap 'rm -rf "${new:?}"' EXIT
 # Its own, because those of others on the machine come and go.
@@ -70,10 +69,9 @@ if [ -d /etc/apparmor.d ]; then
   apparmor_parser -r /etc/apparmor.d/cbom-watch-runsc
 fi
 install -d -m 0700 /etc/cbom-watch
-# Made here, so that the secret half never leaves the machine.
-[ -f /etc/cbom-watch/push ] || ssh-keygen -q -t ed25519 -N '' -C cbom-release-watch -f /etc/cbom-watch/push
+# What an earlier version signed in with.
+rm -f /etc/cbom-watch/push /etc/cbom-watch/push.pub /etc/cbom-watch/github /opt/cbom-watch/known_hosts
 for unit in $units; do install -m 0644 "$here/$unit" /etc/systemd/system/; done
 systemctl daemon-reload
-echo "Installed, and off. This is the key to add to oyzuai/cbom as a deploy key that may write:"
-cat /etc/cbom-watch/push.pub
-echo "Then put the token in /etc/cbom-watch/github. watch/README.md has the rest."
+echo "Installed, and off. Next, /opt/cbom-watch/sign-in asks for the key of the GitHub App."
+echo "watch/README.md says how to make that App, and has the rest."

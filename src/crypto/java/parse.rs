@@ -11,6 +11,7 @@ use super::{
 use crate::{
     crypto::{
         checks::body::{self, Body, Piece, Pieces},
+        marks::Table,
         name as short,
     },
     Budget, SPENT,
@@ -272,6 +273,8 @@ pub(super) enum Node {
     Call(u32),
     /// Any of these.
     Any(Ids),
+    /// An array of these.
+    List(Ids),
     /// All of these, one after the other.
     Join(Ids),
 }
@@ -289,6 +292,8 @@ pub(super) struct Call {
     pub on: Option<Id>,
     /// Of what is made, where that is what the call does.
     pub made: Option<Type>,
+    /// That has a class of its own, `new ArrayList<>() {…}`.
+    pub is_nameless: bool,
     pub name: Name,
     pub arguments: Ids,
     pub line: u32,
@@ -359,6 +364,8 @@ pub(super) struct Set {
 pub(super) struct Handle {
     pub on: Id,
     pub name: Name,
+    pub method: u32,
+    pub line: u32,
 }
 
 #[derive(Default)]
@@ -376,8 +383,14 @@ pub(super) struct Unit {
     /// Where the check of certificates is turned off, or may be: the method, the
     /// line, what says so, and whether it is certain.
     pub unchecked: Vec<(u32, u32, Asked, bool)>,
+    /// What may be a constant, and the method and line it is in.
+    pub constants: Vec<(Id, u32, u32)>,
+    /// The same for what follows `case`.
+    pub cases: Vec<(Name, u32, u32)>,
     /// Names of algorithms, and the class and line they are in.
     pub names: Vec<(Name, u32, u32)>,
+    /// Algorithms by the numbers that they need, and the class and line they are in.
+    pub marks: Vec<(&'static str, u32, u32)>,
     /// The class that the values from each number on are in.
     spans: Vec<(Id, u32)>,
     nodes: Vec<Node>,
@@ -414,8 +427,11 @@ impl Unit {
             + size_of_val(self.calls.as_slice())
             + size_of_val(self.sets.as_slice())
             + size_of_val(self.handles.as_slice())
+            + size_of_val(self.cases.as_slice())
             + size_of_val(self.imports.as_slice())
             + size_of_val(self.names.as_slice())
+            + size_of_val(self.marks.as_slice())
+            + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.spans.as_slice())
             + (size_of::<Variable>() + 8) * self.variables.len()
@@ -470,6 +486,8 @@ struct Parser<'a, 'b> {
     depth: usize,
     /// How many classes without a name each class has.
     nameless: HashMap<u32, usize>,
+    /// Algorithms by their numbers, and the tokens with those.
+    marks: Vec<(&'static str, u32)>,
 }
 
 const MODIFIERS: &[&str] = &[
@@ -552,6 +570,32 @@ pub(super) fn parse(
     program: &mut Program,
 ) -> Result<Unit> {
     let tokens = tokens(text.trim_start_matches('\u{feff}'))?;
+    let mut table = Table::default();
+    for (at, token) in tokens.iter().enumerate() {
+        match token.what {
+            What::Text(text) | What::Block(text) => table.text(text.as_bytes(), at as u32),
+            What::Number(text) => {
+                let before = |back: usize| at.checked_sub(back).map(|at| tokens[at].what);
+                let starts = |what| !matches!(what, Some(What::Name(_) | What::Number(_)));
+                let is_negative = before(1) == Some(What::Sign(b'-')) && starts(before(2));
+                if let Some(number) = wide(text) {
+                    let number = number.cast_signed();
+                    let number = if is_negative {
+                        number.wrapping_neg()
+                    } else {
+                        number
+                    };
+                    table.number(number, at as u32);
+                    // `a - 680876936` adds the number of MD5 that is written so.
+                    if before(1) == Some(What::Sign(b'-')) && !is_negative {
+                        table.taken(number, at as u32);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    budget.spend(table.len()).ok_or(SPENT)?;
     let mut closes = vec![0; tokens.len()];
     let mut open = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
@@ -585,6 +629,7 @@ pub(super) fn parse(
         lambdas: 0,
         depth: 0,
         nameless: HashMap::new(),
+        marks: table.marks(),
     };
     parser.file(name)?;
     Ok(parser.unit)
@@ -1033,7 +1078,25 @@ impl<'a> Parser<'a, '_> {
             }
             Ok(())
         };
+        let start = self.at as u32;
         self.scoped(read)?;
+        // Those of the classes in it are theirs already.
+        let end = self.at as u32;
+        let (own, others) = std::mem::take(&mut self.marks)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(_, at)| (start..end).contains(at));
+        self.marks = others;
+        for (name, at) in own {
+            if self
+                .unit
+                .marks
+                .last()
+                .is_none_or(|(last, of, _)| (*last, *of) != (name, class))
+            {
+                let line = self.tokens[at as usize].line;
+                self.unit.marks.push((name, class, line));
+            }
+        }
         (self.class, self.method, self.lambdas, self.members) = before;
         self.yields = yields;
         if let Some(outer) = self.class {
@@ -1636,6 +1699,13 @@ impl<'a> Parser<'a, '_> {
                 while !matches!(parser.what(), What::Sign(b':' | ARROW)) {
                     match parser.what() {
                         What::Sign(b'(' | b'[' | b'{') => parser.skip()?,
+                        What::Name(word) => {
+                            if is_constant(word) {
+                                let case = (parser.number_of(word), parser.method, parser.line());
+                                parser.unit.cases.push(case);
+                            }
+                            parser.next()?;
+                        }
                         _ => {
                             parser.next()?;
                         }
@@ -1682,7 +1752,7 @@ impl<'a> Parser<'a, '_> {
                 all.push(parser.value()?);
             }
             let all = parser.list(&all);
-            Ok(parser.node(Node::Any(all)))
+            Ok(parser.node(Node::List(all)))
         })
     }
 
@@ -2025,13 +2095,24 @@ impl<'a> Parser<'a, '_> {
                     let known = self.scopes.iter().rev().find_map(|scope| scope.get(word));
                     match known {
                         Some(variable) => Node::Local(*variable),
-                        None => Node::Name(self.number_of(word)),
+                        None => {
+                            let name = self.number_of(word);
+                            return Ok(self.maybe_constant(word, Node::Name(name), line));
+                        }
                     }
                 }
             }
             _ => return Err(NOT_JAVA),
         };
         Ok(self.node(node))
+    }
+
+    fn maybe_constant(&mut self, word: &str, node: Node, line: u32) -> Id {
+        let id = self.node(node);
+        if is_constant(word) {
+            self.unit.constants.push((id, self.method, line));
+        }
+        id
     }
 
     /// `int[]::new`, `List<String>::size`: a type that can't be anything else,
@@ -2090,6 +2171,7 @@ impl<'a> Parser<'a, '_> {
             method,
             on,
             made,
+            is_nameless: false,
             name,
             arguments,
             line,
@@ -2123,6 +2205,9 @@ impl<'a> Parser<'a, '_> {
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);
         if self.is(b'{') {
+            if let Node::Call(call) = self.unit.node(made) {
+                self.unit.calls[call as usize].is_nameless = true;
+            }
             self.nameless(kind)?;
         }
         Ok(made)
@@ -2159,7 +2244,7 @@ impl<'a> Parser<'a, '_> {
                         }
                         _ => {
                             let name = self.number_of(word);
-                            self.node(Node::Field(value, name))
+                            self.maybe_constant(word, Node::Field(value, name), line)
                         }
                     };
                 }
@@ -2197,13 +2282,39 @@ impl<'a> Parser<'a, '_> {
                         name => name,
                     };
                     let name = self.number_of(name);
-                    self.unit.handles.push(Handle { on: value, name });
+                    let (method, line) = (self.method, self.line());
+                    self.unit.handles.push(Handle {
+                        on: value,
+                        name,
+                        method,
+                        line,
+                    });
                     value = self.node(Node::Function);
                 }
                 _ => return Ok(value),
             }
         }
     }
+}
+
+/// The same with all 64 bits, in every way to write it.
+fn wide(number: &str) -> Option<u64> {
+    let number = number.replace('_', "").to_ascii_lowercase();
+    let number = number.trim_end_matches('l');
+    let (digits, base) = match number.as_bytes() {
+        [b'0', b'x', ..] => (&number[2..], 16),
+        [b'0', b'b', ..] => (&number[2..], 2),
+        [b'0', _, ..] => (&number[1..], 8),
+        _ => (number, 10),
+    };
+    u64::from_str_radix(digits, base).ok()
+}
+
+/// Whether this may be a constant that a library has for an algorithm.
+fn is_constant(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_uppercase())
+        && (word.contains(|c: char| c.is_ascii_digit())
+            || matches!(word, "ECDH_ES" | "EdDSA" | "RSA_OAEP"))
 }
 
 fn value(number: &str) -> Option<i32> {

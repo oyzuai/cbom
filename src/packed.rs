@@ -81,7 +81,7 @@ enum Letters {
 
 struct Out<'o, 'e> {
     each: &'o mut Each<'e>,
-    /// How much all files together may still have in them.
+    /// How much all files together may still have in them and in their names.
     left: usize,
 }
 
@@ -92,7 +92,8 @@ impl<'o, 'e> Out<'o, 'e> {
     }
 
     fn give(&mut self, name: &str, bytes: &[u8], letters: Letters) -> Result<(), Stop> {
-        let left = self.left.checked_sub(bytes.len());
+        // A list can give many files the same name, and whoever takes them reads it anew.
+        let left = self.left.checked_sub(bytes.len() + name.len());
         self.left = left.ok_or(Stop::Shared)?;
         let text: Option<String> = match letters {
             Letters::Short if !bytes.is_ascii() => {

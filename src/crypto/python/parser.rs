@@ -5,14 +5,15 @@
 
 use super::{
     lexer::{Bad, Kind, Token},
-    Names, Sym,
+    names_cryptography, Names, Sym,
 };
 
 pub(super) enum Expr {
     Name(Sym, u32),
     Text(Sym),
-    /// Only how long it is, since it can be a key.
-    Bytes(u32),
+    /// How long it is, and what it says if that is the name of an algorithm. Of
+    /// anything else it is not kept, since it can be a key.
+    Bytes(u32, Sym),
     Int(i64),
     Bool(bool),
     Nothing,
@@ -110,6 +111,8 @@ pub(super) enum Stmt {
 
 /// How deep the tree may get. Whoever goes through it does so by calling itself.
 const MAX_HEIGHT: u32 = 800;
+/// The longest name of an algorithm.
+const MAX_SAID: usize = 32;
 /// Expressions in expressions while they are read.
 const MAX_DEPTH: u32 = 210;
 
@@ -1071,6 +1074,7 @@ impl<'s> Parser<'s, '_> {
         let mut parts: Vec<Expr> = Vec::new();
         let mut text = String::new();
         let mut bytes = None;
+        let mut said = String::new();
         loop {
             let token = self.token();
             match token.kind {
@@ -1080,6 +1084,9 @@ impl<'s> Parser<'s, '_> {
                     if is_bytes {
                         // Each letter is a byte, whatever it is written as.
                         *bytes.get_or_insert(0) += value.chars().count() as u32;
+                        if said.len() + value.len() <= MAX_SAID {
+                            said.push_str(&value);
+                        }
                     } else {
                         text.push_str(&value);
                     }
@@ -1119,7 +1126,12 @@ impl<'s> Parser<'s, '_> {
             }
         }
         if let Some(length) = bytes {
-            return Ok(Expr::Bytes(length));
+            // Most are keys and data, and those are never kept.
+            let is_name = said.len() == length as usize
+                && said.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'/'))
+                && names_cryptography(&said);
+            let said = if is_name { said.as_str() } else { "" };
+            return Ok(Expr::Bytes(length, self.names.of(said)));
         }
         if parts.is_empty() || !text.is_empty() {
             parts.push(Expr::Text(self.names.of(&text)));
@@ -1144,7 +1156,25 @@ fn number(text: &str) -> Expr {
         plain.parse().ok()
     };
     // Constants of 64 bits are kept by their bits.
-    value.map_or(Expr::Nothing, |value| Expr::Int(value as i64))
+    let value = value.map(|value| value as i64);
+    value
+        .or_else(|| long(&plain))
+        .map_or(Expr::Nothing, Expr::Int)
+}
+
+/// Stands for how the primes of all groups of RFC 2409 and 3526 start.
+pub(super) const DH_PRIME: i64 = 0xc90f_daa2_2168_c234_u64 as i64;
+/// Stands for the order of the group of Ed25519, which people write as
+/// `2**252 + 27742317777372353535851937790883648493`.
+pub(super) const ED25519_ORDER: i64 = 0x5812_631a_5cf5_d3ed;
+
+/// One of the numbers of more than 64 bits that are known.
+fn long(plain: &str) -> Option<i64> {
+    match plain {
+        "27742317777372353535851937790883648493" => Some(ED25519_ORDER),
+        _ if plain.starts_with("0xffffffffffffffffc90fdaa22168c234") => Some(DH_PRIME),
+        _ => None,
+    }
 }
 
 /// What a string says, and whether it is one of bytes.

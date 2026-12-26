@@ -4,7 +4,9 @@
 use super::{
     damaged,
     disk::{array, bytes, has, u32_at, u64_at, Disk, Part},
-    iso, Meter, Out,
+    iso,
+    used::outside,
+    Meter, Out,
 };
 use std::io;
 
@@ -160,15 +162,5 @@ pub fn read(disk: &dyn Disk, known: u64, out: &mut dyn Out) -> io::Result<()> {
     found?;
     // What stands between them belongs to nobody. The code that starts old machines
     // is there, and anything else can be.
-    used.sort_unstable();
-    let (mut at, mut count) = (0, 0);
-    for (from, to) in used {
-        let gap = Part::new(disk, at, from.saturating_sub(at));
-        if super::has_content(&gap, 0, &out.meter())? {
-            count += 1;
-            out.disk(&format!("(outside the partitions {count})"), &gap);
-        }
-        at = at.max(to);
-    }
-    super::behind(disk, at, out)
+    outside(disk, used, "outside the partitions", out)
 }
