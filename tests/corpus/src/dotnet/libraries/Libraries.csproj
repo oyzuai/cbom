@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DebugType>none</DebugType>
+    <NoWarn>SYSLIB0014</NoWarn>
+  </PropertyGroup>
+</Project>

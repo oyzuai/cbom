@@ -1,6 +1,6 @@
 # Names that need nothing from us, and why. Every line hides a silence from WATCHED.md,
-# so a person reads each new one. `*` stands for anything. Those of Go and
-# Java are in knowledge/, with what the program uses.
+# so a person reads each new one. `*` stands for anything. Those of Go, Java
+# and .NET are in knowledge/, with what the program uses.
 
 [node.nothing]
 "crypto.getCiphers" = "lists names"
@@ -9,19 +9,6 @@
 "crypto.getCipherInfo" = "tells the sizes of a cipher"
 "crypto.secureHeapUsed" = "a number"
 "crypto.timingSafeEqual" = "compares, and has no algorithm"
-
-[dotnet.nothing]
-"*.Dispose" = "gives memory back"
-"*.Equals" = "compares two objects"
-"*.GetHashCode" = "a number for a table in memory, and not a digest"
-"*.ToString" = "a name as text"
-"*.GetEnumerator" = "goes through a list"
-"*Enumerator.*" = "goes through a list"
-"*.CopyTo" = "copies a list"
-"*.LegalKeySizes" = "numbers"
-"*.LegalBlockSizes" = "numbers"
-"*.FromBase64Transform.*" = "Base64 is no cryptography"
-"*.ToBase64Transform.*" = "Base64 is no cryptography"
 
 [openssl.nothing]
 "openssl errstr" = "the text of an error"

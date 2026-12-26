@@ -264,6 +264,8 @@ pub(super) struct Shape {
     /// The first byte of each argument's type.
     pub arguments: Vec<u8>,
     pub returns: bool,
+    /// The first byte of what it gives back.
+    pub returns_first: u8,
 }
 
 const TEXT: u8 = 0x0e;
@@ -282,7 +284,7 @@ impl Shape {
             number(&mut rest)?;
         }
         let count = number(&mut rest)?;
-        let returns = skip(&mut rest, 0)? != 0x01;
+        let returns_first = skip(&mut rest, 0)?;
         // Each takes at least a byte.
         if count > rest.len().min(MAX_ARGUMENTS) {
             return None;
@@ -298,7 +300,8 @@ impl Shape {
         Some(Self {
             has_object: first & 0x20 != 0,
             arguments,
-            returns,
+            returns: returns_first != 0x01,
+            returns_first,
         })
     }
 }
@@ -1195,7 +1198,7 @@ impl Run<'_, '_> {
 }
 
 /// Where a jump leads to.
-fn target(code: &[u8], at: usize, next: usize, is_short: bool) -> Option<usize> {
+pub(super) fn target(code: &[u8], at: usize, next: usize, is_short: bool) -> Option<usize> {
     let by = match is_short {
         true => isize::from(*code.get(at + 1)? as i8),
         false => u32_at(code, at + 1)? as u32 as i32 as isize,
