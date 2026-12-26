@@ -2216,6 +2216,43 @@ fn java_names_that_lead_everywhere_end_somewhere() {
                 body(&"J a = x -> {};".repeat(20_000))
             ),
         ),
+        // Commands with very many words, that are started very often or are made of
+        // each other.
+        (
+            "words.java",
+            class(&format!(
+                "static final String[] C = {{{}}}; void f() {{ {} }}",
+                many(250, &|index| format!("\"a{index}\", ")),
+                "new ProcessBuilder(C);".repeat(20_000)
+            )),
+        ),
+        (
+            "added.java",
+            body(&format!(
+                "List<String> w = new ArrayList<>(); {} {}",
+                "w.add(\"openssl\"); w.addAll(w);".repeat(2_000),
+                "new ProcessBuilder(w);".repeat(2_000)
+            )),
+        ),
+        (
+            "either.java",
+            body(&format!(
+                "new ProcessBuilder({}\"a\");",
+                "b ? \"openssl\" : \"md5\", ".repeat(20_000)
+            )),
+        ),
+        (
+            "lists.java",
+            body(&format!(
+                "List<String> w0 = new ArrayList<>(); w0.add(\"md5\"); {} new ProcessBuilder(w900);",
+                many(900, &|index| {
+                    let next = index + 1;
+                    format!(
+                        "List<String> w{next} = new ArrayList<>(w{index}); w{next}.addAll(w{index});"
+                    )
+                })
+            )),
+        ),
         (
             "anything.java",
             classes + &body(&"a.b().g(\"MD5\");".repeat(20_000)),

@@ -587,6 +587,7 @@ impl Asker<'_, '_> {
         let place = Place {
             path: &here.path,
             line: self.line,
+            source: None,
             caller: &caller,
             installed: here.installed,
             is_fed,

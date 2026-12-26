@@ -95,6 +95,8 @@ pub(super) struct Reader<'a, 'f> {
     pub flat: bool,
     /// What the text belongs to: `Ingress/web`.
     pub caller: Option<String>,
+    /// The file that the lines are of, if that is another one.
+    pub source: Option<String>,
     /// Texts in texts.
     pub depth: u8,
     /// It is a part of a package that others made.
@@ -117,7 +119,7 @@ impl Reader<'_, '_> {
 
     pub(super) fn at(&self, line: u32) -> u32 {
         match self.flat {
-            true => self.before + 1,
+            true => self.before.wrapping_add(1),
             false => self.before + line,
         }
     }
@@ -143,10 +145,13 @@ impl Reader<'_, '_> {
         Occurrence {
             evidence,
             location: self.file.path.to_owned(),
-            line: Some(self.at(line)),
+            line: Some(self.at(line)).filter(|line| self.source.is_none() && *line > 0),
             symbol: symbol.replace([OPEN, OPEN_NAMED], "?"),
             caller: self.caller.clone(),
-            source: None,
+            source: self.source.as_ref().map(|file| match self.at(line) {
+                0 => file.clone(),
+                line => format!("{file}:{line}"),
+            }),
         }
     }
 
@@ -172,6 +177,8 @@ impl Reader<'_, '_> {
         let line = self.at(line);
         let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
         let place = match &*name {
+            "" if line == 0 => self.file.path.to_owned(),
+            name if line == 0 => format!("{} ({name})", self.file.path),
             "" => format!("{}:{line}", self.file.path),
             name => format!("{}:{line} ({name})", self.file.path),
         };

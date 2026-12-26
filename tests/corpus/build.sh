@@ -60,6 +60,8 @@ jar_of "$out/known.jar" -C "$work/java/known" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
+java_classes commands
+jar_of "$out/commands.jar" -C "$work/java/commands" .
 java_classes pieces
 jar_of "$out/pieces.jar" -C "$work/java/pieces" .
 # Older compilers put texts together in another way.

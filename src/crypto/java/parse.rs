@@ -272,6 +272,8 @@ pub(super) enum Node {
     Call(u32),
     /// Any of these.
     Any(Ids),
+    /// An array of these.
+    List(Ids),
     /// All of these, one after the other.
     Join(Ids),
 }
@@ -1685,7 +1687,7 @@ impl<'a> Parser<'a, '_> {
                 all.push(parser.value()?);
             }
             let all = parser.list(&all);
-            Ok(parser.node(Node::Any(all)))
+            Ok(parser.node(Node::List(all)))
         })
     }
 

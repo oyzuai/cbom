@@ -463,6 +463,44 @@
         "kind": "protocol"
       }
     ],
+    "java-commands": [
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      }
+    ],
     "java-known": [
       {
         "name": "SHA-256",
@@ -3198,6 +3236,15 @@
       "coverage": "covered"
     },
     {
+      "artifact": "commands.jar",
+      "stack": "Java",
+      "shape": "Jar that starts other programs",
+      "planted": [
+        "java-commands"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "known.jar",
       "stack": "Java",
       "shape": "Jar that leaves it to libraries beside it",
@@ -4629,6 +4676,15 @@
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
       }
+    },
+    {
+      "artifact": "commands.dex",
+      "stack": "Android",
+      "shape": "App that starts other programs",
+      "planted": [
+        "java-commands"
+      ],
+      "coverage": "covered"
     },
     {
       "artifact": "checks.dex",
