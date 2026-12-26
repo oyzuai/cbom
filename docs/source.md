@@ -32,8 +32,8 @@ An address that is only known when the program runs can hide a use of TLS and no
 else, so it only makes the answer `unknown` for TLS.
 A hash that Go source names by its number, such as `crypto.SHA1`, is `unknown` as well,
 because the program only has the number.
-A compiled Rust program is always read in part, so what its source has and it doesn't show
-is `unknown` too.
+A compiled program in Rust, C or C++ is always read in part, so what its source has and it
+doesn't show is `unknown` too.
 With several artifacts, what is in any of them ships.
 
 ## What is matched
@@ -43,7 +43,8 @@ the other: `AES` in a program matches `AES-GCM` in its source, and both stay in 
 answer. After that the best of these counts:
 
 1. `content`: the same certificate.
-2. `line`: the same file and line.
+2. `line`: the same file and line. In C, C++ and Objective-C the end of the name counts
+   too, because `seal.h` beside `seal.c` has code of its own.
 3. `caller`: the same function or method. A name that says no package, such as `open`
    in JavaScript or C, only counts in the same file, or in a bundle.
 4. `file`: the same file.
@@ -109,7 +110,9 @@ parameters, fields and what methods give back work alike in both.
 - A name that is written into an array after the array was given away isn't followed.
 - What well-known libraries do is told by the names of their methods and constants
   (`src/crypto/java/libraries.rs`), so `DigestUtils.md5Hex` is MD5 although the library
-  isn't in the checkout. A file that uses another library of a list for cryptography is
+  isn't in the checkout. So is one that is handed on, such as `DigestUtils::md5Hex`. A
+  method of these that isn't in the list is reported by its name, and a class that extends
+  one of them is too. A file that uses another library of a list for cryptography is
   reported as read in part, and so is one that asks a provider by `getService`, or has a
   class that is an algorithm itself.
 - A program that Java starts (`Runtime.exec`, `ProcessBuilder`, `CommandLine.parse` of

@@ -51,7 +51,8 @@ def answers(document, uses):
     for use, name in uses.items():
         if use in named:
             found[name] = ", ".join(sorted(named[use]))
-        elif use in in_text or name in words:
+        # .NET's are said without where they are in: `CryptoConfig.CreateFromName`.
+        elif use in in_text or name in words or ".".join(name.split(".")[-2:]) in words:
             found[name] = "said"
         else:
             found[name] = "silent"
