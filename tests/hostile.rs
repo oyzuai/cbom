@@ -206,6 +206,46 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "names in C",
+            format!(
+                "import ctypes, os\nc=ctypes.CDLL(\"libcrypto.so\")\na0=os.name\n{}{}",
+                each(12, &|n| format!(
+                    "a{}=\"\"{}\n",
+                    n + 1,
+                    format!("+a{n}").repeat(60)
+                )),
+                each(60_000, &|_| "getattr(c,a12)(1)\n".to_owned())
+            ),
+        ),
+        (
+            "libraries in C",
+            format!(
+                "import ctypes, ctypes.util, os\n{}{}",
+                each(6, &|n| each(40, &|m| {
+                    format!(
+                    "a{}=ctypes.util.find_library(a{n}+\"{m}\")\na{}=ctypes.util.find_library(a{n})\n",
+                    n + 1,
+                    n + 1
+                )
+                })),
+                each(60_000, &|n| format!(
+                    "getattr(ctypes.CDLL(a6),os.environ[\"{n}\"])(1)\n"
+                ))
+            ),
+        ),
+        (
+            "functions in C by many names",
+            format!(
+                "import ctypes\n{}{}{}",
+                each(60, &|n| format!(
+                    "n=\"f{n}\"\nl=ctypes.CDLL(\"{n}\").a{n}\n"
+                )),
+                each(60, &|n| format!("l=ctypes.cdll[\"a{n}\"]\nt=(n,l)\n")),
+                each(20_000, &|_| "ctypes.CFUNCTYPE(None)(t)(1)\nl[n](1)\n"
+                    .to_owned())
+            ),
+        ),
+        (
             "all with all",
             format!(
                 "{import}{}{}",
@@ -6231,6 +6271,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let answer = is_cheap("app", &wide(letters));
         assert!(answer.contains("same bytes"), "{answer}");
     }
+    let answer = scan("app", &shared, Limits::default());
+    assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
     let small = vec![r#"{"":0}"#; 2_000_000].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();

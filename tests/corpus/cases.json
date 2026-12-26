@@ -1409,6 +1409,16 @@
     ],
     "python": [
       {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "in": "foreign.py"
+      },
+      {
+        "name": "Camellia-CBC-256",
+        "kind": "cipher",
+        "in": "foreign.py"
+      },
+      {
         "name": "AES-GCM-256",
         "kind": "cipher",
         "in": "library.py"

@@ -73,8 +73,8 @@ the lists under the table say what is known to go wrong.
 | Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
-| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Wheel | In part, and it says so | 8 of 8 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 8 of 8 | 15 of 15 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
 | Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
@@ -405,8 +405,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Of the signature of a Windows program or an msi only the certificates are listed,
   not the sums that it is made of. Whether it is right is not looked at (#82),
   so what has the size of a key, a signature or a sum in the place of one is taken
-  for it. With RSA of 2,048 bits that is 256 bytes, which a small private key
-  fits in once it is packed.
+  for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and
+  a small private key fits in once it is packed. Nor is anything found that was
+  cut into pieces of up to 21 bytes, or written as a text of its own kind.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.

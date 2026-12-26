@@ -23,13 +23,15 @@ use super::{
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
-use names::{function, implementation, spelled, windows, By, Known, Meaning, LATER};
+pub(super) use names::{function, By, Meaning, LATER};
+use names::{implementation, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
     Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
     SegmentFlags, SymbolKind,
 };
+pub(super) use source::by_argument;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},

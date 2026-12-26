@@ -3,7 +3,7 @@
 use super::{
     compress,
     disk::{u16_at, u32_at, u64_at},
-    signature::{self, Signature, WRONG},
+    signature::{self, Signature, MAX_SIGNATURES, TOO_MUCH, WRONG},
     Out, BEHIND,
 };
 use std::ops::Range;
@@ -189,6 +189,9 @@ fn signatures(mut rest: &[u8]) -> Result<Vec<Signature<'_>>, &'static str> {
         let is_known = matches!(u16_at(rest, 4), 0x100 | 0x200) && u16_at(rest, 6) == 2;
         let content = rest.get(8..size).filter(|_| is_known).ok_or(WRONG)?;
         all.push(signature::read(content)?);
+        if all.len() > MAX_SIGNATURES {
+            return Err(TOO_MUCH);
+        }
         let (filled, next) = rest[size..]
             .split_at_checked(size.next_multiple_of(8) - size)
             .unwrap_or((&rest[size..], &[]));

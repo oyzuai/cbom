@@ -5,11 +5,11 @@ use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
 use super::{apple, swift};
 
 /// An algorithm, and what is done with it where that is known.
-pub(super) type Known = (Algorithm, Option<&'static str>);
+pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
 
 /// What it means that a program calls a function.
 #[derive(Clone, PartialEq, Debug)]
-pub(super) enum Meaning {
+pub(in crate::crypto) enum Meaning {
     Uses(Vec<Known>),
     /// The version of TLS, where the function is for one.
     Tls(Option<&'static str>),
@@ -27,7 +27,7 @@ pub(super) enum Meaning {
 
 /// How an argument names an algorithm.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum By {
+pub(in crate::crypto) enum By {
     Name,
     /// The same, and the next argument is the curve or the size.
     NameAndMore,
@@ -44,7 +44,7 @@ pub(super) enum By {
     WithOptions(u8),
 }
 
-pub(super) const LATER: &str =
+pub(in crate::crypto) const LATER: &str =
     "chooses an algorithm when it runs, or takes the one of a key, so not every one is told";
 const SUITES: &str = "names the cipher suites or groups of TLS, which are not read yet";
 
@@ -402,6 +402,7 @@ const STARTS: &[Row] = &[
     ("nettle_sm3", &["SM3"], None),
     ("nettle_sm4", &["SM4"], None),
     ("nettle_twofish", &["Twofish"], None),
+    ("nettle_umac", &["UMAC"], None),
     // Apple's CommonCrypto.
     ("CC_MD2", &["MD2"], None),
     ("CC_MD4", &["MD4"], None),
@@ -443,6 +444,7 @@ const STARTS: &[Row] = &[
     ("OQS_KEM_ml_kem_1024", &["ML-KEM-1024"], None),
     ("OQS_KEM_ml_kem_512", &["ML-KEM-512"], None),
     ("OQS_KEM_ml_kem_768", &["ML-KEM-768"], None),
+    ("OQS_KEM_ntruprime_sntrup761", &["sntrup761"], None),
     ("OQS_SIG_ml_dsa_44", &["ML-DSA-44"], None),
     ("OQS_SIG_ml_dsa_65", &["ML-DSA-65"], None),
     ("OQS_SIG_ml_dsa_87", &["ML-DSA-87"], None),
@@ -617,7 +619,7 @@ const WINDOWS: &[(i64, &str)] = &[
 
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
-pub(super) fn function(name: &str) -> Option<Meaning> {
+pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
