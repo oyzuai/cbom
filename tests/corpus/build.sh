@@ -122,6 +122,14 @@ zig cc -target aarch64-linux-gnu -shared openssl.c -o libcrypto.so
 zig cc -target aarch64-linux-gnu -s -O2 -isystem "$(openssl_headers)" "$c/planted.c" ./libcrypto.so -o c-linux-arm64
 zig cc -target x86_64-windows-gnu -s -O2 "$c/windows.c" -lbcrypt -ladvapi32 -o c-windows-amd64.exe
 zig cc -target aarch64-macos -O2 -Wl,-undefined,dynamic_lookup "$c/apple.c" -o c-darwin-arm64
+# The same program as source, and as what ships of it.
+shipped="$here/src/joined"
+tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 -cf "$out/c-source.tar" -C "$shipped" c
+mkdir shipped
+for file in main.c seal.c login.cpp; do
+  (cd "$shipped" && gcc -g -gz -O2 -ffunction-sections -ffile-prefix-map="$shipped"=. -c "c/$file" -o "$work/c/shipped/$file.o")
+done
+g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
 "$here/apple.sh" "$out"
