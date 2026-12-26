@@ -7,30 +7,64 @@ const NAMES: &[(&str, &str)] = &[
     ("ansix963", "ANSI X9.63 KDF"),
     ("concatenationkdf", "ConcatKDF"),
     ("concatkdf", "ConcatKDF"),
+    ("evpbytestokey", "EVP_BytesToKey"),
     ("hkdf", "HKDF"),
     ("kbkdf", "SP800-108"),
     ("pbkdf1", "PBKDF1"),
     ("pbkdf2", "PBKDF2"),
+    ("rfc5869", "HKDF"),
     ("sp800108", "SP800-108"),
     ("x963kdf", "ANSI X9.63 KDF"),
 ];
+/// `getHkdfInfo` and `isPbkdf2` only tell something about it, or ask for it.
+const ASKS: &[&str] = &[
+    "check", "create", "get", "has", "is", "new", "set", "supports", "test", "with",
+];
+/// These only hand it out or try it.
+const BESIDE: &[&str] = &["Factory", "Provider", "Test", "Tests"];
 /// Longer names are not looked at.
 const MAX_NAME: usize = 128;
 
-/// The one that a class or function is named after.
-pub(super) fn named(name: &str) -> Option<&'static str> {
-    // `getHkdfInfo` and `isPbkdf2` only tell something about it.
-    let asks = ["get", "set", "is", "has", "with"].iter().any(|word| {
+/// Those that a class or function is named after.
+pub(super) fn named(name: &str) -> impl Iterator<Item = &'static str> {
+    let asks = ASKS.iter().any(|word| {
         let rest = name.strip_prefix(word);
         rest.is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_uppercase()))
     });
-    if asks || name.len() > MAX_NAME {
-        return None;
-    }
+    let is_beside = BESIDE.iter().any(|word| name.ends_with(word));
+    let name = match asks || is_beside || name.len() > MAX_NAME {
+        true => "",
+        false => name,
+    };
     let letters = name.chars().filter(char::is_ascii_alphanumeric);
     let small: String = letters.map(|letter| letter.to_ascii_lowercase()).collect();
-    let mut known = NAMES.iter().filter(|(part, _)| small.contains(part));
-    known.next().map(|(_, algorithm)| *algorithm)
+    let known = NAMES.iter().filter(move |(part, _)| small.contains(part));
+    let known = known.map(|(_, algorithm)| *algorithm);
+    known.chain(is_scrypt(name).then_some("scrypt"))
+}
+
+/// `SCrypt` and `MyScrypt`, and neither `AESCrypt` nor `descrypt`.
+fn is_scrypt(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut places = bytes.windows(6).enumerate();
+    places.any(|(at, word)| {
+        let before = at.checked_sub(1).map(|at| bytes[at]);
+        word.eq_ignore_ascii_case(b"scrypt")
+            && before.is_none_or(|before| match word[0] {
+                b'S' => !before.is_ascii_uppercase(),
+                _ => !before.is_ascii_alphabetic(),
+            })
+    })
+}
+
+/// The one that is told by having both of its steps, where they take an HMAC.
+pub(super) fn of_steps<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    let (mut extracts, mut expands) = (false, false);
+    for name in names {
+        extracts |= name == "extract";
+        expands |= name == "expand";
+    }
+    (extracts && expands).then_some("HKDF")
 }
 
 /// What is said of one that is found by its name.
@@ -40,18 +74,31 @@ pub(super) fn symbol(algorithm: &str) -> String {
 
 #[test]
 fn a_name_says_which_key_derivation_it_is() {
-    for (name, algorithm) in [
-        ("HKDF", Some("HKDF")),
-        ("hkdf_expand", Some("HKDF")),
-        ("HkdfSha256", Some("HKDF")),
-        ("ConcatKDF", Some("ConcatKDF")),
-        ("SP800_108", Some("SP800-108")),
-        ("deriveWithPbkdf2", Some("PBKDF2")),
-        ("getHkdfInfo", None),
-        ("isPBKDF2", None),
-        ("issuer", None),
-        ("digest", None),
+    for (name, algorithms) in [
+        ("HKDF", "HKDF"),
+        ("hkdf_expand", "HKDF"),
+        ("HkdfSha256", "HKDF"),
+        ("RFC5869", "HKDF"),
+        ("ConcatKDF", "ConcatKDF"),
+        ("SP800_108", "SP800-108"),
+        ("deriveWithPbkdf2", "PBKDF2"),
+        ("HkdfAndPbkdf2", "HKDF PBKDF2"),
+        ("EVP_BytesToKey", "EVP_BytesToKey"),
+        ("evpBytesToKey", "EVP_BytesToKey"),
+        ("SCrypt", "scrypt"),
+        ("scrypt_block", "scrypt"),
+        ("MyScrypt", "scrypt"),
+        ("AESCrypt", ""),
+        ("aesCrypt", ""),
+        ("descrypt", ""),
+        ("getHkdfInfo", ""),
+        ("isPBKDF2", ""),
+        ("supportsHkdf", ""),
+        ("HkdfProvider", ""),
+        ("issuer", ""),
+        ("digest", ""),
     ] {
-        assert_eq!(named(name), algorithm, "{name}");
+        let found: Vec<_> = named(name).collect();
+        assert_eq!(found.join(" "), algorithms, "{name}");
     }
 }

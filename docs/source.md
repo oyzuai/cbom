@@ -130,7 +130,8 @@ parameters, fields and what methods give back work alike in both.
   finished jar or app it is `library-name`, since the numbers don't show who uses it.
 - HKDF, PBKDF2, ConcatKDF and their like are only a hash in a loop, without a number that
   says which. A class that takes a `Mac` or `MessageDigest` and that is called so, or has a
-  method called so, is known as one (`src/crypto/derivations.rs`).
+  method called so, is known as one (`src/crypto/derivations.rs`). So is a class within
+  one that is called so, and one that has both `extract` and `expand` and takes a `Mac`.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same

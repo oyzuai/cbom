@@ -2281,6 +2281,14 @@ fn java_names_that_lead_everywhere_end_somewhere() {
     });
     for (name, text) in [
         (
+            "within.java",
+            format!(
+                "import javax.crypto.Mac;\n{}{}",
+                many(100, &|index| format!("class Hkdf{index} {{ Supplier<Mac> a;\n")),
+                many(100_000, &|index| format!("byte[] hkdf{index}() {{ return a.get().doFinal(); }}\n"))
+            ) + &"}".repeat(100),
+        ),
+        (
             "derives.java",
             format!("import javax.crypto.Mac;\n{derives}"),
         ),

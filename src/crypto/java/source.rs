@@ -11,11 +11,11 @@ use super::{
     archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, is_inside,
     is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, numbers,
     opened, parse,
-    parse::{Id, Node, Type, Unit},
+    parse::{is_named, Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS_BUILDERS, CONNECTION, CURVE, HASHES, LIBRARY, MAX_CHOICES,
-    MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
+    says_enough, size, Asked, ADDRESS_BUILDERS, COMPARES, CONNECTION, CURVE, HASHES, LIBRARY, MAC,
+    MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
 };
 use crate::{
     crypto::{
@@ -458,6 +458,9 @@ pub(super) fn library_of(class: &str) -> Option<&'static str> {
     };
     LIBRARIES.iter().find(is_of).copied()
 }
+
+/// What is only asked of a hash or HMAC, or of something as it.
+const HASHED: &[&str] = &["digest", "doFinal"];
 
 /// Whoever makes a class of these has an algorithm, or a way to one, of its own.
 const PARTS: &[&str] = &[
@@ -1928,74 +1931,129 @@ impl<'a> Follower<'a> {
     fn derives(&self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
         let program = &into.java.program;
-        let has_hash = unit.imports.iter().any(|import| {
-            let path = program.name(import.path);
-            match import.is_all {
-                true => path == "javax.crypto" || path == "java.security",
-                false => HASHES.contains(&&*path.replace('.', "/")),
-            }
-        });
-        if !has_hash {
-            return;
-        }
         self.budget
-            .spend(unit.classes.len() + unit.methods.len() + unit.fields.len() + unit.calls.len());
-        let mut names = BTreeSet::new();
-        for (class, about) in (0..).zip(&unit.classes) {
-            let name = derivations::named(program.name(about.simple));
-            names.extend(name.map(|name| (class, name)));
+            .spend(unit.classes.len() + unit.methods.len() + unit.fields.len());
+        // What each class is called, and what it is in.
+        let mut called: Vec<BTreeSet<&'static str>> = Vec::new();
+        for about in &unit.classes {
+            let outer = about.outer.and_then(|outer| called.get(outer as usize));
+            let mut names = outer.cloned().unwrap_or_default();
+            names.extend(derivations::named(program.name(about.simple)));
+            called.push(names);
         }
-        let mut first = BTreeMap::new();
+        let mut methods: BTreeMap<u32, (u32, Vec<&str>)> = BTreeMap::new();
         for (at, method) in (0..).zip(&unit.methods) {
-            first.entry(method.class).or_insert(at);
+            let (_, all) = methods.entry(method.class).or_insert((at, Vec::new()));
             if method.has_code {
-                let name = derivations::named(program.name(method.name));
-                names.extend(name.map(|name| (method.class, name)));
+                all.push(program.name(method.name));
             }
         }
-        if names.is_empty() {
+        // The first method of each class, and what its steps say.
+        let mut about = BTreeMap::new();
+        for (class, (first, all)) in methods {
+            let names = all.iter().flat_map(|name| derivations::named(name));
+            called[class as usize].extend(names);
+            let steps = derivations::of_steps(all.into_iter());
+            about.insert(class, (first, steps));
+        }
+        let has_steps = about.values().any(|(_, steps)| steps.is_some());
+        if !has_steps && called.iter().all(BTreeSet::is_empty) {
             return;
         }
-        // Where each class takes its hash.
-        let is_hash = |name: Name| {
-            let name = program.name(name);
-            matches!(
-                name.rsplit('.').next().unwrap_or(name),
-                "Mac" | "MessageDigest"
-            )
-        };
-        let fields = unit.fields.iter().filter(|field| is_hash(field.kind.name));
-        let fields: BTreeSet<_> = fields.map(|field| field.name).collect();
-        let mut hashes = BTreeMap::new();
-        for call in &unit.calls {
-            let on = call.on.map(|on| unit.nodes()[on as usize]);
-            let takes = match on {
-                Some(Node::Local(local)) => is_hash(unit.variables[local as usize].kind.name),
-                Some(Node::Name(name) | Node::Field(_, name)) => {
-                    is_hash(name) || fields.contains(&name)
-                }
-                _ => false,
-            };
-            if takes {
-                let class = unit.methods[call.method as usize].class;
-                hashes.entry(class).or_insert(call.line);
-            }
-        }
-        for (class, name) in names {
-            let (Some(line), Some(&method)) = (hashes.get(&class), first.get(&class)) else {
+        for (class, (line, has_mac)) in self.hashes(program, unit) {
+            let Some(&(method, steps)) = about.get(&class) else {
                 continue;
             };
-            let spot = Spot {
-                file,
-                method,
-                line: Some(*line),
-                call: None,
-                is_class: true,
-            };
-            let place = self.seen(&into.java.program, &derivations::symbol(name), spot);
-            let algorithm = algorithm(name).expect("derivations have known names");
-            into.found(algorithm, None, place);
+            let mut names = std::mem::take(&mut called[class as usize]);
+            names.extend(steps.filter(|_| has_mac));
+            for name in names {
+                let spot = Spot {
+                    file,
+                    method,
+                    line: Some(line),
+                    call: None,
+                    is_class: true,
+                };
+                let place = self.seen(&into.java.program, &derivations::symbol(name), spot);
+                let algorithm = algorithm(name).expect("derivations have known names");
+                into.found(algorithm, None, place);
+            }
         }
+    }
+
+    /// Where each class first takes a hash of Java, and whether it takes an HMAC.
+    fn hashes(&self, program: &Program, unit: &Unit) -> BTreeMap<u32, (u32, bool)> {
+        self.budget.spend(unit.calls.len() + unit.handles.len());
+        let mut is_imported = [false; HASHES.len()];
+        let mut is_static = is_imported;
+        for import in &unit.imports {
+            let path = program.name(import.path).replace('.', "/");
+            for (at, hash) in HASHES.iter().enumerate() {
+                let (package, _) = hash.rsplit_once('/').unwrap_or_default();
+                match import.is_static {
+                    true => {
+                        let made = path.strip_suffix("/getInstance").unwrap_or(&path);
+                        is_static[at] |= made == *hash;
+                    }
+                    false => is_imported[at] |= path == *hash || import.is_all && path == package,
+                }
+            }
+        }
+        let hash = |name: Name| {
+            let name = program.name(name);
+            let mut all = HASHES.iter().zip(is_imported);
+            all.position(|(hash, is_imported)| {
+                (is_imported || name.contains('.')) && is_named(name, hash)
+            })
+        };
+        let fields = unit.fields.iter();
+        let fields = fields.filter_map(|field| Some((field.name, hash(field.kind.name)?)));
+        let fields: BTreeMap<_, _> = fields.collect();
+        let made_of = unit.made_of.iter();
+        let made_of = made_of.filter_map(|(name, class)| Some((*class, hash(*name)?)));
+        let made_of: BTreeMap<_, _> = made_of.collect();
+        let given = |on: Id, class: u32| match unit.nodes()[on as usize] {
+            Node::Local(local) => hash(unit.variables[local as usize].kind.name),
+            Node::Name(name) => hash(name).or_else(|| fields.get(&name).copied()),
+            // `this.mac`, `javax.crypto.Mac`
+            Node::Field(of, name) => fields.get(&name).copied().or_else(|| {
+                let Node::Field(_, package) = unit.nodes()[of as usize] else {
+                    return None;
+                };
+                let end = format!("/{}/{}", program.name(package), program.name(name));
+                HASHES.iter().position(|hash| hash.ends_with(&end))
+            }),
+            // `macs.get().doFinal(…)`
+            Node::Call(_) => made_of.get(&class).copied(),
+            _ => None,
+        };
+        let mut out: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
+        let mut takes = |hash: Option<usize>, class: u32, line: u32| {
+            if let Some(hash) = hash {
+                let (_, has_mac) = out.entry(class).or_insert((line, false));
+                *has_mac |= HASHES[hash] == MAC;
+            }
+        };
+        for call in &unit.calls {
+            let class = unit.methods[call.method as usize].class;
+            let hash = match call.on {
+                Some(_) if program.name(call.name) == COMPARES.1 => None,
+                Some(on) => given(on, class).filter(|_| {
+                    let is_call = matches!(unit.nodes()[on as usize], Node::Call(_));
+                    !is_call || HASHED.contains(&program.name(call.name))
+                }),
+                None if program.name(call.name) == "getInstance" => {
+                    is_static.iter().position(|is_static| *is_static)
+                }
+                None => None,
+            };
+            takes(hash, class, call.line);
+        }
+        for handle in &unit.handles {
+            let class = unit.methods[handle.method as usize].class;
+            takes(given(handle.on, class), class, handle.line);
+        }
+        out
     }
 
     /// Texts that something else in the checkout can take for a name.
