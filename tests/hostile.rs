@@ -3932,7 +3932,7 @@ fn structures_that_ask_for_much_end_soon() {
     };
     let wide = around(&[0x30, 0x80], 23, &[5, 0].repeat(8 * MB - 100));
     // Each text holds the next one, and all are kept while the last is read.
-    let mut copies = closed(4, &vec![0; 20 * MB]);
+    let mut copies = closed(4, &vec![0; 40 * MB]);
     for _ in 0..25 {
         copies = [&[0x30, 0][..], &open(0x24, &closed(4, &copies))].concat();
     }
@@ -3951,7 +3951,7 @@ fn structures_that_ask_for_much_end_soon() {
         is_cheap("a.p7b", store);
         is_cheap("tool", &signed_with(store));
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{index}: {took:?}");
+        assert!(took < Duration::from_secs(8), "{index}: {took:?}");
     }
 }
 
