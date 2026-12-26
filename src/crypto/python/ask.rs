@@ -27,9 +27,9 @@ const MAX_COMMANDS: usize = 64 << 20;
 const ENVIRONMENT: &str = "gives settings to other programs that are only known when it runs";
 const NAMES: &str = "gives or asks for names that it puts together when it runs";
 
-struct Asker<'a, 'p> {
+pub(super) struct Asker<'a, 'p> {
     into: &'a mut Cryptography,
-    program: Program<'p>,
+    pub(super) program: Program<'p>,
     module: u32,
     line: u32,
     scope: u32,
@@ -124,10 +124,15 @@ impl Asker<'_, '_> {
             self.line = line;
             self.missed(NAMES);
         }
+        // Nothing shows that anything uses them, but a checkout has them.
+        let evidence = match self.into.is_source {
+            true => Evidence::Source,
+            false => Evidence::LibraryName,
+        };
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
-                self.found(algorithm, None, "its constants", Evidence::LibraryName);
+                self.found(algorithm, None, "its constants", evidence);
             }
         }
         for put in &module.puts {
@@ -186,9 +191,12 @@ impl Asker<'_, '_> {
             }
             (self.line, self.scope) = (mention.line, mention.scope);
             for term in self.program.terms(self.module, mention.value).iter() {
-                if let Term::Library { path, from: None } = term {
+                if let Term::Library { path, from } = term {
                     let path = self.program.names.text(*path).to_owned();
-                    if !path.contains("()") {
+                    if self.foreign(&path, *from, None) {
+                        continue;
+                    }
+                    if from.is_none() && !path.contains("()") {
                         self.mentioned(&path, mention.renamed);
                     }
                 }
@@ -205,7 +213,7 @@ impl Asker<'_, '_> {
         }
     }
 
-    fn missed(&mut self, reason: impl AsRef<str>) {
+    pub(super) fn missed(&mut self, reason: impl AsRef<str>) {
         // Of these it is said already that not everything is told.
         if !self.in_library && self.said.insert((self.line, reason.as_ref().to_owned())) {
             let path = &self.program.modules[self.module as usize].path;
@@ -237,7 +245,7 @@ impl Asker<'_, '_> {
         caller
     }
 
-    fn found(
+    pub(super) fn found(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
@@ -247,7 +255,7 @@ impl Asker<'_, '_> {
         self.place(algorithm, function, symbol, evidence, None);
     }
 
-    fn place(
+    pub(super) fn place(
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
@@ -284,7 +292,7 @@ impl Asker<'_, '_> {
     }
 
     /// Everything that an argument can be, if it is there.
-    fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
+    pub(super) fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
         let (module, number) = call;
         let asks = &self.program.modules[module as usize].calls[number as usize];
         let mut place = 0;
@@ -457,6 +465,9 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        if self.foreign(path, Some(from), Some((self.module, number))) {
+            return;
+        }
         if path == "functools.partial" {
             return self.partly(from, call);
         }
@@ -587,6 +598,7 @@ impl Asker<'_, '_> {
         let place = Place {
             path: &here.path,
             line: self.line,
+            source: None,
             caller: &caller,
             installed: here.installed,
             is_fed,
@@ -912,7 +924,7 @@ impl Asker<'_, '_> {
     /// How long the key is, where the code says how it is made.
     fn key_bits(&mut self, key: Term) -> Option<i64> {
         match key {
-            Term::Bytes(length) => Some(i64::from(length) * 8),
+            Term::Bytes(length, _) => Some(i64::from(length) * 8),
             Term::Library {
                 path,
                 from: Some(from),

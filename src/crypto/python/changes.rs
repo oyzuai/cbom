@@ -189,7 +189,7 @@ impl Program<'_> {
         let node = self.modules[module as usize].nodes[at as usize];
         if matches!(
             node,
-            Node::Text(_) | Node::Int(_) | Node::Bytes(_) | Node::Bool(_) | Node::Nothing
+            Node::Text(_) | Node::Int(_) | Node::Bytes(..) | Node::Bool(_) | Node::Nothing
         ) {
             return Vec::new();
         }
@@ -252,7 +252,7 @@ impl Program<'_> {
         };
         let objects = self.terms(module, object);
         let is_plain =
-            |term: &Term| matches!(term, Term::Text(_) | Term::Bytes(_) | Term::Many(..));
+            |term: &Term| matches!(term, Term::Text(_) | Term::Bytes(..) | Term::Many(..));
         !objects.is_empty() && objects.iter().all(is_plain)
     }
 

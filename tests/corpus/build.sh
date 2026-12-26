@@ -8,6 +8,7 @@
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
 # android.sh says what it needs for the Android apps.
+# dart.sh needs the Dart SDK, whose folder is in DART.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -54,9 +55,19 @@ jar_of "$out/joined.jar" -C "$work/java/joined" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"
 jar_of "$out/checks.jar" -C "$work/java/checks" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/known" "$here/src/java/known/ex/Known.java"
+jar_of "$out/known.jar" -C "$work/java/known" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/filled" "$here/src/java/filled/ex/Filled.java"
+jar_of "$out/filled.jar" -C "$work/java/filled" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .
+java_classes commands
+jar_of "$out/commands.jar" -C "$work/java/commands" .
+java_classes own
+jar_of "$out/own.jar" -C "$work/java/own" .
 java_classes pieces
 jar_of "$out/pieces.jar" -C "$work/java/pieces" .
 # Older compilers put texts together in another way.
@@ -133,6 +144,7 @@ g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
 "$here/apple.sh" "$out"
+"$here/dart.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app
 cp c-linux-amd64 base/usr/bin/tool
 printf 'NAME="Planted"\n' > base/etc/os-release

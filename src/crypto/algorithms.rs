@@ -172,7 +172,10 @@ const ALGORITHMS: &[Row] = &[
     ("Poly1305", "mac", Some("Poly1305"), None),
     ("RC2", "block-cipher", Some("RC2"), None),
     ("RC4", "stream-cipher", Some("RC4"), None),
+    ("RIPEMD-128", "hash", Some("RIPEMD"), Some("128")),
     ("RIPEMD-160", "hash", Some("RIPEMD"), Some("160")),
+    ("RIPEMD-256", "hash", Some("RIPEMD"), Some("256")),
+    ("RIPEMD-320", "hash", Some("RIPEMD"), Some("320")),
     // A key alone doesn't say what it is for, and CycloneDX has no family for
     // that.
     ("RSA", "other", None, None),
@@ -212,6 +215,8 @@ const ALGORITHMS: &[Row] = &[
     ("XSalsa20-Poly1305", "ae", Some("Salsa20"), None),
     ("Whirlpool", "hash", Some("Whirlpool"), None),
     ("Salsa20", "stream-cipher", Some("Salsa20"), None),
+    ("Streamlined NTRU Prime", "kem", None, None),
+    ("Tiger", "hash", None, None),
     ("Twofish", "block-cipher", Some("Twofish"), None),
     ("UMAC", "mac", Some("UMAC"), None),
     // A mode was seen, and the cipher in it couldn't be told.
@@ -220,6 +225,8 @@ const ALGORITHMS: &[Row] = &[
     ("X25519", "key-agree", Some("ECDH"), Some("X25519")),
     ("X448", "key-agree", Some("ECDH"), Some("X448")),
     ("XChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
+    // The first encryption of zip files, which is broken.
+    ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
@@ -331,10 +338,65 @@ pub(super) fn hash(name: &str) -> Option<Algorithm> {
         "SHAKE256" => "SHAKE256",
         "BLAKE2B" | "BLAKE2B256" | "BLAKE2B384" | "BLAKE2B512" => "BLAKE2b",
         "BLAKE2S" | "BLAKE2S256" => "BLAKE2s",
+        "RIPEMD128" | "RMD128" => "RIPEMD-128",
         "RIPEMD160" | "RMD160" => "RIPEMD-160",
+        "RIPEMD256" | "RMD256" => "RIPEMD-256",
+        "RIPEMD320" | "RMD320" => "RIPEMD-320",
         "SM3" => "SM3",
+        "TIGER" => "Tiger",
+        "WHIRLPOOL" => "Whirlpool",
         _ => return None,
     })
+}
+
+/// The names of JSON Web Tokens, from RFC 7518 and those after it.
+pub(super) fn token(name: &str) -> Vec<Algorithm> {
+    let with = |name: &str, detail: &str| {
+        let detail = curve(detail).or_else(|| detail.parse().ok().and_then(size));
+        named(name).map(|algorithm| algorithm.with(detail))
+    };
+    let plain = |name| named(name);
+    let all = match name {
+        "HS256" => [hmac("SHA256"), None],
+        "HS384" => [hmac("SHA384"), None],
+        "HS512" => [hmac("SHA512"), None],
+        "RS256" => [plain("RSASSA-PKCS1"), plain("SHA-256")],
+        "RS384" => [plain("RSASSA-PKCS1"), plain("SHA-384")],
+        "RS512" => [plain("RSASSA-PKCS1"), plain("SHA-512")],
+        "PS256" => [plain("RSASSA-PSS"), plain("SHA-256")],
+        "PS384" => [plain("RSASSA-PSS"), plain("SHA-384")],
+        "PS512" => [plain("RSASSA-PSS"), plain("SHA-512")],
+        "ES256" => [with("ECDSA", "P-256"), plain("SHA-256")],
+        "ES256K" => [plain("ECDSA-secp256k1"), plain("SHA-256")],
+        "ES384" => [with("ECDSA", "P-384"), plain("SHA-384")],
+        "ES512" => [with("ECDSA", "P-521"), plain("SHA-512")],
+        "EdDSA" => [plain("EdDSA"), None],
+        "Ed25519" | "Ed448" => [plain(name), None],
+        "XC20P" => [plain("XChaCha20-Poly1305"), None],
+        "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => [plain(name), None],
+        "RSA1_5" => [plain("RSAES-PKCS1"), None],
+        "RSA-OAEP" | "RSA-OAEP-256" | "RSA-OAEP-384" | "RSA-OAEP-512" => {
+            [plain("RSAES-OAEP"), None]
+        }
+        "ECDH-ES" => [plain("ECDH"), None],
+        "ECDH-ES+A128KW" => [plain("ECDH"), with("AES-KW", "128")],
+        "ECDH-ES+A192KW" => [plain("ECDH"), with("AES-KW", "192")],
+        "ECDH-ES+A256KW" => [plain("ECDH"), with("AES-KW", "256")],
+        "A128KW" => [with("AES-KW", "128"), None],
+        "A192KW" => [with("AES-KW", "192"), None],
+        "A256KW" => [with("AES-KW", "256"), None],
+        "A128GCM" | "A128GCMKW" => [with("AES-GCM", "128"), None],
+        "A192GCM" | "A192GCMKW" => [with("AES-GCM", "192"), None],
+        "A256GCM" | "A256GCMKW" => [with("AES-GCM", "256"), None],
+        "A128CBC-HS256" => [with("AES-CBC", "128"), hmac("SHA256")],
+        "A192CBC-HS384" => [with("AES-CBC", "192"), hmac("SHA384")],
+        "A256CBC-HS512" => [with("AES-CBC", "256"), hmac("SHA512")],
+        "PBES2-HS256+A128KW" => [plain("PBKDF2"), with("AES-KW", "128")],
+        "PBES2-HS384+A192KW" => [plain("PBKDF2"), with("AES-KW", "192")],
+        "PBES2-HS512+A256KW" => [plain("PBKDF2"), with("AES-KW", "256")],
+        _ => [None, None],
+    };
+    all.into_iter().flatten().collect()
 }
 
 /// HMAC with this hash, by any spelling of the hash. An HMAC with a hash that
@@ -422,6 +484,9 @@ pub(super) fn bouncy_castle(class: &str) -> Option<(Algorithm, Option<&'static s
         "mldsasigner" => ("ML-DSA", None),
         "mldsakeypairgenerator" => ("ML-DSA", Some("keygen")),
         "slhdsasigner" => ("SLH-DSA", None),
+        "sntruprimekemgenerator" => ("Streamlined NTRU Prime", Some("encapsulate")),
+        "sntruprimekemextractor" => ("Streamlined NTRU Prime", Some("decapsulate")),
+        "sntruprimekeypairgenerator" => ("Streamlined NTRU Prime", Some("keygen")),
         _ => return None,
     };
     Some((named(name)?, function))

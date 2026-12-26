@@ -3,7 +3,8 @@
 
 use super::{
     damaged,
-    disk::{self, array, bytes, has, u16_at, u32_at, u64_at, Disk, Part, Runs},
+    disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Part},
+    used::Used,
     Meter, Out,
 };
 use std::{
@@ -55,7 +56,7 @@ pub fn read(kind: Kind, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         out.disk("", &Part::new(disk, 0, disk.size() - 512));
         return Ok(());
     }
-    let mut used = Used::new(disk.size(), out)?;
+    let mut used = Used::new(disk.size(), 512, out)?;
     let shown = show(kind, disk, &mut used, out);
     if let Some(start) = zip_behind(disk, &out.meter())? {
         super::behind(disk, start, out)?;
@@ -90,82 +91,6 @@ fn show(kind: Kind, disk: &dyn Disk, used: &mut Used, out: &mut dyn Out) -> io::
         snapshots(disk, used, out)?;
     }
     Ok(true)
-}
-
-/// Which parts of the file something in it points to, in sectors.
-struct Used {
-    sectors: Vec<u64>,
-    size: u64,
-}
-
-impl Used {
-    const SECTOR: u64 = 512;
-
-    fn new(size: u64, out: &mut dyn Out) -> io::Result<Self> {
-        let words = size.div_ceil(Self::SECTOR).div_ceil(64);
-        out.hold(8 * words + Runs::MEMORY)?;
-        out.pay(words as usize)?;
-        let sectors = vec![0; words as usize];
-        Ok(Self { sectors, size })
-    }
-
-    fn mark(&mut self, at: u64, size: u64, meter: &Meter) -> io::Result<()> {
-        let end = at.saturating_add(size).min(self.size);
-        let (mut at, end) = (at / Self::SECTOR, end.div_ceil(Self::SECTOR));
-        meter.pay((end.saturating_sub(at) / 64) as usize + 16)?;
-        while at < end {
-            let count = (64 - at % 64).min(end - at);
-            self.sectors[(at / 64) as usize] |= u64::MAX >> (64 - count) << (at % 64);
-            at += count;
-        }
-        Ok(())
-    }
-
-    /// The first sector from here on that is marked, or that isn't.
-    fn next(&self, at: u64, is_marked: bool) -> u64 {
-        let mut at = at;
-        while let Some(word) = self.sectors.get((at / 64) as usize) {
-            let word = if is_marked { *word } else { !*word };
-            let word = word >> (at % 64);
-            if word != 0 {
-                return at + u64::from(word.trailing_zeros());
-            }
-            at = (at / 64 + 1) * 64;
-        }
-        u64::MAX
-    }
-
-    /// Show what nothing points to: what stands behind the end, and what is left of
-    /// something that was deleted or hidden.
-    fn rest(&self, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
-        let meter = out.meter();
-        meter.pay(self.sectors.len())?;
-        let mut between = Runs::default();
-        let mut at = self.next(0, false);
-        while at.saturating_mul(Self::SECTOR) < self.size {
-            let mut start = at * Self::SECTOR;
-            let end = self.next(at, true);
-            if end == u64::MAX {
-                // This kind says at its end again what it is.
-                if has(disk, start, b"conectix") {
-                    start += Self::SECTOR;
-                }
-                super::behind(disk, start, out)?;
-                break;
-            }
-            let gap = Part::new(disk, start, (end - at) * Self::SECTOR);
-            meter.pay(64)?;
-            if super::has_content(&gap, 0, &meter)? {
-                between.add(Some(start), gap.size())?;
-            }
-            at = self.next(end, false);
-        }
-        let size = between.size();
-        if size > 0 {
-            out.file("(unused)", &mut disk::Pieces::new(disk, between, size));
-        }
-        Ok(())
-    }
 }
 
 /// A zip that ends with the file can be opened as it is, by those who look for one from

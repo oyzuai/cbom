@@ -108,12 +108,27 @@ parameters, fields and what methods give back work alike in both.
 - Code that is made by tools before it is compiled isn't in the checkout. A call to it is
   open, and is reported where an algorithm depends on it.
 - A name that is written into an array after the array was given away isn't followed.
-- Libraries that are only named in the source are not known by what they offer:
-  `DigestUtils.md5Hex`, `Hashing.md5()`. A file that uses one of a list of libraries for
-  cryptography is reported as read in part, and so is one that asks a provider by
-  `getService`, or has a class that is an algorithm itself.
-- Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is
-  said about these.
+- What well-known libraries do is told by the names of their methods and constants
+  (`src/crypto/java/libraries.rs`), so `DigestUtils.md5Hex` is MD5 although the library
+  isn't in the checkout. So is one that is handed on, such as `DigestUtils::md5Hex`. A
+  method of these that isn't in the list is reported by its name, and a class that extends
+  one of them is too. A file that uses another library of a list for cryptography is
+  reported as read in part, and so is one that asks a provider by `getService`, or has a
+  class that is an algorithm itself.
+- A program that Java starts (`Runtime.exec`, `ProcessBuilder`, `CommandLine` of Commons
+  Exec, `ProcessExecutor` of ZeroTurnaround) is put together word by word
+  (`src/crypto/java/commands.rs`), from arrays, lists, constants and what methods are
+  given, and read by the reader for shell scripts. What is added to a list is taken in
+  the order of the code, whether or not it is under a condition. Words that aren't
+  known, a list with none, and a list or an array that is given to something that can
+  change it are reported as running a command that is only known when it runs. What gets
+  a list is taken to add to its end, so one that starts with `git` stays quiet.
+  `ProcessBuilder::new` and `builder.command().add(…)` are reported too.
+- A class that does an algorithm itself is known by the numbers that it can't do without
+  (`src/crypto/java/numbers.rs`, `src/crypto/marks.rs`), however they are written: as
+  hexadecimal, with a sign, or as a text of digits. In a checkout that is `source`. In a
+  finished jar or app it is `library-name`, since the numbers don't show who uses it.
+- `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same
 `Unit`, and share the rest.

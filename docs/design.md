@@ -35,6 +35,13 @@ leads to (`(unused)`), each of its snapshots, and each extended attribute of a f
 where Linux keeps signatures. An image that changes while it is read is reported, and
 gets no digest.
 
+Installers for Windows are read in the same way: an msi is a small file system with
+tables that say where the files of its cabinets go. One in a single file is a program
+with an archive behind its end or among its resources, so a program is shown as a
+file, and what is attached to it is opened. Texts and scripts from the tables of an
+installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
+long text many times, so each use of it is paid for and counted as memory.
+
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
 since nobody has seen what is there. The layers of an image count as one here, and so
@@ -68,9 +75,15 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  Well-known libraries are known by their methods (`java/libraries.rs`), as
+  `DigestUtils.sha256Hex`, also where the library itself isn't in the artifact.
   What TLS offers is up to the Java that runs them, so that is told by the file
   `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
   answer says that it isn't known.
+  A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
+  word by word (`java/commands.rs`) and goes to the reader for shell scripts.
+  Algorithms that a class does itself are told by the numbers in its code
+  (`java/numbers.rs`), with the same list as for programs.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
@@ -284,6 +297,11 @@ at nothing in the artifact is open, as in Java.
 - A program that Python starts (`subprocess`, `os.system`) is put together word by
   word (`commands.rs`), with a mark for what can't be told, and read by the reader
   for shell scripts.
+- A function of a C library that is called with nothing between, through `ctypes` or
+  `cffi`, means what the table for native programs says (`foreign.rs`), however it is
+  written. C that `cffi` compiles from a text is reported as not read. When its name
+  is put together, what it starts with is looked up (`EVP_aes_*`). If that says
+  nothing and the library is one for cryptography, it is reported.
 - A connection to an `https` address is TLS, also when a library such as `requests`
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
@@ -342,6 +360,20 @@ of what is said above:
 - An app can loosen how its connections are secured (`NSAppTransportSecurity`). That
   isn't understood yet, and is reported as not read. So is a connection for which the
   system chooses.
+
+![Dart's compiler keeps only what an app uses, and lists the source files that is from. Each file of a package with cryptography is an algorithm that is there](flutter.svg)
+
+A Flutter app has all of its Dart in one library (`libapp.so`, or `App` on iPhones),
+which has no names of functions. But it lists the source files of everything in it, and
+Dart's compiler leaves out what is never used. The packages for cryptography have a
+file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose file is
+there is part of the app. Who uses it isn't told. Packages that sound like cryptography
+and aren't known are named, and so are files of the known packages that aren't in the
+list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
+so which one it is used with is only told if there is one cipher. Every app has files of
+Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
+that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
+any native one.
 
 ![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
 

@@ -20,6 +20,10 @@ the lists under the table say what is known to go wrong.
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Java | Jar with algorithms of its own | Yes | 2 of 2 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – |
+| Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Java | Jar that leaves it to libraries beside it | In part, and it says so | 1 of 1 | 8 of 8 | 1 of 1 | – | – | – | – | – |
 | Java | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Java | Jar with its libraries merged in (shaded) | In part, and it says so | 6 of 6 | 7 of 8, 1 in part | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
@@ -48,6 +52,10 @@ the lists under the table say what is known to go wrong.
 | Linux apps | AppImage | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux apps | Snap | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Linux apps | Flatpak in one file | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | msi, with a script in its tables | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Installer made by NSIS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Program that unpacks itself (7-Zip) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Windows apps | Program with cabinets in it and behind it | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
@@ -66,8 +74,8 @@ the lists under the table say what is known to go wrong.
 | Node.js | Program made by Deno | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | Node with a script in it | In part, and it says so | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – |
 | Node.js | npm package without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Python | Wheel | In part, and it says so | 7 of 7 | 13 of 13 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
-| Python | Source package | In part, and it says so | 7 of 7 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Wheel | In part, and it says so | 8 of 8 | 14 of 14 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
+| Python | Source package | In part, and it says so | 8 of 8 | 15 of 15 | 7 of 7 | 1 of 1 | 5 of 5 | 1 of 1 | – | – |
 | Python | Program in one file (zipapp) | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Program with its packages installed | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Python | Notebook | Yes | – | 1 of 1 | – | – | – | – | – | – |
@@ -119,6 +127,8 @@ the lists under the table say what is known to go wrong.
 | Pulumi | Program and settings of a stack | In part, and it says so | 2 of 2 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Puppet and Chef | Manifests, recipes, attributes | In part, and it says so | 6 of 6 | 8 of 8 | 6 of 6 | 5 of 5 | – | 2 of 2 | – | – |
 | Java | Jar that asks by reflection | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Android | App that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Android | App with algorithms of its own | Yes | 2 of 2 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – |
 | Android | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Android | App (apk) | In part, and it says so | 8 of 8 | 11 of 11 | 8 of 8 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Android | App made smaller, with shortened names (R8) | In part, and it says so | 7 of 7 | 8 of 8 | 7 of 7 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
@@ -143,6 +153,9 @@ the lists under the table say what is known to go wrong.
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
 | Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 | Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 | – | – |
+| Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 
 ## Not found
 
@@ -164,6 +177,12 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Windows, without its names).
 - 3DES-CBC in Store. The call that names it is in the encrypted code.
   In: iOS (The same as an app store encrypts it).
+- AES-GCM. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- RIPEMD-160. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- X25519. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
 
 ## Found in part
 
@@ -257,7 +276,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | Not yet |
@@ -277,7 +296,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |
-| Windows apps | exe installers, msi, msix, drivers | Not yet | – |
+| Windows apps | exe installers, msi, msix, drivers | **Started** | – |
 | Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | **Started** | – |
@@ -376,12 +395,21 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 files, packages and vhdx disks are not checked, so a
+- The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a
   change there isn't noticed. What is in them is read as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, and the extended attributes that a tar
   has of its files, are not looked at.
+- What stands between the files that .NET, Bun, Deno or Node pack into a program,
+  the names that an old Windows program keeps for debugging, and the numbers in
+  the tables of an msi are not files, and nothing says that they weren't read.
+- Of the signature of a Windows program or an msi only the certificates are listed,
+  not the sums that it is made of. Whether it is right is not looked at (#82),
+  so what has the size of a key, a signature or a sum in the place of one is taken
+  for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and
+  a small private key fits in once it is packed. Nor is anything found that was
+  cut into pieces of up to 21 bytes, or written as a text of its own kind.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.

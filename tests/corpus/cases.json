@@ -463,6 +463,128 @@
         "kind": "protocol"
       }
     ],
+    "java-commands": [
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      }
+    ],
+    "java-own": [
+      {
+        "name": "AES",
+        "kind": "cipher",
+        "evidence": "library-name"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "ZipCrypto",
+        "kind": "cipher",
+        "evidence": "library-name"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "library-name"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "evidence": "library-name"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password",
+        "evidence": "library-name"
+      }
+    ],
+    "java-known": [
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
     "dotnet-checks": [
       {
         "name": "TLS",
@@ -1408,6 +1530,16 @@
       }
     ],
     "python": [
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "in": "foreign.py"
+      },
+      {
+        "name": "Camellia-CBC-256",
+        "kind": "cipher",
+        "in": "foreign.py"
+      },
       {
         "name": "AES-GCM-256",
         "kind": "cipher",
@@ -3110,6 +3242,33 @@
         "kind": "digest",
         "evidence": "source"
       }
+    ],
+    "dart": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher",
+        "evidence": "linked"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "linked"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "linked"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "linked"
+      }
     ]
   },
   "cases": [
@@ -3267,6 +3426,51 @@
       "shape": "Program without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "commands.jar",
+      "stack": "Java",
+      "shape": "Jar that starts other programs",
+      "planted": [
+        "java-commands"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "own.jar",
+      "stack": "Java",
+      "shape": "Jar with algorithms of its own",
+      "planted": [
+        "java-own"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "filled.jar",
+      "stack": "Java",
+      "shape": "Jar that puts its commands together in several methods",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "names cryptography, and a variable or template chooses which when it is used",
+        "runs a command that is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "known.jar",
+      "stack": "Java",
+      "shape": "Jar that leaves it to libraries beside it",
+      "planted": [
+        "java-known"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses DigestUtils, and what that does is not told yet",
+        "uses com.nimbusds.jose, whose code is not here to be read",
+        "uses io.jsonwebtoken, whose code is not here to be read"
+      ]
     },
     {
       "artifact": "checks.jar",
@@ -3749,6 +3953,98 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.msi",
+      "stack": "Windows apps",
+      "shape": "msi, with a script in its tables",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "scripts are not read yet",
+        "is text that names cryptography, and what it sets is not read yet",
+        "its format is not known"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted-nsis.exe",
+      "stack": "Windows apps",
+      "shape": "Installer made by NSIS",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "(script): its format is not known",
+        "an algorithm is chosen when it runs",
+        "has code of its own",
+        "is text that names cryptography, and what it sets is not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted-7z.exe",
+      "stack": "Windows apps",
+      "shape": "Program that unpacks itself (7-Zip)",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "has code of its own"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted-cab.exe",
+      "stack": "Windows apps",
+      "shape": "Program with cabinets in it and behind it",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "has code of its own"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it in the jar",
@@ -4710,6 +5006,24 @@
       }
     },
     {
+      "artifact": "commands.dex",
+      "stack": "Android",
+      "shape": "App that starts other programs",
+      "planted": [
+        "java-commands"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "own.dex",
+      "stack": "Android",
+      "shape": "App with algorithms of its own",
+      "planted": [
+        "java-own"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "checks.dex",
       "stack": "Android",
       "shape": "TLS client",
@@ -5290,6 +5604,51 @@
         "java-servers"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "flutter.apk",
+      "stack": "Flutter",
+      "shape": "Android app (apk)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "flutter.ipa",
+      "stack": "Flutter",
+      "shape": "iOS app (ipa)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "flutter-hidden.apk",
+      "stack": "Flutter",
+      "shape": "Android app with its names taken out (--obfuscate)",
+      "planted": [
+        "dart"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "has code of its own",
+        "may turn the check of certificates off, which is only known when it runs",
+        "whose names were taken out"
+      ],
+      "misses": {
+        "AES-GCM": "The names of the packages were taken out",
+        "RIPEMD-160": "The names of the packages were taken out",
+        "X25519": "The names of the packages were taken out"
+      }
     }
   ],
   "joined": [

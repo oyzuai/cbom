@@ -15,6 +15,7 @@ mod address;
 mod algorithms;
 mod android;
 mod checks;
+mod dart;
 mod dotnet;
 mod go;
 mod java;
@@ -272,6 +273,7 @@ pub struct Cryptography {
     /// What waits until all Java classes are known.
     java: java::Later,
     runtimes: java::runtime::Runtimes,
+    nodes: node::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
     /// The same for JavaScript.
@@ -313,6 +315,8 @@ pub struct Cryptography {
 enum Kind {
     /// Apple's binary form of a list of settings.
     Plist,
+    /// Dart that is only compiled in part.
+    Dart,
     Go,
     GoSource,
     Java,
@@ -696,6 +700,7 @@ impl Detector for Cryptography {
                 python::needs(self, file);
                 return Ok(());
             }
+            Kind::Dart => dart::unfinished(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -752,6 +757,7 @@ impl Detector for Cryptography {
         rust::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
+        node::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
@@ -999,6 +1005,9 @@ fn kind(file: &File) -> Kind {
     }
     if plist::is_binary(bytes) {
         return Kind::Plist;
+    }
+    if dart::is_unfinished(bytes) {
+        return Kind::Dart;
     }
     if native::wasm::is_wasm(bytes) {
         return Kind::Wasm;

@@ -5,10 +5,13 @@
 
 mod checks;
 mod class;
+mod commands;
 pub(super) mod dex;
 mod flow;
+mod libraries;
 mod mapping;
 mod names;
+mod numbers;
 mod parse;
 mod program;
 pub(super) mod runtime;
@@ -21,7 +24,10 @@ use super::{
     algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives,
     checks::{Checks, MAYBE},
-    name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
+    marks::Table,
+    name,
+    rust::algorithm,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -139,6 +145,15 @@ pub(super) struct Later {
     /// Classes that are asked for an algorithm by a method that others could
     /// have given them, with the file that does.
     inherited: BTreeSet<(Name, String)>,
+    /// The libraries whose code was seen, and those that other code uses, with
+    /// the file that does.
+    present: BTreeSet<&'static str>,
+    used: BTreeSet<(&'static str, String)>,
+    /// Programs that it starts, until all that their words can be is known.
+    commands: Vec<commands::Command>,
+    /// The words in arrays that fields are set to, and `None` for those that are set
+    /// to something else as well.
+    lists: BTreeMap<Place, Option<commands::Command>>,
 }
 
 /// An Android file, until it is known which mapping is about it.
@@ -161,6 +176,9 @@ struct Ask {
 }
 
 const MAX_CHOICES: usize = 10_000;
+/// How much work the commands of all files may be.
+const MAX_STARTED: usize = 64 << 20;
+const RUNS: &str = "runs a command that is only known when it runs";
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let class = Class::read(file.bytes, file.budget);
@@ -193,9 +211,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
+    let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
-    Ok(())
+    reader.written_out(into, &table).ok_or(SPENT)
 }
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
@@ -414,12 +433,15 @@ fn read_classes(
         let (of, code, flow) = dex::starts(class.name, starts, &mut names);
         reader.method = of.name;
         reader.method(into, &of, &code, &flow).ok_or(SPENT)?;
+        let texts = names.texts.iter().copied();
+        let table = numbers::of_dex(&class, texts, file.budget).ok_or(SPENT)?;
         class.named.texts = names.texts.into_iter().collect();
         class.named.classes = names.classes.into_iter().collect();
         class.named.constants = names.constants.into_iter().collect();
         let mut reader = Reading::new(file, &class, evidence, libraries);
         reader.choices(into);
         reader.classes(into);
+        reader.written_out(into, &table).ok_or(SPENT)?;
         // The shrinker puts short methods into those that call them.
         has_library |= libraries.is_some_and(|known| !known.within(class.name).is_empty());
     }
@@ -550,6 +572,30 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
     ];
     // Others that take a name, by class and method.
     const OTHERS: &[(&str, &str, &str, &str)] = &[
+        (
+            "org/apache/commons/codec/digest/DigestUtils",
+            "<init>",
+            "MessageDigest",
+            "DigestUtils",
+        ),
+        (
+            "org/apache/commons/codec/digest/DigestUtils",
+            "getDigest",
+            "MessageDigest",
+            "DigestUtils.getDigest",
+        ),
+        (
+            "org/apache/commons/codec/digest/HmacUtils",
+            "<init>",
+            "Mac",
+            "HmacUtils",
+        ),
+        (
+            "org/apache/commons/codec/digest/HmacUtils",
+            "getInitializedMac",
+            "Mac",
+            "HmacUtils.getInitializedMac",
+        ),
         (
             "java/security/spec/ECGenParameterSpec",
             "<init>",
@@ -1883,10 +1929,24 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
+            let does = match libraries::is_same(self.class.name, &owner) {
+                true => None,
+                false => libraries::by_call(&owner, called),
+            };
+            for algorithm in does.into_iter().flatten() {
+                let symbol = libraries::symbol(&owner, called);
+                into.found(algorithm, None, self.seen(&symbol, line(*at)));
+            }
+            self.leaves(into, &owner, called);
             if let Some(symbol) = plain_tls(&owner, called) {
                 into.found(tls(), None, self.seen(symbol, line(*at)));
             }
-            let asked = asks(&owner, called, call.kind, call.arguments.len());
+            if let Some(takes) = commands::starts(&owner, called) {
+                self.starts(into, &method, (*at, call), takes, line(*at));
+                continue;
+            }
+            let asked = asks(&owner, called, call.kind, call.arguments.len())
+                .filter(|_| !libraries::is_own(self.class.name, &owner));
             if let Some(mut asked) = asked.or_else(|| opens(&owner, called, call)) {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
@@ -1955,6 +2015,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                 let Some(to) = self.place(program, (class, name, kind), Part::Field) else {
                     break;
                 };
+                if *kind == TEXTS && *value != Value::One(Source::Nothing) {
+                    self.keeps_list(into, &method, value, to);
+                }
                 self.flows(into, &method, value, (to, *kind == TEXTS), Spot::default());
             }
         }
@@ -1966,6 +2029,323 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
         }
         (!budget.is_spent()).then_some(())
+    }
+
+    /// A program is started. What it is given is taken as it is written here.
+    fn starts(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        (at, call): (u32, &Call<'a>),
+        takes: commands::Takes,
+        line: Option<u32>,
+    ) {
+        let Some((kinds, _)) = types(call.kind) else {
+            return;
+        };
+        let own = call.arguments.len() - kinds.len();
+        let (Some(kind), Some(value)) = (kinds.first(), call.arguments.get(own)) else {
+            // `builder.command().add("openssl")`
+            let gives = Value::One(Source::Made(at));
+            if call.kind.ends_with("List;") && self.changes(method, &gives, true) != Some(false) {
+                self.runs(into, line);
+            }
+            return;
+        };
+        let spot = Spot::of(line);
+        // `isWindows ? new String[] {…} : new String[] {…}`
+        for source in value.sources().take(commands::MAX_COMMANDS) {
+            let value = Value::One(source);
+            let mut command = commands::Command {
+                words: Vec::new(),
+                is_line: takes == commands::Takes::Line && is_text(kind) && *kind != TEXTS,
+                is_all: true,
+                is_changed: false,
+                from: None,
+                at: self.seen("", line),
+            };
+            // `CommandLine.parse("openssl").addArgument("md5")`
+            if call.owner.ends_with("/CommandLine") && command.is_line {
+                let calls = &method.flow.calls;
+                if self.file.budget.spend(calls.len()).is_none() {
+                    return;
+                }
+                command.is_all = !calls.values().any(|call| commands::is_more(call.name));
+            }
+            if let Source::Field(class, name, TEXTS) = source {
+                let field = (class, name, TEXTS);
+                command.from = self.place(&mut into.java.program, field, Part::Field);
+            }
+            let whole = match command.is_line {
+                true => self.word(into, method, &value, spot, 0).map(|word| {
+                    command.words.push(word);
+                }),
+                false if is_text(kind) && *kind != TEXTS => {
+                    self.adds(into, method, &value, spot, &mut command)
+                }
+                false => self.words(into, method, &value, spot, 0, &mut command),
+            };
+            if takes == commands::Takes::Program {
+                command.grows();
+            }
+            command.is_all &= whole.is_some();
+            keep_command(into, command);
+        }
+    }
+
+    /// A program is started, and nothing is known of it.
+    fn runs(&self, into: &mut Cryptography, line: Option<u32>) {
+        let command = commands::Command {
+            words: Vec::new(),
+            is_line: false,
+            is_all: false,
+            is_changed: false,
+            from: None,
+            at: self.seen("", line),
+        };
+        keep_command(into, command);
+    }
+
+    /// Whether a list is given to anything that can put something into it, or into its
+    /// start if that is asked for.
+    fn changes(
+        &self,
+        method: &Followed<'a, '_>,
+        list: &Value<'a>,
+        by_itself: bool,
+    ) -> Option<bool> {
+        let flow = method.flow;
+        self.file
+            .budget
+            .spend(flow.calls.len() + flow.fields.len())?;
+        for call in flow.calls.values() {
+            let Some(index) = call.arguments.iter().position(|other| other == list) else {
+                continue;
+            };
+            // A text is put together, or the list is kept for a function.
+            if call.owner.is_empty() {
+                if !call.kind.ends_with(")Ljava/lang/String;") {
+                    return Some(true);
+                }
+                continue;
+            }
+            let (kinds, _) = types(call.kind)?;
+            let own = call.arguments.len() - kinds.len();
+            let is_changed = match index.checked_sub(own) {
+                None if call.name == "<init>" => false,
+                None => {
+                    commands::rewrites(call.name)
+                        || by_itself && matches!(call.name, "add" | "addAll" | "addLast")
+                }
+                Some(_) if commands::starts(call.owner, call.name).is_some() => false,
+                Some(_) if call.owner == "java/util/Collections" => {
+                    by_itself && call.name == "addAll"
+                        || !matches!(
+                            call.name,
+                            "addAll" | "unmodifiableList" | "unmodifiableCollection"
+                        )
+                }
+                Some(_) if is_platform(call.owner) => false,
+                Some(index) => {
+                    let kind = kinds[index];
+                    !commands::only_says(call.name)
+                        && (kind.starts_with("Ljava/util/") || kind == "Ljava/lang/Iterable;")
+                }
+            };
+            if is_changed {
+                return Some(true);
+            }
+        }
+        let is_kept = flow.fields.values().chain(&flow.inside);
+        for value in is_kept {
+            self.file.budget.spend(value.sources().count())?;
+            if value == list {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// A field is set to an array, which can be a command.
+    fn keeps_list(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        to: Place,
+    ) {
+        let mut command = commands::Command {
+            words: Vec::new(),
+            is_line: false,
+            is_all: true,
+            is_changed: false,
+            from: Some(to.put()),
+            at: self.seen("", None),
+        };
+        let whole = self.words(into, method, value, Spot::default(), 0, &mut command);
+        let is_new = !into.java.lists.contains_key(&to);
+        let is_kept = is_new && whole.is_some() && into.keep(command.size());
+        if is_new && !into.keep(size_of::<Place>() + 64) {
+            return;
+        }
+        into.java.lists.insert(to, is_kept.then_some(command));
+    }
+
+    /// The words that an array or a list has, in their order. `None` if there can be
+    /// others.
+    fn words(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        spot: Spot,
+        depth: usize,
+        command: &mut commands::Command,
+    ) -> Option<()> {
+        let flow = method.flow;
+        let budget = self.file.budget;
+        let Value::One(Source::Made(at)) = value else {
+            return None;
+        };
+        if depth > commands::MAX_DEEP {
+            return None;
+        }
+        budget.spend(16)?;
+        if let Some(call) = flow.calls.get(at) {
+            let known = commands::lists(call.owner, call.name)?;
+            let first = call.arguments.first()?;
+            if known == commands::Lists::Split {
+                let is_first = command.words.is_empty();
+                command.words.push(self.word(into, method, first, spot, 0)?);
+                command.is_line = is_first;
+                return is_first.then_some(());
+            }
+            let is_array = call.arguments.len() == 1 && call.kind.starts_with("([");
+            if known == commands::Lists::Same || is_array {
+                return self.words(into, method, first, spot, depth + 1, command);
+            }
+            for word in &call.arguments {
+                self.adds(into, method, word, spot, command)?;
+            }
+            return Some(());
+        }
+        let mut placed = flow.placed.range((*at, i32::MIN)..=(*at, i32::MAX));
+        let is_array = flow.items.contains_key(at);
+        if is_array {
+            let is_whole = placed.try_fold(0, |next, ((_, index), value)| {
+                self.adds(into, method, value, spot, command)?;
+                (*index == next).then_some(next + 1)
+            });
+            // Others that have the array can change it. For a field that is kept it is
+            // the field itself.
+            let mut given = method.given.get(at).into_iter().flatten();
+            let is_others = method.loose.contains(at) || given.any(|to| Some(*to) != command.from);
+            let is_scattered = flow.scattered.contains(at);
+            command.is_changed |= is_scattered || is_others;
+            return (is_whole.is_some() && !is_scattered && !is_others).then_some(());
+        }
+        // A list, with what is added to it in the order of the code.
+        budget.spend(flow.calls.len())?;
+        let before = command.words.len();
+        let mut is_whole = false;
+        let mut is_made = false;
+        for call in flow.calls.values() {
+            let Some(on) = call.arguments.iter().position(|other| other == value) else {
+                continue;
+            };
+            let given = &call.arguments[1..];
+            is_made |= call.name == "<init>" && on == 0;
+            match (call.name, given) {
+                _ if on > 0 || call.owner.is_empty() => {}
+                ("<init>", _) if commands::is_list(call.owner) => {
+                    is_whole = true;
+                    if call.kind.starts_with("(Ljava/util/Collection;") {
+                        self.words(into, method, &given[0], spot, depth + 1, command)?;
+                    }
+                }
+                ("add" | "addLast", [word]) => self.adds(into, method, word, spot, command)?,
+                ("addAll", [more]) => self.words(into, method, more, spot, depth + 1, command)?,
+                ("add" | "addAll", _) => {
+                    command.is_changed = true;
+                    is_whole = false;
+                }
+                (name, _) if commands::rewrites(name) => command.is_changed = true,
+                _ => {}
+            }
+        }
+        if is_made {
+            is_whole &= command.words.len() > before;
+            if is_whole && self.changes(method, value, false)? {
+                command.grows();
+            }
+        }
+        // An array that nothing is put into, as in `new ProcessBuilder()`.
+        let is_empty = !is_made && !flow.scattered.contains(at) && !method.loose.contains(at);
+        (is_whole || is_empty).then_some(())
+    }
+
+    fn adds(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        spot: Spot,
+        command: &mut commands::Command,
+    ) -> Option<()> {
+        if command.words.len() >= commands::MAX_WORDS {
+            return None;
+        }
+        command.words.push(self.word(into, method, value, spot, 0)?);
+        Some(())
+    }
+
+    fn word(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        value: &Value<'a>,
+        spot: Spot,
+        depth: usize,
+    ) -> Option<commands::Word> {
+        self.file.budget.spend(16)?;
+        let pieces = match value {
+            Value::One(Source::Text(text)) => {
+                self.file.budget.spend(text.len())?;
+                return Some(vec![commands::Part::Text((*text).to_owned())]);
+            }
+            Value::One(Source::Number(number)) => {
+                return Some(vec![commands::Part::Text(number.to_string())]);
+            }
+            Value::One(Source::Made(at)) if depth < MAX_DEPTH => {
+                let call = method.flow.calls.get(at);
+                call.and_then(|call| match (call.owner, call.name) {
+                    ("", _) => self.recipe(call),
+                    ("java/lang/String", "concat") => {
+                        Some(call.arguments.iter().cloned().map(Err).collect())
+                    }
+                    (_, "toString") => self.builder(method.flow, *at, call),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let Some(pieces) = pieces.filter(|pieces| pieces.len() <= MAX_PIECES) else {
+            let from = self.from(into, method, value, spot);
+            let texts: Vec<_> = from.texts.into_iter().map(str::to_owned).collect();
+            self.file
+                .budget
+                .spend(texts.iter().map(String::len).sum())?;
+            let places = from.places.into_iter().map(|(place, _)| place).collect();
+            return Some(vec![commands::Part::Any(texts, places, from.open)]);
+        };
+        let mut word = Vec::new();
+        for piece in pieces {
+            match piece {
+                Ok(text) => word.push(commands::Part::Text(text)),
+                Err(value) => word.extend(self.word(into, method, &value, spot, depth + 1)?),
+            }
+        }
+        Some(word)
     }
 
     /// See who else has the arrays of a method, and can put something into them.
@@ -1998,7 +2378,8 @@ impl<'a, 'b> Reading<'a, 'b> {
             if call.owner.is_empty() || program.is_full() {
                 continue;
             }
-            if is_platform(call.owner) || is_key_builder(call.owner) {
+            let is_start = commands::starts(call.owner, call.name).is_some();
+            if is_start || is_platform(call.owner) || is_key_builder(call.owner) {
                 if !only_reads(call) && !views.contains(at) {
                     loose.extend(&call.arguments);
                 }
@@ -2119,6 +2500,9 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
         for ((place, is_array), value) in puts {
             if is_array {
+                if into.keep(size_of::<Place>() + 64) {
+                    into.java.lists.insert(place, None);
+                }
                 self.flows(into, method, value, (place, false), Spot::default());
                 self.flows(into, method, value, (place.put(), false), Spot::default());
             }
@@ -2214,8 +2598,88 @@ impl<'a, 'b> Reading<'a, 'b> {
         true
     }
 
+    /// Algorithms that the class does itself, by the numbers that they need. Those
+    /// don't show that anything uses it.
+    fn written_out(&self, into: &mut Cryptography, table: &Table) -> Option<()> {
+        self.file.budget.spend(table.len())?;
+        let names: BTreeSet<_> = table.marks().into_iter().map(|(name, _)| name).collect();
+        for name in names {
+            let place = Occurrence {
+                evidence: Evidence::LibraryName,
+                ..self.seen(&numbers::symbol(name), None)
+            };
+            let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
+        Some(())
+    }
+
+    /// A method of a known library that isn't known here is reported.
+    fn leaves(&self, into: &mut Cryptography, owner: &str, called: &str) {
+        // `switch` over all constants asks for all of them, and names those it is about.
+        let is_switch = |member: &Member| member.name.starts_with("$SwitchMap$");
+        if libraries::is_left(owner, called)
+            && !libraries::is_same(self.class.name, owner)
+            && !(called == "values" && self.class.fields.iter().any(is_switch))
+        {
+            self.not_told(into, &libraries::symbol(owner, called));
+        }
+    }
+
+    fn not_told(&self, into: &mut Cryptography, what: &str) {
+        let what = name(what);
+        into.missed(
+            self.file.path,
+            format!("uses {what}, and what that does is not told yet"),
+        );
+    }
+
+    /// What is used of a known library without a call: a method that is handed on, as
+    /// `DigestUtils::md5Hex`, and a class that is made from one of it.
+    fn hands_on(&self, into: &mut Cryptography) {
+        for above in &self.class.above {
+            let above = self.original(above);
+            if libraries::has_methods(&above) && !libraries::is_same(self.class.name, &above) {
+                self.not_told(into, &libraries::symbol(&above, "<init>"));
+            }
+        }
+        // Any number of constants can be about one method.
+        let mut told = HashSet::new();
+        for (owner, name, kind) in self.class.handles() {
+            if !told.insert((owner, name, kind)) {
+                continue;
+            }
+            if self.file.budget.spend(16).is_none() {
+                return;
+            }
+            let known = self.libraries.and_then(|known| known.method(owner, name));
+            let (owner, name) = (self.original(owner), known.unwrap_or(name));
+            if commands::starts(&owner, name).is_some() {
+                self.runs(into, None);
+            }
+            if libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner) {
+                continue;
+            }
+            let mut place = self.seen(&libraries::symbol(&owner, name), None);
+            // Those of an Android file are in one list, and not in the class.
+            if !self.class.named.handles.is_empty() {
+                (place.caller, place.source) = (None, None);
+            }
+            for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
+                into.found(algorithm, None, place.clone());
+            }
+            self.leaves(into, &owner, name);
+            if asks(&owner, name, kind, texts_of(kind).len()).is_some() {
+                chosen(into, self.file.path);
+            }
+        }
+    }
+
     /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
+        self.hands_on(into);
+        let own = source::library_of(&self.original(self.class.name));
+        into.java.present.extend(own);
         let within = self.libraries.map(|known| known.within(self.class.name));
         let within = within.unwrap_or_default();
         self.file.budget.spend(within.len() * self.cost());
@@ -2225,6 +2689,14 @@ impl<'a, 'b> Reading<'a, 'b> {
             .map(|name| Cow::Borrowed(library(name).unwrap_or(name)));
         let all: BTreeSet<_> = own.chain(within).collect();
         for name in all {
+            if self.evidence == Evidence::OwnCall && !libraries::is_told(&name) {
+                if let Some(library) = source::library_of(&name) {
+                    let used = (library, self.file.path.to_owned());
+                    if !into.java.used.contains(&used) && into.keep(used.1.len() + 64) {
+                        into.java.used.insert(used);
+                    }
+                }
+            }
             let last = name.rsplit('/').next().unwrap_or(&name);
             if let Some((algorithm, function)) = by_class(&name) {
                 into.found(algorithm, function, self.seen(last, None));
@@ -2234,7 +2706,14 @@ impl<'a, 'b> Reading<'a, 'b> {
         for (owner, name) in self.class.constants_used() {
             let own = self.libraries.and_then(|known| known.field(owner, name));
             let name = own.unwrap_or(name);
-            if !is_of_tink(&self.original(owner)) {
+            let owner = self.original(owner);
+            if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+                for algorithm in libraries::by_constant(&owner, name) {
+                    let symbol = libraries::symbol(&owner, name);
+                    into.found(algorithm, None, self.seen(&symbol, None));
+                }
+            }
+            if !is_of_tink(&owner) {
                 continue;
             }
             if let Some(algorithm) = tink_template(name) {
@@ -2302,6 +2781,18 @@ fn ask(
         symbol: asked.symbol,
         file: into.java.files.len() - 1,
     });
+}
+
+/// Wait with a command until all of the program is known.
+fn keep_command(into: &mut Cryptography, command: commands::Command) {
+    // `new ProcessBuilder()` gets its words later.
+    if command.is_all && command.words.is_empty() && command.from.is_none() {
+        return;
+    }
+    match into.keep(command.size()) {
+        true => into.java.commands.push(command),
+        false => into.missed(&command.at.location, RUNS),
+    }
 }
 
 fn chosen(into: &mut Cryptography, path: &str) {
@@ -2389,6 +2880,9 @@ fn only_reads(call: &Call) -> bool {
     if call.owner.starts_with("javax/net/ssl/") || call.name == "getInstance" {
         return true;
     }
+    if commands::starts(call.owner, call.name).is_some() {
+        return true;
+    }
     match call.owner {
         "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" => true,
         "java/lang/System" => matches!(call.name, "arraycopy" | "identityHashCode"),
@@ -2424,6 +2918,9 @@ fn reads_list(call: &Call, index: usize) -> bool {
                     | "toArray"
                     | "toString"
             );
+    }
+    if commands::starts(call.owner, call.name).is_some() {
+        return true;
     }
     // These copy it.
     call.owner.starts_with("java/util/")
@@ -2770,6 +3267,14 @@ pub(super) fn finish(into: &mut Cryptography) {
     let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
+    for (library, path) in std::mem::take(&mut into.java.used) {
+        if !into.java.present.contains(library) {
+            into.missed(
+                &path,
+                format!("uses {library}, whose code is not here to be read"),
+            );
+        }
+    }
     for (class, path) in std::mem::take(&mut into.java.inherited) {
         if into.java.program.inherits(class, "getInstance", is_factory) {
             chosen(into, &path);
@@ -2777,6 +3282,35 @@ pub(super) fn finish(into: &mut Cryptography) {
     }
     let later = std::mem::take(&mut into.java);
     let mut followed = later.program.follow();
+    let budget = Budget::of(MAX_STARTED);
+    for mut command in later.commands {
+        let list = command
+            .from
+            .and_then(|from| later.lists.get(&from)?.as_ref());
+        if let Some(list) = list {
+            command.words.clone_from(&list.words);
+            command.is_all = true;
+        }
+        let at = command.at.clone();
+        // The line of a class is one of its own file.
+        let source = at.source.as_deref();
+        let (file, line) = match source.and_then(|source| source.rsplit_once(':')) {
+            Some((file, line)) => (Some(file), line.parse().ok()),
+            None => (source, at.line),
+        };
+        for start in command.all(&mut followed) {
+            let place = settings::Place {
+                path: &at.location,
+                line: line.unwrap_or_default(),
+                source: file,
+                caller: at.caller.as_deref().unwrap_or_default(),
+                installed: at.evidence != Evidence::OwnCall && at.evidence != Evidence::Source,
+                is_fed: false,
+                settings: &[],
+            };
+            settings::started(into, &budget, &place, Some(start));
+        }
+    }
     let mut open = later.open;
     // Some libraries send every name through one method that can call any of
     // Java's classes. Which of them gets it can't be told there.

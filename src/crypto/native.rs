@@ -19,17 +19,19 @@ pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
-    marks, rust, Cryptography, Evidence, File, Occurrence,
+    dart, marks, rust, Cryptography, Evidence, File, Occurrence,
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
-use names::{function, implementation, spelled, windows, By, Known, Meaning, LATER};
+pub(super) use names::{function, By, Meaning, LATER};
+use names::{implementation, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
     Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
     SegmentFlags, SymbolKind,
 };
+pub(super) use source::by_argument;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -90,10 +92,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
+    let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
     match Names::read(&object, file) {
         Ok(names) => {
+            is_dart = dart::is_program(names.offers.iter());
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }
@@ -102,6 +106,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Err(why) => return Err(why),
     }
     apple::signed(into, file);
+    if is_dart {
+        // Texts behind the program are none of its own.
+        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
+        let loaded = match &loaded[..] {
+            [] => &[file.bytes],
+            loaded => loaded,
+        };
+        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
+    }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
@@ -633,6 +646,9 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    if !uses_one {
+        super::node::runtime::read(into, file);
+    }
     if !any_named && !uses_one {
         if let Some(library) = built_in(file.bytes) {
             into.missed(

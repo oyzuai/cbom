@@ -206,6 +206,46 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
         (
+            "names in C",
+            format!(
+                "import ctypes, os\nc=ctypes.CDLL(\"libcrypto.so\")\na0=os.name\n{}{}",
+                each(12, &|n| format!(
+                    "a{}=\"\"{}\n",
+                    n + 1,
+                    format!("+a{n}").repeat(60)
+                )),
+                each(60_000, &|_| "getattr(c,a12)(1)\n".to_owned())
+            ),
+        ),
+        (
+            "libraries in C",
+            format!(
+                "import ctypes, ctypes.util, os\n{}{}",
+                each(6, &|n| each(40, &|m| {
+                    format!(
+                    "a{}=ctypes.util.find_library(a{n}+\"{m}\")\na{}=ctypes.util.find_library(a{n})\n",
+                    n + 1,
+                    n + 1
+                )
+                })),
+                each(60_000, &|n| format!(
+                    "getattr(ctypes.CDLL(a6),os.environ[\"{n}\"])(1)\n"
+                ))
+            ),
+        ),
+        (
+            "functions in C by many names",
+            format!(
+                "import ctypes\n{}{}{}",
+                each(60, &|n| format!(
+                    "n=\"f{n}\"\nl=ctypes.CDLL(\"{n}\").a{n}\n"
+                )),
+                each(60, &|n| format!("l=ctypes.cdll[\"a{n}\"]\nt=(n,l)\n")),
+                each(20_000, &|_| "ctypes.CFUNCTYPE(None)(t)(1)\nl[n](1)\n"
+                    .to_owned())
+            ),
+        ),
+        (
             "all with all",
             format!(
                 "{import}{}{}",
@@ -2049,6 +2089,7 @@ fn java_source_is_read_as_java_reads_it() {
 /// Nothing that asks for cryptography is taken for a file without any.
 #[test]
 fn java_source_says_what_it_does_not_follow() {
+    // These are known well enough.
     for text in [
         "import org.apache.commons.codec.digest.DigestUtils;
          class A { String f(String a) { return DigestUtils.md5Hex(a); } }",
@@ -2056,6 +2097,18 @@ fn java_source_says_what_it_does_not_follow() {
          class A { String f(byte[] a) { return DigestUtils.md5DigestAsHex(a); } }",
         "import static com.google.common.hash.Hashing.md5;
          class A { Object f(byte[] a) { return md5().hashBytes(a); } }",
+    ] {
+        let answer = java_source(text);
+        assert_eq!(used(&answer), ["MD5"], "{text}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    for text in [
+        "import org.apache.commons.codec.digest.Md5Crypt;
+         class A { String f(byte[] a) { return Md5Crypt.md5Crypt(a); } }",
+        "import org.jasypt.util.text.*;
+         class A { Object f() { return new BasicTextEncryptor(); } }",
+        "import static cn.hutool.crypto.SecureUtil.*;
+         class A { Object f(byte[] a) { return zuc(a); } }",
         "import java.security.*;
          class A { Object f(Provider p) { return p.getService(\"MessageDigest\", \"MD5\"); } }",
         "import java.security.MessageDigest;
@@ -2275,6 +2328,52 @@ fn java_names_that_lead_everywhere_end_somewhere() {
                 "{interfaces} interface J extends {all} K {{}} {}",
                 body(&"J a = x -> {};".repeat(20_000))
             ),
+        ),
+        // Commands with very many words, that are started very often or are made of
+        // each other.
+        (
+            "words.java",
+            class(&format!(
+                "static final String[] C = {{{}}}; void f() {{ {} }}",
+                many(250, &|index| format!("\"a{index}\", ")),
+                "new ProcessBuilder(C);".repeat(20_000)
+            )),
+        ),
+        (
+            "added.java",
+            body(&format!(
+                "List<String> w = new ArrayList<>(); {} {}",
+                "w.add(\"openssl\"); w.addAll(w);".repeat(2_000),
+                "new ProcessBuilder(w);".repeat(2_000)
+            )),
+        ),
+        (
+            "given.java",
+            body(&many(8_000, &|index| {
+                format!(
+                    "List<String> w{index} = new ArrayList<>(); w{index}.add(\"openssl\");\
+                     g(w{index}); new ProcessBuilder(w{index}).command().add(\"md5\");"
+                )
+            })),
+        ),
+        (
+            "either.java",
+            body(&format!(
+                "new ProcessBuilder({}\"a\");",
+                "b ? \"openssl\" : \"md5\", ".repeat(20_000)
+            )),
+        ),
+        (
+            "lists.java",
+            body(&format!(
+                "List<String> w0 = new ArrayList<>(); w0.add(\"md5\"); {} new ProcessBuilder(w900);",
+                many(900, &|index| {
+                    let next = index + 1;
+                    format!(
+                        "List<String> w{next} = new ArrayList<>(w{index}); w{next}.addAll(w{index});"
+                    )
+                })
+            )),
         ),
         (
             "anything.java",
@@ -3748,6 +3847,220 @@ fn unknown_parts_of_a_signature_give_one_reason() {
     }
 }
 
+/// A certificate as DER.
+fn certificate() -> Vec<u8> {
+    let mut packed = Vec::new();
+    let archive = built("keys.tar.gz");
+    let mut archive = flate2::read::GzDecoder::new(&archive[..]);
+    archive.read_to_end(&mut packed).unwrap();
+    let mut blocks = packed.chunks(512);
+    blocks
+        .find(|block| block.starts_with(b"./ec.der\0"))
+        .unwrap();
+    let certificate = blocks.next().unwrap();
+    // It says how long it is, which is more than 255.
+    let size = 4 + usize::from(u16::from_be_bytes([certificate[2], certificate[3]]));
+    certificate[..size].to_vec()
+}
+
+/// A value that says how long it is.
+fn closed(tag: u8, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() as u32).to_be_bytes();
+    [&[tag, 0x84], &size[..], content].concat()
+}
+
+/// One that ends with two zeros instead (BER).
+fn open(tag: u8, content: &[u8]) -> Vec<u8> {
+    [&[tag, 0x80], content, &[0, 0]].concat()
+}
+
+/// A program for a Mac with this in its signature.
+fn signed_with(message: &[u8]) -> Vec<u8> {
+    let size = message.len() as u32;
+    let mut program = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 16, 0, 0]
+        .iter()
+        .chain(&[0x1d, 16, 48, size + 28])
+        .flat_map(|number| number.to_le_bytes())
+        .collect::<Vec<_>>();
+    let block = [
+        0xfade_0cc0,
+        size + 28,
+        1,
+        0x10000,
+        20,
+        0xfade_0b01,
+        size + 8,
+    ];
+    program.extend(block.iter().flat_map(|number: &u32| number.to_be_bytes()));
+    [&program, message].concat()
+}
+
+/// The fingerprints of what was found.
+fn certificates(answer: &Value) -> Vec<String> {
+    let findings = answer["findings"].to_string();
+    let found = findings.split("\"fingerprint\":\"").skip(1);
+    found.map(|rest| rest[..64].to_owned()).collect()
+}
+
+/// Apple's signatures and many key stores don't say how long their outer parts
+/// are. Those end with two zeros.
+#[test]
+fn a_key_store_with_open_lengths_is_read() {
+    let keys = &certificate()[..];
+    let texts = |size: usize| {
+        let parts = keys.chunks(size).flat_map(|part| closed(4, part));
+        parts.collect::<Vec<_>>()
+    };
+    let whole = open(0x30, &open(0xa0, &open(0x30, keys)));
+    // A text can be in parts, too.
+    let one = open(0x30, &open(0x24, &texts(keys.len())));
+    let many = open(0x30, &open(0x24, &texts(100)));
+    // And those as well, and what is in them can be open again.
+    let deep = open(0x30, &open(0x24, &open(0x24, &texts(100))));
+    let again = open(0x30, &open(0x24, &closed(4, &many)));
+    let real = certificates(&scan("a.p7b", &closed(0x30, keys), Limits::default()));
+    for store in [&whole, &one, &many, &deep, &again] {
+        let answer = scan("a.p7b", store, Limits::default());
+        assert_eq!(certificates(&answer), real, "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+        // One that doesn't end.
+        let answer = scan("a.p7b", &store[..store.len() - 2], Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+}
+
+/// One certificate that is found must not hide that another could not be.
+#[test]
+fn a_certificate_behind_a_part_that_is_wrong_is_told() {
+    let first = certificate();
+    let mut second = first.clone();
+    *second.last_mut().unwrap() ^= 1;
+    let both = |second: &[u8]| closed(0x30, &[&first, second].concat());
+    let text = |content: &[u8]| closed(4, content);
+    let (start, end) = second.split_at(10);
+    let wrong = |start: &[u8]| both(&[start, &second].concat());
+    let mut deep = second.clone();
+    for _ in 0..30 {
+        deep = closed(0x30, &deep);
+    }
+    // At the last level is a text whose second part is an open one.
+    let behind = |levels: usize| {
+        let inner = text(&[&[0x30, 0][..], &open(0x30, &second)].concat());
+        (0..levels).fold(inner, |inner, _| closed(0x30, &inner))
+    };
+    // The key and what it is signed with are in pieces.
+    let bits = {
+        let body = &second[4..];
+        let size = 4 + usize::from(u16::from_be_bytes([body[2], body[3]]));
+        let (inner, rest) = body.split_at(size);
+        let (kind, signed) = rest.split_at(2 + usize::from(rest[1]));
+        let (one, two) = signed[3..].split_at(9);
+        let pieces = [[&[0], one].concat(), [&[0], two].concat()];
+        let pieces = pieces.map(|piece| closed(3, &piece)).concat();
+        closed(0x30, &[inner, kind, &open(0x23, &pieces)].concat())
+    };
+    let stores = [
+        ("both", 2, both(&second)),
+        (
+            "nested",
+            2,
+            both(&closed(0x24, &closed(0x24, &text(&second)))),
+        ),
+        (
+            "deep",
+            2,
+            both(&closed(0x24, &closed(0x30, &closed(0x24, &text(&second))))),
+        ),
+        (
+            "two texts",
+            2,
+            both(&closed(0x24, &[text(&[5, 0]), text(&second)].concat())),
+        ),
+        (
+            "nested pieces",
+            2,
+            both(&open(0x24, &[text(start), open(0x24, &text(end))].concat())),
+        ),
+        (
+            "another part between",
+            1,
+            both(&open(0x24, &[text(start), vec![5, 0], text(end)].concat())),
+        ),
+        (
+            "a text that begins like another",
+            1,
+            both(&closed(0x24, &[text(&[0x30, 5]), text(&second)].concat())),
+        ),
+        ("22 levels, open behind another", 1, both(&behind(22))),
+        ("23 levels, open behind another", 1, both(&behind(23))),
+        ("bits", 2, both(&bits)),
+        ("no end", 1, wrong(&[0x30, 0x80, 5, 0])),
+        ("an open number", 1, wrong(&[4, 0x80, 1, 0, 0])),
+        ("too long", 1, wrong(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff])),
+        ("a long tag", 2, wrong(&[0x3f, 0x80, 0x01, 2, 5, 0])),
+        ("too deep", 1, both(&deep)),
+        (
+            "too deep in texts",
+            1,
+            both(&(0..30).fold(second.clone(), |inner, _| closed(0x30, &text(&inner)))),
+        ),
+    ];
+    for (what, count, store) in &stores {
+        for (name, bytes) in [("a.p7b", store.clone()), ("tool", signed_with(store))] {
+            let answer = scan(name, &bytes, Limits::default());
+            let found = certificates(&answer).len();
+            let told = unread(&answer).contains("a part of it could not be read");
+            // It can be a program without code, which is told for itself.
+            assert_eq!(told, *count == 1, "{what} in {name}: {answer}");
+            assert!(found >= *count, "{what} in {name}: {answer}");
+        }
+    }
+}
+
+/// A text that begins like a structure by chance is no part that is missing.
+#[test]
+fn any_bytes_beside_a_certificate_are_no_part_of_it() {
+    let mut digest = [7; 32];
+    (digest[0], digest[1]) = (0x30, 9);
+    for text in [closed(4, &digest), closed(0x24, &closed(4, b"some text"))] {
+        let store = closed(0x30, &[certificate(), text].concat());
+        let answer = scan("a.p7b", &store, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn structures_that_ask_for_much_end_soon() {
+    const MB: usize = 1 << 20;
+    let around = |start: &[u8], levels: usize, inner: &[u8]| {
+        let ends = vec![0; levels * start.len()];
+        [&start.repeat(levels), inner, &ends].concat()
+    };
+    let wide = around(&[0x30, 0x80], 23, &[5, 0].repeat(8 * MB - 100));
+    // Each text holds the next one, and all are kept while the last is read.
+    let mut copies = closed(4, &vec![0; 40 * MB]);
+    for _ in 0..25 {
+        copies = [&[0x30, 0][..], &open(0x24, &closed(4, &copies))].concat();
+    }
+    let stores = [
+        [0x30, 0x80].repeat(4 * MB),
+        around(&[0x30, 0x80], MB, &[]),
+        around(&[0x30, 0x80], 60, &[5, 0].repeat(4 * MB)),
+        open(0x30, &[0x24, 0x80, 0, 0].repeat(2 * MB)),
+        open(0x30, &open(0x24, &[4, 1, 0x30].repeat(4 * MB))),
+        open(0x30, &[4, 1, 0x30].repeat(4 * MB)),
+        wide,
+        copies,
+    ];
+    for (index, store) in stores.iter().enumerate() {
+        let start = Instant::now();
+        is_cheap("a.p7b", store);
+        is_cheap("tool", &signed_with(store));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(8), "{index}: {took:?}");
+    }
+}
+
 #[test]
 fn a_profile_is_one_to_its_end() {
     let dex = Dex::default().build();
@@ -4154,11 +4467,39 @@ fn names_in_scripts_are_followed_to_what_they_stand_for() {
             "SHA-256",
         ),
         ("require('tls').connect(a)", "TLS"),
+        // A key that is saved with a password.
+        (
+            "a.export({type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: b})",
+            "AES-CBC-256",
+        ),
+        (
+            "const {generateKeyPairSync: a} = require('crypto'); a('ed25519', {privateKeyEncoding: {passphrase: b, format: 'pem', cipher: 'des-ede3-cbc'}})",
+            "3DES-CBC",
+        ),
     ] {
         let (found, missed) = script("a.js", code);
         assert!(found.contains(&expected.to_owned()), "{code}: {found:?}");
         assert_eq!(missed, "null", "{code}");
     }
+    for (code, reason) in [
+        (
+            "require('crypto').createPrivateKey(a).export({cipher: b.c, passphrase: d})",
+            "chosen when it runs",
+        ),
+        (
+            "require('crypto').Certificate.verifySpkac(a)",
+            "its kind is not told",
+        ),
+    ] {
+        let (_, missed) = script("a.js", code);
+        assert!(missed.contains(reason), "{code}: {missed}");
+    }
+    // Without a password, `cipher` can be anything.
+    let (found, missed) = script(
+        "a.js",
+        "createHash; a({cipher: 'aes-256-cbc'}, {passphrase: b})",
+    );
+    assert_eq!((found.len(), &*missed), (0, "null"));
     let (found, missed) = script(
         "a.ts",
         "const a = <T,>(b: T): T => b; x.createHash('md5' as Name)",
@@ -6200,18 +6541,17 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         program
     };
     for letters in [0, 1, 2] {
-        let answer = scan("app", &wide(letters), Limits::default());
-        assert!(unread(&answer).contains("same bytes"), "{answer}");
+        let answer = is_cheap("app", &wide(letters));
+        assert!(answer.contains("same bytes"), "{answer}");
     }
+    let answer = scan("app", &shared, Limits::default());
+    assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
     let small = vec![r#"{"":0}"#; 2_000_000].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
     let empty = [&empty[8..], &empty[..8]].concat();
     let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
     for program in [
-        wide(0),
-        wide(1),
-        wide(2),
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
@@ -6771,4 +7111,237 @@ fn a_library_for_many_processors_is_opened_for_each() {
         all = members(&[("next.a", &universal(&[part; 16], &all))]);
     }
     is_cheap("libmany.a", &all);
+}
+
+/// Every number and text of a file is looked at, since code of an algorithm is known
+/// by them.
+#[test]
+fn source_that_is_all_numbers_is_cheap() {
+    let numbers = "0x67452301,".repeat(1_200_000);
+    let texts = "\"0123456789abcdef0123456789abcdef\",".repeat(300_000);
+    let long = format!("\"{}\"", "0123456789abcdef".repeat(800_000));
+    for all in [&numbers, &texts, &long] {
+        let source = format!("class A {{ Object[] a = {{{all}}}; }}");
+        is_cheap_source("A.java", source.as_bytes());
+    }
+    for all in [
+        "9**9,".repeat(700_000),
+        "9".repeat(3_900_000),
+        format!("0x{}", "f".repeat(3_900_000)),
+        format!("{},", "9".repeat(70)).repeat(50_000),
+    ] {
+        let said = is_cheap("a.py", format!("a = [{all}]").as_bytes());
+        assert!(said.contains("read completely"), "{said}");
+    }
+}
+
+/// A program that Dart compiled, with these texts in it.
+fn dart(texts: &[u8]) -> Vec<u8> {
+    dart_with(&[], texts)
+}
+
+/// The same with functions that it doesn't offer.
+fn dart_with(own: &[&str], texts: &[u8]) -> Vec<u8> {
+    let mut names = b"\0_kDartSnapshotData\0".to_vec();
+    let offered = [&[0; 24][..], &[1, 0, 0, 0, 0x11, 0, 5, 0], &[0; 16]].concat();
+    let mut had = vec![0; 24];
+    for name in own {
+        had.extend((names.len() as u32).to_le_bytes());
+        had.extend([2, 0, 4, 0]);
+        had.extend([0; 16]);
+        names.extend(name.bytes().chain([0]));
+    }
+    let parts = [
+        (3, 0, &names[..], 0, 0),
+        (11, 2, &offered, 1, 24),
+        (2, 0, &had, 1, 24),
+        (TEXT.0, TEXT.1, &[0xc3; 64], 0, 0),
+        (DATA.0, DATA.1, texts, 0, 0),
+    ];
+    library(62, &parts)
+}
+
+/// Every program that kept its names has a file of this library.
+const DART: &str = "dart:core-patch/array.dart\0";
+
+fn told_of_dart(texts: &str) -> Value {
+    let program = dart(format!("{DART}{texts}").as_bytes());
+    scan("libapp.so", &program, Limits::default())
+}
+
+#[test]
+fn a_dart_program_says_what_is_in_it_or_that_it_does_not() {
+    // A mode belongs to AES only if there is no other cipher.
+    let gcm = "package:pointycastle/block/modes/gcm.dart\0package:pointycastle/block/aes.dart\0";
+    let answer = told_of_dart(gcm);
+    assert!(finds(&answer, "AES-GCM"), "{answer}");
+    assert!(!unread(&answer).contains("not told"), "{answer}");
+    // Packages that are not known, one of which is only called like a known one.
+    let answer = told_of_dart("package:my_crypto/sha1.dart\0package:app/sha256.dart\0");
+    assert!(unread(&answer).contains("not known: my_crypto"), "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], json!([]), "{answer}");
+    let answer = told_of_dart("package:dart_otp/a.dart\0package:footprint/a.dart\0");
+    assert!(unread(&answer).contains("not known: dart_otp"), "{answer}");
+    assert!(!unread(&answer).contains("footprint"), "{answer}");
+    // The same in any other library says nothing.
+    let plain = with_names(&[], &[], gcm.as_bytes());
+    assert!(!finds(&scan("lib.so", &plain, Limits::default()), "AES"));
+
+    // Many packages or files, paths that never end, and parts that are all the
+    // same bytes.
+    for start in ["crypt", "pointycastle/digests/new"] {
+        let many: String = (0..200_000)
+            .map(|n| format!("package:{start}{n}/a.dart\0"))
+            .collect();
+        let said = is_cheap("libapp.so", &dart(many.as_bytes()));
+        assert!(said.contains("and others"), "{said}");
+    }
+    is_cheap("libapp.so", &dart(&b"package:".repeat(1 << 20)));
+    // One that is not compiled to the end.
+    let kernel = [&[0x90, 0xab, 0xcd, 0xef][..], gcm.as_bytes()].concat();
+    let answer = scan("kernel_blob.bin", &kernel, Limits::default());
+    assert!(unread(&answer).contains("for testing"), "{answer}");
+    assert!(finds(&answer, "library-name"), "{answer}");
+}
+
+#[test]
+fn a_dart_program_without_its_names_says_so() {
+    let hidden = "whose names were taken out";
+    // The library's own name stays, and so can a text or two of the app.
+    let texts = "dart:core\0package:\0file:///app/main.dart\0package:meta/meta.dart\0";
+    let program = dart(texts.as_bytes());
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains(hidden), "{answer}");
+    // Texts behind the part that is loaded are not in it.
+    let mut program = program;
+    let size = program.len() as u64;
+    program[32..40].copy_from_slice(&64_u64.to_le_bytes());
+    program[56] = 1;
+    let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
+    program[64..120].copy_from_slice(&loaded.concat());
+    let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
+    let program = [&program[..], behind.as_bytes()].concat();
+    let answer = scan("libapp.so", &program, Limits::default());
+    assert!(unread(&answer).contains(hidden), "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
+fn what_dart_does_not_know_of_a_known_package_is_said() {
+    for (file, name) in [
+        ("pointycastle/digests/tiger", ""),
+        ("pointycastle/block/modes/ige", ""),
+        ("webcrypto/src/impl_ffi/impl_ffi.digest", ""),
+        ("hashlib/src/keccak512", ""),
+        ("hashlib/src/sha3_256", "SHA3-256"),
+        ("hashlib/src/algorithms/poly1305/poly1305_64bit", "Poly1305"),
+        ("cryptography/src/dart/argon2_impl_default", "Argon2"),
+        ("webcrypto/src/impl_ffi/impl_ffi.aescbc", "AES-CBC"),
+        ("pointycastle/key_generators/rsa_key_generator", "RSA"),
+    ] {
+        let answer = told_of_dart(&format!("package:{file}.dart\0"));
+        let said =
+            unread(&answer).contains(&format!("files whose cryptography is not known: {file}"));
+        assert_eq!(said, name.is_empty(), "{file} {answer}");
+        assert!(name.is_empty() || finds(&answer, name), "{file} {answer}");
+    }
+    // Files without an algorithm of their own.
+    let texts = "package:crypto/src/digest.dart\0package:pointycastle/src/api/digest.dart\0";
+    let answer = told_of_dart(texts);
+    assert!(!unread(&answer).contains("not known"), "{answer}");
+}
+
+#[test]
+fn a_mode_without_its_one_cipher_is_said_in_dart() {
+    let modes = "package:pointycastle/block/modes/ecb.dart\0package:pointycastle/stream/ctr.dart\0";
+    let aes = "package:pointycastle/block/aes.dart\0";
+    let other = "package:pointycastle/block/rc2_engine.dart\0";
+    let said = "uses CTR, ECB with a cipher that is not told";
+    for ciphers in [String::new(), other.to_owned(), [aes, other].concat()] {
+        let answer = told_of_dart(&format!("{modes}{ciphers}"));
+        assert!(unread(&answer).contains(said), "{answer}");
+        assert!(!finds(&answer, "AES-ECB"), "{answer}");
+    }
+    let answer = told_of_dart(&format!("{modes}{aes}"));
+    assert!(!unread(&answer).contains(said), "{answer}");
+    assert!(
+        finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
+        "{answer}"
+    );
+}
+
+/// A library with OpenSSL inside can also offer a name that Dart looks for.
+#[test]
+fn a_name_of_dart_hides_no_cryptography_from_c() {
+    let own = ["AES_set_encrypt_key", "EVP_md5", "RSA_public_encrypt"];
+    let texts = DART.as_bytes();
+    for program in [with_names(&[], &own, texts), dart_with(&own, texts)] {
+        let answer = scan("libseal.so", &program, Limits::default());
+        for name in ["AES", "MD5", "RSA"] {
+            assert!(finds(&answer, name), "{name} {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_dart_program_behind_the_one_that_runs_it_is_opened() {
+    let runner = with_names(&["puts"], &[], b"text\0");
+    let program = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let mut bytes = [&runner[..], &program].concat();
+    bytes.extend((runner.len() as u64).to_le_bytes());
+    bytes.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // The mark alone, with a place that isn't there.
+    let end = bytes.len();
+    bytes[end - 16..end - 8].fill(0xff);
+    let answer = scan("tool", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart program behind it that could not be read"),
+        "{answer}"
+    );
+}
+
+/// On a Mac it is in a section of the program instead.
+#[test]
+fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
+    let library = dart(b"package:pointycastle/stream/rc4_engine.dart\0");
+    let name = |name: &str| {
+        let mut field = name.as_bytes().to_vec();
+        field.resize(16, 0);
+        field
+    };
+    let program = |size: usize| {
+        let (start, size) = (184_u64, size as u64);
+        let mut bytes = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 152, 0, 0, 0x19, 152]
+            .map(u32::to_le_bytes)
+            .concat();
+        bytes.extend(name("__CUSTOM"));
+        bytes.extend([start, size, start, size].map(u64::to_le_bytes).concat());
+        bytes.extend([1_u32, 1, 1, 0].map(u32::to_le_bytes).concat());
+        bytes.extend([name("__dart_app_snap"), name("__CUSTOM")].concat());
+        bytes.extend([start, size].map(u64::to_le_bytes).concat());
+        bytes.extend(
+            [start as u32, 0, 0, 0, 0, 0, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        bytes.extend(&library);
+        bytes
+    };
+    let answer = scan("tool", &program(library.len()), Limits::default());
+    assert!(
+        answer.to_string().contains("tool!/(Dart program)"),
+        "{answer}"
+    );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    let answer = scan("tool", &program(1 << 30), Limits::default());
+    let said = "Dart program behind it that could not be read";
+    assert!(unread(&answer).contains(said), "{answer}");
 }
