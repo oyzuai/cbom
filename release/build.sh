@@ -9,10 +9,11 @@
 #   zig             links the programs for Mac and Windows, without their SDKs
 #   cargo-zigbuild  tells it how: cargo install --locked cargo-zigbuild@0.25.1
 #
-# The same commit gives the same files: no path and no time of this machine is in
-# them. Linux programs are linked with musl and need nothing of the system they run
+# The same commit gives the same files: no path, no time and no file mode of this
+# machine is in them. Linux programs are linked with musl and need nothing of the system they run
 # on. It publishes nothing.
 set -euo pipefail
+umask 022
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -gt 0 ] || { sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
@@ -44,6 +45,7 @@ CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$sysroot=rust"
 target=${CARGO_TARGET_DIR:-$here/target}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+made=()
 
 for triple; do
   # The oldest macOS that this Rust supports.
@@ -58,23 +60,27 @@ for triple; do
   name=${name/-unknown-linux-musl/-linux} name=${name/-apple-darwin/-macos}
   name=${name/-pc-windows-gnullvm/-windows}
   mkdir "$work/$name"
-  cp README.md COVERAGE.md "$work/$name"
+  install -m 644 README.md COVERAGE.md "$work/$name"
   case $triple in
-    *-windows-*) cp "$built/oyzu-cbom.exe" "$work/$name" ;;
-    *) cp "$built/oyzu-cbom" "$work/$name" ;;
+    *-windows-*) install -m 755 "$built/oyzu-cbom.exe" "$work/$name" ;;
+    *) install -m 755 "$built/oyzu-cbom" "$work/$name" ;;
   esac
   case $triple in
     *-windows-*)
       find "$work/$name" -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
-      (cd "$work" && rm -f "$out/$name.zip" && TZ=UTC zip -qrX "$out/$name.zip" "$name")
+      rm -f "$out/$name.zip"
+      # In an order of its own, and not in that of the folder.
+      (cd "$work" && find "$name" | LC_ALL=C sort | TZ=UTC zip -qX "$out/$name.zip" -@)
+      made+=("$name.zip")
       ;;
     *)
       tar -C "$work" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 \
         --numeric-owner -c "$name" | gzip -n9 >"$out/$name.tar.gz"
+      made+=("$name.tar.gz")
       ;;
   esac
 done
 cd "$out"
-rm -f SHA256SUMS
-sha256sum oyzu-cbom-* >SHA256SUMS
+# Not those of another version that are still here.
+sha256sum "${made[@]}" >SHA256SUMS
 cat SHA256SUMS
