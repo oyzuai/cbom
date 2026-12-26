@@ -92,12 +92,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
     match Names::read(&object, file) {
-        Ok(mut names) => {
+        Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
-            if is_dart {
-                // Its files say more, and most of these programs have no names left.
-                names.has.clear();
-            }
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }
@@ -107,7 +103,13 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     }
     apple::signed(into, file);
     if is_dart {
-        dart::read(into, file)?;
+        // Texts behind the program are none of its own.
+        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
+        let loaded = match &loaded[..] {
+            [] => &[file.bytes],
+            loaded => loaded,
+        };
+        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
     }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),

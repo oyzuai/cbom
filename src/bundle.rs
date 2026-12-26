@@ -4,6 +4,8 @@
 //! its assemblies behind it. The layout is that of the .NET SDK, versions 1
 //! (.NET Core 3), 2 (.NET 5) and 6 (.NET 6 and later).
 
+use object::{Object, ObjectSection};
+
 /// Marks where the program keeps the place of the files packed into it.
 const MARK: [u8; 32] = [
     0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
@@ -60,16 +62,23 @@ pub fn files(bytes: &[u8]) -> (Vec<Packed<'_>>, Option<&'static str>) {
 }
 
 /// What `dart compile exe` makes is the program that runs Dart, with a library
-/// behind it, and at the end where that begins. `None` if it is something else.
+/// behind it, and at the end where that begins. On a Mac the library is in a
+/// section instead. `None` if it is something else.
 fn dart(bytes: &[u8]) -> Option<Option<Packed<'_>>> {
-    let (rest, mark) = bytes.split_last_chunk()?;
-    let (all, start) = rest.split_last_chunk()?;
-    if u64::from_le_bytes(*mark) != 0xf6f6_dcdc {
-        return None;
-    }
-    let start = usize::try_from(u64::from_le_bytes(*start)).ok();
-    let library = start.filter(|start| *start > 0);
-    let library = library.and_then(|start| all.get(start..));
+    let library = if bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+        let program = object::File::parse(bytes).ok()?;
+        let section = program.section_by_name_bytes(b"__dart_app_snap")?;
+        section.data().ok().filter(|library| !library.is_empty())
+    } else {
+        let (rest, mark) = bytes.split_last_chunk()?;
+        let (all, start) = rest.split_last_chunk()?;
+        if u64::from_le_bytes(*mark) != 0xf6f6_dcdc {
+            return None;
+        }
+        let start = usize::try_from(u64::from_le_bytes(*start)).ok();
+        let start = start.filter(|start| *start > 0);
+        start.and_then(|start| all.get(start..))
+    };
     Some(library.map(|bytes| Packed {
         name: "(Dart program)".to_owned(),
         bytes,
