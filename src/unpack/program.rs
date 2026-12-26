@@ -3,7 +3,8 @@
 use super::{
     compress,
     disk::{u16_at, u32_at, u64_at},
-    signature, Out, BEHIND,
+    signature::{self, Signature, WRONG},
+    Out, BEHIND,
 };
 use std::ops::Range;
 
@@ -69,26 +70,18 @@ pub fn attached(bytes: &[u8], has_files: bool, out: &mut dyn Out) {
     let mut known = program.resources(out);
     known.sort_unstable();
     known = packed(bytes, program.head..program.end, known, out);
-    // What isn't what it seems is looked at once for each part that it is in.
     let (at, end) = program.signature;
-    let work = end
-        .saturating_sub(at)
-        .min(signature::MAX)
-        .saturating_mul(64);
-    if out.pay(work).is_err() {
+    if out.pay(signature::work(end.saturating_sub(at))).is_err() {
         return;
     }
     match program.signatures() {
         Some(Ok(all)) => {
             known.push(program.signature);
-            for (signature, values) in all {
-                out.file("(signature)", &mut &*signature);
-                for value in values {
-                    out.disk("(signature)/value", &value);
-                }
+            for one in all {
+                signature::show("(signature)", one, out);
             }
         }
-        Some(Err(())) => out.missed("(signature)", "is not where or what one should be"),
+        Some(Err(reason)) => out.missed("(signature)", reason),
         None => {}
     }
     known.extend(program.symbols());
@@ -187,19 +180,27 @@ fn is_inno(bytes: &[u8]) -> bool {
     sum == now.sum().to_le_bytes()
 }
 
-/// The signature, and what in it can be anything.
-type Signature<'a> = (&'a [u8], Vec<&'a [u8]>);
-
 /// Each ends where it says itself, and is filled up to eight bytes.
-fn signatures(mut rest: &[u8]) -> Option<Vec<Signature<'_>>> {
+fn signatures(mut rest: &[u8]) -> Result<Vec<Signature<'_>>, &'static str> {
     let mut all = Vec::new();
     while !super::is_empty(rest) {
         let size = u32_at(rest, 0) as usize;
-        let content = rest.get(8..size).filter(|_| u16_at(rest, 6) == 2)?;
+        // Its version, and that it is PKCS #7.
+        let is_known = matches!(u16_at(rest, 4), 0x100 | 0x200) && u16_at(rest, 6) == 2;
+        let content = rest.get(8..size).filter(|_| is_known).ok_or(WRONG)?;
         all.push(signature::read(content)?);
-        rest = rest.get(size.next_multiple_of(8)..).unwrap_or_default();
+        let (filled, next) = rest[size..]
+            .split_at_checked(size.next_multiple_of(8) - size)
+            .unwrap_or((&rest[size..], &[]));
+        if !super::is_empty(filled) {
+            return Err(WRONG);
+        }
+        rest = next;
     }
-    (!all.is_empty()).then_some(all)
+    match all.is_empty() {
+        true => Err(WRONG),
+        false => Ok(all),
+    }
 }
 
 struct Program<'a> {
@@ -248,14 +249,14 @@ impl<'a> Program<'a> {
     }
 
     /// What is said to be a signature, if it is one and nothing else, or several.
-    fn signatures(&self) -> Option<Result<Vec<Signature<'a>>, ()>> {
+    fn signatures(&self) -> Option<Result<Vec<Signature<'a>>, &'static str>> {
         let (at, end) = self.signature;
         if (at, end) == (0, 0) {
             return None;
         }
         let is_there = at >= self.end && end - at <= signature::MAX;
         let rest = self.bytes.get(at..end).filter(|_| is_there);
-        Some(rest.and_then(signatures).ok_or(()))
+        Some(rest.ok_or(WRONG).and_then(signatures))
     }
 
     /// Names for a debugger, which some compilers put behind the end: 18 bytes for each,

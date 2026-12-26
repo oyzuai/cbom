@@ -1114,7 +1114,8 @@ the lists under the table say what is known to go wrong.
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
          - Of the signature of a Windows program or an msi only the certificates are listed,\n\
-         \x20 not the sums that it is made of. Whether it is right is not looked at.\n\
+         \x20 not the sums that it is made of. Whether it is right is not looked at, so what\n\
+         \x20 has the size of a key or a signature in the place of one is taken for it.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
