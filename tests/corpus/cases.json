@@ -501,6 +501,82 @@
         "kind": "signature"
       }
     ],
+    "dotnet-starts": [
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
+    "dotnet-commands": [
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "AES-CBC-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-224",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest"
+      },
+      {
+        "name": "BLAKE2b",
+        "kind": "digest"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "SHA-512/256",
+        "kind": "digest"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      }
+    ],
     "own": [
       {
         "name": "AES",
@@ -3655,6 +3731,27 @@
         "own"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "commands.dll",
+      "stack": ".NET",
+      "shape": "Assembly that starts other programs",
+      "planted": [
+        "dotnet-commands"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "starts.dll",
+      "stack": ".NET",
+      "shape": "Assembly that hands on what starts a program",
+      "planted": [
+        "dotnet-starts"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "runs a command that is only known when it runs"
+      ]
     },
     {
       "artifact": "classic-net20.exe",

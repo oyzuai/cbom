@@ -2987,6 +2987,52 @@ fn csharp_syntax_that_never_ends_does() {
             "query.cs",
             value(&("from a in b ".repeat(200_000) + "select a")),
         ),
+        // Commands that are made of each other, or are started very often.
+        (
+            "commands.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F(string s) {{ {} {} }} }}",
+                "s += s + \"md5\" + s;".repeat(20_000),
+                "Process.Start(\"openssl\", s);".repeat(20_000)
+            ),
+        ),
+        (
+            "lists.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var w0 = new List<string>();
+                 {} Process.Start(\"openssl\", w900); }} }}",
+                (0..900)
+                    .map(|at| format!(
+                        "var w{} = new List<string>(w{at}) {{ \"md5\" }}; w{}.AddRange(w{at});",
+                        at + 1,
+                        at + 1
+                    ))
+                    .collect::<String>()
+            ),
+        ),
+        (
+            "started.cs",
+            format!(
+                "using System.Diagnostics; class A {{ void F() {{ var i = new ProcessStartInfo(\"openssl\");
+                 {} {} }} }}",
+                "i.ArgumentList.Add(\"md5\"); i.Arguments += \"md5 \";".repeat(10_000),
+                "Process.Start(i);".repeat(20_000)
+            ),
+        ),
+        (
+            "calls.cs",
+            format!(
+                "using System.Diagnostics; class A {{ {} }}",
+                (0..5_000)
+                    .map(|at| format!(
+                        "void F{at}(string s, params string[] w) {{ F{}(s + s, w); F{}(\"a\", s, s);
+                         Process.Start(s, w); }}",
+                        (at + 1) % 5_000,
+                        (at * 7) % 5_000
+                    ))
+                    .collect::<String>()
+            ),
+        ),
         ("builds.cs", using.to_owned() + &"#if A\n".repeat(200_000)),
         (
             "others.cs",

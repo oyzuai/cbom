@@ -942,25 +942,33 @@ fn a_program_that_java_starts_is_read_with_its_words() {
     }
 }
 
+/// How many of the comments of a source say that something can't be known there,
+/// and how often an answer says so.
+fn open_places(source: &str, answer: &Value) -> (usize, usize) {
+    let open = source.lines().filter(|line| line.ends_with("// open"));
+    let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
+    let times = parts.map(|part| {
+        let count = text(part).split_once(" times, ");
+        count.map_or(1, |(count, _)| count.parse().unwrap())
+    });
+    (open.count(), times.sum())
+}
+
 /// The comments of the source say which commands can't be known there.
 #[test]
 fn a_command_that_something_else_fills_is_open() {
     let source = include_str!("corpus/src/java/filled/ex/Filled.java");
-    let open = source.lines().filter(|line| line.ends_with("// open"));
-    let open = open.count();
     for answer in [
         java_source(source, "Filled.java"),
         scan("filled.jar", false),
     ] {
         assert_eq!(found_by_line(&answer), uses(source));
-        let parts = answer["detectors"][0]["parts"].as_array().unwrap().iter();
-        let times = parts.map(|part| {
-            let count = text(part).split_once(" times, ");
-            count.map_or(1, |(count, _)| count.parse().unwrap())
-        });
-        assert_eq!(times.sum::<usize>(), open, "{answer}");
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
     }
     for (body, is_open) in [
+        ("new ProcessBuilder(\"cmd\", \"/c\", s);", true),
+        ("new ProcessBuilder(\"cmd\", \"/c\", \"dir\");", false),
         (
             "var e = new ArrayList<String>(); var d = e; d.add(s); new ProcessBuilder(e);",
             true,
@@ -1037,6 +1045,135 @@ fn what_is_not_known_of_a_known_library_is_reported() {
         assert!(
             !what.is_empty() || !parts.contains("not told"),
             "{text}: {parts}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_csharp_starts_is_read_with_its_words() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Commands.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/commands/Commands.cs");
+    let expected = uses(source);
+    assert_eq!(expected.len(), 15);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    // Both name the methods in the same way.
+    let callers = |answer: &Value| -> BTreeSet<(String, String)> {
+        let of = |finding: &Value| {
+            let name = text(&finding["name"]).to_owned();
+            let places = finding["occurrences"].as_array().unwrap().clone();
+            let caller = |place: Value| text(&place["caller"]).to_owned();
+            places
+                .into_iter()
+                .map(move |place| (name.clone(), caller(place)))
+        };
+        findings(answer).iter().flat_map(of).collect()
+    };
+    assert_eq!(callers(&scan("commands.dll", false)), callers(&answer));
+    for (body, names, is_told) in [
+        ("Process.Start(s);", "", false),
+        ("Process.Start(s, \"md5\");", "MD5", false),
+        ("Process.Start(\"openssl\", s);", "", false),
+        ("Process.Start(\"openssl\", \"md5 \" + s);", "MD5", true),
+        ("Process.Start(\"openssl\", $\"{s} -md5\");", "", false),
+        ("Process.Start(\"notepad\", s);", "", true),
+        (
+            "i.ArgumentList.Add(\"md5\"); Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.ArgumentList.Add(\"md5\"); i.ArgumentList.Clear(); Process.Start(i);",
+            "MD5",
+            false,
+        ),
+        (
+            "i.Arguments = \"dgst\"; i.Arguments += \" -md5\"; Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.Arguments = b ? \"md5\" : \"sha1\"; new Process { StartInfo = i }.Start();",
+            "MD5 SHA-1",
+            true,
+        ),
+        (
+            "string[] w = [\"md5\", s]; Process.Start(\"openssl\", w);",
+            "MD5",
+            true,
+        ),
+        (
+            "string[] w = [\"dgst\", .. C]; Process.Start(\"openssl\", w);",
+            "SHA-1",
+            true,
+        ),
+        (
+            "const int size = 4096; Process.Start(\"openssl\", $\"genrsa {size}\");",
+            "RSA-4096",
+            true,
+        ),
+        ("var a = new[] { \"openssl\", \"md5\" };", "", true),
+        ("Other.Start(\"openssl\", \"md5\");", "", true),
+        ("B.Run(\"openssl\", \"md5\");", "MD5", true),
+    ] {
+        let text = format!(
+            "using System.Diagnostics; class A {{ static readonly string[] C = {{ \"-sha1\", \"a\" }};\
+             void F(bool b, string s) {{ var i = new ProcessStartInfo(\"openssl\"); {body} }} }}"
+        );
+        let other =
+            "class B { public static void Run(string t, string a) => Process.Start(t, a); }";
+        let text = match body.starts_with("B.") {
+            true => text + other,
+            false => text,
+        };
+        let answer = read(&text);
+        let lines = found_by_line(&answer).into_iter();
+        let found: BTreeSet<String> = lines.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+        let about = &answer["detectors"][0];
+        assert_eq!(about["state"] == "covered", is_told, "{body}: {about}");
+    }
+}
+
+#[test]
+fn a_program_that_csharp_starts_is_seen_by_every_name() {
+    let source = include_str!("corpus/src/dotnet/starts/Starts.cs");
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Starts.cs", all, Limits::default())
+    };
+    let expected = uses(source);
+    assert_eq!(expected.len(), 4);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    let names: BTreeSet<_> = expected.into_iter().map(|(_, name)| name).collect();
+    let built = scan("starts.dll", false);
+    let found = findings(&built).iter().map(|of| text(&of["name"]));
+    assert_eq!(found.map(str::to_owned).collect::<BTreeSet<_>>(), names);
+    for answer in [answer, built] {
+        let (expected, times) = open_places(source, &answer);
+        assert_eq!(times, expected, "{answer}");
+    }
+    // Others can have something of that name.
+    for text in [
+        "using System.Diagnostics; namespace A { class Process { public static void Start(\
+         string a, string b) {} } class T { void F() { Process.Start(\"openssl\", \"md5\"); } } }",
+        "using System.Diagnostics; class T { void Start(string a, string b) {} void F() {\
+         Start(\"openssl\", \"md5\"); Process.GetCurrentProcess(); } }",
+        "using System.Diagnostics; class T : Stopwatch { void F(Process p) { Start(); } }",
+    ] {
+        let answer = read(text);
+        assert_eq!(findings(&answer).len(), 0, "{text}");
+        assert_eq!(
+            answer["detectors"][0]["state"], "covered",
+            "{text}: {answer}"
         );
     }
 }
@@ -1406,11 +1543,11 @@ the lists under the table say what is known to go wrong.
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
          - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
-         \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         \x20 algorithm. This goes by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
-         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\

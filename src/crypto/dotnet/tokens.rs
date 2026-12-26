@@ -50,6 +50,7 @@ words! {
     INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
+    LONG "\0"
 }
 /// Up to here they can't be names of anything else.
 fn is_reserved(word: Word) -> bool {
@@ -92,6 +93,7 @@ fn is_reserved(word: Word) -> bool {
             | ALIAS
             | EXTENSION
             | ASSEMBLY
+            | LONG
     ) && (word as usize) < WORDS.len()
 }
 
@@ -172,7 +174,8 @@ pub(super) enum What {
     Name(Word),
     Text(Word),
     Number(i64),
-    /// A character, or a number that isn't whole.
+    Letter(char),
+    /// A number that isn't whole.
     Literal,
     Sign(u8),
     End,
@@ -457,6 +460,7 @@ impl<'a> Scanner<'a, '_> {
                 b'@' if matches!(self.peek(1), b'"' | b'$') => self.text(depth)?,
                 b'\'' => {
                     self.at += 1;
+                    let start = self.at;
                     loop {
                         match self.peek(0) {
                             b'\\' => self.at += 2,
@@ -465,8 +469,13 @@ impl<'a> Scanner<'a, '_> {
                             _ => self.at += 1,
                         }
                     }
+                    let mut letters = self.text.get(start..self.at).unwrap_or_default().chars();
+                    let letter = match (letters.next(), letters.next()) {
+                        (Some(letter), None) => What::Letter(letter),
+                        _ => What::Literal,
+                    };
                     self.at += 1;
-                    self.push(What::Literal, line)?;
+                    self.push(letter, line)?;
                 }
                 _ if byte.is_ascii_digit() || byte == b'.' && self.peek(1).is_ascii_digit() => {
                     let number = self.number();
@@ -616,6 +625,8 @@ impl<'a> Scanner<'a, '_> {
         let mut value = String::new();
         // Code in it makes it a list of its parts.
         let mut is_list = false;
+        // Where the text behind the last code starts.
+        let mut from = 0;
         loop {
             let rest = self.rest();
             let Some(&byte) = rest.first() else {
@@ -654,13 +665,10 @@ impl<'a> Scanner<'a, '_> {
                 if opens {
                     if !is_list {
                         self.push(What::Sign(b'('), line)?;
-                        // How it starts is enough to know an address, and what ChaCha
-                        // starts from.
-                        let start = &value[..value.floor_char_boundary(16)];
-                        let start = self.words.number(start);
-                        self.push(What::Text(start), line)?;
-                        is_list = true;
                     }
+                    self.piece(&value[from..], is_list, line)?;
+                    is_list = true;
+                    from = value.len();
                     self.push(What::Sign(b','), self.line)?;
                     self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1)?;
                 }
@@ -691,6 +699,7 @@ impl<'a> Scanner<'a, '_> {
         let setting =
             (is_cut && checks::trusts(&value)).then(|| self.words.number(checks::TRUSTING));
         if is_list {
+            self.piece(&value[from..], true, line)?;
             if let Some(setting) = setting {
                 self.push(What::Sign(b','), line)?;
                 self.push(What::Text(setting), line)?;
@@ -703,8 +712,23 @@ impl<'a> Scanner<'a, '_> {
             Some(start) if start.bytes().all(|digit| digit.is_ascii_hexdigit()) => {
                 self.words.number(start)
             }
-            Some(_) if value.len() > MAX_TEXT => setting.unwrap_or(EMPTY),
+            Some(_) if value.len() > MAX_TEXT => setting.unwrap_or(LONG),
             _ => self.words.number(value),
+        };
+        self.push(What::Text(word), line)
+    }
+
+    /// Text between the code that is in it.
+    fn piece(&mut self, text: &str, is_later: bool, line: u32) -> Result<(), &'static str> {
+        if is_later && text.is_empty() {
+            return Ok(());
+        }
+        if is_later {
+            self.push(What::Sign(b','), line)?;
+        }
+        let word = match text.len() > MAX_TEXT {
+            true => LONG,
+            false => self.words.number(text),
         };
         self.push(What::Text(word), line)
     }

@@ -9,7 +9,10 @@ use super::{
     checks,
     tokens::{self, *},
 };
-use crate::{crypto::marks::Table, Budget, SPENT};
+use crate::{
+    crypto::{marks::Table, settings},
+    Budget, SPENT,
+};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
 const MAX_TYPES: usize = 32;
@@ -334,6 +337,8 @@ pub(super) fn declared(
             text.starts_with("http://www.w3.org/")
                 || is_tls(text.as_bytes())
                 || checks::trusts(text)
+                // It can be for a method that starts a program with it.
+                || settings::word(text.as_bytes()).is_some()
         }
         _ => false,
     });

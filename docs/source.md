@@ -170,7 +170,13 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 - A type that does an algorithm itself is known by its numbers, as in Java
   (`src/crypto/dotnet/numbers.rs`). In an assembly those are in the code and in the tables
   that the compiler puts beside it.
-- Commands that C# code runs are not looked for yet. Nothing is said about these.
+- A program that C# starts (`Process.Start`, `ProcessStartInfo`) is put together from texts,
+  lists, constants and what methods are given, and read by the reader for shell scripts.
+  The same code does that for built assemblies (`src/crypto/dotnet/commands.rs`). A part
+  that isn't known is reported as running a command that is only known when it runs. So
+  is a program whose name isn't known, as when an address is opened in a browser. So are
+  a class that is made from `Process`, `Process.Start` that is handed on without being
+  called, and `more.ForEach(words.Add)`.
 
 F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
 not read. Their assemblies are read.

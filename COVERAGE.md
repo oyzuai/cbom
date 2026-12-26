@@ -38,6 +38,8 @@ the lists under the table say what is known to go wrong.
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly with algorithms of its own | Yes | 2 of 2 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – |
+| .NET | Assembly that starts other programs | Yes | 1 of 1 | 11 of 11 | 1 of 1 | – | 1 of 1 | – | – | – |
+| .NET | Assembly that hands on what starts a program | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – |
 | .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – |
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
@@ -367,11 +369,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   gives an algorithm. That is said for each file, and not which algorithm it is.
 - Java source that uses a library for cryptography, such as `DigestUtils` or
   `Hashing`, is reported as not read, and so is a class that is made to be an
-  algorithm. This goes by a list of libraries. One that isn't in it, and
-  commands that Java source runs, are not looked for yet, and nothing is said.
+  algorithm. This goes by a list of libraries. One that isn't in it is not
+  looked for yet, and nothing is said.
 - C# source that uses a library for cryptography, such as `BCrypt.Net`, is
-  reported as not read, by a list of libraries. One that isn't in it, and
-  commands that C# source runs, are not looked for yet, and nothing is said.
+  reported as not read, by a list of libraries. One that isn't in it is not
+  looked for yet, and nothing is said.
 - .NET's `HttpClient` with an `https` address is not listed as using TLS.
 - C# source is read as a current .NET builds it, with every other choice of an
   `#if` that is whole by itself. A choice that isn't is reported.
