@@ -3,7 +3,7 @@
 use super::{
     compress,
     disk::{u16_at, u32_at, u64_at},
-    Out, BEHIND,
+    signature, Out, BEHIND,
 };
 use std::ops::Range;
 
@@ -69,9 +69,26 @@ pub fn attached(bytes: &[u8], has_files: bool, out: &mut dyn Out) {
     let mut known = program.resources(out);
     known.sort_unstable();
     known = packed(bytes, program.head..program.end, known, out);
-    match program.signature() {
-        Some(true) => known.push(program.signature),
-        Some(false) => out.missed("(signature)", "is not where or what one should be"),
+    // What isn't what it seems is looked at once for each part that it is in.
+    let (at, end) = program.signature;
+    let work = end
+        .saturating_sub(at)
+        .min(signature::MAX)
+        .saturating_mul(64);
+    if out.pay(work).is_err() {
+        return;
+    }
+    match program.signatures() {
+        Some(Ok(all)) => {
+            known.push(program.signature);
+            for (signature, values) in all {
+                out.file("(signature)", &mut &*signature);
+                for value in values {
+                    out.disk("(signature)/value", &value);
+                }
+            }
+        }
+        Some(Err(())) => out.missed("(signature)", "is not where or what one should be"),
         None => {}
     }
     known.extend(program.symbols());
@@ -170,6 +187,21 @@ fn is_inno(bytes: &[u8]) -> bool {
     sum == now.sum().to_le_bytes()
 }
 
+/// The signature, and what in it can be anything.
+type Signature<'a> = (&'a [u8], Vec<&'a [u8]>);
+
+/// Each ends where it says itself, and is filled up to eight bytes.
+fn signatures(mut rest: &[u8]) -> Option<Vec<Signature<'_>>> {
+    let mut all = Vec::new();
+    while !super::is_empty(rest) {
+        let size = u32_at(rest, 0) as usize;
+        let content = rest.get(8..size).filter(|_| u16_at(rest, 6) == 2)?;
+        all.push(signature::read(content)?);
+        rest = rest.get(size.next_multiple_of(8)..).unwrap_or_default();
+    }
+    (!all.is_empty()).then_some(all)
+}
+
 struct Program<'a> {
     bytes: &'a [u8],
     /// Where the list of sections ends.
@@ -215,27 +247,15 @@ impl<'a> Program<'a> {
         })
     }
 
-    /// Whether what is said to be a signature is one, and nothing else.
-    fn signature(&self) -> Option<bool> {
+    /// What is said to be a signature, if it is one and nothing else, or several.
+    fn signatures(&self) -> Option<Result<Vec<Signature<'a>>, ()>> {
         let (at, end) = self.signature;
         if (at, end) == (0, 0) {
             return None;
         }
-        let Some(mut rest) = self.bytes.get(at..end).filter(|_| at >= self.end) else {
-            return Some(false);
-        };
-        while rest.iter().any(|byte| *byte != 0) {
-            let size = u32_at(rest, 0) as usize;
-            let content = rest.get(8..size).unwrap_or_default();
-            // It ends where it says itself, and is filled up to eight bytes.
-            let more = der_size(content).and_then(|size| content.get(size..));
-            let is_whole = more.is_some_and(|more| more.len() < 8 && *more == [0; 8][..more.len()]);
-            if u16_at(rest, 6) != 2 || !is_whole {
-                return Some(false);
-            }
-            rest = rest.get(size.next_multiple_of(8)..).unwrap_or_default();
-        }
-        Some(end > at)
+        let is_there = at >= self.end && end - at <= signature::MAX;
+        let rest = self.bytes.get(at..end).filter(|_| is_there);
+        Some(rest.and_then(signatures).ok_or(()))
     }
 
     /// Names for a debugger, which some compilers put behind the end: 18 bytes for each,
@@ -323,23 +343,9 @@ fn resource_name(table: &[u8], name: u32) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// How long something is that is written as in a signature: its kind, its size, and then
-/// what is in it.
-fn der_size(bytes: &[u8]) -> Option<usize> {
-    let (kind, size) = (bytes.first()?, *bytes.get(1)?);
-    let more = match size {
-        0..=0x7f => return (*kind == 0x30).then_some(2 + usize::from(size)),
-        0x81..=0x84 => usize::from(size & 0xf),
-        _ => return None,
-    };
-    let size = bytes.get(2..2 + more)?.iter();
-    let size = size.fold(0, |size, byte| size << 8 | usize::from(*byte));
-    (*kind == 0x30).then_some(2 + more + size)
-}
-
 /// Archives, installers and other programs. Icons, texts and the like belong to the
 /// program itself.
-fn is_packed(bytes: &[u8]) -> bool {
+pub fn is_packed(bytes: &[u8]) -> bool {
     let marks: [&[u8]; 7] = [
         b"MSCF\0\0\0\0",
         b"7z\xbc\xaf\x27\x1c",

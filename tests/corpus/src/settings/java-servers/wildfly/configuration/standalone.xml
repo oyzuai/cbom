@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<server xmlns="urn:jboss:domain:20.0">
+  <system-properties>
+    <property name="jdk.tls.namedGroups" value="x25519"/>
+  </system-properties>
+  <profile>
+    <subsystem xmlns="urn:wildfly:elytron:18.0">
+      <security-realms>
+        <jdbc-realm name="people">
+          <principal-query sql="SELECT hash, salt, cost FROM people WHERE name = ?" data-source="People">
+            <bcrypt-mapper password-index="1" salt-index="2" iteration-count-index="3"/>
+          </principal-query>
+        </jdbc-realm>
+      </security-realms>
+      <sasl>
+        <sasl-authentication-factory name="management" sasl-server-factory="configured" security-domain="Management">
+          <mechanism-configuration>
+            <mechanism mechanism-name="SCRAM-SHA-512"/>
+          </mechanism-configuration>
+        </sasl-authentication-factory>
+      </sasl>
+      <tls>
+        <key-stores>
+          <key-store name="main">
+            <credential-reference clear-text="hunter2"/>
+            <implementation type="PKCS12"/>
+          </key-store>
+        </key-stores>
+        <key-managers>
+          <key-manager name="main" algorithm="SunX509" key-store="main"/>
+        </key-managers>
+        <server-ssl-contexts>
+          <server-ssl-context name="main" protocols="TLSv1.3" key-manager="main"
+            cipher-suite-names="TLS_CHACHA20_POLY1305_SHA256"/>
+        </server-ssl-contexts>
+      </tls>
+    </subsystem>
+    <subsystem xmlns="urn:jboss:domain:undertow:14.0">
+      <server name="default">
+        <https-listener name="https" socket-binding="https" ssl-context="main"/>
+      </server>
+    </subsystem>
+  </profile>
+</server>

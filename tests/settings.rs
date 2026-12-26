@@ -152,6 +152,30 @@ const FILES: &[(&str, &str)] = &[
     ),
     ("web.xml", include_str!("corpus/src/settings/java/web.xml")),
     (
+        "jetty-ssl-context.xml",
+        include_str!("corpus/src/settings/java-servers/jetty/etc/jetty-ssl-context.xml"),
+    ),
+    (
+        "start.ini",
+        include_str!("corpus/src/settings/java-servers/jetty/start.d/https.ini"),
+    ),
+    (
+        "realm.properties",
+        include_str!("corpus/src/settings/java-servers/jetty/etc/realm.properties"),
+    ),
+    (
+        "standalone.xml",
+        include_str!("corpus/src/settings/java-servers/wildfly/configuration/standalone.xml"),
+    ),
+    (
+        "setup.cli",
+        include_str!("corpus/src/settings/java-servers/wildfly/bin/setup.cli"),
+    ),
+    (
+        "defaultServer.xml",
+        include_str!("corpus/src/settings/java-servers/liberty/defaultServer/server.xml"),
+    ),
+    (
         "schema.sql",
         include_str!("corpus/src/settings/sql/schema.sql"),
     ),
@@ -270,6 +294,14 @@ fn a_secret_is_never_repeated() {
         ("server.xml", "<Server><Interceptor className='a.EncryptInterceptor' encryptionAlgorithm='SECRET' encryptionKey='SECRET'/><CredentialHandler className='a.MessageDigestCredentialHandler' algorithm='SECRET'/><Realm digest='SECRET'/><Resource tlsPassword='SECRET' url='jdbc:a://b?sslmode=SECRET'/></Server>"),
         ("context.xml", "<Context><Environment name='tls.key' value='SECRET'/><Parameter name='SECRET' value='SECRET'/><Resource className='SECRET'/></Context>"),
         ("web.xml", "<web-app><auth-method>SECRET</auth-method><context-param><param-name>tls.key</param-name><param-value>SECRET</param-value></context-param><transport-guarantee>SECRET</transport-guarantee>SECRET"),
+        ("jetty.xml", "<Configure class='a.SslContextFactory$Server'><Set name='KeyStorePassword'>SECRET</Set><Set name='IncludeProtocols'>SECRET</Set><Set name='IncludeCipherSuites'><Item>SECRET</Item></Set><Set name='SECRET'>SECRET</Set><Set name='secureRandomAlgorithm'>SECRET</Set></Configure>"),
+        ("jetty.xml", "<Configure class='a.Server'><New class='SECRET'/><Set name='tlsKey'>SECRET</Set><Call name='setProperty'><Arg>tls.a</Arg><Arg>SECRET</Arg></Call><Call name='SECRET'><Arg>SECRET</Arg></Call></Configure>"),
+        ("start.ini", "--module=SECRET\njetty.sslContext.keyStorePassword=SECRET\njetty.sslContext.includeProtocols=SECRET\na.tls=SECRET\n-Dtls.key=SECRET\nSECRET\n"),
+        ("realm.properties", "SECRET: MD5:SECRET,a\nb: CRYPT:SECRET,a\nc: SECRET\n"),
+        ("a.xml", "<server xmlns='urn:jboss:domain:1'><https-listener enabled-protocols='SECRET' enabled-cipher-suites='SECRET'/><credential-reference clear-text='SECRET'/><mechanism mechanism-name='DIGEST-SECRET'/><mechanism mechanism-name='#SECRET'/><property name='tls.key' value='SECRET'/><a-mapper algorithm='SECRET'/><password algorithm='SECRET'>SECRET</password></server>"),
+        ("a.xml", "<server xmlns='urn:jboss:domain:1'><secret-key-credential-store key-size='SECRET'/><protocol type='SYM_ENCRYPT'><property name='sym_algorithm'>SECRET</property><property name='key_password'>SECRET</property></protocol><key-store-masked-password masked-password='SECRET'/><module-option name='hashAlgorithm' value='SECRET'/></server>"),
+        ("a.cli", "embed-server\n/subsystem=elytron/a-ssl=SECRET:add(credential-reference={clear-text=SECRET},algorithm=SECRET,cipher-suite-filter=SECRET)\n/a=b/key-store=c:generate-key-pair(algorithm=SECRET,key-size=SECRET)\n/system-property=tls.key:add(value=SECRET)\n/a=b:write-attribute(name=tls,value=\"SECRET)\nopenssl SECRET\n"),
+        ("server.xml", "<server><keyStore id='SECRET' password='{aes}SECRET'/><ssl sslProtocol='SECRET' enabledCiphers='SECRET' password='SECRET'/><ltpa keysPassword='SECRET'/><jwtBuilder signatureAlgorithm='SECRET' sharedKey='SECRET'/><variable name='tls.key' value='SECRET'/><user password='{hash}SECRET'/><feature>SECRET</feature><include location='SECRET'/><a jwkSigningKeySize='SECRET'>SECRET</a></server>"),
         ("applicationHost.config", "<a><providers><add name='SECRET' type='a.AesProtectedConfigurationProvider' useOAEP='SECRET' sessionKey='SECRET'/><add type='a.CngProtectedConfigurationProvider' sessionKey='SECRET'/></providers></a>"),
         ("applicationHost.config", "<a><processModel password='[enc:SECRET:SECRET:enc]'/><b tlsPassword='[enc:AesProvider:SECRET'/><oneToOneMappings><add password='SECRET' certificate='SECRET'/></oneToOneMappings></a>"),
         ("applicationHost.config", "<a><access sslFlags='SECRET'/><ftpServer><ssl serverCertHash='SECRET' controlChannelPolicy='SECRET'/></ftpServer><hsts enabled='true' redirectHttpToHttps='SECRET'/><digestAuthentication enabled='true' realm='SECRET'/></a>"),
@@ -985,6 +1017,44 @@ fn a_text_cannot_take_long() {
     ] {
         texts.push(("server.xml", format!("<Server>{}", many(part))));
     }
+    for (name, start, part) in [
+        ("a.xml", "<Configure>", "<New class='a.SslContextFactory'>"),
+        ("a.xml", "<Configure>", "<Set name='md5'>md5"),
+        (
+            "a.xml",
+            "<server xmlns='urn:jboss:'>",
+            "<protocol name='tls' type='SYM_ENCRYPT'>md5",
+        ),
+        (
+            "a.xml",
+            "<server xmlns='urn:jboss:'>",
+            "<ssl protocols='TLSv1.2 a' cipher-suite-filter='RC4-SHA'/>",
+        ),
+        ("a.xml", "<server>", "<jwtBuilder><signatureAlgorithm>RS256"),
+        ("a.cli", "batch\n/a=b:add(", "c=[{"),
+        ("a.cli", "batch\n/a=b:add(", "tls={md5=md5,"),
+        ("a.cli", "batch\n", "/a=b:add(md5=md5)\n"),
+        ("a.cli", "batch\n", "\\\n"),
+        ("start.ini", "", "--module=ssl\n"),
+    ] {
+        texts.push((name, format!("{start}{}", many(part))));
+    }
+    // One long name, for all that is in it.
+    let word = long("a");
+    let settings: String = (0..20_000).map(|at| format!(" tls{at}='md5'")).collect();
+    let inner = many("<b>md5</b><Item>md5</Item>");
+    texts.push((
+        "a.xml",
+        format!("<server xmlns='urn:jboss:'><{word}{settings}/>"),
+    ));
+    texts.push(("server.xml", format!("<server><{word}{settings}/>")));
+    texts.push(("server.xml", format!("<server><{word}>{inner}</{word}>")));
+    texts.push((
+        "a.xml",
+        format!("<Configure><Set name='{word}'>{inner}</Set>"),
+    ));
+    let settings = settings.replace(" tls", ",tls").replace('\'', "");
+    texts.push(("a.cli", format!("batch\n/{word}=b:add({settings})\n")));
     // One value alone.
     for (name, start, part) in [
         ("a.yaml", "ssl_ciphers: ", "RC4-SHA:"),
@@ -2135,6 +2205,108 @@ fn what_puppet_and_chef_have_is_read() {
         assert_eq!(named, expected, "{text}: {said}");
         assert!(said.contains(reason), "{text}: {said}");
         // Without a reason to say more, all of it is read.
+        assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
+    }
+}
+
+#[test]
+fn settings_without_a_reader_are_said() {
+    for (name, text) in [
+        (
+            "wg0.conf",
+            "[Interface]\nPrivateKey = a\n[Peer]\nAllowedIPs = 10.0.0.0/8\n",
+        ),
+        ("slapd.conf", "TLSCipherSuite HIGH\n"),
+        ("slapd.ldif", "dn: cn=config\nolcTLSProtocolMin: 3.3\n"),
+        (
+            "jaas.conf",
+            "a { org.apache.kafka.common.security.scram.ScramLoginModule required; };\n",
+        ),
+        (
+            "postgresql.conf",
+            "ssl = on\nssl_min_protocol_version = 'TLSv1.2'\n",
+        ),
+    ] {
+        let said = unread(&scan(name, text));
+        assert!(said.contains("not read yet"), "{text}: {said}");
+    }
+}
+
+#[test]
+fn what_jetty_wildfly_and_liberty_have_is_read() {
+    let jetty =
+        |text: &str| format!("<Configure class='a.b.SslContextFactory$Server'>{text}</Configure>");
+    let wildfly = |text: &str| format!("<server xmlns='urn:jboss:domain:20.0'>{text}</server>");
+    let liberty = |text: &str| format!("<server>{text}</server>");
+    let cli = |text: &str| format!("embed-server\n{text}\n");
+    for (name, text, expected, reason) in [
+        ("a.xml", &*jetty("<Set name='IncludeProtocols'><Array><Item>TLSv1.2</Item></Array></Set>"), &["TLS"][..], ""),
+        ("a.xml", &jetty("<Call name='setProtocol'><Arg>TLSv1.2</Arg></Call>"), &["TLS"][..], ""),
+        ("a.xml", &jetty("<Set name='ExcludeCipherSuites'><Array><Item>TLS_RSA_WITH_RC4_128_MD5</Item></Array></Set>"), &["TLS"][..], ""),
+        ("a.xml", &jetty("<Set name='IncludeCipherSuites'><Array><Item>TLS_ECDHE_.*</Item></Array></Set>"), &["TLS"][..], "only as a group"),
+        ("a.xml", &jetty("<Set name='KeyStorePath'><Property name='a' default='b'/></Set>"), &[][..], "chooses which"),
+        ("a.xml", &jetty("<Set name='Provider' property='a'/>"), &[][..], "chooses which"),
+        ("a.xml", "<Configure class='a.Server'><New class='a.security.authentication.DigestAuthenticator'/></Configure>", &[][..], "its own default"),
+        ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></Configure>", &["SHA-384"][..], ""),
+        ("a.xml", "<Configure class='a.Server'><Call class='java.lang.System' name='setProperty'><Arg>jdk.tls.namedGroups</Arg><Arg>secp384r1</Arg></Call></Configure>", &["TLS"][..], ""),
+        ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></a>", &["SHA-384"][..], "to its end"),
+        ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Ref></Configure>", &["SHA-384"][..], "to its end"),
+        ("start.ini", "--module=http,ssl\n", &["TLS"][..], ""),
+        ("start.ini", "--module=http2c\njetty.http.port=1\n#--module=ssl\n", &[][..], ""),
+        ("a.ini", "--module=server\njetty.sslContext.excludeProtocols=TLSv1\njetty.sslContext.excludeCipherSuites=TLS_RSA_WITH_RC4_128_MD5\n", &[][..], ""),
+        ("start.ini", "jetty.sslContext.includeCipherSuites?=TLS_AES_128_GCM_SHA256\n", &["AES-GCM-128", "SHA-256", "TLS"][..], ""),
+        ("realm.properties", "a: MD5:0123456789abcdef0123456789abcdef,b\n", &["MD5"][..], ""),
+        ("a.xml", &wildfly("<https-listener enabled-protocols='SSLv2Hello,TLSv1.2' ssl-context='a'/>"), &["TLS"][..], ""),
+        ("a.xml", &wildfly("<server-ssl-context protocols='${a:TLSv1.2}'/>"), &["TLS"][..], "chooses which"),
+        ("a.xml", &wildfly("<server-ssl-context protocols='${a}'/>"), &["TLS"][..], "chooses which"),
+        ("a.xml", &wildfly("<server-ssl-context cipher-suite-filter='DEFAULT'/>"), &["TLS"][..], "only as a group"),
+        ("a.xml", &wildfly("<key-manager algorithm='SunX509' key-store='a' alias-filter='md5'/><trust-manager algorithm='PKIX'/>"), &[][..], ""),
+        ("a.xml", &wildfly("<simple-digest-mapper password-index='1'/>"), &["MD5"][..], ""),
+        ("a.xml", &wildfly("<salted-simple-digest-mapper algorithm='password-salt-digest-sha-384'/>"), &["SHA-384"][..], ""),
+        ("a.xml", &wildfly("<scram-mapper algorithm='scram-sha-384'/>"), &["HMAC-SHA-384", "PBKDF2-SHA-384"][..], ""),
+        ("a.xml", &wildfly("<x509-credential-mapper digest-from='1'/>"), &["SHA-1"][..], ""),
+        ("a.xml", &wildfly("<x509-credential-mapper digest-from='1' digest-algorithm='SHA-256'/>"), &["SHA-256"][..], ""),
+        ("a.xml", &wildfly("<secret-key-credential-store name='a'/>"), &["AES-256"][..], ""),
+        ("a.xml", &wildfly("<secret-key-credential-store key-size='128'/>"), &["AES-128"][..], ""),
+        ("a.xml", &wildfly("<credential-store name='a'/>"), &[][..], "its own default"),
+        ("a.xml", &wildfly("<mechanism mechanism-name='DIGEST'/><mechanism mechanism-name='BASIC'/>"), &["MD5"][..], ""),
+        ("a.xml", &wildfly("<mechanism mechanism-name='SCRAM-SHA-256-PLUS'/>"), &["HMAC-SHA-256", "PBKDF2-SHA-256"][..], ""),
+        ("a.xml", &wildfly("<authentication-configuration sasl-mechanism-selector='-DIGEST-MD5 PLAIN'/>"), &[][..], ""),
+        ("a.xml", &wildfly("<filter enabling='false' predefined='HASH_MD5'/>"), &[][..], ""),
+        ("a.xml", &wildfly("<protocol type='SYM_ENCRYPT'><property name='sym_algorithm'>AES</property></protocol>"), &["AES"][..], ""),
+        ("a.xml", &wildfly("<protocol type='SYM_ENCRYPT'/>"), &[][..], "its own default"),
+        ("a.xml", &wildfly("<system-properties><property name='https.protocols' value='TLSv1.2'/></system-properties>"), &["TLS"][..], ""),
+        ("a.xml", "<e:a xmlns:e='urn:elytron:client:1.7'><e:ssl-context name='b'><e:protocol names='TLSv1.3'/></e:ssl-context></e:a>", &["TLS"][..], ""),
+        ("a.cli", &cli("/subsystem=elytron/server-ssl-context=a:add(protocols=[\"TLSv1.2\"])"), &["TLS"][..], ""),
+        ("a.cli", &cli("/subsystem=elytron/server-ssl-context=a:remove()\n# md5"), &[][..], ""),
+        ("a.cli", &cli("/subsystem=elytron/jdbc-realm=a:add(principal-query=[{sql=\"b, c=d\",simple-digest-mapper={algorithm=simple-digest-sha-384}},{bcrypt-mapper={salt-index=1}}])"), &["SHA-384", "bcrypt"][..], ""),
+        ("a.cli", &cli("/subsystem=elytron/server-ssl-context=a:write-attribute(name=protocols, \\\n value=[TLSv1.3])"), &["TLS"][..], ""),
+        ("a.cli", &cli("/subsystem=elytron/key-store=a:generate-key-pair(alias=b)"), &["RSA"][..], ""),
+        ("a.cli", &cli("/system-property=https.protocols:add(value=TLSv1.2)"), &["TLS"][..], ""),
+        ("a.cli", &cli("security enable-ssl-http-server --interactive"), &["TLS"][..], ""),
+        ("a.cli", "a tool of another kind has md5\n", &[][..], "not read"),
+        ("server.xml", &liberty("<ssl id='a' sslProtocol='SSL_TLSv2'/>"), &["TLS"][..], ""),
+        ("server.xml", &liberty("<ssl><sslProtocol>TLSv1.2</sslProtocol></ssl>"), &["TLS"][..], ""),
+        ("server.xml", &liberty("<feature>transportSecurity-1.0</feature><httpEndpoint httpsPort='1'/>"), &["TLS"][..], ""),
+        ("server.xml", &liberty("<httpEndpoint httpsPort='1'/>"), &[][..], "its own default"),
+        ("server.xml", &liberty("<httpEndpoint httpsPort='-1'/>"), &[][..], ""),
+        ("server.xml", &liberty("<jwtBuilder id='a'/>"), &["RSASSA-PKCS1", "SHA-256"][..], ""),
+        ("server.xml", &liberty("<jwtBuilder><signatureAlgorithm>ES384</signatureAlgorithm></jwtBuilder>"), &["ECDSA-P-384", "SHA-384"][..], ""),
+        ("server.xml", &liberty("<jwtConsumer signatureAlgorithm='none'/>"), &[][..], ""),
+        ("server.xml", &liberty("<jwtConsumer signatureAlgorithm='${a}'/>"), &[][..], "chooses which"),
+        ("server.xml", &liberty("<samlWebSso20 signatureMethodAlgorithm='SHA1'/>"), &["RSASSA-PKCS1", "SHA-1"][..], ""),
+        ("server.xml", &liberty("<user password='{xor}Lz4sLCgwLTs='/>"), &[][..], ""),
+        ("server.xml", &liberty("<user password='{hash}a'/><a password='{aes}b'/>"), &["AES", "PBKDF2"][..], ""),
+        ("server.xml", &liberty("<ltpa expiration='1'/>"), &[][..], "its own default"),
+        ("server.xml", &liberty("<include location='ssl/a.xml'/>"), &[][..], "not there"),
+    ] {
+        let answer = scan(name, text);
+        let mut named = names(&answer);
+        named.sort_unstable();
+        named.dedup();
+        let said = unread(&answer);
+        assert_eq!(named, expected, "{text}: {said}");
+        assert!(said.contains(reason), "{text}: {said}");
         assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
 }

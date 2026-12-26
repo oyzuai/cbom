@@ -48,9 +48,9 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust.
+    /// Not of a program that is always read in part, as in Rust and C.
     fn tells_what_is_missing(&self) -> bool {
-        self.stack != "Rust"
+        !matches!(&*self.stack, "Rust" | "C and C++")
     }
 }
 
@@ -1095,6 +1095,10 @@ the lists under the table say what is known to go wrong.
          \x20 with TLS without being listed.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - The source of C and C++ is read without the headers of others and without\n\
+         \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\
+         \x20 macro is followed only within its own file. A call outside of any function\n\
+         \x20 counts if nothing in front of it looks like a type.\n\
          - Code that is only made during a build, by a macro or a build script, is not\n\
          \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
@@ -1109,8 +1113,8 @@ the lists under the table say what is known to go wrong.
          - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
-         - The signature that a Windows program has in it is not read, and nothing says so.\n\
-         \x20 That of an msi is shown as a file.\n\
+         - Of the signature of a Windows program or an msi only the certificates are listed,\n\
+         \x20 not the sums that it is made of. Whether it is right is not looked at.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\

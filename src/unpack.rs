@@ -25,6 +25,7 @@ mod parts;
 pub mod program;
 pub mod rpm;
 mod sevenz;
+mod signature;
 mod squashfs;
 mod tree;
 mod used;
@@ -328,6 +329,10 @@ fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> 
         at += count as u64;
     }
     Ok(false)
+}
+
+fn is_empty(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
 }
 
 /// Text of Windows, in UTF-8 or in what was usual before, of which only the letters
