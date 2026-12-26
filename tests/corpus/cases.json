@@ -463,6 +463,48 @@
         "kind": "protocol"
       }
     ],
+    "java-known": [
+      {
+        "name": "SHA-1",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA3-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      }
+    ],
     "dotnet-checks": [
       {
         "name": "TLS",
@@ -3344,6 +3386,20 @@
       "shape": "Program without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "known.jar",
+      "stack": "Java",
+      "shape": "Jar that leaves it to libraries beside it",
+      "planted": [
+        "java-known"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses DigestUtils, and what that does is not told yet",
+        "uses com.nimbusds.jose, whose code is not here to be read",
+        "uses io.jsonwebtoken, whose code is not here to be read"
+      ]
     },
     {
       "artifact": "checks.jar",

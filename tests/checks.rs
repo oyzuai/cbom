@@ -367,6 +367,22 @@ fn go() {
             "off",
         ),
         (
+            "c := map[string][]*tls.Config{\"a\": {{InsecureSkipVerify: true}}}",
+            "off",
+        ),
+        (
+            "c := map[[2]int]map[string][]tls.Config{a: {\"b\": {{}, {InsecureSkipVerify: true}}}}",
+            "off",
+        ),
+        (
+            "c := [][]tls.Config{{{InsecureSkipVerify: false}}, {{ServerName: a}}}",
+            "none",
+        ),
+        (
+            "c := [][]tls.Config{{{ServerName: f(b{{{InsecureSkipVerify: true}}})}}}",
+            "none",
+        ),
+        (
             "c := []*tls.Config{{InsecureSkipVerify: true, VerifyConnection: check}}",
             "maybe",
         ),

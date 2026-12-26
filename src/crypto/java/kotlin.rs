@@ -7,8 +7,8 @@ mod checks;
 use super::{
     names::choice,
     parse::{
-        Call, Class, Field, Handle, Id, Ids, Import, Method, Node, Set, Type, Unit, Variable,
-        PRIMITIVES,
+        is_constant, Call, Class, Field, Handle, Id, Ids, Import, Method, Node, Set, Type, Unit,
+        Variable, PRIMITIVES,
     },
     program::{Name, Program},
 };
@@ -487,6 +487,8 @@ struct Parser<'a, 'b> {
     /// Values and variables that can only be numbers.
     numbers: HashSet<Id>,
     counts: HashSet<u32>,
+    /// What imports call constants that can be of a library.
+    constants: HashSet<&'a str>,
     /// How many classes without a name each class has.
     nameless: HashMap<u32, usize>,
     /// The first of the two methods that set what each class has.
@@ -556,6 +558,7 @@ pub(super) fn parse(
         given: Vec::new(),
         depth: 0,
         numbers: HashSet::new(),
+        constants: HashSet::new(),
         counts: HashSet::new(),
         nameless: HashMap::new(),
         setters: Vec::new(),
@@ -796,11 +799,14 @@ impl<'a> Parser<'a, '_> {
         self.takes(b';')?;
         while self.takes_word("import")? {
             let (path, is_all) = self.dotted()?;
-            let path = self.number_of(&path);
             let alias = match self.takes_word("as")? {
                 true => Some(self.word()?),
                 false => None,
             };
+            if path.rsplit('.').next().is_some_and(is_constant) {
+                self.constants.extend(alias);
+            }
+            let path = self.number_of(&path);
             let alias = alias.map(|alias| self.number_of(alias));
             self.unit.imports.push(Import {
                 path,
@@ -2348,9 +2354,20 @@ impl<'a> Parser<'a, '_> {
         }
         let node = match known {
             Some(variable) => Node::Local(variable),
-            None => Node::Name(self.number_of(name)),
+            None => {
+                let node = Node::Name(self.number_of(name));
+                return Ok(self.maybe_constant(name, node, line));
+            }
         };
         Ok(self.node(node))
+    }
+
+    fn maybe_constant(&mut self, word: &str, node: Node, line: u32) -> Id {
+        let id = self.node(node);
+        if is_constant(word) || self.constants.contains(word) {
+            self.unit.constants.push((id, self.method, line));
+        }
+        id
     }
 
     /// Whether what is called here is given something.
@@ -2843,7 +2860,7 @@ impl<'a> Parser<'a, '_> {
         }
         if !self.is_call() {
             let name = self.number_of(word);
-            return Ok(self.node(Node::Field(on, name)));
+            return Ok(self.maybe_constant(word, Node::Field(on, name), line));
         }
         if self.is(b'{') {
             match word {

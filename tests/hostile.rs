@@ -2155,6 +2155,45 @@ fn an_https_address_in_kotlin_is_tls() {
     assert_eq!((used(&other).len(), state(&other)), (0, "covered"));
 }
 
+/// What a library that isn't in the checkout does, as in `Known.java`.
+#[test]
+fn known_libraries_are_known_in_kotlin_too() {
+    let digest = "org.apache.commons.codec.digest";
+    for (import, value, found) in [
+        ("*", "DigestUtils.md5Hex(b)", "MD5"),
+        ("DigestUtils as D", "D.md5Hex(b)", "MD5"),
+        ("DigestUtils.md5Hex", "md5Hex(b)", "MD5"),
+        ("DigestUtils.md5Hex as m", "m(b)", "MD5"),
+        ("DigestUtils", "DigestUtils(\"SHA3-512\")", "SHA3-512"),
+        ("DigestUtils", "b.let(DigestUtils::md5Hex)", "MD5"),
+        ("*", "HmacUtils(HmacAlgorithms.HMAC_MD5, b)", "HMAC-MD5"),
+        ("HmacAlgorithms", "HmacAlgorithms.HMAC_MD5", "HMAC-MD5"),
+        ("HmacAlgorithms.HMAC_MD5", "HMAC_MD5", "HMAC-MD5"),
+        ("HmacAlgorithms.HMAC_MD5 as mac", "mac", "HMAC-MD5"),
+        (
+            "HmacAlgorithms",
+            "when (b) { HmacAlgorithms.HMAC_MD5 -> 1; else -> 0 }",
+            "HMAC-MD5",
+        ),
+    ] {
+        let text = format!("import {digest}.{import}\nfun f(b: Any) = {value}\n");
+        let answer = kotlin_source(&text);
+        assert_eq!(used(&answer), [found], "{text}");
+        // All of a package can have more in it than is known.
+        let whole = if import == "*" { "partial" } else { "covered" };
+        assert_eq!(state(&answer), whole, "{text}: {answer}");
+        // One's own has only the same name.
+        let own = kotlin_source(&text.replace(digest, "org.shop"));
+        assert!(used(&own).is_empty(), "{own}");
+    }
+    let text = "import java.security.MessageDigest.getInstance as get\nfun f() = get(\"MD5\")";
+    assert_eq!(used(&kotlin_source(text)), ["MD5"]);
+    let text = format!(
+        "import {digest}.*\nclass A : DigestUtils(\"MD5\")\nfun f(b: Any) = Md5Crypt.md5Crypt(b)"
+    );
+    assert_eq!(state(&kotlin_source(&text)), "partial");
+}
+
 #[test]
 fn a_method_that_source_looks_up_in_any_way_is_not_silent() {
     let (chosen, looked) = ("an algorithm is chosen", "looks up a method by a name");
@@ -2513,6 +2552,7 @@ fn java_source_is_read_as_java_reads_it() {
 /// Nothing that asks for cryptography is taken for a file without any.
 #[test]
 fn java_source_says_what_it_does_not_follow() {
+    // These are known well enough.
     for text in [
         "import org.apache.commons.codec.digest.DigestUtils;
          class A { String f(String a) { return DigestUtils.md5Hex(a); } }",
@@ -2520,6 +2560,18 @@ fn java_source_says_what_it_does_not_follow() {
          class A { String f(byte[] a) { return DigestUtils.md5DigestAsHex(a); } }",
         "import static com.google.common.hash.Hashing.md5;
          class A { Object f(byte[] a) { return md5().hashBytes(a); } }",
+    ] {
+        let answer = java_source(text);
+        assert_eq!(used(&answer), ["MD5"], "{text}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    for text in [
+        "import org.apache.commons.codec.digest.Md5Crypt;
+         class A { String f(byte[] a) { return Md5Crypt.md5Crypt(a); } }",
+        "import org.jasypt.util.text.*;
+         class A { Object f() { return new BasicTextEncryptor(); } }",
+        "import static cn.hutool.crypto.SecureUtil.*;
+         class A { Object f(byte[] a) { return zuc(a); } }",
         "import java.security.*;
          class A { Object f(Provider p) { return p.getService(\"MessageDigest\", \"MD5\"); } }",
         "import java.security.MessageDigest;

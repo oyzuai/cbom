@@ -710,6 +710,136 @@ fn connections_without_a_check_say_so() {
     );
 }
 
+/// The comments of the source say what each line uses.
+#[test]
+fn a_known_library_is_told_where_it_is_called() {
+    let source = include_str!("corpus/src/java/known/ex/Known.java");
+    let mut expected = BTreeSet::new();
+    for (index, line) in source.lines().enumerate() {
+        let (_, names) = line.split_once("// uses: ").unwrap_or_default();
+        expected.extend(
+            names
+                .split(' ')
+                .map(|name| (index as u64 + 1, name.to_owned())),
+        );
+    }
+    expected.retain(|(_, name)| !name.is_empty());
+    let told = |answer: &Value| -> BTreeSet<(u64, String)> {
+        let of = |finding: &Value| {
+            let name = text(&finding["name"]).to_owned();
+            let places = finding["occurrences"].as_array().unwrap().clone();
+            places.into_iter().map(move |place| (place, name.clone()))
+        };
+        let all = findings(answer).iter().flat_map(of);
+        all.map(|(place, name)| {
+            let line = place["source"]
+                .as_str()
+                .and_then(|source| source.rsplit(':').next()?.parse().ok());
+            (line.or(place["line"].as_u64()).unwrap_or_default(), name)
+        })
+        .collect()
+    };
+    let mut detector = Cryptography::of_source([]);
+    let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+    let answer = walk::bytes(source.as_bytes(), "Known.java", all, Limits::default());
+    assert_eq!(told(&answer), expected);
+    for (text, names) in [
+        ("class A { Object a = org.apache.commons.codec.digest.DigestUtils.md5Hex(b); }", "MD5"),
+        ("import static com.google.common.hash.Hashing.*; class A { Object a = sha256(); }", "SHA-256"),
+        ("import com.google.common.hash.*; class A { Object a = Hashing.crc32() + Hashing.md5(); }", "MD5"),
+        // Another one by that name, and a constant of one's own.
+        ("import org.shop.DigestUtils; class A { Object a = DigestUtils.md5Hex(b); }", ""),
+        ("class DigestUtils { void md5Hex() {} void f() { DigestUtils.md5Hex(); } }", ""),
+        ("class A { static final int ES256 = 1; int a = A.ES256; }", ""),
+        ("import org.apache.commons.codec.digest.*; class A { Object a = java.security.MessageDigest\
+          .getInstance(MessageDigestAlgorithms.SHA_384); }", "SHA-384"),
+        ("import io.jsonwebtoken.Jwts.SIG; class A { Object a = SIG.EdDSA; }", "EdDSA"),
+        // Without a call.
+        ("import org.apache.commons.codec.digest.DigestUtils; class A { F a = DigestUtils::md5Hex; }", "MD5"),
+        ("import com.auth0.jwt.algorithms.Algorithm; class A { F a = Algorithm::HMAC256; }", "HMAC-SHA-256"),
+        ("import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder; \
+          class A { F a = BCryptPasswordEncoder::new; }", "bcrypt"),
+        ("import org.springframework.security.crypto.scrypt.SCryptPasswordEncoder; \
+          class A { F a = SCryptPasswordEncoder::defaultsForSpringSecurity_v5_8; }", "scrypt"),
+        ("import org.apache.commons.codec.digest.HmacAlgorithms; class A { int f(HmacAlgorithms a) \
+          { switch (a) { case HMAC_MD5: return 1; } return 0; } }", "HMAC-MD5"),
+        ("import org.shop.HmacAlgorithms; class A { int f(HmacAlgorithms a) \
+          { return switch (a) { case HMAC_MD5 -> 1; default -> 0; }; } }", ""),
+        ("import org.springframework.security.crypto.encrypt.Encryptors; \
+          class A { Object a = Encryptors.queryableText(p, s); }", "AES-CBC PBKDF2"),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        let answer = walk::bytes(text.as_bytes(), "A.java", all, Limits::default());
+        let found: BTreeSet<String> = told(&answer).into_iter().map(|(_, name)| name).collect();
+        let names: BTreeSet<String> = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{text}");
+    }
+    // A class doesn't say in which line it uses a constant, or hands a method on.
+    let constants = [
+        "SHA-1",
+        "HMAC-SHA-384",
+        "AES-GCM-256",
+        "ECDSA-P-384",
+        "SHA-384",
+    ];
+    let expected = expected
+        .into_iter()
+        .map(|(line, name)| match constants.contains(&&*name) {
+            true => (0, name),
+            false => (line, name),
+        });
+    assert_eq!(told(&scan("known.jar", false)), expected.collect());
+}
+
+/// Nothing that a known library is used for is left out without a word.
+#[test]
+fn what_is_not_known_of_a_known_library_is_reported() {
+    let codec = "import org.apache.commons.codec.digest.DigestUtils; \
+                 import org.apache.commons.codec.digest.HmacAlgorithms;";
+    for (text, what) in [
+        (
+            "class A extends DigestUtils { Object a = md5Hex(b); }",
+            "DigestUtils",
+        ),
+        (
+            "class A { Object a = HmacAlgorithms.values(); }",
+            "HmacAlgorithms.values",
+        ),
+        (
+            "class A { Object a = HmacAlgorithms.valueOf(b); }",
+            "HmacAlgorithms.valueOf",
+        ),
+        (
+            "class A { Object a = DigestUtils.newerThanThis(b); }",
+            "DigestUtils.newerThanThis",
+        ),
+        (
+            "class A { F a = DigestUtils::newerThanThis; }",
+            "DigestUtils.newerThanThis",
+        ),
+        ("class A { boolean a = DigestUtils.isAvailable(b); }", ""),
+        (
+            "class A { String f(HmacAlgorithms a) { return a.getName(); } }",
+            "",
+        ),
+    ] {
+        let answer = {
+            let mut detector = Cryptography::of_source([]);
+            let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+            let source = format!("{codec} {text}");
+            walk::bytes(source.as_bytes(), "A.java", all, Limits::default())
+        };
+        let parts = answer["detectors"].to_string();
+        let told = format!("uses {what}, and what that does is not told");
+        assert_eq!(parts.contains(&told), !what.is_empty(), "{text}: {parts}");
+        assert!(
+            !what.is_empty() || !parts.contains("not told"),
+            "{text}: {parts}"
+        );
+    }
+}
+
 #[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";

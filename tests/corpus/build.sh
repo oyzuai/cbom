@@ -62,6 +62,9 @@ jar_of "$out/joined-kotlin.jar" -C "$work/java/joined-kotlin" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"
 jar_of "$out/checks.jar" -C "$work/java/checks" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/known" "$here/src/java/known/ex/Known.java"
+jar_of "$out/known.jar" -C "$work/java/known" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
 jar_of "$out/clean.jar" -C "$work/java/clean" .
 jar_of "$out/arrays.jar" -C "$work/java/arrays" .

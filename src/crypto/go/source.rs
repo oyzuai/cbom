@@ -25,6 +25,8 @@ use std::{
 const MAX_TOKENS: usize = 4 << 20;
 /// Paths of real packages have a few parts.
 const MAX_FOLDERS: usize = 32;
+/// How many words a type can have before the one that is asked for.
+const MAX_TYPE: usize = 64;
 
 /// Methods that only one kind of value has, by what they are called.
 const METHODS: &[&str] = &[
@@ -761,8 +763,9 @@ impl<'a> Source<'a> {
         let mut brackets: Vec<bool> = Vec::new();
         // Where the settings of a connection with TLS begin, and how deep.
         let mut configs: Vec<(usize, usize)> = Vec::new();
-        // How deep the items of lists of them are.
-        let mut lists: Vec<usize> = Vec::new();
+        // How deep the items of lists of them are, and how many lists are in
+        // each other from there on.
+        let mut lists: Vec<(usize, usize)> = Vec::new();
         let (mut caller, mut start) = (None, 0);
         for at in 0..self.tokens.len() {
             file.budget.spend(self.price(at)).ok_or(SPENT)?;
@@ -771,12 +774,15 @@ impl<'a> Source<'a> {
                 What::Sign(sign @ (b'[' | b'{')) => {
                     if sign == b'{' {
                         // `{` or `"name": {` in a list of them.
-                        let is_item = lists.last() == Some(&brackets.len());
-                        let is_config = self.is_config(at);
-                        if is_config && self.is_list(at) {
-                            lists.push(brackets.len() + 1);
-                        } else if is_config || is_item {
-                            configs.push((at, brackets.len()));
+                        let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
+                        let within = match self.is_config(at) {
+                            true => Some(self.lists(at)),
+                            false => item.map(|(_, lists)| lists - 1),
+                        };
+                        match within {
+                            Some(0) => configs.push((at, brackets.len())),
+                            Some(more) => lists.push((brackets.len() + 1, more)),
+                            None => {}
                         }
                     }
                     brackets.push(false);
@@ -784,7 +790,7 @@ impl<'a> Source<'a> {
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
                     configs.pop_if(|(_, depth)| *depth >= brackets.len());
-                    lists.pop_if(|depth| *depth > brackets.len());
+                    lists.pop_if(|(depth, _)| *depth > brackets.len());
                 }
                 What::Name("InsecureSkipVerify") => {
                     let inside = configs
@@ -901,17 +907,27 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Whether they are items of the list or map that begins with the bracket
-    /// here, as in `[]*tls.Config{{…}}`.
-    fn is_list(&self, at: usize) -> bool {
+    /// How many lists and maps they are in that begin with the bracket here: one
+    /// in `[]*tls.Config{{…}}`, two in `map[string][]tls.Config{"a": {{…}}}`.
+    fn lists(&self, at: usize) -> usize {
         let mut from = at.saturating_sub(1);
         if from > 1 && self.is(from - 1, b'.') {
             from -= 2;
         }
-        if from > 0 && self.is(from - 1, b'*') {
-            from -= 1;
+        let (mut lists, mut depth) = (0, 0_usize);
+        for at in (0..from).rev().take(MAX_TYPE) {
+            match self.what(at) {
+                Some(What::Sign(b']')) => {
+                    lists += usize::from(depth == 0);
+                    depth += 1;
+                }
+                Some(What::Sign(b'[')) if depth > 0 => depth -= 1,
+                Some(What::Sign(b'*') | What::Name("map")) => {}
+                _ if depth > 0 => {}
+                _ => break,
+            }
         }
-        from > 0 && self.is(from - 1, b']')
+        lists
     }
 
     /// Whether what is before this place is `tls.Config`.
