@@ -2,14 +2,18 @@
 //! newest of its heads says where all the rest is.
 
 use super::{
-    apple, damaged,
+    apple, attribute_name,
+    compress::Aside,
+    damaged,
     disk::{bytes, has, u16_at, u32_at, u64_at, Disk, Pieces, Runs, Spread},
-    link, show_attribute,
+    is_empty, link, parts, show_attribute,
     tree::BROKEN,
+    used::Rest,
     Meter, Out,
 };
 use crate::shortened;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     io,
 };
@@ -36,10 +40,28 @@ struct Container<'a> {
     disk: &'a dyn Disk,
     meter: Meter,
     block: u64,
+    /// What stands where nothing is read, and the places of more of that in the trees.
+    aside: RefCell<Aside>,
+    rest: RefCell<Rest>,
 }
 
 /// Where the blocks are that are named by a number, in their newest form.
-type Map = HashMap<u64, (u64, u64)>;
+#[derive(Default)]
+struct Map {
+    places: HashMap<u64, (u64, u64)>,
+    /// Those that something leads to.
+    seen: RefCell<HashSet<u64>>,
+    /// Where they were before that.
+    old: Vec<u64>,
+}
+
+impl Map {
+    fn place(&self, number: u64) -> io::Result<u64> {
+        self.seen.borrow_mut().insert(number);
+        let place = self.places.get(&number).ok_or_else(damaged)?;
+        Ok(place.1)
+    }
+}
 
 impl<'a> Container<'a> {
     fn block(&self, number: u64) -> io::Result<Vec<u8>> {
@@ -52,7 +74,7 @@ impl<'a> Container<'a> {
         let mut waiting = vec![(root, None)];
         while let Some((number, below)) = waiting.pop() {
             let place = match map {
-                Some(map) => map.get(&number).ok_or_else(damaged)?.1,
+                Some(map) => map.place(number)?,
                 None => number,
             };
             let node = self.block(place)?;
@@ -74,6 +96,12 @@ impl<'a> Container<'a> {
                 return Err(damaged());
             }
             self.meter.pay(ENTRY * count)?;
+            // From where to where something was understood, or will be.
+            let mut used = vec![
+                (0, 56),
+                (table, table + count * each_row),
+                (end, node.len()),
+            ];
             for row in rows.chunks_exact(each_row).take(count) {
                 let (key, value, key_size, value_size) = match is_fixed {
                     true => (u16_at(row, 0), u16_at(row, 2), None, None),
@@ -84,23 +112,36 @@ impl<'a> Container<'a> {
                         Some(u16_at(row, 6)),
                     ),
                 };
+                let cut = |start: usize, size: Option<u16>, most: usize| {
+                    let size = size.map_or(most, usize::from);
+                    let place = start..start.checked_add(size)?.min(end);
+                    node.get(place.clone()).map(|bytes| (place, bytes))
+                };
+                let key = cut(keys + usize::from(key), key_size, 16);
                 // An entry that has only a key.
                 if value == u16::MAX {
                     continue;
                 }
-                let cut = |start: usize, size: Option<u16>, most: usize| {
-                    let size = size.map_or(most, usize::from);
-                    node.get(start..start.checked_add(size)?.min(end))
-                };
-                let key = cut(keys + usize::from(key), key_size, 16);
                 let value = end.checked_sub(value.into());
                 let value = value.and_then(|value| cut(value, value_size, 16));
-                let (key, value) = key.zip(value).ok_or_else(damaged)?;
+                let ((key_at, key), (value_at, value)) = key.zip(value).ok_or_else(damaged)?;
+                used.extend([(key_at.start, key_at.end), (value_at.start, value_at.end)]);
                 match is_leaf {
                     true => each(key, value)?,
                     false if level == 0 || value.len() < 8 => return Err(damaged()),
-                    false => waiting.push((u64_at(value, 0), Some(level))),
+                    false => {
+                        self.aside.borrow_mut().add(&value[8..]);
+                        waiting.push((u64_at(value, 0), Some(level)));
+                    }
                 }
+            }
+            used.sort_unstable();
+            let mut at = 0;
+            for (from, to) in used {
+                let gap = node.get(at..from).unwrap_or_default();
+                let start = place * self.block + at as u64;
+                self.rest.borrow_mut().add(start, gap)?;
+                at = at.max(to);
             }
         }
         Ok(())
@@ -109,17 +150,76 @@ impl<'a> Container<'a> {
     /// The map whose head is in this block.
     fn map(&self, at: u64, newest: u64, out: &mut dyn Out) -> io::Result<Map> {
         let head = self.block(at)?;
-        let mut map = Map::new();
+        self.aside.borrow_mut().add(&head[88..]);
+        let mut map = Map::default();
         self.tree(u64_at(&head, 48), None, &mut |key, value| {
             let (number, time) = (u64_at(key, 0), u64_at(key, 8));
-            out.hold(64)?;
-            let known = map.entry(number).or_insert((0, 0));
+            out.hold(128)?;
+            let known = map.places.entry(number).or_insert((0, 0));
             if time <= newest && time >= known.0 {
+                if known.1 != 0 {
+                    map.old.push(known.1);
+                }
                 *known = (time, u64_at(value, 8));
+            } else {
+                map.old.push(u64_at(value, 8));
             }
             Ok(())
         })?;
         Ok(map)
+    }
+
+    /// The blocks that have a number, and that nothing led to.
+    fn lost(&self, map: &Map) -> io::Result<()> {
+        let seen = map.seen.borrow();
+        let lost = map
+            .places
+            .iter()
+            .filter(|(number, _)| !seen.contains(number));
+        let lost = lost.map(|(_, (_, place))| place).chain(&map.old);
+        for place in lost {
+            let block = self.block(*place)?;
+            self.rest.borrow_mut().add(place * self.block, &block)?;
+        }
+        Ok(())
+    }
+}
+
+impl Container<'_> {
+    /// A name in a place that can be larger.
+    fn word(&self, bytes: &[u8]) -> String {
+        let end = bytes.iter().position(|byte| *byte == 0);
+        let (word, rest) = bytes.split_at(end.unwrap_or(bytes.len()));
+        self.aside.borrow_mut().add(rest);
+        String::from_utf8_lossy(word).into_owned()
+    }
+
+    /// What an entry has besides the usual: first a list, then what is in it, each with
+    /// its kind. A kind that is there twice is none.
+    fn fields<'v>(&self, entry: &'v [u8], start: usize) -> io::Result<Vec<(u8, &'v [u8])>> {
+        let Some(list) = entry.get(start..).filter(|list| !list.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let count = usize::from(u16_at(list, 0));
+        let Some(mut rest) = list.get(4 + 4 * count..) else {
+            self.aside.borrow_mut().add(list);
+            return Ok(Vec::new());
+        };
+        let mut fields: Vec<(u8, &[u8])> = Vec::new();
+        self.meter.pay(count * count + 16)?;
+        for about in list[4..4 + 4 * count].as_chunks::<4>().0 {
+            let Some(field) = rest.get(..u16_at(about, 2).into()) else {
+                self.aside.borrow_mut().add(list);
+                break;
+            };
+            let end = field.len().next_multiple_of(8).min(rest.len());
+            self.aside.borrow_mut().add(&rest[field.len()..end]);
+            rest = &rest[end..];
+            let is_twice = fields.iter().any(|(kind, _)| *kind == about[0]);
+            fields.push((if is_twice { 0 } else { about[0] }, field));
+        }
+        self.aside.borrow_mut().add(rest);
+        Ok(fields)
     }
 }
 
@@ -142,7 +242,15 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     if !block.is_power_of_two() || !(4096..=64 << 10).contains(&block) {
         return Err(damaged());
     }
-    let container = Container { disk, meter, block };
+    // For the one that is read, and the second fork of it, and what is left.
+    out.hold(3 * Runs::MEMORY + Rest::MEMORY)?;
+    let container = Container {
+        disk,
+        meter,
+        block,
+        aside: RefCell::default(),
+        rest: RefCell::default(),
+    };
     let mut head = container.block(0)?;
     // The first block can be older than those that were written since.
     let (count, start) = (u32_at(&head, 104), u64_at(&head, 112));
@@ -162,21 +270,37 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Err(damaged());
     }
     let newest = u64_at(&head, 16);
-    // For the one that is read, and the second fork of it.
-    out.hold(3 * Runs::MEMORY)?;
+    // Numbers of the system, and room for more of them.
+    for part in [1000..1240, 1408..head.len()] {
+        container.aside.borrow_mut().add(&head[part]);
+    }
     starter(&container, u64_at(&head, 1272), out)?;
     let map = container.map(u64_at(&head, 160), newest, out)?;
     let volumes = head[184..184 + 800].as_chunks::<8>().0;
     let volumes = volumes.iter().map(|number| u64::from_le_bytes(*number));
     let volumes: Vec<u64> = volumes.filter(|number| *number != 0).collect();
     for number in &volumes {
-        let place = map.get(number).ok_or_else(damaged)?.1;
+        let place = map.place(*number)?;
         let about = container.block(place)?;
         if !about[32..].starts_with(b"APSB") {
             return Err(damaged());
         }
-        let name = about[704..960].split(|byte| *byte == 0).next();
-        let name = String::from_utf8_lossy(name.unwrap_or_default()).replace('/', ":");
+        let name = container.word(&about[704..960]).replace('/', ":");
+        // Numbers of blocks and of changes, which are never that large.
+        let is_number = |number: &[u8; 8]| is_empty(&number[5..]);
+        let start = match about[1056..1176].as_chunks().0.iter().all(is_number) {
+            true => 1176,
+            false => 1056,
+        };
+        container.aside.borrow_mut().add(&about[start..]);
+        // The programs that wrote to it, each with two numbers. What is left of a longer
+        // name is behind the end of it.
+        for program in about[272..704].as_chunks::<48>().0 {
+            let is_text = |byte: &u8| matches!(byte, 0 | b' '..=b'~');
+            if !program[..32].iter().all(is_text) {
+                container.aside.borrow_mut().add(program);
+            }
+        }
         // Only if there are more of them, as with parts of a disk that have none.
         let top = match volumes.len() {
             1 => String::new(),
@@ -201,6 +325,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         }
         volume(&container, &about, newest, &top, out)?;
     }
+    container.lost(&map)?;
+    parts(&container.aside.borrow(), "(records)", out);
+    let rest = container.rest.take();
+    rest.show(disk, "(records) (unused)", out);
     let end = u64_at(&head, 40).saturating_mul(block);
     super::behind(disk, end, out)
 }
@@ -214,13 +342,20 @@ fn starter(container: &Container, at: u64, out: &mut dyn Out) -> io::Result<()> 
     let rows = about[176..].as_chunks::<16>().0;
     let rows = rows.get(..u32_at(&about, 44) as usize);
     let rows = rows.filter(|_| about[32..].starts_with(b"JSDR"));
+    let rows = rows.ok_or_else(damaged)?;
+    container.aside.borrow_mut().add(&about[48..176]);
+    container
+        .aside
+        .borrow_mut()
+        .add(&about[176 + 16 * rows.len()..]);
     let mut places = Runs::default();
-    for row in rows.ok_or_else(damaged)? {
+    for row in rows {
         let place = |at| u64_at(row, at).checked_mul(container.block);
         let (at, size) = place(0).zip(place(8)).ok_or_else(damaged)?;
         places.add(Some(at), size)?;
     }
     let size = u32_at(&about, 40).into();
+    super::slack(container.disk, &places, size, "(start)", out)?;
     out.file("(start)", &mut Pieces::new(container.disk, places, size));
     Ok(())
 }
@@ -269,18 +404,49 @@ fn volume(
     };
     let mut folders: HashMap<u64, (u64, String)> = HashMap::new();
     let mut names = Vec::new();
+    // Names that are there once more: of what, and in which folder if that is said.
+    let mut again: Vec<(u64, Option<u64>, String)> = Vec::new();
+    let aside = |bytes: Option<&[u8]>| {
+        container.aside.borrow_mut().add(bytes.unwrap_or_default());
+    };
+    // Something that is longer than it should be is shown as a whole too, since what is
+    // hidden could begin in front of that.
+    let behind = |bytes: &[u8], known: usize| {
+        let rest = bytes.get(known..).unwrap_or_default();
+        if !is_empty(rest) {
+            aside(Some(rest));
+            aside(Some(bytes));
+        }
+    };
     container.tree(u64_at(about, 136), Some(&map), &mut |key, value| {
         let number = u64_at(key, 0) & ((1 << 60) - 1);
-        let name = |from: usize, length: usize| {
-            let name = key.get(from..).and_then(|name| name.get(..length));
-            let name = name.ok_or_else(damaged)?;
-            let end = name.iter().position(|byte| *byte == 0);
-            let name = &name[..end.unwrap_or(length)];
-            io::Result::Ok(String::from_utf8_lossy(name).replace('/', ":"))
+        // A name in a key ends it, and one in a value does too.
+        let named = |bytes: &[u8], from: usize, length: usize| {
+            behind(bytes, from + length);
+            let name = bytes.get(from..).and_then(|name| name.get(..length));
+            let name = container.word(name.ok_or_else(damaged)?);
+            io::Result::Ok(name.replace('/', ":"))
         };
+        let name = |from: usize, length: usize| named(key, from, length);
         out.hold((ENTRY + key.len()) as u64)?;
         match u64_at(key, 0) >> 60 {
             3 => {
+                behind(key, 8);
+                aside(value.get(82..84));
+                for (kind, field) in container.fields(value, 92)? {
+                    let is_known = match (kind, field.len()) {
+                        (4, length) => {
+                            again.push((number, None, named(field, 0, length)?));
+                            true
+                        }
+                        (3 | 14, 4) | (7, 32) | (8, 40) | (11, 16) => true,
+                        (1 | 2 | 5 | 10 | 13 | 15 | 16, 8) => true,
+                        _ => false,
+                    };
+                    if !is_known {
+                        aside(Some(field));
+                    }
+                }
                 let file = File {
                     contents: u64_at(value, 8),
                     mode: u16_at(value, 80) & 0o170_000,
@@ -293,17 +459,45 @@ fn volume(
                 let name = name(10, u16_at(key, 8).into())?;
                 let content = match u16_at(value, 0) & 1 {
                     0 => {
+                        let length = usize::from(u16_at(value, 2));
                         let content = value.get(4..).unwrap_or_default();
-                        let content = content.get(..u16_at(value, 2).into());
+                        let content = content.get(..length);
+                        behind(value, 4 + length);
                         out.hold(value.len() as u64)?;
                         Value::Here(content.ok_or_else(damaged)?.to_vec())
                     }
-                    _ => Value::There(u64_at(value, 4), u64_at(value, 12)),
+                    _ => {
+                        behind(value, 52);
+                        Value::There(u64_at(value, 4), u64_at(value, 12))
+                    }
                 };
                 let list = volume.attributes.entry(number).or_default();
                 list.push((name, content));
             }
+            // One of the names of a file that has more of them.
+            5 => {
+                behind(key, 16);
+                let name = named(value, 10, u16_at(value, 8).into())?;
+                again.push((number, Some(u64_at(value, 0)), name));
+            }
+            // How many files have these contents.
+            6 => {
+                behind(key, 8);
+                behind(value, 4);
+            }
+            // How they are encrypted. Without a password they aren't.
+            7 => {
+                behind(key, 8);
+                behind(value, 24);
+            }
             8 => {
+                behind(key, 16);
+                behind(value, 24);
+                // The key that they are encrypted with has the same number.
+                let encrypted = u64_at(value, 16);
+                if encrypted != number {
+                    aside(value.get(16..24));
+                }
                 let size = u64_at(value, 0) & ((1 << 56) - 1);
                 let pieces = volume.extents.entry(number).or_default();
                 let piece = pieces.insert(u64_at(key, 8), (u64_at(value, 8), size));
@@ -316,15 +510,56 @@ fn volume(
                     true => name(12, (u32_at(key, 8) & 0x3ff) as usize)?,
                     false => name(10, u16_at(key, 8).into())?,
                 };
+                for (kind, field) in container.fields(value, 18)? {
+                    if (kind, field.len()) != (1, 8) {
+                        aside(Some(field));
+                    }
+                }
                 match u16_at(value, 16) & 15 {
                     4 => _ = folders.insert(u64_at(value, 0), (number, name)),
                     _ => names.push((number, name, u64_at(value, 0))),
                 }
             }
-            _ => {}
+            // How much is in a folder.
+            10 => {
+                behind(key, 8);
+                behind(value, 32);
+            }
+            // To which file one of its names belongs.
+            12 => {
+                behind(key, 8);
+                behind(value, 8);
+            }
+            _ => {
+                behind(key, 8);
+                aside(Some(value));
+            }
         }
         Ok(())
     })?;
+    container.lost(&map)?;
+    {
+        // The folder on top of all has a name that is in no folder.
+        let known = folders
+            .iter()
+            .map(|(number, (above, name))| (*number, *above, &name[..]));
+        let known = known.chain(
+            names
+                .iter()
+                .map(|(above, name, number)| (*number, *above, &name[..])),
+        );
+        let known: HashSet<(u64, u64, &str)> = known.collect();
+        let without: HashSet<(u64, &str)> = known.iter().map(|(n, _, name)| (*n, *name)).collect();
+        for (number, above, name) in &again {
+            let is_known = match above {
+                Some(above) => known.contains(&(*number, *above, name)),
+                None => without.contains(&(*number, name)) || *number == ROOT && name == "root",
+            };
+            if !is_known {
+                aside(Some(name.as_bytes()));
+            }
+        }
+    }
     let mut shown = HashSet::from([ROOT]);
     volume.show_attributes(ROOT, top.trim_end_matches('/'), out)?;
     for (number, (above, name)) in &folders {
@@ -439,8 +674,17 @@ impl<'a> Volume<'a, '_> {
 
     fn give(&self, number: u64, size: u64, path: &str, out: &mut dyn Out) {
         match self.places(number, size) {
-            Ok(places) => out.file(path, &mut Pieces::new(self.container.disk, places, size)),
+            Ok(places) => {
+                self.slack(&places, size, path, out);
+                out.file(path, &mut Pieces::new(self.container.disk, places, size));
+            }
             Err(_) => out.missed(path, BROKEN),
+        }
+    }
+
+    fn slack(&self, places: &Runs, size: u64, path: &str, out: &mut dyn Out) {
+        if super::slack(self.container.disk, places, size, path, out).is_err() {
+            out.missed(path, BROKEN);
         }
     }
 
@@ -465,7 +709,7 @@ impl<'a> Volume<'a, '_> {
                 show_attribute(path, name, bytes.clone(), out);
             }
             Value::There(number, size) => {
-                self.give(*number, *size, &super::attribute_name(path, name), out);
+                self.give(*number, *size, &attribute_name(path, name), out);
             }
         }
         Ok(())
@@ -496,6 +740,7 @@ impl<'a> Volume<'a, '_> {
                         Value::There(number, size) => match self.places(*number, *size) {
                             Ok(places) => {
                                 let disk = self.container.disk;
+                                self.slack(&places, *size, path, out);
                                 link(path, &mut Pieces::new(disk, places, *size), out)?;
                             }
                             Err(_) => out.missed(path, BROKEN),
@@ -534,18 +779,23 @@ impl<'a> Volume<'a, '_> {
         out: &mut dyn Out,
     ) -> io::Result<()> {
         let disk = self.container.disk;
-        let spread = |number: u64, size: u64| -> io::Result<Spread> {
-            Ok(Spread::new(disk, self.places(number, size)?, size))
+        let spread = |number: u64, size: u64, out: &mut dyn Out| -> io::Result<Spread> {
+            let places = self.places(number, size)?;
+            self.slack(&places, size, &format!("{path} (packed)"), out);
+            Ok(Spread::new(disk, places, size))
         };
         let meter = &self.container.meter;
         let about = match about {
             Value::Here(bytes) => bytes.clone(),
-            Value::There(number, size) => {
-                bytes(&spread(*number, *size)?, 0, (*size).min(1 << 20), meter)?
-            }
+            Value::There(number, size) => bytes(
+                &spread(*number, *size, out)?,
+                0,
+                (*size).min(1 << 20),
+                meter,
+            )?,
         };
         let fork = match fork {
-            Some(Value::There(number, size)) => spread(*number, *size)?,
+            Some(Value::There(number, size)) => spread(*number, *size, out)?,
             // One that is this small has nothing of the file.
             Some(Value::Here(bytes)) => {
                 out.file(&format!("{path}/{}", apple::FORK), &mut &bytes[..]);
@@ -556,6 +806,9 @@ impl<'a> Volume<'a, '_> {
         let used = match apple::open(&about, fork.clone(), meter)? {
             Ok(mut opened) => {
                 out.file(path, &mut opened.content);
+                if !is_empty(opened.about) {
+                    out.file(&attribute_name(path, apple::PACKED), &mut opened.about);
+                }
                 opened.used
             }
             Err(reason) => {

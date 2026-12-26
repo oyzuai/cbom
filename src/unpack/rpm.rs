@@ -223,7 +223,7 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
     out.hold(compress::needs(kind, &head))?;
     let mut files = files.with_aside();
     payload(&header, &mut files, out)?;
-    super::aside(&files.aside(), out);
+    super::aside(&files.aside(), "", out);
     if let Some(mut rest) = files.rest()? {
         out.file(super::BEHIND, &mut rest);
     }

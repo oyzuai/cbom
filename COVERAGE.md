@@ -400,9 +400,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   checked, so a change there isn't noticed. What is in them is read as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
-- What was deleted from a file system, what stands behind the end of a file in
-  its last block, and the extended attributes that a tar has of its files, are
-  not looked at.
+- What was deleted from a file system, such as in blocks that no file has, is not
+  looked at. Nor is what APFS keeps of older states of the disk, and of which
+  blocks are free. What stands behind the end of a file in its last block is
+  looked at in the file systems of macOS only.
+- The extended attributes that a tar has of its files are not looked at.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program,
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.
@@ -415,5 +417,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.
-- Up to 64 bytes that a compressed file tells every reader to skip, such as a short
-  comment, are skipped without saying so.
+- Times, sums, numbers and names that a file system, an image or a compressed file
+  has of its parts are not files, and nothing says that they weren't read. None
+  is longer than 32 bytes but for the names.

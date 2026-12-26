@@ -38,7 +38,7 @@ mod xar;
 mod xml;
 
 use crate::{Budget, SPENT};
-use disk::{Disk, Part, Pieces};
+use disk::{Disk, Part, Pieces, Runs, Spread};
 use std::{
     io::{self, Read},
     rc::Rc,
@@ -322,6 +322,23 @@ fn behind(disk: &dyn Disk, at: u64, out: &mut dyn Out) -> io::Result<()> {
     Ok(())
 }
 
+/// What stands behind the end of a file, in the last of its blocks or in more of them.
+fn slack(
+    disk: &dyn Disk,
+    places: &Runs,
+    size: u64,
+    path: &str,
+    out: &mut dyn Out,
+) -> io::Result<()> {
+    let places = places.behind(size);
+    let size = places.size();
+    let rest = Spread::new(disk, places, size);
+    if has_content(&rest, 0, &out.meter())? {
+        out.file(&format!("{path} {BEHIND}"), &mut Pieces::whole(&rest));
+    }
+    Ok(())
+}
+
 /// What comes before it, which belongs to nobody. Machines start from there.
 fn before(disk: &dyn Disk, end: u64, out: &mut dyn Out) -> io::Result<()> {
     let start = Part::new(disk, 0, end);
@@ -363,13 +380,51 @@ fn zlib(packed: &[u8], size: u64) -> io::Result<Vec<u8>> {
     }
 }
 
-/// What a stream says besides what is packed in it.
-pub fn aside(aside: &compress::Aside, out: &mut dyn Out) {
+/// Parts that are shorter than this are looked at together too.
+const SHORT: usize = 1 << 10;
+
+/// What a stream says besides what is packed in it. `file` is what the whole is called.
+pub fn aside(aside: &compress::Aside, file: &str, out: &mut dyn Out) {
+    // The usual name is that of the file before it was packed.
+    let file = file.rsplit('/').next().unwrap_or_default();
+    let before = file.rsplit_once('.').map_or(file, |(name, _)| name);
+    let is_usual = |name: &[u8]| {
+        let name = name.strip_prefix(before.as_bytes());
+        name.is_some_and(|rest| rest.is_empty() || rest == b".tar")
+    };
+    for (index, name) in aside
+        .names
+        .iter()
+        .filter(|name| !is_usual(name))
+        .enumerate()
+    {
+        let path = match index {
+            0 => "(aside)/name".to_owned(),
+            _ => format!("(aside)/name {}", index + 1),
+        };
+        // The bytes themselves if they aren't one.
+        let known = text(name);
+        match known.contains(char::is_control) {
+            true => out.file(&path, &mut &name[..]),
+            false => out.file(&path, &mut known.as_bytes()),
+        }
+    }
+    parts(aside, "(aside)", out);
+}
+
+/// Show each of these parts, and those that are short once more in a row, since somebody
+/// could have cut something.
+fn parts(aside: &compress::Aside, name: &str, out: &mut dyn Out) {
     for (index, part) in aside.parts.iter().enumerate() {
-        out.file(&format!("(aside)/{}", index + 1), &mut &part[..]);
+        out.file(&format!("{name}/{}", index + 1), &mut &part[..]);
+    }
+    let short = aside.parts.iter().filter(|part| part.len() < SHORT);
+    let short: Vec<&[u8]> = short.map(|part| &part[..]).collect();
+    if short.len() > 1 {
+        out.file(&format!("{name}/all"), &mut &short.concat()[..]);
     }
     if aside.is_cut {
-        out.missed("(aside)", "has more than is kept of what isn't packed");
+        out.missed(name, "has more than is kept of what nothing reads");
     }
 }
 

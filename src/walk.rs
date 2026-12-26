@@ -552,7 +552,7 @@ impl Walk<'_, '_> {
             let aside = inner.aside();
             let rest = inner.rest();
             self.held -= needs;
-            unpack::aside(&aside, &mut Files::new(self, path, depth));
+            unpack::aside(&aside, path, &mut Files::new(self, path, depth));
             read?;
             if let Some(mut rest) = rest? {
                 self.inner(path, unpack::BEHIND, None, &mut rest, depth);

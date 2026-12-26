@@ -12,7 +12,7 @@ use super::{
 use crate::crypto::base64;
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::{self, Read},
     rc::Rc,
 };
@@ -65,7 +65,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Ok(());
     }
     if !is_foot(&foot) {
-        out.file("(end)", &mut &foot[..]);
+        // Without its mark, or it would be an image too.
+        out.file("(end)", &mut &foot[8..]);
     }
     let (start, list) = (big64(&foot, 24), (big64(&foot, 216), big64(&foot, 224)));
     if list.1 == 0 || list.1 > MAX_LIST {
@@ -80,13 +81,28 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let list = bytes(disk, list.0, list.1, &out.meter())?;
     out.file("(list)", &mut &list[..]);
     let mut chunks = Vec::new();
+    let mut settings = HashMap::new();
     resources(
         &String::from_utf8_lossy(&list),
         out,
         &mut |kind, name, data, out| match kind {
-            "blkx" => part(&data, start, &mut chunks, name, out),
-            "cSum" | "plst" | "size" | "uuid" if is_setting(&data) => Ok(()),
+            "blkx" => {
+                let (is_known, rest) = part(&data, start, &mut chunks, out)?;
+                let path = format!("(resources)/blkx/{name}");
+                if !is_known {
+                    out.file(&path, &mut &data[..]);
+                }
+                if !super::is_empty(rest) {
+                    out.file(&format!("{path} {}", super::BEHIND), &mut &rest[..]);
+                }
+                Ok(())
+            }
             _ => {
+                let count: &mut usize = settings.entry(kind.to_owned()).or_default();
+                *count += 1;
+                if is_setting(kind, &data, *count) {
+                    return Ok(());
+                }
                 out.file(&format!("(resources)/{kind}/{name}"), &mut &data[..]);
                 Ok(())
             }
@@ -135,17 +151,34 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
 
 /// Whether it has nothing but what is known: places, and two sums with their sizes.
 fn is_foot(foot: &[u8]) -> bool {
-    let sum = |at: usize| {
-        let size = big32(foot, at + 4).div_ceil(8).min(128) as usize;
-        super::is_empty(&foot[at + 8 + size..at + 136])
-    };
     let is_empty = |from: usize, to: usize| super::is_empty(&foot[from..to]);
-    sum(80) && sum(352) && is_empty(232, 296) && is_empty(312, 352) && is_empty(500, 512)
+    is_sum(&foot[80..216])
+        && is_sum(&foot[352..488])
+        && is_empty(232, 296)
+        && is_empty(312, 352)
+        && is_empty(500, 512)
 }
 
-/// Sums and settings of the image itself are a few numbers between many zeros.
-fn is_setting(data: &[u8]) -> bool {
-    data.iter().filter(|byte| **byte != 0).count() <= 32
+/// Its kind and its size in bits, and room for the largest one. All programs of today
+/// write a CRC-32, or nothing.
+fn is_sum(sum: &[u8]) -> bool {
+    match (big32(sum, 0), big32(sum, 4)) {
+        (0, 0) => super::is_empty(sum),
+        (2, 32) => super::is_empty(&sum[12..]),
+        _ => false,
+    }
+}
+
+/// The number that a disk image has for itself, and settings of the image, which are a few
+/// numbers between many zeros. There is one of each, but for the sums of the parts.
+fn is_setting(kind: &str, data: &[u8], count: usize) -> bool {
+    let has_most = |most: usize| data.iter().filter(|byte| **byte != 0).count() <= most;
+    match kind {
+        "cSum" => data.len() == 10 && count <= 128,
+        "uuid" => data.len() == 16 && count == 1,
+        "plst" | "size" => has_most(12) && count == 1,
+        _ => false,
+    }
 }
 
 /// Takes a value of the list: the key it is in, its own key, and itself.
@@ -230,27 +263,37 @@ struct Chunk {
     how: How,
 }
 
-/// The chunks of one part of the disk, whose bytes start from there in the file.
-fn part(
-    list: &[u8],
+/// The chunks of one part of the disk, whose bytes start from there in the file. Returns
+/// whether there was nothing else in the list, and what stands behind the end of it.
+fn part<'a>(
+    list: &'a [u8],
     from: u64,
     all: &mut Vec<Chunk>,
-    name: &str,
     out: &mut dyn Out,
-) -> io::Result<()> {
-    if !list.starts_with(b"mish") {
+) -> io::Result<(bool, &'a [u8])> {
+    if !list.starts_with(b"mish") || list.len() < 204 {
         return Err(damaged());
     }
     let (first, base) = (big64(list, 8), big64(list, 24));
     let count = big32(list, 200) as usize;
-    let rows = list.get(204..).unwrap_or_default().as_chunks::<40>().0;
+    let rows = list[204..].as_chunks::<40>().0;
     if count > rows.len() {
         return Err(damaged());
     }
     out.hold(96 * count as u64)?;
-    let mut used = 0;
+    let mut is_known =
+        big32(list, 4) == 1 && super::is_empty(&list[40..64]) && is_sum(&list[64..200]);
+    let (mut used, mut end) = (0, 0);
+    // Where the packed bytes end that came last, which is written for what has none too.
+    let mut place = all
+        .last()
+        .map(|chunk| chunk.at.saturating_add(chunk.packed));
     for row in &rows[..count] {
         used += 1;
+        let (note, first_of, size) = (big32(row, 4), big64(row, 8), big64(row, 16));
+        let (at, packed) = (big64(row, 24), big64(row, 32));
+        let has_nothing = packed == 0
+            && (at == 0 || base.checked_add(at).and_then(|at| at.checked_add(from)) == place);
         let how = match big32(row, 0) {
             0 | 2 => How::Zeros,
             1 => How::Plain,
@@ -260,33 +303,40 @@ fn part(
             0x8000_0007 => How::Lzfse,
             0x8000_0008 => How::Xz,
             // Remarks, and the end.
-            0x7fff_fffe => continue,
-            u32::MAX => break,
+            kind @ (0x7fff_fffe | u32::MAX) => {
+                let is_note = matches!(&note.to_be_bytes(), b"\0\0\0\0" | b"+beg" | b"+end");
+                is_known &= is_note && first_of == end && size == 0 && has_nothing;
+                match kind {
+                    u32::MAX => break,
+                    _ => continue,
+                }
+            }
             _ => How::Unknown,
         };
         let chunk = || {
-            let start = first.checked_add(big64(row, 8))?.checked_mul(SECTOR)?;
-            let size = big64(row, 16).checked_mul(SECTOR)?;
+            let start = first.checked_add(first_of)?.checked_mul(SECTOR)?;
+            let size = size.checked_mul(SECTOR)?;
             start.checked_add(size).filter(|end| *end <= MAX_SIZE)?;
             Some(Chunk {
                 start,
                 size,
-                at: base.checked_add(big64(row, 24))?.checked_add(from)?,
-                packed: big64(row, 32),
+                at: base.checked_add(at)?.checked_add(from)?,
+                packed,
                 how,
             })
         };
         let chunk = chunk().ok_or_else(damaged)?;
+        is_known &= note == 0 && size > 0 && (how != How::Zeros || has_nothing);
+        end = first_of + size;
+        if how != How::Zeros {
+            place = Some(chunk.at.saturating_add(packed));
+        }
         if chunk.size > 0 {
             all.push(chunk);
         }
     }
     let rest = list.get(204 + 40 * used..).unwrap_or_default();
-    if !super::is_empty(rest) {
-        let name = format!("(resources)/blkx/{name} {}", super::BEHIND);
-        out.file(&name, &mut &rest[..]);
-    }
-    Ok(())
+    Ok((is_known && end > 0 && end == big64(list, 16), rest))
 }
 
 struct Chunks<'a> {

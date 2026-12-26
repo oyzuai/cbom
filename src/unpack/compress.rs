@@ -23,10 +23,8 @@ const MOST: u64 = 512 << 20;
 const BESIDES: u64 = 1 << 20;
 /// What a stream says besides what is packed is kept up to here.
 const MAX_ASIDE: usize = 512 << 10;
-/// Nothing that matters is as short as this: the notes of those who pack in parts are.
-const SHORT: usize = 64;
-/// No system has longer names.
-const LONG_NAME: usize = 255;
+/// What each of those takes besides its bytes.
+const PART: usize = 64;
 
 pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(match head {
@@ -141,6 +139,9 @@ pub fn open<'a, R: Read + 'a>(
         next: Some(Input::new(input)),
         has_failed: false,
         aside: None,
+        count: 0,
+        given: 0,
+        ends: None,
     })
 }
 
@@ -152,6 +153,8 @@ pub struct Input<R> {
     back: Vec<u8>,
     at: usize,
     input: io::BufReader<R>,
+    /// How much was taken from it by now.
+    taken: u64,
 }
 
 impl<R: Read> Input<R> {
@@ -160,6 +163,7 @@ impl<R: Read> Input<R> {
             back: Vec::new(),
             at: 0,
             input: io::BufReader::new(input),
+            taken: 0,
         }
     }
 
@@ -197,6 +201,7 @@ impl<R: Read> Input<R> {
     }
 
     fn give_back(&mut self, mut bytes: Vec<u8>) {
+        self.taken -= bytes.len() as u64;
         bytes.extend(&self.back[self.at..]);
         (self.back, self.at) = (bytes, 0);
     }
@@ -204,11 +209,14 @@ impl<R: Read> Input<R> {
 
 impl<R: Read> Read for Input<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.at == self.back.len() {
-            return self.input.read(into);
-        }
-        let count = (&self.back[self.at..]).read(into)?;
-        self.at += count;
+        let count = if self.at == self.back.len() {
+            self.input.read(into)?
+        } else {
+            let count = (&self.back[self.at..]).read(into)?;
+            self.at += count;
+            count
+        };
+        self.taken += count as u64;
         Ok(count)
     }
 }
@@ -222,6 +230,7 @@ impl<R: Read> BufRead for Input<R> {
     }
 
     fn consume(&mut self, count: usize) {
+        self.taken += count as u64;
         match self.at == self.back.len() {
             true => self.input.consume(count),
             false => self.at += count,
@@ -293,25 +302,101 @@ pub struct Streams<'a, R> {
     has_failed: bool,
     /// `None` if nobody is going to look at it.
     aside: Option<Aside>,
+    /// How many there were, and how much came out of them.
+    count: u64,
+    given: u64,
+    /// Where the stream that is read now ends, according to what was skipped in front of
+    /// it. That is only what it seems to be if this is right.
+    ends: Option<(u64, Vec<u8>)>,
 }
 
-/// What every unpacker skips: the comment and the extra field in the header of a gzip, and
-/// the frames that LZ4 and Zstandard have for anything.
+/// What every unpacker skips: the name, the comment and the extra field in the header of a
+/// gzip, and the frames that LZ4 and Zstandard have for anything.
 #[derive(Default)]
 pub struct Aside {
     pub parts: Vec<Vec<u8>>,
+    pub names: Vec<Vec<u8>>,
+    kept: usize,
     /// Whether there was more than is kept.
     pub is_cut: bool,
 }
 
 impl Aside {
-    fn add(&mut self, part: Vec<u8>) {
-        let kept: usize = self.parts.iter().map(Vec::len).sum();
-        match kept + part.len() > MAX_ASIDE {
-            true => self.is_cut = true,
-            false => self.parts.push(part),
+    /// Keep it, unless it is zeros.
+    pub fn add(&mut self, part: &[u8]) {
+        if !super::is_empty(part) && self.has_room(part) {
+            self.parts.push(part.to_vec());
         }
     }
+
+    fn add_name(&mut self, name: &[u8]) {
+        // Each part of a file that was packed in parts can have it.
+        if self.names.last().is_none_or(|last| last != name) && self.has_room(name) {
+            self.names.push(name.to_vec());
+        }
+    }
+
+    fn has_room(&mut self, part: &[u8]) -> bool {
+        let kept = self.kept + part.len() + PART;
+        self.is_cut |= kept > MAX_ASIDE;
+        if kept <= MAX_ASIDE {
+            self.kept = kept;
+        }
+        kept <= MAX_ASIDE
+    }
+}
+
+/// Where the list of the files in a gzip starts, which is what the extra field in the last
+/// header of an image layer says that can be read in parts (eStargz).
+fn stargz(extra: &[u8]) -> Option<u64> {
+    let place = extra.strip_prefix(b"SG\x16\0")?.strip_suffix(b"STARGZ")?;
+    let is_number = place.len() == 16 && place.iter().all(u8::is_ascii_hexdigit);
+    let place = std::str::from_utf8(place).ok().filter(|_| is_number)?;
+    u64::from_str_radix(place, 16).ok()
+}
+
+/// Whether this is the end of an image layer that can be read in parts (zstd:chunked). It
+/// says where two lists are, which come before it.
+fn is_chunked(part: &[u8], at: u64) -> bool {
+    let (numbers, []) = part.as_chunks::<8>() else {
+        return false;
+    };
+    let [numbers @ .., mark] = numbers else {
+        return false;
+    };
+    let number = |index: usize| numbers.get(index).map_or(0, |n| u64::from_le_bytes(*n));
+    let is_list = |place: usize| {
+        let end = number(place).checked_add(number(place + 1));
+        end.is_some_and(|end| end <= at)
+    };
+    let sizes = [number(2), number(6)];
+    numbers.len() == 7
+        && mark == b"GNUlInUx"
+        && number(3) == 1
+        && is_list(0)
+        && is_list(4)
+        && sizes.iter().all(|size| *size <= u32::MAX.into())
+}
+
+/// Whether this is the list of all frames before it, by their sizes, with which one can
+/// start to read in the middle.
+fn is_seek_table(part: &[u8], count: u64, packed: u64, size: u64) -> bool {
+    let Some((rows, [n0, n1, n2, n3, about, 0xb1, 0xea, 0x92, 0x8f])) = part.split_last_chunk()
+    else {
+        return false;
+    };
+    let row = match about {
+        0 => 8,
+        0x80 => 12,
+        _ => return false,
+    };
+    let sum = |at: usize| -> u64 {
+        let rows = rows.chunks_exact(row);
+        rows.map(|row| u64::from(super::disk::u32_at(row, at)))
+            .sum()
+    };
+    let stated = u64::from(u32::from_le_bytes([*n0, *n1, *n2, *n3]));
+    stated == count && rows.len() as u64 == count * row as u64 && (sum(0), sum(4)) == (packed, size)
 }
 
 impl<'a, R: Read + 'a> Streams<'a, R> {
@@ -326,24 +411,64 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         self.aside.take().unwrap_or_default()
     }
 
-    fn note(&mut self, part: Vec<u8>) -> io::Result<()> {
-        self.meter.pay(part.len())?;
-        if part.len() <= SHORT || super::is_empty(&part) {
-            return Ok(());
+    fn note(&mut self, part: &[u8]) -> io::Result<()> {
+        self.meter.pay(part.len() + PART)?;
+        if !super::is_empty(part) {
+            self.aside.as_mut().ok_or_else(damaged)?.add(part);
         }
-        self.aside.as_mut().ok_or_else(damaged)?.add(part);
         Ok(())
     }
 
-    fn note_header(&mut self, header: &flate2::GzHeader) -> io::Result<()> {
-        for part in [header.extra(), header.comment()].into_iter().flatten() {
-            self.note(part.to_vec())?;
+    /// `start` is where the header does.
+    fn note_header(&mut self, header: &flate2::GzHeader, start: u64) -> io::Result<()> {
+        match header.extra() {
+            // The size of this part, for whoever starts to read in the middle (BGZF).
+            Some(extra @ [b'B', b'C', 2, 0, low, high]) => {
+                let size = u64::from(u16::from_le_bytes([*low, *high])) + 1;
+                self.ends = Some((start + size, extra.to_vec()));
+            }
+            Some(extra) if stargz(extra).is_some_and(|at| at < start) => {}
+            Some(extra) => self.note(extra)?,
+            None => {}
         }
-        let name = header.filename().unwrap_or_default();
-        if name.len() > LONG_NAME || name.iter().any(u8::is_ascii_control) {
-            self.note(name.to_vec())?;
+        if let Some(comment) = header.comment() {
+            self.note(comment)?;
+        }
+        if let Some(name) = header.filename().filter(|name| !name.is_empty()) {
+            self.meter.pay(name.len() + PART)?;
+            self.aside.as_mut().ok_or_else(damaged)?.add_name(name);
         }
         Ok(())
+    }
+
+    /// A frame that is skipped, which ended here.
+    fn note_frame(&mut self, mark: u8, part: &[u8], at: u64) -> io::Result<()> {
+        // The size of the frame that comes next, for whoever unpacks many at once (pzstd).
+        if let (0x50, [n0, n1, n2, n3]) = (mark, part) {
+            let size = u64::from(u32::from_le_bytes([*n0, *n1, *n2, *n3]));
+            self.ends = Some((at + size, part.to_vec()));
+            return Ok(());
+        }
+        self.meter.pay(part.len())?;
+        let before = at - part.len() as u64 - 8;
+        let is_known = match mark {
+            0x50 => is_chunked(part, before),
+            0x5e => is_seek_table(part, self.count, before, self.given),
+            _ => false,
+        };
+        match is_known {
+            true => Ok(()),
+            false => self.note(part),
+        }
+    }
+
+    /// Whether the last stream ended where it was said to.
+    fn check_end(&mut self) -> io::Result<()> {
+        let at = self.next.as_ref().map_or(0, |input| input.taken);
+        match self.ends.take() {
+            Some((end, part)) if end != at => self.note(&part),
+            _ => Ok(()),
+        }
     }
 
     /// What follows the last stream. `None` if there is nothing, or if not all of the
@@ -363,6 +488,7 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
 
     /// Go on to the next stream. `false` if there is none.
     fn begin(&mut self) -> io::Result<bool> {
+        self.check_end()?;
         loop {
             let Some(input) = &mut self.next else {
                 return Ok(false);
@@ -393,10 +519,13 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 if !is_whole {
                     part.fill(1);
                 }
-                self.note(part)?;
+                let at = input.taken;
+                self.check_end()?;
+                self.note_frame(about[0], &part, at)?;
                 continue;
             }
             let Some(kind) = kind(head) else {
+                self.check_end()?;
                 return Ok(false);
             };
             let is_same = match self.kind {
@@ -404,6 +533,7 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 Some(known) => known == kind,
             };
             if !is_same || needs(kind, head) > self.needs {
+                self.check_end()?;
                 return Ok(false);
             }
             self.kind = Some(kind);
@@ -413,12 +543,14 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         let (Some(kind), Some(input)) = (self.kind, self.next.take()) else {
             return Ok(false);
         };
+        self.count += 1;
+        let start = input.taken;
         let kib = u32::try_from(self.needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
         self.now = Some(match kind {
             Kind::Gzip => {
                 let decoder = flate2::bufread::GzDecoder::new(input);
                 if let Some(header) = decoder.header() {
-                    self.note_header(header)?;
+                    self.note_header(header, start)?;
                 }
                 Box::new(decoder)
             }
@@ -456,6 +588,7 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
                 self.has_failed = count.is_err();
                 let count = count?;
                 if count > 0 {
+                    self.given += count as u64;
                     return Ok(count);
                 }
             }

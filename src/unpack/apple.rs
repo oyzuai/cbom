@@ -3,7 +3,7 @@
 
 use super::{
     damaged,
-    disk::{array, bytes, u32_at, u64_at, Disk, Part, Spread},
+    disk::{array, bytes, has, u32_at, u64_at, Disk, Part, Spread},
     lzfse, Meter, Out,
 };
 use std::io::{self, Read};
@@ -25,18 +25,25 @@ enum How {
     Lzfse,
 }
 
+/// What ends the second fork of a file that Apple's programs pack: a list of resources,
+/// of which there is one.
+const LIST: [u8; 50] = *b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\
+    \0\x1c\0\x32\0\0cmpf\0\0\0\x0a\0\x01\xff\xff\0\0\0\0\0\0\0\0";
+
 /// A file, and from where to where the second fork has something of it.
-pub struct Opened<'a> {
+pub struct Opened<'a, 'b> {
     pub content: Box<dyn Read + 'a>,
     pub used: Vec<(u64, u64)>,
+    /// What the attribute has besides.
+    pub about: &'b [u8],
 }
 
 /// The file, if this is known. `fork` is needed for all but the smallest.
-pub fn open<'a>(
-    about: &[u8],
+pub fn open<'a, 'b>(
+    about: &'b [u8],
     fork: Spread<'a>,
     meter: &Meter,
-) -> io::Result<Result<Opened<'a>, &'static str>> {
+) -> io::Result<Result<Opened<'a, 'b>, &'static str>> {
     if !about.starts_with(b"fpmc") {
         return Err(damaged());
     }
@@ -69,8 +76,11 @@ pub fn open<'a>(
         return Ok(Ok(Opened {
             content: Box::new(blocks),
             used: Vec::new(),
+            about: &[],
         }));
     }
+    // Of the list of blocks only as many are looked at as the file has.
+    let needed = size.div_ceil(BLOCK as u64);
     let fork = &blocks.fork;
     let mut used = Vec::new();
     blocks.places = match kind {
@@ -80,11 +90,10 @@ pub fn open<'a>(
             let start = u64::from(u32::from_be_bytes(head)) + 4;
             let count = u64::from(u32::from_le_bytes(array(fork, start)?));
             let table = table(fork, start + 4, 8 * count, meter)?;
-            used.extend([(0, 16), (start - 4, start + 4 + 8 * count)]);
-            // What a list of resources takes that says that there is this one.
-            let list = [4, 12].map(|at| array(fork, at).map(u32::from_be_bytes));
-            if let [Ok(at), Ok(size @ ..=50)] = list {
-                used.push((at.into(), u64::from(at) + u64::from(size)));
+            used.extend([(0, 16), (start - 4, start + 4 + 8 * count.min(needed))]);
+            let list = u32::from_be_bytes(array(fork, 4)?).into();
+            if has(fork, list, &LIST) {
+                used.push((list, list + LIST.len() as u64));
             }
             let entries = table.as_chunks::<8>().0.iter();
             let place = |entry: &[u8; 8]| (start + u64::from(u32_at(entry, 0)), u32_at(entry, 4));
@@ -96,7 +105,7 @@ pub fn open<'a>(
         _ => {
             let first = u32::from_le_bytes(array(fork, 0)?);
             let table = table(fork, 0, first.into(), meter)?;
-            used.push((0, first.into()));
+            used.push((0, u64::from(first).min(4 * (needed + 1))));
             let ends: Vec<u32> = table
                 .as_chunks()
                 .0
@@ -111,16 +120,16 @@ pub fn open<'a>(
             places
         }
     };
-    let count = size.div_ceil(BLOCK as u64);
-    if count > blocks.places.len() as u64 {
+    if needed > blocks.places.len() as u64 {
         return Err(damaged());
     }
-    blocks.places.truncate(count as usize);
+    blocks.places.truncate(needed as usize);
     let places = blocks.places.iter();
     used.extend(places.map(|(at, size)| (*at, at.saturating_add(*size))));
     Ok(Ok(Opened {
         content: Box::new(blocks),
         used,
+        about: about.get(16..).unwrap_or_default(),
     }))
 }
 
@@ -210,7 +219,7 @@ fn unpacked(packed: &[u8], size: usize, how: How, meter: &Meter) -> io::Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Budget;
+    use crate::{unpack::disk::Runs, Budget};
     use std::rc::Rc;
 
     #[test]
@@ -230,5 +239,57 @@ mod tests {
             assert_eq!(block(b"\0\0").unwrap(), b"hello");
             assert!(block(b"key").is_err());
         }
+    }
+
+    /// Lists that are longer than the file, and an attribute that is.
+    #[test]
+    fn a_compressed_file_has_nothing_besides() {
+        let meter = Meter::new(&Rc::new(Budget::new(1 << 20)));
+        let packed = b"\xffhello";
+        let secret = [7; 8];
+        let opened = |kind: u8, fork: Vec<u8>, more: &[u8]| {
+            let about = [&b"fpmc"[..], &[kind, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0], more].concat();
+            let size = fork.len() as u64;
+            let bytes = &fork[..];
+            let fork = Spread::new(&bytes, Runs::one(0, size), size);
+            let mut opened = open(&about, fork, &meter).unwrap().unwrap();
+            let mut content = Vec::new();
+            opened.content.read_to_end(&mut content).unwrap();
+            assert_eq!(content, b"hello");
+            opened.used.sort_unstable();
+            (opened.used, opened.about.to_vec())
+        };
+        // One block, and another one that nothing asks for.
+        let fork = [&[12, 0, 0, 0, 18, 0, 0, 0, 7, 7, 7, 7][..], packed].concat();
+        assert_eq!(opened(12, fork, b""), (vec![(0, 8), (12, 18)], vec![]));
+
+        let resource = |list: &[u8]| {
+            let inner = [&[2, 0, 0, 0, 20, 0, 0, 0, 6, 0, 0, 0][..], &secret, packed].concat();
+            let size = inner.len() as u8;
+            let head = [
+                0,
+                0,
+                0,
+                16,
+                0,
+                0,
+                0,
+                20 + size,
+                0,
+                0,
+                0,
+                4 + size,
+                0,
+                0,
+                0,
+                50,
+            ];
+            [&head[..], &[0, 0, 0, size], &inner, list].concat()
+        };
+        let (used, about) = opened(4, resource(&LIST), &secret);
+        assert_eq!(used, [(0, 16), (16, 32), (40, 46), (46, 96)]);
+        assert_eq!(about, secret);
+        let (used, _) = opened(4, resource(&[7; 50]), b"");
+        assert_eq!(used, [(0, 16), (16, 32), (40, 46)]);
     }
 }

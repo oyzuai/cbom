@@ -7,14 +7,15 @@ use super::{
     compress::{self, TOO_MUCH},
     damaged,
     disk::{self, array, bytes, has, Disk, Pieces, Runs},
-    link, signature,
+    link, parts, signature,
     tree::BROKEN,
     used::outside,
     xml::{value, Part, Xml},
-    zlib, Out, BEHIND,
+    zlib, Out, BEHIND, SHORT,
 };
 use crate::{crypto::base64, shortened};
 use flate2::bufread::ZlibDecoder;
+use sha2::Digest;
 use std::io::{self, BufRead, Read};
 
 /// Of the list, once it is unpacked.
@@ -45,8 +46,6 @@ struct File {
 /// Nothing that the list says of a file is longer, but for the tags that are `LONG`.
 const MAX_WORD: usize = 128;
 const LONG: [&str; 4] = ["name", "link", "X509Certificate", "SignatureValue"];
-/// The digest of the list is no longer than this.
-const MAX_DIGEST: u64 = 64;
 
 pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let head: [u8; 28] = array(disk, 0)?;
@@ -71,6 +70,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     // What the tags are in that are open now.
     let mut open: Vec<&str> = Vec::new();
     let (mut signatures, mut others) = (0, 0);
+    // Of the list. There is one.
+    let (mut has_digest, mut digests) = (false, compress::Aside::default());
     let mut words = String::new();
     let mut encoded = false;
     for part in Xml::new(&text) {
@@ -93,6 +94,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                                     "(signature)/{}",
                                     value(about, "style").unwrap_or("unknown")
                                 ),
+                            },
+                            how: match name {
+                                "checksum" => value(about, "style").unwrap_or_default().to_owned(),
+                                _ => String::new(),
                             },
                             ..File::default()
                         });
@@ -129,13 +134,23 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 if matches!(name, "file" | "ea")
                     || matches!(name, "checksum" | "signature" | "x-signature") && open.len() == 2
                 {
-                    let file = files.pop().ok_or_else(damaged)?;
+                    let mut file = files.pop().ok_or_else(damaged)?;
                     if let Some(at) = file.at {
                         let at = start.checked_add(at).ok_or_else(damaged)?;
                         out.hold(32)?;
                         used.push((at, at.saturating_add(file.packed)));
-                        // The digest of the list is no file.
-                        if name != "checksum" || file.packed > MAX_DIGEST {
+                        // The digest of the list is no file, if it is that.
+                        let is_digest = name == "checksum" && {
+                            let digest = digest(&file.how, &list).filter(|_| !has_digest);
+                            file.how.clear();
+                            digest.is_some_and(|digest| {
+                                file.packed == digest.len() as u64 && has(disk, at, &digest)
+                            })
+                        };
+                        has_digest |= is_digest;
+                        if name == "checksum" && !is_digest && file.packed < SHORT as u64 {
+                            digests.add(&bytes(disk, at, file.packed, &meter)?);
+                        } else if !is_digest {
                             let path = match name {
                                 "ea" => {
                                     let (of, above) = files.split_last().ok_or_else(damaged)?;
@@ -200,7 +215,18 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     if !open.is_empty() {
         return Err(damaged());
     }
+    parts(&digests, "(checksum)", out);
     outside(disk, used, "unused", out)
+}
+
+/// Of the packed list, in one of the ways that macOS knows.
+fn digest(how: &str, list: &[u8]) -> Option<Vec<u8>> {
+    Some(match how {
+        "sha1" => sha1::Sha1::digest(list).to_vec(),
+        "sha256" => sha2::Sha256::digest(list).to_vec(),
+        "sha512" => sha2::Sha512::digest(list).to_vec(),
+        _ => return None,
+    })
 }
 
 fn path(above: &[File], file: &File, out: &mut dyn Out) -> io::Result<String> {

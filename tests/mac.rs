@@ -167,10 +167,210 @@ fn a_list_cannot_hide_a_file() {
     let end = image.len() - 512;
     image[end + 240..end + 272].fill(7);
     is_reported("a.dmg", &image, "!/(end)");
+    assert!(!unread(&scan("a.dmg", &image)).contains("(end)!/"));
 
     let text = std::str::from_utf8(certificate).unwrap();
     let remark = xar(&format!("<xar><!-- {text} --><toc></toc></xar>"));
     has_certificate("a.pkg", &remark, "!/(list)");
+}
+
+fn number(bytes: &[u8], at: usize) -> usize {
+    u32::from_be_bytes(*bytes[at..].first_chunk().unwrap()) as usize
+}
+
+/// No part of these is free for anybody to write to, and none is skipped.
+#[test]
+fn what_a_file_system_has_besides_files_is_shown() {
+    const HEAD: usize = 1024;
+    const BLOCK: usize = 4096;
+    let secret = &[7; 8];
+    let find = |bytes: &[u8], what: &[u8]| {
+        let found = bytes.windows(what.len()).position(|window| window == what);
+        found.unwrap()
+    };
+
+    let hfs = image("links.hfs");
+    let before = unread(&scan("a.hfs", &hfs));
+    let start = |fork: usize| number(&hfs, HEAD + fork + 16) * BLOCK;
+    let (catalog, attributes) = (start(272), start(352));
+    let leaf = catalog + BLOCK;
+    let count = usize::from(u16::from_be_bytes([hfs[leaf + 10], hfs[leaf + 11]]));
+    // The first entry is a folder, whose key comes first.
+    let folder = leaf + 14 + 2 + usize::from(hfs[leaf + 15]);
+    assert_eq!(hfs[folder..folder + 2], [0, 1]);
+    let end = hfs.len();
+    for (at, place) in [
+        (catalog + 60, "(catalog) (unused)"),
+        (catalog + 120, "(catalog) (unused)"),
+        (leaf + BLOCK - 2 * count - 2 - 8, "(catalog) (unused)"),
+        (attributes + 120, "(attributes) (unused)"),
+        (find(&hfs, b"Text.") + 100, " (behind the end)"),
+        (folder + 80, "(records)/1"),
+        (HEAD + 600, "(head)"),
+        (end - 300, "(end)"),
+        (end - 900, "(end)/head"),
+    ] {
+        assert!(!before.contains(place), "{place}: {before}");
+        is_reported("a.hfs", &changed(hfs.clone(), at, secret), place);
+    }
+    // One that says of itself that it has more than fits in it.
+    let broken = changed(hfs.clone(), catalog + 10, &[7, 7]);
+    is_reported("a.hfs", &broken, "(catalog) (unused)");
+    assert!(!unread(&scan("a.hfs", &broken)).contains("damaged"));
+
+    // The same in the head and in its copy.
+    let both = |at: usize, to: &[u8]| {
+        let first = changed(hfs.clone(), HEAD + at, to);
+        changed(first, end - HEAD + at, to)
+    };
+    // Pieces of a file behind the last one.
+    is_reported("a.hfs", &both(472, secret), "(records)/1");
+    // Which blocks are used, according to what isn't about that at all.
+    let mut fork = [&[0; 6][..], &[0x10, 0, 0, 0, 0, 0, 0, 0, 0, 1]].concat();
+    fork.extend((leaf as u32 / BLOCK as u32).to_be_bytes());
+    fork.extend([0, 0, 0, 1]);
+    is_reported("a.hfs", &both(112, &fork), "(map)");
+
+    let apfs = image("links.apfs");
+    let before = unread(&scan("a.apfs", &apfs));
+    let volume = find(&apfs, b"APSB") - 32;
+    // One that has only entries, each with a key and a value of its own size.
+    let leaves = (0..apfs.len() / BLOCK).map(|block| BLOCK * block);
+    let mut leaves = leaves.filter(|at| apfs[at + 24..at + 28] == [3, 0, 0, 0]);
+    let leaf = leaves.next().unwrap();
+    let short = |at: usize| usize::from(u16::from_le_bytes([apfs[at], apfs[at + 1]]));
+    let (count, table) = (short(leaf + 36), leaf + 56);
+    let values = (0..count).map(|row| short(table + 8 * row + 4)).max();
+    let free = leaf + BLOCK - values.unwrap() - 16;
+    let text = |kind: u8| [&910_u64.to_le_bytes()[..7], &[kind << 4]].concat();
+    for (at, to, place) in [
+        (free, &secret[..], "(records) (unused)"),
+        (volume + 1056, secret, "(records)/1"),
+        (volume + 1200, secret, "(records)/1"),
+        (volume + 290, secret, "(records)/1"),
+        (find(&apfs, b"Text.") + 100, secret, " (behind the end)"),
+        // What fills up the name in a list of an entry.
+        (
+            find(&apfs, b"name\0\0\0\0") + 5,
+            &secret[..3],
+            "(records)/1",
+        ),
+        // An entry of a kind that nobody knows, without which that file has only zeros.
+        (
+            find(&apfs, &text(8)),
+            &text(15),
+            "3 times, such as in a.apfs!/text 0",
+        ),
+    ] {
+        assert!(!before.contains(place), "{place}: {before}");
+        is_reported("a.apfs", &changed(apfs.clone(), at, to), place);
+    }
+}
+
+/// A chunk of a list has room for remarks, sums and places that nobody asks for.
+#[test]
+fn a_list_of_chunks_has_nothing_else() {
+    let row = |how: u32, note: &[u8; 4], numbers: [u64; 4]| {
+        let numbers = numbers.iter().flat_map(|number| number.to_be_bytes());
+        [&how.to_be_bytes()[..], note]
+            .concat()
+            .into_iter()
+            .chain(numbers)
+            .collect::<Vec<u8>>()
+    };
+    let none = &[0; 4];
+    let content = row(1, none, [0, 1, 0, 512]);
+    let end = row(u32::MAX, none, [2, 0, 512, 0]);
+    let usual = [
+        content.clone(),
+        row(0x7fff_fffe, b"+beg", [1, 0, 512, 0]),
+        row(2, none, [1, 1, 512, 0]),
+        end.clone(),
+    ];
+    let place = "(resources)/blkx";
+    let answer = |about: &dyn Fn(&mut [u8]), rows: &[Vec<u8>]| {
+        unread(&scan("a.dmg", &dmg_of(&[7; 512], &rows.concat(), about)))
+    };
+    let size = |list: &mut [u8]| list[23] = 2;
+    assert!(!answer(&size, &usual).contains(place));
+    let sum = |list: &mut [u8]| {
+        size(list);
+        list[64..76].copy_from_slice(&[0, 0, 0, 2, 0, 0, 0, 32, 1, 2, 3, 4]);
+    };
+    assert!(!answer(&sum, &usual).contains(place));
+    for at in [40, 80, 199] {
+        let hidden = |list: &mut [u8]| {
+            sum(list);
+            list[at] = 7;
+        };
+        assert!(answer(&hidden, &usual).contains(place), "{at}");
+    }
+    for hidden in [
+        row(0x7fff_fffe, b"note", [1, 0, 512, 0]),
+        row(0x7fff_fffe, none, [1, 7, 512, 0]),
+        row(0x7fff_fffe, none, [1, 0, 7, 0]),
+        row(0x7fff_fffe, none, [1, 0, 512, 7]),
+        row(1, none, [1, 0, 0, 7]),
+    ] {
+        let rows = [
+            content.clone(),
+            hidden,
+            row(2, none, [1, 1, 512, 0]),
+            end.clone(),
+        ];
+        assert!(answer(&size, &rows).contains(place), "{rows:?}");
+    }
+    let zeros = [content.clone(), row(2, none, [1, 1, 7, 7]), end];
+    assert!(answer(&size, &zeros).contains(place));
+    // One that is about nothing.
+    assert!(answer(&|list| list[90] = 7, &[]).contains(place));
+
+    // One that ends before its rows.
+    let short = base64(b"mish\0\0\0\x01\0");
+    let list = format!(
+        "<plist><dict><key>resource-fork</key><dict><key>blkx</key><array><dict>\
+         <key>Data</key><data>{short}</data></dict></array></dict></dict></plist>"
+    );
+    let answer = unread(&scan("a.dmg", &listed(b"", &list)));
+    assert!(answer.contains("damaged") && !answer.contains("broke this tool"));
+
+    let setting = |kind: &str, size: usize, count: usize| {
+        let data = base64(&vec![7; size]);
+        let one = format!("<dict><key>Data</key><data>{data}</data></dict>");
+        let list = format!(
+            "<plist><dict><key>resource-fork</key><dict><key>{kind}</key><array>{}\
+             </array></dict></dict></plist>",
+            one.repeat(count)
+        );
+        unread(&scan("a.dmg", &listed(b"", &list)))
+    };
+    assert!(!setting("plst", 12, 1).contains("(resources)/plst"));
+    assert!(setting("plst", 12, 2).contains("(resources)/plst"));
+    assert!(setting("cSum", 48, 1).contains("(resources)/cSum"));
+}
+
+/// The digest of the list is known by what it is.
+#[test]
+fn a_digest_in_a_pkg_is_one() {
+    let digest = |size: usize, count: usize| {
+        let one =
+            format!("<checksum style=\"sha1\"><offset>0</offset><size>{size}</size></checksum>");
+        let mut all = xar(&format!("<xar><toc>{}</toc></xar>", one.repeat(count)));
+        all.truncate(all.len() - b"content".len());
+        all
+    };
+    let sum = |all: &[u8]| {
+        use sha1::Digest;
+        sha1::Sha1::digest(&all[28..]).to_vec()
+    };
+    let (one, two) = (digest(20, 1), digest(20, 2));
+    let place = "(checksum)";
+    let right = [&one[..], &sum(&one)].concat();
+    assert!(!unread(&scan("a.pkg", &right)).contains(place));
+    is_reported("a.pkg", &[&two[..], &sum(&two)].concat(), place);
+    is_reported("a.pkg", &[&one[..], &[7; 20]].concat(), place);
+    let long = digest(64, 1);
+    is_reported("a.pkg", &[&long[..], &sum(&long), &[7; 44]].concat(), place);
 }
 
 /// Pieces of a file that isn't there.
@@ -309,6 +509,11 @@ fn small_chunks_cannot_ask_for_much() {
 
 /// An image with these bytes, and the rows of its only list.
 fn dmg(content: &[u8], rows: &[u8]) -> Vec<u8> {
+    dmg_of(content, rows, &|_| {})
+}
+
+/// The same, with something else in front of the rows.
+fn dmg_of(content: &[u8], rows: &[u8], about: &dyn Fn(&mut [u8])) -> Vec<u8> {
     let count = rows.len() as u32 / 40;
     let mut list = [
         &b"mish\0\0\0\x01"[..],
@@ -317,6 +522,7 @@ fn dmg(content: &[u8], rows: &[u8]) -> Vec<u8> {
         rows,
     ]
     .concat();
+    about(&mut list);
     // Nothing needs to be filled up in the text of this.
     list.resize(list.len().next_multiple_of(3), 0);
     let text = base64(&list);

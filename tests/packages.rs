@@ -12,7 +12,9 @@ use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
 };
-use packs::{built, has_certificate, is_cheap, is_covered, is_found, is_reported, survives};
+use packs::{
+    built, has_certificate, is_cheap, is_covered, is_found, is_reported, scan, survives, unread,
+};
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
@@ -237,7 +239,6 @@ fn a_packed_file_cannot_hide_what_it_says_besides() {
     for bytes in [
         header(new().comment(&certificate[..])),
         header(new().extra(&certificate[..])),
-        header(new().filename(&certificate[..])),
         // In the second of two.
         [gzip(&content), header(new().comment(&certificate[..]))].concat(),
     ] {
@@ -245,9 +246,24 @@ fn a_packed_file_cannot_hide_what_it_says_besides() {
     }
     let packed = gzip(certificate);
     has_certificate("a.tar.gz", &header(new().extra(&packed[..])), place);
-    is_reported("a.tar.gz", &header(new().comment([7; 90])), place);
+    // However short it is.
+    for size in [1, 48, 90] {
+        is_reported("a.tar.gz", &header(new().comment(vec![7; size])), place);
+        is_reported("a.tar.gz", &header(new().extra(vec![7; size])), place);
+    }
     let usual = new().filename("a.tar").comment("made by hand");
     is_covered("a.tar.gz", &header(usual.extra([0; 90])));
+    is_covered("a.tar.gz", &header(new().filename("made by hand.tar")));
+    let name = "!/(aside)/name";
+    has_certificate("a.tar.gz", &header(new().filename(&certificate[..])), name);
+    is_reported("a.tar.gz", &header(new().filename([0x87; 90])), name);
+    // In pieces, one for each of the parts that were packed.
+    let pieces = certificate.chunks(48).map(|piece| {
+        let piece: Vec<u8> = piece.iter().map(|byte| (*byte).max(1)).collect();
+        header(new().comment(piece))
+    });
+    let pieces: Vec<Vec<u8>> = pieces.collect();
+    has_certificate("a.tar.gz", &pieces.concat(), "!/(aside)/all");
 
     let skipped = |bytes: &[u8]| {
         let size = (bytes.len() as u32).to_le_bytes();
@@ -261,8 +277,59 @@ fn a_packed_file_cannot_hide_what_it_says_besides() {
         ] {
             has_certificate("a.tar.x", &bytes, place);
         }
+        is_reported("a.tar.x", &[&skipped(&[7; 4])[..], &packed].concat(), place);
         let long = [&packed[..], &skipped(&vec![0; 600 << 10])].concat();
         is_reported("a.tar.x", &long, "(aside)");
+    }
+}
+
+/// Programs that pack in parts say where each part ends. That is only skipped if it is right.
+#[test]
+fn where_a_part_ends_is_checked() {
+    let content = tar(&[("c.txt", b"hello")]);
+    let place = "(aside)/1";
+    let gz = |extra: &[u8]| {
+        let header = flate2::GzBuilder::new().extra(extra);
+        let mut out = header.write(Vec::new(), flate2::Compression::fast());
+        out.write_all(&content).unwrap();
+        out.finish().unwrap()
+    };
+    let sized = |more: usize| {
+        let size = gz(b"BC\x02\0\0\0").len() - 1 + more;
+        gz(&[b"BC\x02\0", &(size as u16).to_le_bytes()[..]].concat())
+    };
+    let stargz = |at: usize| {
+        let end = format!("SG\x16\0{at:016x}STARGZ");
+        [gzip(&content), gz(end.as_bytes())].concat()
+    };
+
+    let packed = frame(&content);
+    let skipped = |mark: u8, bytes: &[u8]| {
+        let size = (bytes.len() as u32).to_le_bytes();
+        [&[mark, 0x2a, 0x4d, 0x18][..], &size, bytes].concat()
+    };
+    let size = |more: usize| ((packed.len() + more) as u32).to_le_bytes();
+    let part = |more: usize| [&skipped(0x50, &size(more))[..], &packed].concat();
+    let table = |more: usize| {
+        let row = [size(more), (content.len() as u32).to_le_bytes(), [7; 4]].concat();
+        let end = [2, 0, 0, 0, 0x80, 0xb1, 0xea, 0x92, 0x8f];
+        let table = skipped(0x5e, &[&row[..], &row, &end].concat());
+        [&packed[..], &packed, &table].concat()
+    };
+    let chunked = |at: u64| {
+        let numbers = [at, 5, 1000, 1, 3, 4, 99].map(u64::to_le_bytes);
+        let end = skipped(0x50, &[numbers.as_flattened(), b"GNUlInUx"].concat());
+        [&packed[..], &end].concat()
+    };
+    for (right, wrong) in [
+        ([sized(0), sized(0)].concat(), [sized(0), sized(1)].concat()),
+        (stargz(9), stargz(1 << 40)),
+        ([part(0), part(0)].concat(), [part(0), part(1)].concat()),
+        (table(0), table(1)),
+        (chunked(9), chunked(1 << 40)),
+    ] {
+        assert!(!unread(&scan("a.x", &right)).contains(place));
+        is_reported("a.x", &wrong, place);
     }
 }
 

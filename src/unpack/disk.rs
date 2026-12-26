@@ -180,6 +180,30 @@ impl Runs {
         Ok(())
     }
 
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Every piece that has a place.
+    pub fn each(&self, each: &mut dyn FnMut(u64, u64) -> io::Result<()>) -> io::Result<()> {
+        let mut pieces = self.0.iter();
+        pieces.try_for_each(|(at, size)| at.map_or(Ok(()), |at| each(at, *size)))
+    }
+
+    /// The pieces from here on that have a place.
+    pub fn behind(&self, size: u64) -> Self {
+        let mut skip = size;
+        let mut rest = Vec::new();
+        for (at, length) in &self.0 {
+            let skipped = skip.min(*length);
+            skip -= skipped;
+            if let Some(at) = at.filter(|_| skipped < *length) {
+                rest.push((Some(at.saturating_add(skipped)), length - skipped));
+            }
+        }
+        Self(rest)
+    }
+
     pub fn one(at: u64, size: u64) -> Self {
         Self(vec![(Some(at), size)])
     }
