@@ -914,6 +914,65 @@ fn a_program_cannot_hide_what_is_attached() {
             assert!(unread(&answer).contains(value), "{answer}");
         }
     }
+    // As long as a sum where there is none, and what only seems to be a key or a signature.
+    let sum = [7; 64];
+    let list = |parts: &[&[u8]]| part(0x30, &parts.concat());
+    let rsa = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01";
+    let how = &list(&[rsa]);
+    let name = b"\x06\x03\x2a\x03\x04";
+    let inside = |sum: &[u8]| list(&[&part(4, sum)]);
+    let bits = |bytes: &[u8]| part(3, &[&[0], bytes].concat());
+    let long = [7; 190];
+    // Version, certificates and signers.
+    let data = |whose: &[u8], who: &[u8]| {
+        signed(&list(&[&[2, 1, 1], &part(0xa0, whose), &part(0x31, who)]))
+    };
+    let of = |key: &[u8], more: &[u8], signature: &[u8]| {
+        let empty = [0x30, 0];
+        let about = [
+            &[2, 1, 1][..],
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &list(&[how, &bits(key)]),
+            more,
+        ];
+        list(&[&list(&about), how, &bits(signature)])
+    };
+    let by = |signature: &[u8], more: &[u8]| {
+        list(&[&[2, 1, 1, 0x30, 0, 0x30, 0], how, &part(4, signature), more])
+    };
+    let key = list(&[&part(2, &[7; 256]), &[2, 3, 1, 0, 1]]);
+    let about = |sum: &[u8]| part(0xa1, &list(&[name, &part(0x31, &part(4, sum))]));
+    let extension = |sum: &[u8]| part(0xa3, &list(&[&list(&[name, &part(4, sum)])]));
+    let number = |name: &[u8]| {
+        part(
+            0xa3,
+            &list(&[&list(&[&part(6, name), &part(4, &part(4, &sum))])]),
+        )
+    };
+    let right = [7; 256];
+    for (bytes, is_known) in [
+        (data(&of(&key, &[], &right), &by(&right, &[])), true),
+        (data(&of(&key, &number(b"\x55\x1d\x0e"), &right), &[]), true),
+        (
+            data(&of(&key, &number(b"\x55\x1d\x0f"), &right), &[]),
+            false,
+        ),
+        (data(&of(&key, &extension(&sum), &right), &[]), false),
+        (data(&of(&inside(&long), &[], &right), &[]), false),
+        (data(&of(&key, &[], &inside(&long)), &[]), false),
+        (data(&[], &by(&right, &about(&sum))), false),
+        (data(&[], &by(&right, &about(&[7; 20]))), true),
+        (data(&[], &by(&inside(&long), &[])), false),
+        (data(&[], &by(&[7; 224], &[])), false),
+    ] {
+        let answer = scan("a.exe", &signed_by(&bytes));
+        let count = unread(&answer).contains("(signature)/value")
+            || unread(&answer).contains("2 times, such as in a.exe!/(signature)");
+        assert_eq!(count, !is_known, "{answer}");
+    }
     // Behind the end of one, in what fills it up to eight bytes.
     let mut one = (1..9).map(|size| signed(&part(0x30, &part(2, &[1; 9][..size]))));
     let one = one.find(|one| one.len() % 8 == 1).unwrap();
