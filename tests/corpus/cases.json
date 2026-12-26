@@ -501,6 +501,48 @@
         "kind": "signature"
       }
     ],
+    "java-own": [
+      {
+        "name": "AES",
+        "kind": "cipher",
+        "evidence": "library-name"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "SHA-1",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest",
+        "evidence": "library-name"
+      },
+      {
+        "name": "ZipCrypto",
+        "kind": "cipher",
+        "evidence": "library-name"
+      },
+      {
+        "name": "DH",
+        "kind": "key exchange",
+        "evidence": "library-name"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature",
+        "evidence": "library-name"
+      },
+      {
+        "name": "bcrypt",
+        "kind": "password",
+        "evidence": "library-name"
+      }
+    ],
     "java-known": [
       {
         "name": "SHA-1",
@@ -3395,6 +3437,15 @@
       "coverage": "covered"
     },
     {
+      "artifact": "own.jar",
+      "stack": "Java",
+      "shape": "Jar with algorithms of its own",
+      "planted": [
+        "java-own"
+      ],
+      "coverage": "covered"
+    },
+    {
       "artifact": "filled.jar",
       "stack": "Java",
       "shape": "Jar that puts its commands together in several methods",
@@ -4960,6 +5011,15 @@
       "shape": "App that starts other programs",
       "planted": [
         "java-commands"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "own.dex",
+      "stack": "Android",
+      "shape": "App with algorithms of its own",
+      "planted": [
+        "java-own"
       ],
       "coverage": "covered"
     },

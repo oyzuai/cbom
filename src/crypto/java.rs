@@ -11,6 +11,7 @@ mod flow;
 mod libraries;
 mod mapping;
 mod names;
+mod numbers;
 mod parse;
 mod program;
 pub(super) mod runtime;
@@ -23,8 +24,10 @@ use super::{
     algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
     archives,
     checks::{Checks, MAYBE},
-    name, settings, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
-    MORE_PLACES,
+    marks::Table,
+    name,
+    rust::algorithm,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -208,9 +211,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
+    let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
-    Ok(())
+    reader.written_out(into, &table).ok_or(SPENT)
 }
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
@@ -429,12 +433,15 @@ fn read_classes(
         let (of, code, flow) = dex::starts(class.name, starts, &mut names);
         reader.method = of.name;
         reader.method(into, &of, &code, &flow).ok_or(SPENT)?;
+        let texts = names.texts.iter().copied();
+        let table = numbers::of_dex(&class, texts, file.budget).ok_or(SPENT)?;
         class.named.texts = names.texts.into_iter().collect();
         class.named.classes = names.classes.into_iter().collect();
         class.named.constants = names.constants.into_iter().collect();
         let mut reader = Reading::new(file, &class, evidence, libraries);
         reader.choices(into);
         reader.classes(into);
+        reader.written_out(into, &table).ok_or(SPENT)?;
         // The shrinker puts short methods into those that call them.
         has_library |= libraries.is_some_and(|known| !known.within(class.name).is_empty());
     }
@@ -2589,6 +2596,22 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
         }
         true
+    }
+
+    /// Algorithms that the class does itself, by the numbers that they need. Those
+    /// don't show that anything uses it.
+    fn written_out(&self, into: &mut Cryptography, table: &Table) -> Option<()> {
+        self.file.budget.spend(table.len())?;
+        let names: BTreeSet<_> = table.marks().into_iter().map(|(name, _)| name).collect();
+        for name in names {
+            let place = Occurrence {
+                evidence: Evidence::LibraryName,
+                ..self.seen(&numbers::symbol(name), None)
+            };
+            let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
+        Some(())
     }
 
     /// A method of a known library that isn't known here is reported.

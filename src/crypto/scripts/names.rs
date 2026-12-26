@@ -366,7 +366,8 @@ mod tests {
     fn a_checksum_is_known_and_is_no_cryptography() {
         assert_eq!(names(digest("crc32b")), Some(vec![]));
         assert_eq!(names(digest("OPENSSL_ALGO_SHA256")).unwrap(), ["SHA-256"]);
-        assert_eq!(names(digest("tiger")), None);
+        assert_eq!(names(digest("tiger")).unwrap(), ["Tiger"]);
+        assert_eq!(names(digest("snefru")), None);
         assert_eq!(names(mac("sha3-512")).unwrap(), ["HMAC-SHA3-512"]);
     }
 

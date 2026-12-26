@@ -1036,6 +1036,10 @@ pub(super) fn in_mode(cipher: &str, mode: &str) -> Option<Algorithm> {
         mode => mode,
     };
     let base = named(cipher)?;
+    // These have none, whatever is chosen for others in the same place.
+    if base.primitive == Some("stream-cipher") {
+        return Some(base);
+    }
     if let Some(known) = named(&format!("{cipher}-{}", mode.replace('_', "-"))) {
         return Some(known);
     }

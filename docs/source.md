@@ -124,6 +124,10 @@ parameters, fields and what methods give back work alike in both.
   change it are reported as running a command that is only known when it runs. What gets
   a list is taken to add to its end, so one that starts with `git` stays quiet.
   `ProcessBuilder::new` and `builder.command().add(…)` are reported too.
+- A class that does an algorithm itself is known by the numbers that it can't do without
+  (`src/crypto/java/numbers.rs`, `src/crypto/marks.rs`), however they are written: as
+  hexadecimal, with a sign, or as a text of digits. In a checkout that is `source`. In a
+  finished jar or app it is `library-name`, since the numbers don't show who uses it.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same

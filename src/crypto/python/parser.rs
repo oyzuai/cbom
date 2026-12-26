@@ -1156,7 +1156,25 @@ fn number(text: &str) -> Expr {
         plain.parse().ok()
     };
     // Constants of 64 bits are kept by their bits.
-    value.map_or(Expr::Nothing, |value| Expr::Int(value as i64))
+    let value = value.map(|value| value as i64);
+    value
+        .or_else(|| long(&plain))
+        .map_or(Expr::Nothing, Expr::Int)
+}
+
+/// Stands for how the primes of all groups of RFC 2409 and 3526 start.
+pub(super) const DH_PRIME: i64 = 0xc90f_daa2_2168_c234_u64 as i64;
+/// Stands for the order of the group of Ed25519, which people write as
+/// `2**252 + 27742317777372353535851937790883648493`.
+pub(super) const ED25519_ORDER: i64 = 0x5812_631a_5cf5_d3ed;
+
+/// One of the numbers of more than 64 bits that are known.
+fn long(plain: &str) -> Option<i64> {
+    match plain {
+        "27742317777372353535851937790883648493" => Some(ED25519_ORDER),
+        _ if plain.starts_with("0xffffffffffffffffc90fdaa22168c234") => Some(DH_PRIME),
+        _ => None,
+    }
 }
 
 /// What a string says, and whether it is one of bytes.

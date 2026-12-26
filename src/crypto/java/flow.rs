@@ -514,7 +514,7 @@ fn targets(code: &Code) -> Option<BTreeSet<usize>> {
 }
 
 /// The opcode, and where it can jump to. The reader is after it then.
-fn instruction(reader: &mut Reader, at: usize) -> Option<(u8, Vec<usize>)> {
+pub(super) fn instruction(reader: &mut Reader, at: usize) -> Option<(u8, Vec<usize>)> {
     let opcode = reader.u1()?;
     let to = |distance: i32| usize::try_from(i64::try_from(at).ok()? + i64::from(distance)).ok();
     let mut jumps = Vec::new();

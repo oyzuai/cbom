@@ -799,6 +799,45 @@ fn a_known_library_is_told_where_it_is_called() {
     assert_eq!(found_by_line(&scan("known.jar", false)), expected.collect());
 }
 
+#[test]
+fn java_code_of_an_algorithm_is_known_by_its_numbers() {
+    let source = include_str!("corpus/src/java/own/ex/Own.java");
+    let lines = [
+        (8, "AES"),
+        (17, "MD5"),
+        (27, "SHA-1"),
+        (43, "SHA-512"),
+        (48, "ZipCrypto"),
+        (61, "DH"),
+        (69, "Ed25519"),
+        (80, "bcrypt"),
+    ];
+    let expected = lines.map(|(line, name)| (line, name.to_owned())).into();
+    let answer = java_source(source, "Own.java");
+    assert_eq!(found_by_line(&answer), expected);
+    // In Java a number can have a sign, an ending and any base, and stand for less.
+    for (numbers, name) in [
+        ("0xd76a_a478, 0xe8c7b756, 0X242070DB, 0xc1bdceeeL", "MD5"),
+        (
+            "(int) 3614090360L, -389564586, 04410070333, -1044525330",
+            "MD5",
+        ),
+        ("a - 680876936 - 389564586 + 606105819 - 1044525330", "MD5"),
+        ("99, 124, 119, 123, 242, 107, 111, 197", "AES"),
+        ("99, 124, 119, 123, -14, 107, 111, -59", "AES"),
+        ("99, 124, 119, 123, 14, 107, 111, 59", ""),
+        ("0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344", ""),
+        ("0xd76aa478, 0xe8c7b756, 0x242070db", ""),
+    ] {
+        let text = format!("class A {{ long[] numbers = {{ {numbers} }}; }}");
+        let found: Vec<_> = found_by_line(&java_source(&text, "A.java"))
+            .into_iter()
+            .collect();
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names.join(" "), name, "{numbers}");
+    }
+}
+
 const RUNS: &str = "runs a command that is only known when it runs";
 
 #[test]

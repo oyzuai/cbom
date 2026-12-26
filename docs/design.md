@@ -82,6 +82,8 @@ it is, and has a reader for each:
   answer says that it isn't known.
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
+  Algorithms that a class does itself are told by the numbers in its code
+  (`java/numbers.rs`), with the same list as for programs.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the

@@ -258,7 +258,7 @@ fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
 }
 
 /// An algorithm by its whole name, with a size or curve at the end of it.
-fn algorithm(name: &str) -> Option<Algorithm> {
+pub(super) fn algorithm(name: &str) -> Option<Algorithm> {
     named(name).or_else(|| {
         name.match_indices('-').find_map(|(at, _)| {
             let of = &name[at + 1..];
