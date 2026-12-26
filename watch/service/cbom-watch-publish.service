@@ -4,8 +4,8 @@ Description=Opens a pull request with what the release watch measured
 [Service]
 Type=oneshot
 User=cbom-publish
-LoadCredential=github:/etc/cbom-watch/github
-LoadCredential=push:/etc/cbom-watch/push
+LoadCredential=app:/etc/cbom-watch/app
+LoadCredential=key:/etc/cbom-watch/key
 StateDirectory=cbom-publish
 ExecStart=/usr/bin/python3 /opt/cbom-watch/publish.py results /var/lib/cbom-publish /var/lib/cbom-watch/results
 TimeoutStartSec=15min

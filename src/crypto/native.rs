@@ -19,7 +19,7 @@ pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
-    marks, rust, Cryptography, Evidence, File, Occurrence,
+    dart, marks, rust, Cryptography, Evidence, File, Occurrence,
 };
 use crate::{contains, shortened};
 use calls::{Argument, Arguments, Code};
@@ -90,10 +90,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
+    let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
     match Names::read(&object, file) {
         Ok(names) => {
+            is_dart = dart::is_program(names.offers.iter());
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }
@@ -102,6 +104,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Err(why) => return Err(why),
     }
     apple::signed(into, file);
+    if is_dart {
+        // Texts behind the program are none of its own.
+        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
+        let loaded = match &loaded[..] {
+            [] => &[file.bytes],
+            loaded => loaded,
+        };
+        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
+    }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
         Contents::Missing => into.missed(file.path, EMPTY),
