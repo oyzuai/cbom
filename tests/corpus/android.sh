@@ -56,6 +56,9 @@ zip_of "$out/android.aab" -C "$work/bundle" .
 mkdir "$work/checks"
 r8 D8 --min-api 26 --output "$work/checks" "$out/checks.jar" 2>/dev/null
 cp "$work/checks/classes.dex" "$out/checks.dex"
+mkdir "$work/commands"
+r8 D8 --min-api 26 --output "$work/commands" "$out/commands.jar" 2>/dev/null
+cp "$work/commands/classes.dex" "$out/commands.dex"
 
 # A library for apps.
 mkdir "$work/library"
