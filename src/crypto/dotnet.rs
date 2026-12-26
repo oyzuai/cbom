@@ -4,6 +4,7 @@
 mod addresses;
 mod api;
 mod checks;
+mod commands;
 mod declare;
 mod numbers;
 mod source;
@@ -17,7 +18,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
-    name as short, rust, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    name as short, rust, settings, without_end, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use std::{
@@ -31,6 +32,8 @@ const METHOD: u32 = 0x0600_0000;
 const FIELD: u32 = 0x0400_0000;
 const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
 const BOUNCY_CASTLE: &str = "Org.BouncyCastle.";
+/// How much is read of all commands that are started.
+const MAX_STARTED: usize = 64 << 20;
 const DAMAGED: &str = "is not an assembly that can be read";
 /// What Windows allows, and compilers make under ten.
 const MAX_SECTIONS: usize = 96;
@@ -217,6 +220,9 @@ struct Assembly<'a> {
     methods: Vec<Method<'a>>,
     /// The texts in its code.
     texts: &'a [u8],
+    /// Members of lists, whose type says what is in them, by their numbers: the type's
+    /// name without that, and theirs.
+    generic: BTreeMap<u32, (String, String)>,
     /// What the fields start with that have a table in the file, by their numbers.
     data: BTreeMap<u32, &'a [u8]>,
 }
@@ -454,6 +460,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     let native: Vec<_> = native.take(8).collect();
     let mut broken = Broken::default();
     let (mut members, mut shapes) = (BTreeMap::new(), BTreeMap::new());
+    let mut generic = BTreeMap::new();
     for row in 0..rows[0x0a] {
         let member = start(0x0a) + row * (parent + string + blob);
         let owner = read(member, parent)?;
@@ -462,6 +469,19 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         }
         // Tag 1 is a type of another assembly.
         let (tag, index) = (owner & 7, owner >> 3);
+        if tag == 4 && index > 0 && index <= rows[0x1b] {
+            let of = signature(start(0x1b) + (index - 1) * widths[0x1b]);
+            // `List<string>`: the list itself, and then what is in it.
+            let of = of.and_then(|of| compressed(of.strip_prefix(&[0x15, 0x12])?));
+            let of = of.filter(|(_, of)| of & 3 == 1 && of >> 2 > 0 && of >> 2 <= rows[0x01]);
+            if let Some((_, of)) = of {
+                let of = start(0x01) + ((of >> 2) - 1) * widths[0x01] + scope;
+                if text(of + string)?.starts_with("System.Collections.") {
+                    let names = (short(text(of)?), short(text(member + parent)?));
+                    generic.insert(MEMBER | (row as u32 + 1), names);
+                }
+            }
+        }
         if tag != 1 {
             continue;
         }
@@ -618,6 +638,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
         methods,
         texts,
+        generic,
         data,
     })
 }
@@ -897,6 +918,23 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     if openings.is_handed {
         into.missed(file.path, HANDED);
     }
+    let budget = Budget::of(MAX_STARTED);
+    for (method, start) in openings.commands {
+        let method = &assembly.methods[method as usize];
+        let place = settings::Place {
+            path: file.path,
+            line: 0,
+            source: None,
+            caller: &method.caller(),
+            installed: evidence != Evidence::OwnCall,
+            is_fed: false,
+            settings: &[],
+        };
+        match start {
+            Some(start) => settings::started(into, &budget, &place, Some(start)),
+            None => into.missed(file.path, RUNS),
+        }
+    }
     for opening in openings.calls {
         let method = &assembly.methods[opening.method];
         if method.kind.space.starts_with(BOUNCY_CASTLE) {
@@ -931,6 +969,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 }
 
 const OWN: &str = "has cryptography of its own, which is only told by the names of its types";
+const RUNS: &str = "runs a command that is only known when it runs";
 const CURVE_BY_NAME: &str = "a curve is chosen by its name when it runs";
 const BY_PASSWORD: &str = "protects a key by a password, and with what isn't told";
 const BY_NAME: &str = "an algorithm is chosen by its name when it runs";

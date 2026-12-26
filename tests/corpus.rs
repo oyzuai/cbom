@@ -914,6 +914,98 @@ fn a_program_that_java_starts_is_read_with_its_words() {
 }
 
 #[test]
+fn a_program_that_csharp_starts_is_read_with_its_words() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Commands.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/commands/Commands.cs");
+    let expected = uses(source);
+    assert_eq!(expected.len(), 15);
+    let answer = read(source);
+    assert_eq!(found_by_line(&answer), expected);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    // Both name the methods in the same way.
+    let callers = |answer: &Value| -> BTreeSet<(String, String)> {
+        let of = |finding: &Value| {
+            let name = text(&finding["name"]).to_owned();
+            let places = finding["occurrences"].as_array().unwrap().clone();
+            let caller = |place: Value| text(&place["caller"]).to_owned();
+            places
+                .into_iter()
+                .map(move |place| (name.clone(), caller(place)))
+        };
+        findings(answer).iter().flat_map(of).collect()
+    };
+    assert_eq!(callers(&scan("commands.dll", false)), callers(&answer));
+    for (body, names, is_told) in [
+        ("Process.Start(s);", "", false),
+        ("Process.Start(s, \"md5\");", "MD5", false),
+        ("Process.Start(\"openssl\", s);", "", false),
+        ("Process.Start(\"openssl\", \"md5 \" + s);", "MD5", true),
+        ("Process.Start(\"openssl\", $\"{s} -md5\");", "", false),
+        ("Process.Start(\"notepad\", s);", "", true),
+        (
+            "i.ArgumentList.Add(\"md5\"); Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.ArgumentList.Add(\"md5\"); i.ArgumentList.Clear(); Process.Start(i);",
+            "MD5",
+            false,
+        ),
+        (
+            "i.Arguments = \"dgst\"; i.Arguments += \" -md5\"; Process.Start(i);",
+            "MD5",
+            true,
+        ),
+        (
+            "i.Arguments = b ? \"md5\" : \"sha1\"; new Process { StartInfo = i }.Start();",
+            "MD5 SHA-1",
+            true,
+        ),
+        (
+            "string[] w = [\"md5\", s]; Process.Start(\"openssl\", w);",
+            "MD5",
+            true,
+        ),
+        (
+            "string[] w = [\"dgst\", .. C]; Process.Start(\"openssl\", w);",
+            "SHA-1",
+            true,
+        ),
+        (
+            "const int size = 4096; Process.Start(\"openssl\", $\"genrsa {size}\");",
+            "RSA-4096",
+            true,
+        ),
+        ("var a = new[] { \"openssl\", \"md5\" };", "", true),
+        ("Other.Start(\"openssl\", \"md5\");", "", true),
+        ("B.Run(\"openssl\", \"md5\");", "MD5", true),
+    ] {
+        let text = format!(
+            "using System.Diagnostics; class A {{ static readonly string[] C = {{ \"-sha1\", \"a\" }};\
+             void F(bool b, string s) {{ var i = new ProcessStartInfo(\"openssl\"); {body} }} }}"
+        );
+        let other =
+            "class B { public static void Run(string t, string a) => Process.Start(t, a); }";
+        let text = match body.starts_with("B.") {
+            true => text + other,
+            false => text,
+        };
+        let answer = read(&text);
+        let lines = found_by_line(&answer).into_iter();
+        let found: BTreeSet<String> = lines.map(|(_, name)| name).collect();
+        let names = names.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(found, names, "{body}");
+        let about = &answer["detectors"][0];
+        assert_eq!(about["state"] == "covered", is_told, "{body}: {about}");
+    }
+}
+
+#[test]
 fn a_find_in_an_image_names_its_layer() {
     let artifact = "image-layers.tar.zst";
     let answer = scan(artifact, false);
@@ -1278,11 +1370,11 @@ the lists under the table say what is known to go wrong.
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
          - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
          \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
-         \x20 algorithm. This goes by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that Java source runs, are not looked for yet, and nothing is said.\n\
+         \x20 algorithm. This goes by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
-         \x20 reported as not read, by a list of libraries. One that isn't in it, and\n\
-         \x20 commands that C# source runs, are not looked for yet, and nothing is said.\n\
+         \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
+         \x20 looked for yet, and nothing is said.\n\
          - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\

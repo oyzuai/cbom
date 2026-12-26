@@ -5,9 +5,10 @@
 
 use super::{
     super::address::{of, Address},
+    commands::{Kind, Notes, Text},
     step_at, u32_at, Assembly, Member, MEMBER, METHOD,
 };
-use crate::Budget;
+use crate::{crypto::settings::Start, Budget};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What a value can be, as bits, since it can be more than one of them.
@@ -365,6 +366,15 @@ fn skip(rest: &mut &[u8], depth: usize) -> Option<u8> {
 /// Where the members of these may be from.
 const SPACES: &[&str] = &["Flurl", "Flurl.Http", "RestSharp", "System", "System.Text"];
 
+/// The same for what is of interest in a command.
+const NOTED: &[&str] = &[
+    "System",
+    "System.Collections.Generic",
+    "System.Diagnostics",
+    "System.Linq",
+    "System.Text",
+];
+
 /// Something in a file, by its number there.
 type At = (usize, usize);
 
@@ -394,24 +404,34 @@ pub(super) struct Value {
     number: Option<i32>,
     /// It is the address of this variable or field, and not what is in it.
     variable: Option<u32>,
+    /// The same as a text or an object, for what may be a command.
+    pub(super) text: Text,
 }
 
 impl Value {
     /// A text that is written there.
     pub(super) fn text(text: &str) -> Self {
-        Self::bits(of_text(text))
+        Self::bits(of_text(text)).told(Text::whole(text))
     }
 
     /// `Uri.UriSchemeHttps`
     pub(super) fn scheme() -> Self {
-        Self::bits(SCHEME | WORD)
+        Self::bits(SCHEME | WORD).told(Text::whole("https"))
     }
 
     fn bits(bits: u8) -> Self {
         Self {
             bits,
+            text: match bits & OPEN != 0 {
+                true => Text::Open,
+                false => Text::Nothing,
+            },
             ..Self::default()
         }
+    }
+
+    pub(super) fn told(self, text: Text) -> Self {
+        Self { text, ..self }
     }
 
     pub(super) fn open() -> Self {
@@ -420,18 +440,20 @@ impl Value {
 
     /// Nothing that comes to it later says more.
     pub(super) fn is_open(&self) -> bool {
-        self.bits & OPEN != 0
+        self.bits & OPEN != 0 && !self.text.is_told()
     }
 
     fn place(place: u32) -> Self {
         Self {
             places: vec![place],
+            text: Text::In(place),
             ..Self::default()
         }
     }
 
     pub(super) fn merge(&mut self, other: &Self) {
         self.bits |= other.bits;
+        self.text.merge(&other.text);
         self.number = None;
         self.variable = None;
         for place in &other.places {
@@ -463,6 +485,8 @@ pub(super) struct Program {
     /// Whether anything is ever put there.
     is_set: Vec<bool>,
     kept: usize,
+    /// What is known of commands.
+    pub(super) notes: Notes,
 }
 
 impl Program {
@@ -498,6 +522,7 @@ impl Program {
         if let Some(place) = self.places.get(&place) {
             self.is_set[*place as usize] = true;
             self.bits[*place as usize] |= OPEN;
+            self.notes.put(*place, &Text::Open);
         }
     }
 
@@ -567,6 +592,14 @@ impl Program {
         self.is_set[to as usize] = true;
         self.bits[to as usize] |= how.of(value.bits);
         self.kept += value.places.len();
+        self.notes.put(
+            to,
+            match how {
+                How::Same => &value.text,
+                // Whoever puts it together knows more.
+                _ => &Text::Open,
+            },
+        );
         for from in &value.places {
             self.goes[*from as usize].push((to, how));
         }
@@ -633,20 +666,25 @@ pub(super) struct Openings {
     pub calls: Vec<Opening>,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
+    /// The programs that it starts, with the index of the method.
+    pub commands: Vec<(u32, Option<Start>)>,
 }
 
 /// Every call that opens an address, and what is known of that. `None` when it
 /// is too much work.
 pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings> {
     let opens = |member: &Member| opened(&member.namespace, &member.kind, &member.name);
-    if !assembly
-        .members
-        .values()
-        .any(|member| opens(member).is_some() || is_client(member))
-    {
+    let starts = |member: &Member| {
+        let is_process = matches!(&*member.kind, "Process" | "ProcessStartInfo");
+        is_process && member.namespace == "System.Diagnostics"
+    };
+    let mut members = assembly.members.values();
+    let is_started = assembly.members.values().any(starts);
+    if !is_started && !members.any(|member| opens(member).is_some() || is_client(member)) {
         return Some(Openings::default());
     }
     let mut program = Program::default();
+    program.notes.is_on = is_started;
     let mut found = Vec::new();
     let mut reached = Vec::new();
     let mut handed = Vec::new();
@@ -661,6 +699,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             later: BTreeMap::new(),
             texts: BTreeMap::new(),
             new_text: None,
+            read: HashMap::new(),
             found: &mut found,
             reached: &mut reached,
             handed: &mut handed,
@@ -703,6 +742,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
         }
     }
     program.solve(budget)?;
+    let commands = program.notes.commands();
     let is_http = |member: &u32| {
         let member = &assembly.members[member];
         member.namespace.starts_with("System.Net.Http")
@@ -721,6 +761,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     Some(Openings {
         calls: known.collect(),
         is_handed: handed.iter().any(|value| program.is_tls(value)),
+        commands,
     })
 }
 
@@ -734,9 +775,11 @@ struct Run<'a, 'b> {
     /// What is on the stack where a jump leads to.
     later: BTreeMap<usize, Vec<Value>>,
     /// The places that put a text together out of pieces, and what for.
-    texts: BTreeMap<u32, (u32, bool)>,
+    texts: BTreeMap<u32, (u32, bool, Text)>,
     /// One of these that is made, and not in a variable yet.
-    new_text: Option<u32>,
+    new_text: Option<(u32, Text)>,
+    /// The texts in the code that were read already.
+    read: HashMap<u32, Text>,
     found: &'b mut Vec<(usize, u32, Value)>,
     /// Methods that are handed on, to be called by anyone.
     reached: &'b mut Vec<u32>,
@@ -885,7 +928,8 @@ impl Run<'_, '_> {
             0x72 => {
                 let text = self.assembly.start(long(at + 1)?);
                 self.budget.spend(32)?;
-                self.stack.push(Value::bits(of_text(&text)));
+                let whole = self.text(long(at + 1)?)?;
+                self.stack.push(Value::bits(of_text(&text)).told(whole));
             }
             // A field of its own, or of a type of others.
             0x7b | 0x7c => {
@@ -902,11 +946,14 @@ impl Run<'_, '_> {
             0x8d => {
                 self.pops(1);
                 let place = self.made(at);
-                self.stack.push(Value::place(place));
+                let array = self.program.notes.object(self.method as u32);
+                self.stack.push(Value::place(place).told(array));
             }
             // Only the first of the pieces that are put into an array counts.
             0x9b..=0xa2 | 0xa4 => {
                 let (value, index, array) = (self.pop(), self.pop(), self.pop());
+                let notes = &mut self.program.notes;
+                notes.sets(&array.text, index.number, &value.text);
                 if index.number == Some(0) {
                     for place in array.places {
                         self.program.put(place, &value, How::Same);
@@ -914,7 +961,13 @@ impl Run<'_, '_> {
                 }
             }
             0x51..=0x57 | 0x70 | 0x81 | 0xdf => self.pops(2),
-            0x58..=0x64 | 0x8f..=0x9a | 0xa3 | 0xd6..=0xdb => {
+            // One of an array.
+            0x9a | 0xa3 => {
+                self.pops(1);
+                let each = self.pop().text.each();
+                self.stack.push(Value::open().told(each));
+            }
+            0x58..=0x64 | 0x8f..=0x99 | 0xd6..=0xdb => {
                 self.pops(2);
                 self.stack.push(Value::open());
             }
@@ -973,6 +1026,10 @@ impl Run<'_, '_> {
         self.stack.push(Value {
             bits: OPEN,
             number: Some(number),
+            text: match self.program.notes.is_on {
+                true => Text::whole(&number.to_string()),
+                false => Text::Open,
+            },
             ..Value::default()
         });
     }
@@ -997,9 +1054,10 @@ impl Run<'_, '_> {
 
     fn store(&mut self, variable: u32) {
         let value = self.pop();
-        if let Some(text) = self.new_text.take_if(|text| value.places == [*text]) {
+        let is_new = |(text, _): &mut (u32, Text)| value.places == [*text];
+        if let Some((text, builder)) = self.new_text.take_if(is_new) {
             let place = self.variable(variable);
-            self.texts.insert(place, (text, false));
+            self.texts.insert(place, (text, false, builder));
         }
         let place = self.variable(variable);
         self.program.put(place, &value, How::Same);
@@ -1055,7 +1113,18 @@ impl Run<'_, '_> {
         }
         given.reverse();
         let value = match self.assembly.members.get(&token) {
-            Some(member) => self.outside(at, token, member, shape, &given),
+            Some(member) => {
+                let is_known = NOTED.contains(&&*member.namespace);
+                let text = match is_known && self.program.notes.is_on {
+                    true => self.noted((&member.kind, &member.name), shape, &given),
+                    false => Text::Open,
+                };
+                let value = self.outside(at, token, member, shape, &given);
+                match &*member.kind {
+                    "DefaultInterpolatedStringHandler" => value,
+                    _ => value.told(text),
+                }
+            }
             None if token & 0xff00_0000 == METHOD => {
                 for (index, value) in (0..).zip(&given) {
                     let place = self.program.number(Place::Argument(token, index));
@@ -1066,7 +1135,11 @@ impl Run<'_, '_> {
             }
             None => {
                 self.loses(&given);
-                Value::open()
+                let text = match self.assembly.generic.get(&token) {
+                    Some((kind, name)) => self.noted((kind, name), shape, &given),
+                    None => Text::Open,
+                };
+                Value::open().told(text)
             }
         };
         if is_new && token & 0xff00_0000 == METHOD {
@@ -1075,6 +1148,53 @@ impl Run<'_, '_> {
             self.stack.push(value);
         }
         Some(())
+    }
+
+    /// What a call says about commands, and about what it gives back.
+    fn noted(&mut self, called: (&str, &str), shape: &Shape, given: &[Value]) -> Text {
+        let own = given.len() - shape.arguments.len();
+        let kinds: Vec<_> = (0..given.len())
+            .map(
+                |at| match at.checked_sub(own).map(|at| shape.arguments[at]) {
+                    Some(TEXT) => Kind::Text,
+                    Some(0x02..=0x0b) => Kind::Number,
+                    _ => Kind::Other,
+                },
+            )
+            .collect();
+        let is_letter = |at: usize| at >= own && shape.arguments[at - own] == 0x03;
+        let of = |(at, value): (usize, &Value)| match value.number {
+            // `line.Append(' ')`
+            Some(number) if is_letter(at) => {
+                let letter = u32::try_from(number).ok().and_then(char::from_u32);
+                letter.map_or(Text::Open, |letter| Text::whole(&letter.to_string()))
+            }
+            _ => value.text.clone(),
+        };
+        let given: Vec<_> = given.iter().enumerate().map(of).collect();
+        let notes = &mut self.program.notes;
+        notes.called(self.method as u32, called, &given, &kinds)
+    }
+
+    /// All of a text in the code.
+    fn text(&mut self, token: u32) -> Option<Text> {
+        if !self.program.notes.is_on {
+            return Some(Text::Open);
+        }
+        if let Some(text) = self.read.get(&token) {
+            return Some(text.clone());
+        }
+        let bytes = self.assembly.whole(token);
+        self.budget.spend(bytes.len())?;
+        let units = bytes.as_chunks::<2>().0.iter();
+        let units = units.map(|unit| u16::from_le_bytes(*unit));
+        let text: String = char::decode_utf16(units)
+            .map(|letter| letter.unwrap_or('?'))
+            .collect();
+        self.program.kept += text.len() / 64;
+        let text = Text::whole(&text);
+        self.read.insert(token, text.clone());
+        Some(text)
     }
 
     /// Others can put anything into the variables that they are given.
@@ -1118,24 +1238,28 @@ impl Run<'_, '_> {
             let Some(variable) = variable else {
                 if name == ".ctor" {
                     let place = self.made(at);
-                    self.new_text = Some(place);
-                    return Value::place(place);
+                    let builder = self.program.notes.builder(self.method as u32);
+                    self.new_text = Some((place, builder.clone()));
+                    return Value::place(place).told(builder);
                 }
                 return Value::open();
             };
             if name == ".ctor" {
                 let place = self.made(at);
-                self.texts.insert(variable, (place, false));
+                let builder = self.program.notes.builder(self.method as u32);
+                self.texts.insert(variable, (place, false, builder));
             } else if name.starts_with("Append") {
-                if let Some((place, is_begun)) = self.texts.get_mut(&variable) {
+                if let Some((place, is_begun, builder)) = self.texts.get_mut(&variable) {
+                    let piece = given.get(1).map_or(&Text::Open, |value| &value.text);
+                    self.program.notes.appends(builder, piece);
                     if !*is_begun {
                         *is_begun = true;
                         let value = given.get(1).cloned().unwrap_or_default();
                         self.program.put(*place, &value, How::Piece);
                     }
                 }
-            } else if let Some((place, _)) = self.texts.get(&variable) {
-                return Value::place(*place);
+            } else if let Some((place, _, builder)) = self.texts.get(&variable) {
+                return Value::place(*place).told(builder.clone());
             }
             return Value::open();
         }

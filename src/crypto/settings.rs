@@ -417,11 +417,29 @@ pub(super) fn started(
     }
     match start {
         Some(Start::Line(text)) => shell::read(&mut reader, &text),
+        Some(Start::Words(words, _)) if in_windows(&words).is_some() => {
+            let line = in_windows(&words).unwrap_or_default().join(" ");
+            if budget.spend(line.len()).is_none() {
+                return reader.missed("", 1, TOO_MUCH);
+            }
+            batch::read(&mut reader, &line);
+        }
         Some(Start::Words(words, is_all)) => {
             shell::started(&mut reader, words, is_all, place.is_fed);
         }
         None => {}
     }
+}
+
+/// `cmd /c certutil …` has a line for the shell of Windows.
+fn in_windows(words: &[String]) -> Option<&[String]> {
+    let (name, rest) = words.split_first()?;
+    let name = name.to_ascii_lowercase();
+    if name.trim_end_matches(".exe") != "cmd" {
+        return None;
+    }
+    let is = |word: &String| word.eq_ignore_ascii_case("/c") || word.eq_ignore_ascii_case("/k");
+    rest.get(rest.iter().position(is)? + 1..)
 }
 
 /// A command in a program of another language, which has it in this line.

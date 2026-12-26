@@ -81,14 +81,14 @@ jar_of "$out/spring-boot.jar" --no-compress -C "$work/boot" .
 jar_of "$out/planted.war" -C "$work/war" .
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
-for project in planted clean classic basic checks libraries own; do
+for project in planted clean classic basic checks libraries own commands; do
   cp -r "$here/src/dotnet/$project" "$work/dotnet-$project"
 done
 (cd "$work/dotnet-planted" && dotnet publish -v q --nologo -o "$work/dll" \
   && dotnet publish -v q --nologo -r linux-x64 --no-self-contained -p:PublishSingleFile=true -o "$work/single" \
   && dotnet pack -v q --nologo -o "$work/nupkg")
 (cd "$work/dotnet-clean" && dotnet publish -v q --nologo -o "$work/dll")
-for project in classic basic checks own; do
+for project in classic basic checks own commands; do
   (cd "$work/dotnet-$project" && dotnet build -v q --nologo -c Release)
 done
 for version in net20 net48; do
@@ -97,6 +97,7 @@ done
 cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
 cp "$work/dotnet-checks/bin/Release/net11.0/Checks.dll" "$out/checks.dll"
 cp "$work/dotnet-own/bin/Release/net11.0/Own.dll" "$out/own.dll"
+cp "$work/dotnet-commands/bin/Release/net11.0/Commands.dll" "$out/commands.dll"
 cp "$work/dll/Planted.dll" "$work/dll/Clean.dll" "$out"
 cp "$work"/nupkg/*.nupkg "$out/planted.nupkg"
 pack "$work/single/Planted" dotnet-single-file
