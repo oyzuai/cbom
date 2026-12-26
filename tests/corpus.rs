@@ -1435,12 +1435,21 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files, packages and vhdx disks are not checked, so a\n\
+         - The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a\n\
          \x20 change there isn't noticed. What is in them is read as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, and the extended attributes that a tar\n\
          \x20 has of its files, are not looked at.\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
+         \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
+         \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
+         - Of the signature of a Windows program or an msi only the certificates are listed,\n\
+         \x20 not the sums that it is made of. Whether it is right is not looked at (#82),\n\
+         \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\
+         \x20 for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and\n\
+         \x20 a small private key fits in once it is packed. Nor is anything found that was\n\
+         \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\

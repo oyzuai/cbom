@@ -3,7 +3,8 @@
 # of package and image that the tool opens: packages.sh OUT, where OUT has
 # planted.jar, Planted.dll and image.tar.zst already. build.sh runs it.
 #
-# It needs dpkg-deb, rpmbuild, cpio, lz4, node 22, python3 and what images.sh does.
+# It needs dpkg-deb, rpmbuild, cpio, lz4, node 22, python3 and what images.sh and
+# windows.sh do.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(cd "$1" && pwd)
@@ -70,3 +71,4 @@ pack "$work/planted.pkg.tar" "$out/planted.pkg.tar.zst"
 cp "$work/initrd" "$out/initrd.img"
 
 bash "$here/images.sh" "$root" "$out"
+bash "$here/windows.sh" "$root" "$out"

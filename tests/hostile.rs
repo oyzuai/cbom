@@ -6542,8 +6542,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         program
     };
     for letters in [0, 1, 2] {
-        let answer = scan("app", &wide(letters), Limits::default());
-        assert!(unread(&answer).contains("same bytes"), "{answer}");
+        let answer = is_cheap("app", &wide(letters));
+        assert!(answer.contains("same bytes"), "{answer}");
     }
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
@@ -6553,9 +6553,6 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let empty = [&empty[8..], &empty[..8]].concat();
     let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
     for program in [
-        wide(0),
-        wide(1),
-        wide(2),
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(

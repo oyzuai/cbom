@@ -8,6 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::Read,
     path::Path,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -43,6 +44,16 @@ pub fn is_reported(name: &str, bytes: &[u8], reason: &str) {
 pub fn built(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     fs::read(folder.join(name)).unwrap()
+}
+
+/// One of those that `images.sh` and `windows.sh` in `tests/corpus` write.
+pub fn image(name: &str) -> Vec<u8> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images");
+    let packed = fs::read(folder.join(format!("{name}.zst"))).unwrap();
+    let mut bytes = Vec::new();
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&packed[..]).unwrap();
+    decoder.read_to_end(&mut bytes).unwrap();
+    bytes
 }
 
 /// The jar has the digest that its own build gave it.
