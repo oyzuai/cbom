@@ -791,30 +791,66 @@ impl<'a> Reader<'a, '_> {
         }
         let inside = &self.all[open + 1..end - 1];
         let (mut depth, mut is_start, mut is_typed) = (0_usize, true, true);
-        let mut before: Option<&Kind> = None;
-        for token in inside {
+        // Behind a `=`, where any value can be.
+        let mut is_default = false;
+        let kind = |at: usize| inside.get(at).map(|token| &token.kind);
+        for (at, token) in inside.iter().enumerate() {
+            let before = at.checked_sub(1).and_then(kind).filter(|_| !is_start);
             match &token.kind {
-                Sign(b'(' | b'[' | b'{') if !is_start => depth += 1,
-                Sign(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
                 Sign(b',') if depth == 0 => {
                     if !is_typed {
                         return false;
                     }
-                    (is_start, before) = (true, None);
+                    (is_start, is_default) = (true, false);
                     continue;
                 }
+                // `get(key)`, `cast<Key *>(key)`, and not `void (*each)(int)`.
+                Sign(b'(') if depth == 0 && !is_default => {
+                    let is_call = match before {
+                        Some(Word(word)) => {
+                            !is_type(word)
+                                && !word.starts_with("__")
+                                && !matches!(kind(at + 1), Some(Sign(b'*' | b'&' | b'^')))
+                        }
+                        Some(Sign(sign)) => !b")*&".contains(sign),
+                        _ => true,
+                    };
+                    if is_call {
+                        return false;
+                    }
+                    // `(*each)(int)`
+                    is_typed |= before == Some(&Sign(b')'));
+                    depth += 1;
+                }
+                Sign(b'(' | b'[' | b'{') if !is_start => depth += 1,
+                Sign(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+                _ if depth > 0 || is_default => {}
                 Word(word) if STATEMENTS.contains(word) => return false,
-                Word(word) if depth == 0 => {
+                Word(word) => {
                     is_typed &= !is_start;
                     is_typed |= is_type(word) || matches!(before, Some(Word(_)));
                 }
-                Sign(b'*' | b'&' | b'<' | b'.') if !is_start => is_typed = true,
-                // `...`
-                Sign(b'.') => is_typed = true,
+                // `...`, and not `key.data`.
+                Sign(b'.') => {
+                    let is_dot = |at: Option<usize>| at.and_then(kind) == Some(&Sign(b'.'));
+                    if !is_dot(at.checked_sub(1)) && !is_dot(Some(at + 1)) {
+                        return false;
+                    }
+                    is_typed = true;
+                }
                 _ if is_start => return false,
-                _ => {}
+                // `sizes[1] * 2`
+                Sign(b'*' | b'&' | b'<') if matches!(before, Some(Sign(b')' | b']'))) => {
+                    return false;
+                }
+                Sign(b'*' | b'&' | b'<') => is_typed = true,
+                Sign(b'=') => is_default = true,
+                Sign(b':') => {}
+                // `key->data`
+                Sign(b'>') if before != Some(&Sign(b'-')) => {}
+                _ => return false,
             }
-            (is_start, before) = (false, Some(&token.kind));
+            is_start = false;
         }
         is_typed
     }

@@ -4996,7 +4996,39 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
         ),
         (
             "a.c",
+            body("OPEN int a = n; a * MD5_Init(at(*c) * 1); return a; CLOSE"),
+        ),
+        (
+            "a.c",
             body("\n#include \"open.inc\"\nint a = n; a * MD5_Init(&c);\n#include \"close.inc\""),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; EACH(i, n) MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s.o, s.c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Final(s->o, s->c); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5_Init(size * of(c)); return a; CLOSE"),
+        ),
+        (
+            "a.c",
+            body("OPEN int a = n; a * MD5(d, n - 2 * n, o); return a; CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(reinterpret_cast<MD5_CTX *>(p)); CLOSE"),
+        ),
+        (
+            "a.cpp",
+            body("OPEN int a = n; a * MD5_Init(as<MD5_CTX *>(p)); CLOSE"),
         ),
         (
             "a.c",
@@ -5041,6 +5073,8 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
         "int MD5_Init(MD5_CTX *); int MD5_Final(unsigned char *out, MD5_CTX *c);",
         "unsigned char *MD5(const unsigned char *d, size_t n, unsigned char *out);",
         "int EVP_md5(int (*each)(void *, int), ...);",
+        "int EVP_md5(MD5_CTX *c __attribute__((unused)), key (*each)(void), char name[2 * 8]);",
+        "int EVP_md5(const Text &text = get(1) + 2, std::function<void(int)> each = nullptr);",
         "int f(int MD5) { return p->MD5 + a.MD5 + Hash::MD5; }",
         "__attribute__((cold)) extern int MD5_Init(MD5_CTX *c);",
         "[[nodiscard]] static inline std::vector<int> a::MD5(const Text &text);",
