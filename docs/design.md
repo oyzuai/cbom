@@ -284,6 +284,11 @@ at nothing in the artifact is open, as in Java.
 - A program that Python starts (`subprocess`, `os.system`) is put together word by
   word (`commands.rs`), with a mark for what can't be told, and read by the reader
   for shell scripts.
+- A function of a C library that is called with nothing between, through `ctypes` or
+  `cffi`, means what the table for native programs says (`foreign.rs`), however it is
+  written. C that `cffi` compiles from a text is reported as not read. When its name
+  is put together, what it starts with is looked up (`EVP_aes_*`). If that says
+  nothing and the library is one for cryptography, it is reported.
 - A connection to an `https` address is TLS, also when a library such as `requests`
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because

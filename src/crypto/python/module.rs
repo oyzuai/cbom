@@ -13,7 +13,7 @@ pub(super) type At = u32;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Node {
     Text(Sym),
-    Bytes(u32),
+    Bytes(u32, Sym),
     Int(i64),
     Bool(bool),
     Nothing,
@@ -690,7 +690,7 @@ impl<'n> Builder<'n> {
                 }
                 Node::Text(text)
             }
-            Expr::Bytes(length) => Node::Bytes(length),
+            Expr::Bytes(length, said) => Node::Bytes(length, said),
             Expr::Int(number) => {
                 let known = CONSTANTS.iter().find(|(known, _)| *known == number);
                 if let Some((_, name)) = known {

@@ -1282,6 +1282,14 @@ fn behind(all: &[Token], open: usize) -> usize {
     all.len()
 }
 
+/// What an argument of a function in C means, by its number or text.
+pub(in crate::crypto) fn by_argument(value: Result<i64, &str>, by: By) -> Vec<Known> {
+    match value {
+        Ok(number) => chosen(&Value::Number(number), by),
+        Err(text) => chosen(&Value::Text(text), by),
+    }
+}
+
 fn chosen(value: &Value, by: By) -> Vec<Known> {
     let on_curve = |name: &str| Some((named("EC")?.with(Some(curve(name)?)), Some("keygen")));
     match (value, by) {

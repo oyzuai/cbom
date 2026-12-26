@@ -14,6 +14,7 @@ mod commands;
 mod connections;
 mod flow;
 mod folders;
+mod foreign;
 mod lexer;
 mod libraries;
 mod module;
@@ -320,6 +321,9 @@ fn names_cryptography(text: &str) -> bool {
                 "ssl",
                 "tls",
                 "nacl",
+                "evp_",
+                "nettle",
+                "gnutls",
                 "sodium",
                 "jwt",
                 "jws",
