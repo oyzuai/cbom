@@ -30,6 +30,7 @@ mod parts;
 pub mod program;
 pub mod rpm;
 mod sevenz;
+mod signature;
 mod squashfs;
 mod tree;
 mod used;
@@ -359,6 +360,16 @@ fn zlib(packed: &[u8], size: u64) -> io::Result<Vec<u8>> {
     match input.read(&mut [0])? == 0 && is_empty(input.into_inner()) {
         true => Ok(bytes),
         false => Err(damaged()),
+    }
+}
+
+/// What a stream says besides what is packed in it.
+pub fn aside(aside: &compress::Aside, out: &mut dyn Out) {
+    for (index, part) in aside.parts.iter().enumerate() {
+        out.file(&format!("(aside)/{}", index + 1), &mut &part[..]);
+    }
+    if aside.is_cut {
+        out.missed("(aside)", "has more than is kept of what isn't packed");
     }
 }
 

@@ -216,12 +216,14 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
         return payload(&header, whole, out);
     };
     let files = compress::open(kind, &head, whole, out.memory(), &out.meter());
-    let Some(mut files) = files else {
+    let Some(files) = files else {
         out.missed("(files)", compress::TOO_MUCH);
         return Ok(());
     };
     out.hold(compress::needs(kind, &head))?;
+    let mut files = files.with_aside();
     payload(&header, &mut files, out)?;
+    super::aside(&files.aside(), out);
     if let Some(mut rest) = files.rest()? {
         out.file(super::BEHIND, &mut rest);
     }

@@ -7,6 +7,7 @@ mod made;
 mod packs;
 
 use packs::{built, image, is_cheap, is_found, is_reported, scan, survives, unread};
+use std::io::Write;
 
 /// Each has the same three files. Those with a dot in front are in `tests/images`.
 const FORMS: [&str; 13] = [
@@ -488,7 +489,6 @@ fn one(step: &[u8], packed: &[u8], size: u64) -> Vec<u8> {
 }
 
 fn deflated(bytes: &[u8]) -> Vec<u8> {
-    use std::io::Write;
     let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
     encoder.write_all(bytes).unwrap();
     encoder.finish().unwrap()
@@ -783,6 +783,20 @@ fn a_script_cannot_hide_a_file() {
 }
 
 /// The header of a program can say anything of what is attached to it.
+fn base64(text: &str) -> Vec<u8> {
+    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::new();
+    let (mut bits, mut count) = (0_u32, 0);
+    for value in text.chars().map_while(|letter| LETTERS.find(letter)) {
+        (bits, count) = (bits << 6 | value as u32, count + 6);
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+        }
+    }
+    bytes
+}
+
 #[test]
 fn a_program_cannot_hide_what_is_attached() {
     let program = program();
@@ -810,11 +824,44 @@ fn a_program_cannot_hide_what_is_attached() {
         is_shown("a.exe", &bytes, shown);
         is_reported("a.exe", &bytes, wrong);
     }
-    // One that is as it should be.
-    let about = [&[16, 0, 0, 0, 0, 2, 2, 0][..], &[0x30, 3, 2, 1, 1, 0, 0, 0]].concat();
-    let bytes = with(signature, place(program.len(), 16).as_flattened(), &about);
+    // One that is as it should be, and others that only seem so. PKCS #7 begins with what
+    // it is, and has parts of parts down to the last.
+    let part = |kind: u8, content: &[u8]| {
+        let size = (content.len() as u16).to_be_bytes();
+        [&[kind, 0x82][..], &size, content].concat()
+    };
+    let signed = |inner: &[u8]| {
+        let kind = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+        part(0x30, &[&kind[..], &part(0xa0, inner)].concat())
+    };
+    let signed_by = |content: &[u8]| {
+        let mut table = (content.len() as u32 + 8).to_le_bytes().to_vec();
+        table.extend([0, 2, 2, 0]);
+        table.extend(content);
+        table.resize(table.len().next_multiple_of(8), 0);
+        let place = place(program.len(), table.len());
+        with(signature, place.as_flattened(), &table)
+    };
+    let bytes = signed_by(&signed(&part(0x30, &[2, 1, 1])));
     is_shown("a.exe", &bytes, shown);
-    assert!(!unread(&scan("a.exe", &bytes)).contains("(signature)"));
+    assert!(!unread(&scan("a.exe", &bytes)).contains(wrong));
+    // Whose it is.
+    let text = std::str::from_utf8(CERTIFICATE).unwrap();
+    let lines: String = text.lines().filter(|line| !line.contains('-')).collect();
+    let bytes = signed(&base64(&lines));
+    is_shown("a.exe", &signed_by(&bytes), "a.exe!/(signature)");
+    let mut xz = lzma_rust2::XzWriter::new(Vec::new(), Default::default()).unwrap();
+    xz.write_all(CERTIFICATE).unwrap();
+    for packed in [made::gzip(CERTIFICATE), xz.finish().unwrap()] {
+        for bytes in [part(0x30, &packed), signed(&packed)] {
+            is_reported("a.exe", &signed_by(&bytes), wrong);
+        }
+        // In a value, which can be anything, and in one that is in another.
+        let value = part(4, &[b"??", &packed[..]].concat());
+        for value in [signed(&value), signed(&part(4, &value))] {
+            is_shown("a.exe", &signed_by(&value), "a.exe!/(signature)/value");
+        }
+    }
     // The first section has the rest of the file, or there are none.
     let all = (program.len() + archive.len()) as u32;
     is_shown("a.exe", &with(table + 16, &all.to_le_bytes(), &[]), shown);

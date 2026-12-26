@@ -7,12 +7,12 @@ mod made;
 mod packs;
 
 use lzma_rust2::{LzmaOptions, LzmaWriter, XzOptions, XzWriter};
-use made::{entry, md5, END};
+use made::{entry, frame, gzip, md5, END};
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
 };
-use packs::{built, is_cheap, is_covered, is_found, is_reported, survives};
+use packs::{built, has_certificate, is_cheap, is_covered, is_found, is_reported, survives};
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
@@ -219,6 +219,50 @@ fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
         is_reported("a.tar.x", &more, "(behind the end)");
         is_covered("a.tar.x", &whole);
         is_reported("a.tar.x", &whole[..whole.len() - 3], "damaged");
+    }
+}
+
+/// Every unpacker skips it, so nobody would know that it is there.
+#[test]
+fn a_packed_file_cannot_hide_what_it_says_besides() {
+    let content = tar(&[("c.txt", b"hello")]);
+    let certificate = include_bytes!("corpus/cert.pem");
+    let header = |header: flate2::GzBuilder| {
+        let mut out = header.write(Vec::new(), flate2::Compression::fast());
+        out.write_all(&content).unwrap();
+        out.finish().unwrap()
+    };
+    let new = flate2::GzBuilder::new;
+    let place = "!/(aside)/1";
+    for bytes in [
+        header(new().comment(&certificate[..])),
+        header(new().extra(&certificate[..])),
+        header(new().filename(&certificate[..])),
+        // In the second of two.
+        [gzip(&content), header(new().comment(&certificate[..]))].concat(),
+    ] {
+        has_certificate("a.tar.gz", &bytes, place);
+    }
+    let packed = gzip(certificate);
+    has_certificate("a.tar.gz", &header(new().extra(&packed[..])), place);
+    is_reported("a.tar.gz", &header(new().comment([7; 90])), place);
+    let usual = new().filename("a.tar").comment("made by hand");
+    is_covered("a.tar.gz", &header(usual.extra([0; 90])));
+
+    let skipped = |bytes: &[u8]| {
+        let size = (bytes.len() as u32).to_le_bytes();
+        [&[0x5f, 0x2a, 0x4d, 0x18][..], &size, bytes].concat()
+    };
+    for pack in [frame as Pack, |bytes| lz4(&[bytes])] {
+        let packed = pack(&content);
+        for bytes in [
+            [&skipped(certificate)[..], &packed].concat(),
+            [&packed[..], &skipped(certificate)].concat(),
+        ] {
+            has_certificate("a.tar.x", &bytes, place);
+        }
+        let long = [&packed[..], &skipped(&vec![0; 600 << 10])].concat();
+        is_reported("a.tar.x", &long, "(aside)");
     }
 }
 

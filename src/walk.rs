@@ -544,12 +544,15 @@ impl Walk<'_, '_> {
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
+            inner = inner.with_aside();
             let needs = compress::needs(kind, head);
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
             self.held += needs;
             let read = self.stream(path, &mut inner, depth + 1);
+            let aside = inner.aside();
             let rest = inner.rest();
             self.held -= needs;
+            unpack::aside(&aside, &mut Files::new(self, path, depth));
             read?;
             if let Some(mut rest) = rest? {
                 self.inner(path, unpack::BEHIND, None, &mut rest, depth);

@@ -21,6 +21,12 @@ pub enum Kind {
 const MOST: u64 = 512 << 20;
 /// What a decoder takes besides its dictionary.
 const BESIDES: u64 = 1 << 20;
+/// What a stream says besides what is packed is kept up to here.
+const MAX_ASIDE: usize = 512 << 10;
+/// Nothing that matters is as short as this: the notes of those who pack in parts are.
+const SHORT: usize = 64;
+/// No system has longer names.
+const LONG_NAME: usize = 255;
 
 pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(match head {
@@ -134,6 +140,7 @@ pub fn open<'a, R: Read + 'a>(
         now: None,
         next: Some(Input::new(input)),
         has_failed: false,
+        aside: None,
     })
 }
 
@@ -284,9 +291,61 @@ pub struct Streams<'a, R> {
     next: Option<Input<R>>,
     /// Some decoders never answer when they are asked again after that.
     has_failed: bool,
+    /// `None` if nobody is going to look at it.
+    aside: Option<Aside>,
+}
+
+/// What every unpacker skips: the comment and the extra field in the header of a gzip, and
+/// the frames that LZ4 and Zstandard have for anything.
+#[derive(Default)]
+pub struct Aside {
+    pub parts: Vec<Vec<u8>>,
+    /// Whether there was more than is kept.
+    pub is_cut: bool,
+}
+
+impl Aside {
+    fn add(&mut self, part: Vec<u8>) {
+        let kept: usize = self.parts.iter().map(Vec::len).sum();
+        match kept + part.len() > MAX_ASIDE {
+            true => self.is_cut = true,
+            false => self.parts.push(part),
+        }
+    }
 }
 
 impl<'a, R: Read + 'a> Streams<'a, R> {
+    /// Keep what isn't packed for [`Streams::aside`]. For everyone else a stream that has
+    /// something like that is damaged.
+    pub fn with_aside(mut self) -> Self {
+        self.aside = Some(Aside::default());
+        self
+    }
+
+    pub fn aside(&mut self) -> Aside {
+        self.aside.take().unwrap_or_default()
+    }
+
+    fn note(&mut self, part: Vec<u8>) -> io::Result<()> {
+        self.meter.pay(part.len())?;
+        if part.len() <= SHORT || super::is_empty(&part) {
+            return Ok(());
+        }
+        self.aside.as_mut().ok_or_else(damaged)?.add(part);
+        Ok(())
+    }
+
+    fn note_header(&mut self, header: &flate2::GzHeader) -> io::Result<()> {
+        for part in [header.extra(), header.comment()].into_iter().flatten() {
+            self.note(part.to_vec())?;
+        }
+        let name = header.filename().unwrap_or_default();
+        if name.len() > LONG_NAME || name.iter().any(u8::is_ascii_control) {
+            self.note(name.to_vec())?;
+        }
+        Ok(())
+    }
+
     /// What follows the last stream. `None` if there is nothing, or if not all of the
     /// streams were read, which whoever stopped has a reason for.
     pub fn rest(self) -> io::Result<Option<Input<R>>> {
@@ -304,10 +363,10 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
 
     /// Go on to the next stream. `false` if there is none.
     fn begin(&mut self) -> io::Result<bool> {
-        let Some(input) = &mut self.next else {
-            return Ok(false);
-        };
         loop {
+            let Some(input) = &mut self.next else {
+                return Ok(false);
+            };
             // Zeros fill up what is behind the end.
             let zeros = input.fill_buf()?.iter().take_while(|byte| **byte == 0);
             let zeros = zeros.count();
@@ -321,9 +380,20 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 let mut about = [0; 8];
                 input.read_exact(&mut about)?;
                 let size = u32::from_le_bytes([about[4], about[5], about[6], about[7]]);
-                if io::copy(&mut input.take(size.into()), &mut io::sink())? < size.into() {
+                let mut part = Vec::new();
+                let mut frame = input.take(size.into());
+                (&mut frame)
+                    .take(MAX_ASIDE as u64 + 1)
+                    .read_to_end(&mut part)?;
+                let is_whole = io::copy(&mut frame, &mut io::sink())? == 0;
+                if frame.limit() > 0 {
                     return Err(damaged());
                 }
+                // One that is too long counts, whatever it begins with.
+                if !is_whole {
+                    part.fill(1);
+                }
+                self.note(part)?;
                 continue;
             }
             let Some(kind) = kind(head) else {
@@ -345,7 +415,13 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         };
         let kib = u32::try_from(self.needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
         self.now = Some(match kind {
-            Kind::Gzip => Box::new(flate2::bufread::GzDecoder::new(input)),
+            Kind::Gzip => {
+                let decoder = flate2::bufread::GzDecoder::new(input);
+                if let Some(header) = decoder.header() {
+                    self.note_header(header)?;
+                }
+                Box::new(decoder)
+            }
             Kind::Zstandard => {
                 let decoder = ruzstd::decoding::StreamingDecoder::new(input);
                 Box::new(decoder.map_err(|_| damaged())?)

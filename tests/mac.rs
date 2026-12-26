@@ -6,7 +6,9 @@ mod made;
 #[allow(dead_code)]
 mod packs;
 
-use packs::{built, image, is_cheap, is_found, is_reported, scan, survives, unread};
+use packs::{
+    built, has_certificate, image, is_cheap, is_found, is_reported, scan, survives, unread,
+};
 use std::io::{Read, Write};
 
 /// Each has the same three files.
@@ -92,19 +94,6 @@ fn bzip2(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = bzip2::read::BzEncoder::new(bytes, level);
     encoder.read_to_end(&mut packed).unwrap();
     packed
-}
-
-fn has_certificate(name: &str, bytes: &[u8], place: &str) {
-    let answer = scan(name, bytes);
-    let mut found = answer["findings"]["cryptography"]
-        .as_array()
-        .unwrap()
-        .iter();
-    let is_there = |one: &serde_json::Value| {
-        let text = one.to_string();
-        text.contains("rsa.example") && text.contains(place)
-    };
-    assert!(found.any(is_there), "{name} {place}: {answer}");
 }
 
 #[test]

@@ -56,6 +56,16 @@ fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 
+/// The same for an answer that is read in a terminal.
+fn shown(text: &str) -> String {
+    let text = name(text);
+    // Nearly all of them are, and this is asked for each use.
+    match text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        true => text,
+        false => name(&crate::printable(&text)),
+    }
+}
+
 /// How sure a finding is that the program uses the algorithm.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Evidence {
@@ -124,13 +134,9 @@ impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
     fn add(&mut self, mut place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
         self.checks = self.checks.max(checks);
-        place.symbol = shortened(&place.symbol, MAX_NAME).into_owned();
-        place.caller = place
-            .caller
-            .map(|caller| shortened(&caller, MAX_NAME).into_owned());
-        place.source = place
-            .source
-            .map(|source| shortened(&source, MAX_NAME).into_owned());
+        place.symbol = shown(&place.symbol);
+        place.caller = place.caller.as_deref().map(shown);
+        place.source = place.source.as_deref().map(shown);
         let size = place.size();
         // The first few are what a reader needs most.
         let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
@@ -320,6 +326,8 @@ enum Kind {
     Dotnet,
     /// Compiled, and none of the others.
     Native,
+    /// The source of one of those.
+    NativeSource,
     Wasm,
     /// JavaScript or TypeScript.
     Script,
@@ -655,6 +663,7 @@ impl Detector for Cryptography {
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::NativeSource => native::source::read(self, file)?,
             Kind::Plist => {
                 plist::read(self, file)?;
                 return Ok(());
@@ -1033,6 +1042,9 @@ fn kind(file: &File) -> Kind {
     let is_text = is_text || settings::is_wide(file.path, bytes);
     if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
         return Kind::Settings(format);
+    }
+    if is_text && native::source::is_source(bytes, extension) {
+        return Kind::NativeSource;
     }
     // Code comes first, since it can begin like anything else.
     let declares = [".d.ts", ".d.mts", ".d.cts"]
