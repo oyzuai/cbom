@@ -80,7 +80,8 @@ def split(der):
 
 def with_open_lengths(message):
     """How Apple's codesign writes a signature: the outer parts don't say how long
-    they are, and end with two zeros."""
+    they are, and end with two zeros. It takes apart what `openssl cms` writes
+    today, at fixed places."""
     def opened(tag, *parts):
         return tag + b"\x80" + b"".join(parts) + bytes(2)
 

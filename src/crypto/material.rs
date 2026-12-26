@@ -12,13 +12,19 @@ use crate::finder;
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write, sync::LazyLock};
+
+mod plain;
+use plain::{is_structure, plain};
 
 const UNKNOWN: &str = "its format is not known";
 /// Structures in structures. Real ones stay under ten.
 const MAX_DEPTH: usize = 24;
 /// The largest certificate or key anyone makes is far smaller.
 const MAX_BLOCK: usize = 16 << 20;
+
+/// What is kept of structures that had to be written anew, in all.
+const MAX_HELD: usize = 4 * MAX_BLOCK;
 
 const SEQUENCE: u8 = 0x30;
 const INTEGER: u8 = 0x02;
@@ -35,7 +41,7 @@ struct Item<'a> {
     whole: &'a [u8],
 }
 
-/// Reads the values of a DER or BER structure one after the other.
+/// Reads the values of a DER structure one after the other.
 #[derive(Clone, Copy)]
 struct Der<'a>(&'a [u8]);
 
@@ -43,13 +49,8 @@ impl<'a> Der<'a> {
     fn item(&mut self) -> Option<Item<'a>> {
         let bytes = self.0;
         let (start, length) = Self::start(bytes)?;
-        let (content, end) = if let Some(length) = length {
-            let end = start.checked_add(length)?;
-            (bytes.get(start..end)?, end)
-        } else {
-            let end = Self::end(bytes, start)?;
-            (&bytes[start..end - 2], end)
-        };
+        let end = start.checked_add(length?)?;
+        let content = bytes.get(start..end)?;
         self.0 = &bytes[end..];
         Some(Item {
             tag: bytes[0],
@@ -58,45 +59,38 @@ impl<'a> Der<'a> {
         })
     }
 
-    /// Where the content of the first value starts, and how long it is. Some
-    /// that hold others leave that open (BER), as Apple does in signatures.
+    /// How long the tag of the first value is. High numbers take more bytes.
+    fn tag(bytes: &[u8]) -> Option<usize> {
+        if bytes.first()? & 0x1f != 0x1f {
+            return Some(1);
+        }
+        let more = bytes[1..].iter().take(4);
+        let last = more.take_while(|byte| **byte & 0x80 != 0).count();
+        (last < 4).then_some(last + 2)
+    }
+
+    /// Where the content of the first value starts, and how long it is. In BER,
+    /// some that hold others leave that open and end with two zeros. `plain`
+    /// gives them a length.
     fn start(bytes: &[u8]) -> Option<(usize, Option<usize>)> {
-        let (tag, first) = (*bytes.first()?, *bytes.get(1)?);
+        let tag = Self::tag(bytes)?;
+        let first = *bytes.get(tag)?;
+        let start = tag + 1;
         if first < 0x80 {
-            return Some((2, Some(usize::from(first))));
+            return Some((start, Some(usize::from(first))));
         }
         let count = usize::from(first & 0x7f);
         if count == 0 {
-            return (tag & 0x20 != 0).then_some((2, None));
+            return (bytes[0] & 0x20 != 0).then_some((start, None));
         }
         if count > 4 {
             return None;
         }
-        let digits = bytes.get(2..2 + count)?;
+        let digits = bytes.get(start..start + count)?;
         let length = digits
             .iter()
             .fold(0_usize, |sum, byte| sum << 8 | usize::from(*byte));
-        Some((2 + count, Some(length)))
-    }
-
-    /// The end of a value that leaves its length open, behind the two zeros. It
-    /// can hold others of the kind.
-    fn end(bytes: &[u8], mut at: usize) -> Option<usize> {
-        let mut open = 1_usize;
-        while open > 0 {
-            let rest = bytes.get(at..)?;
-            if rest.starts_with(&[0, 0]) {
-                (at, open) = (at + 2, open - 1);
-                continue;
-            }
-            let (start, length) = Self::start(rest)?;
-            at = at.checked_add(start)?;
-            match length {
-                Some(length) => at = at.checked_add(length)?,
-                None => open += 1,
-            }
-        }
-        Some(at)
+        Some((start + count, Some(length)))
     }
 
     fn of(&mut self, tag: u8) -> Option<&'a [u8]> {
@@ -585,61 +579,114 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
 
 /// Who signed something, from what goes with it (PKCS #7).
 pub(super) fn message(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
-    hunt(into, file, der, 0)
+    let seen = open(into, file, der, 0, MAX_HELD);
+    if seen.found && seen.unread {
+        into.missed(
+            file.path,
+            "has a structure with certificates or keys, and a part of it could not be read",
+        );
+    }
+    seen.found
+}
+
+/// What was in a structure.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    found: bool,
+    /// It has a part that could not be read.
+    unread: bool,
+}
+
+impl Seen {
+    fn add(&mut self, other: Self) {
+        self.found |= other.found;
+        self.unread |= other.unread;
+    }
+}
+
+/// Looks through a structure that can be in BER. `room` is how much may be kept
+/// of it and of those around it.
+fn open(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: usize) -> Seen {
+    if der.len() > room {
+        return hunt(into, file, der, depth, room);
+    }
+    let Some(plain) = plain(file.budget, der) else {
+        into.missed(file.path, crate::SPENT);
+        return Seen {
+            found: true,
+            unread: false,
+        };
+    };
+    let room = match &plain {
+        Cow::Borrowed(_) => room,
+        Cow::Owned(kept) => room.saturating_sub(kept.len()),
+    };
+    hunt(into, file, &plain, depth, room)
 }
 
 /// Everything in a structure that is a certificate or a key: signatures and
 /// key stores hold them several levels down.
-fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize) -> bool {
-    let mut any = false;
+fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: usize) -> Seen {
+    let mut seen = Seen::default();
     let mut rest = Der(der);
     while let Some(item) = rest.item() {
         if item.tag == SEQUENCE {
             if certificate(into, file, item.whole) {
-                any = true;
+                seen.found = true;
                 continue;
             }
             if let Some(scheme) = encrypted_key(item.whole) {
                 locked_key(into, file, scheme);
-                any = true;
+                seen.found = true;
                 continue;
             }
             if let Some(algorithm) = private_key(item.whole) {
                 known_key(into, file, algorithm, "private-key");
-                any = true;
+                seen.found = true;
                 continue;
             }
             // What PKCS #7 keeps behind a password.
             let mut parts = Der(item.content);
             if parts.of(OID).and_then(oid).as_deref() == Some("1.2.840.113549.1.7.6") {
                 into.missed(file.path, "has certificates or keys behind a password");
-                any = true;
+                seen.found = true;
                 continue;
             }
         }
-        // A text in parts.
-        if item.tag == OCTETS | 0x20 {
-            let mut parts = Der(item.content);
-            let mut text = Vec::new();
-            if file.budget.spend(item.content.len()).is_none() {
-                into.missed(file.path, crate::SPENT);
-                return true;
-            }
-            while let Some(part) = parts.of(OCTETS) {
-                text.extend_from_slice(part);
-            }
-            if text.first() == Some(&SEQUENCE) && depth < MAX_DEPTH {
-                any |= hunt(into, file, &text, depth + 1);
-            }
+        let text = item.tag == OCTETS && item.content.first() == Some(&SEQUENCE);
+        if item.tag & 0x20 == 0 && !text {
             continue;
         }
-        let nested =
-            item.tag & 0x20 != 0 || (item.tag == OCTETS && item.content.first() == Some(&SEQUENCE));
-        if nested && depth < MAX_DEPTH {
-            any |= hunt(into, file, item.content, depth + 1);
+        if depth == MAX_DEPTH {
+            seen.unread |= !text || is_structure(item.content);
+        } else if text {
+            // Any bytes can begin like this.
+            let mut inner = open(into, file, item.content, depth + 1, room);
+            inner.unread &= inner.found || is_structure(item.content);
+            seen.add(inner);
+        } else {
+            // Texts in pieces that `plain` could not join.
+            seen.unread |= match item.tag & !0x20 {
+                BITS => true,
+                OCTETS => !are_pieces(item.content),
+                _ => false,
+            };
+            seen.add(hunt(into, file, item.content, depth + 1, room));
         }
     }
-    any
+    // Some fill the space behind a structure with zeros.
+    seen.unread |= rest.0.iter().any(|byte| *byte != 0);
+    seen
+}
+
+/// If these are the pieces of a text that is no structure.
+fn are_pieces(content: &[u8]) -> bool {
+    let mut rest = Der(content);
+    let mut first = None;
+    while let Some(piece) = rest.of(OCTETS) {
+        first = first.or(piece.first());
+    }
+    rest.0.is_empty() && first != Some(&SEQUENCE)
 }
 
 /// A file that isn't text, code or an archive.
@@ -648,18 +695,13 @@ pub(super) fn binary(into: &mut Cryptography, file: &File) -> Result<(), &'stati
     if bytes.starts_with(&[0xfe, 0xed, 0xfe, 0xed]) || bytes.starts_with(&[0xce; 4]) {
         return java_store(into, file).ok_or("is a Java key store that could not be read");
     }
-    if bytes.first() == Some(&SEQUENCE) && bytes.len() <= MAX_BLOCK {
-        let whole = Der(bytes)
-            .item()
-            .is_some_and(|item| item.whole.len() == bytes.len());
-        if whole {
-            if let Some(algorithm) = Der(bytes).sequence().and_then(public_key) {
-                known_key(into, file, algorithm, "public-key");
-                return Ok(());
-            }
-            if hunt(into, file, bytes, 0) {
-                return Ok(());
-            }
+    if bytes.len() <= MAX_BLOCK && is_structure(bytes) {
+        if let Some(algorithm) = Der(bytes).sequence().and_then(public_key) {
+            known_key(into, file, algorithm, "public-key");
+            return Ok(());
+        }
+        if message(into, file, bytes) {
+            return Ok(());
         }
     }
     // Such as a script that unpacks what stands behind it.
@@ -838,7 +880,7 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
             }
             None => false,
         },
-        "PKCS7" | "CMS" => hunt(into, file, &der, 0),
+        "PKCS7" | "CMS" => message(into, file, &der),
         "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST" => {
             let request = Der(&der).sequence().and_then(|mut request| {
                 let mut body = request.sequence()?;

@@ -3748,10 +3748,8 @@ fn unknown_parts_of_a_signature_give_one_reason() {
     }
 }
 
-/// Apple's signatures and many key stores don't say how long their outer parts
-/// are. Those end with two zeros.
-#[test]
-fn a_key_store_with_open_lengths_is_read() {
+/// A certificate as DER.
+fn certificate() -> Vec<u8> {
     let mut packed = Vec::new();
     let archive = built("keys.tar.gz");
     let mut archive = flate2::read::GzDecoder::new(&archive[..]);
@@ -3763,31 +3761,198 @@ fn a_key_store_with_open_lengths_is_read() {
     let certificate = blocks.next().unwrap();
     // It says how long it is, which is more than 255.
     let size = 4 + usize::from(u16::from_be_bytes([certificate[2], certificate[3]]));
-    let keys = &certificate[..size];
-    let open = |tag: u8, content: &[u8]| [&[tag, 0x80], content, &[0, 0]].concat();
+    certificate[..size].to_vec()
+}
+
+/// A value that says how long it is.
+fn closed(tag: u8, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() as u32).to_be_bytes();
+    [&[tag, 0x84], &size[..], content].concat()
+}
+
+/// One that ends with two zeros instead (BER).
+fn open(tag: u8, content: &[u8]) -> Vec<u8> {
+    [&[tag, 0x80], content, &[0, 0]].concat()
+}
+
+/// A program for a Mac with this in its signature.
+fn signed_with(message: &[u8]) -> Vec<u8> {
+    let size = message.len() as u32;
+    let mut program = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 1, 16, 0, 0]
+        .iter()
+        .chain(&[0x1d, 16, 48, size + 28])
+        .flat_map(|number| number.to_le_bytes())
+        .collect::<Vec<_>>();
+    let block = [
+        0xfade_0cc0,
+        size + 28,
+        1,
+        0x10000,
+        20,
+        0xfade_0b01,
+        size + 8,
+    ];
+    program.extend(block.iter().flat_map(|number: &u32| number.to_be_bytes()));
+    [&program, message].concat()
+}
+
+/// The fingerprints of what was found.
+fn certificates(answer: &Value) -> Vec<String> {
+    let findings = answer["findings"].to_string();
+    let found = findings.split("\"fingerprint\":\"").skip(1);
+    found.map(|rest| rest[..64].to_owned()).collect()
+}
+
+/// Apple's signatures and many key stores don't say how long their outer parts
+/// are. Those end with two zeros.
+#[test]
+fn a_key_store_with_open_lengths_is_read() {
+    let keys = &certificate()[..];
     let texts = |size: usize| {
-        let part = |part: &[u8]| {
-            let size = (part.len() as u16).to_be_bytes();
-            [&[4, 0x82, size[0], size[1]], part].concat()
-        };
-        keys.chunks(size).flat_map(part).collect::<Vec<_>>()
+        let parts = keys.chunks(size).flat_map(|part| closed(4, part));
+        parts.collect::<Vec<_>>()
     };
     let whole = open(0x30, &open(0xa0, &open(0x30, keys)));
     // A text can be in parts, too.
     let one = open(0x30, &open(0x24, &texts(keys.len())));
     let many = open(0x30, &open(0x24, &texts(100)));
-    for store in [&whole, &one, &many] {
+    // And those as well, and what is in them can be open again.
+    let deep = open(0x30, &open(0x24, &open(0x24, &texts(100))));
+    let again = open(0x30, &open(0x24, &closed(4, &many)));
+    let real = certificates(&scan("a.p7b", &closed(0x30, keys), Limits::default()));
+    for store in [&whole, &one, &many, &deep, &again] {
         let answer = scan("a.p7b", store, Limits::default());
-        assert!(finds(&answer, "certificate"), "{answer}");
+        assert_eq!(certificates(&answer), real, "{answer}");
         assert_eq!(state(&answer), "covered", "{answer}");
         // One that doesn't end.
         let answer = scan("a.p7b", &store[..store.len() - 2], Limits::default());
         assert_eq!(state(&answer), "not-covered", "{answer}");
     }
-    is_cheap("a.p7b", &[0x30, 0x80].repeat(4 << 20));
-    let deep = [[0x30, 0x80].repeat(1 << 20), vec![0; 2 << 20]].concat();
-    is_cheap("a.p7b", &deep);
-    is_cheap("a.p7b", &open(0x30, &[0x24, 0x80, 0, 0].repeat(2 << 20)));
+}
+
+/// One certificate that is found must not hide that another could not be.
+#[test]
+fn a_certificate_behind_a_part_that_is_wrong_is_told() {
+    let first = certificate();
+    let mut second = first.clone();
+    *second.last_mut().unwrap() ^= 1;
+    let both = |second: &[u8]| closed(0x30, &[&first, second].concat());
+    let text = |content: &[u8]| closed(4, content);
+    let (start, end) = second.split_at(10);
+    let wrong = |start: &[u8]| both(&[start, &second].concat());
+    let mut deep = second.clone();
+    for _ in 0..30 {
+        deep = closed(0x30, &deep);
+    }
+    // The key and what it is signed with are in pieces.
+    let bits = {
+        let body = &second[4..];
+        let size = 4 + usize::from(u16::from_be_bytes([body[2], body[3]]));
+        let (inner, rest) = body.split_at(size);
+        let (kind, signed) = rest.split_at(2 + usize::from(rest[1]));
+        let (one, two) = signed[3..].split_at(9);
+        let pieces = [[&[0], one].concat(), [&[0], two].concat()];
+        let pieces = pieces.map(|piece| closed(3, &piece)).concat();
+        closed(0x30, &[inner, kind, &open(0x23, &pieces)].concat())
+    };
+    let stores = [
+        ("both", 2, both(&second)),
+        (
+            "nested",
+            2,
+            both(&closed(0x24, &closed(0x24, &text(&second)))),
+        ),
+        (
+            "deep",
+            2,
+            both(&closed(0x24, &closed(0x30, &closed(0x24, &text(&second))))),
+        ),
+        (
+            "two texts",
+            2,
+            both(&closed(0x24, &[text(&[5, 0]), text(&second)].concat())),
+        ),
+        (
+            "nested pieces",
+            2,
+            both(&open(0x24, &[text(start), open(0x24, &text(end))].concat())),
+        ),
+        (
+            "another part between",
+            1,
+            both(&open(0x24, &[text(start), vec![5, 0], text(end)].concat())),
+        ),
+        (
+            "a text that begins like another",
+            1,
+            both(&closed(0x24, &[text(&[0x30, 5]), text(&second)].concat())),
+        ),
+        ("bits", 2, both(&bits)),
+        ("no end", 1, wrong(&[0x30, 0x80, 5, 0])),
+        ("an open number", 1, wrong(&[4, 0x80, 1, 0, 0])),
+        ("too long", 1, wrong(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff])),
+        ("a long tag", 2, wrong(&[0x3f, 0x80, 0x01, 2, 5, 0])),
+        ("too deep", 1, both(&deep)),
+        (
+            "too deep in texts",
+            1,
+            both(&(0..30).fold(second.clone(), |inner, _| closed(0x30, &text(&inner)))),
+        ),
+    ];
+    for (what, count, store) in &stores {
+        for (name, bytes) in [("a.p7b", store.clone()), ("tool", signed_with(store))] {
+            let answer = scan(name, &bytes, Limits::default());
+            let found = certificates(&answer).len();
+            let told = unread(&answer).contains("a part of it could not be read");
+            // It can be a program without code, which is told for itself.
+            assert_eq!(told, *count == 1, "{what} in {name}: {answer}");
+            assert!(found >= *count, "{what} in {name}: {answer}");
+        }
+    }
+}
+
+/// A text that begins like a structure by chance is no part that is missing.
+#[test]
+fn any_bytes_beside_a_certificate_are_no_part_of_it() {
+    let mut digest = [7; 32];
+    (digest[0], digest[1]) = (0x30, 9);
+    for text in [closed(4, &digest), closed(0x24, &closed(4, b"some text"))] {
+        let store = closed(0x30, &[certificate(), text].concat());
+        let answer = scan("a.p7b", &store, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn structures_that_ask_for_much_end_soon() {
+    const MB: usize = 1 << 20;
+    let around = |start: &[u8], levels: usize, inner: &[u8]| {
+        let ends = vec![0; levels * start.len()];
+        [&start.repeat(levels), inner, &ends].concat()
+    };
+    let wide = around(&[0x30, 0x80], 23, &[5, 0].repeat(8 * MB - 100));
+    // Each text holds the next one, and all are kept while the last is read.
+    let mut copies = closed(4, &vec![0; 20 * MB]);
+    for _ in 0..25 {
+        copies = [&[0x30, 0][..], &open(0x24, &closed(4, &copies))].concat();
+    }
+    let stores = [
+        [0x30, 0x80].repeat(4 * MB),
+        around(&[0x30, 0x80], MB, &[]),
+        around(&[0x30, 0x80], 60, &[5, 0].repeat(4 * MB)),
+        open(0x30, &[0x24, 0x80, 0, 0].repeat(2 * MB)),
+        open(0x30, &open(0x24, &[4, 1, 0x30].repeat(4 * MB))),
+        open(0x30, &[4, 1, 0x30].repeat(4 * MB)),
+        wide,
+        copies,
+    ];
+    for (index, store) in stores.iter().enumerate() {
+        let start = Instant::now();
+        is_cheap("a.p7b", store);
+        is_cheap("tool", &signed_with(store));
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(20), "{index}: {took:?}");
+    }
 }
 
 #[test]
