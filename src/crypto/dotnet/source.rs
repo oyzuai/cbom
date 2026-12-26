@@ -8,8 +8,9 @@ use super::{
     addresses::{self, Gives, How, Place as Taker, Program, Value as From},
     api::{self, Constant, Overload, API},
     checks, cipher,
+    commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    implements,
+    implements, numbers,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -17,7 +18,8 @@ use crate::{
     crypto::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{tls, Algorithm},
-        name as short, settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+        name as short, rust, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+        MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -38,6 +40,10 @@ const MAX_CONSTANTS: usize = 8;
 /// What all files may take once they are known, beside what their size allows.
 const WORK: u64 = 1 << 27;
 const WORK_PER_BYTE: u64 = 8;
+
+/// What starts a program, and what says how.
+const PROCESS: &str = "Process";
+const STARTS: &str = "ProcessStartInfo";
 
 /// The namespaces of libraries that use cryptography for who calls them, or are
 /// for nothing else. Source that only names them doesn't say what they do.
@@ -351,6 +357,8 @@ struct Follower<'a> {
     /// Where addresses go, and the calls that open one.
     addresses: RefCell<Program>,
     openings: RefCell<Vec<(Occurrence, From)>>,
+    /// Where programs are started: the file, the line and the method.
+    spots: RefCell<Vec<(usize, u32, Rc<str>)>>,
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
 }
@@ -360,8 +368,16 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     if all.sources.is_empty() {
         return;
     }
+    let has = |name| all.words.find(name).is_some();
+    let is_started = has("Diagnostics") && (has(PROCESS) || has(STARTS));
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
+    if is_started {
+        all.words.number(STARTS);
+        // `System.Diagnostics.Process.Start(…)`
+        let up = place(&mut places, &mut below, ROOT, all.words.number("System"));
+        place(&mut places, &mut below, up, all.words.number("Diagnostics"));
+    }
     for (at, known) in API.types.iter().enumerate() {
         let mut node = ROOT;
         for part in known.path.split('.') {
@@ -392,8 +408,10 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         made: HashMap::new(),
         addresses: RefCell::default(),
         openings: RefCell::default(),
+        spots: RefCell::default(),
         reached: RefCell::default(),
     };
+    follower.addresses.get_mut().notes.is_on = is_started;
     follower.declare(&all.projects, &all.globals);
     let mut is_spent = vec![false; all.sources.len()];
     follower.libraries(into);
@@ -677,7 +695,10 @@ impl<'a> Follower<'a> {
             Some(found) => self.type_of(found),
             None => {
                 // What is called so without saying where it is from.
-                Type::of(Is::Outside(*last))
+                Type::of(Is::Outside(match written.path.len() {
+                    1 => self.alias(file, *last),
+                    _ => *last,
+                }))
             }
         };
         // `global using Key = System.Security.Cryptography.RSA;`
@@ -687,6 +708,31 @@ impl<'a> Follower<'a> {
         }
         out.arrays = written.arrays;
         out
+    }
+
+    /// The last name of what a file calls so, for a type that isn't of interest by
+    /// itself: `using Runs = System.Diagnostics.Process;`
+    fn alias(&self, file: usize, name: Word) -> Word {
+        let usings = &self.usings[file];
+        if self.budget.spend(4 * usings.len()).is_none() {
+            return name;
+        }
+        let mut usings = usings.iter();
+        let of = usings.find_map(|using| match using {
+            Using::Alias(alias, written) if *alias == name => written.path.last(),
+            _ => None,
+        });
+        of.copied().unwrap_or(name)
+    }
+
+    /// Whether it is made from .NET's `Process`, and so starts itself.
+    fn is_process(&self, node: Node) -> Option<Type> {
+        let line = self.line(node);
+        self.budget.spend(line.len())?;
+        let mut line = line.iter();
+        let is =
+            |of: &&Type| matches!(of.is, Is::Outside(word) if self.words.text(word) == PROCESS);
+        line.find(is).cloned()
     }
 
     /// What a type of the checkout is made from, all of it, nearest first.
@@ -888,6 +934,29 @@ impl<'a> Follower<'a> {
         self.opens_reached();
         let program = self.addresses.get_mut();
         let is_known = program.solve(&self.budget).is_some();
+        if !is_known {
+            program.notes.fails();
+        }
+        let budget = Budget::of(super::MAX_STARTED);
+        let spots = self.spots.get_mut();
+        for (spot, start) in program.notes.commands() {
+            let (file, line, caller) = &spots[spot as usize];
+            let path = &self.files[*file].path;
+            let Some(start) = start else {
+                into.missed(path, super::RUNS);
+                continue;
+            };
+            let place = settings::Place {
+                path,
+                line: *line,
+                source: None,
+                caller,
+                installed: false,
+                is_fed: false,
+                settings: &[],
+            };
+            settings::started(into, &budget, &place, Some(start));
+        }
         let openings = self.openings.take();
         let has_base = openings
             .iter()
@@ -1011,6 +1080,23 @@ impl<'a> Follower<'a> {
         if has_own {
             into.missed(path, OWN);
         }
+        for (name, kind, line) in &unit.marks {
+            let caller = kind.map(|kind| self.symbol(file, kind));
+            let size = caller.as_ref().map_or(0, |caller| caller.len());
+            if self.budget.spend(16 + size).is_none() {
+                return;
+            }
+            let place = Occurrence {
+                evidence: Evidence::Source,
+                location: path.clone(),
+                line: Some(*line),
+                symbol: numbers::symbol(name),
+                caller,
+                source: None,
+            };
+            let algorithm = rust::algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
+        }
         let others = self.usings[file].iter().filter_map(|using| match using {
             Using::Alias(name, of) => Some((*name, of)),
             _ => None,
@@ -1085,6 +1171,8 @@ impl<'a> Follower<'a> {
 #[derive(Default)]
 struct Given {
     values: Vec<Value>,
+    /// Those that are lists, of which all is given: `[..words]`.
+    spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
 }
@@ -1110,6 +1198,9 @@ struct Walker<'a, 'b, 'c> {
     reader: Option<&'b mut Reader<'c>>,
     /// The ciphers that are made.
     made: Vec<Algorithm>,
+    /// The number of the last line where a program is started or made ready.
+    spot: Option<(u32, u32)>,
+    caller: Option<Rc<str>>,
 }
 
 impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
@@ -1129,6 +1220,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             returned: None,
             reader: None,
             made: Vec::new(),
+            spot: None,
+            caller: None,
         }
     }
 
@@ -1184,7 +1277,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         self.returned = method.map(Taker::Given).or(field.map(Taker::Holds));
         for (index, (name, of)) in body.takes.iter().enumerate() {
             let mut value = Value::of(self.resolve(of));
-            if is_followed(&value.of) {
+            if self.follows(&value.of) {
                 let place = method.map(|method| Taker::Taken(method, index));
                 // `value`, in what sets a property.
                 if let Some(place) = place.or(field.map(Taker::Holds)) {
@@ -1333,8 +1426,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return false;
             };
             self.at += 2;
-            let of = one_of(&self.binary(2, None).of);
-            self.locals.insert(name, Value::of(of));
+            let all = self.binary(2, None);
+            self.locals.insert(name, one_in(&all, one_of(&all.of)));
             return true;
         }
         if self.is_word(VAR) && self.ahead(1) == What::Sign(b'(') {
@@ -1366,7 +1459,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             true => one_of(&all.of),
             false => self.resolve(&written),
         };
-        self.locals.insert(name, Value::of(of));
+        self.locals.insert(name, one_in(&all, of));
         true
     }
 
@@ -1688,9 +1781,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn together(&self, sign: u8, left: Value, right: Value) -> Value {
         if let (b'+', Some(one), Some(other)) = (sign, left.text, right.text) {
-            let from = self.all.addresses.borrow_mut().begins(&left.from);
             let words = self.all.words;
             let whole = format!("{}{}", words.text(one), words.text(other));
+            let from = self.all.addresses.borrow_mut().begins(&left.from);
+            let from = from.told(Text::whole(&whole));
             // One that nothing else says is no name of an algorithm either.
             return Value {
                 text: words.find(&whole),
@@ -1720,7 +1814,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             _ => None,
         });
         let from = match sign == b'+' && number.is_none() {
-            true => self.all.addresses.borrow_mut().begins(&left.from),
+            true => {
+                let text = said(&left).then(&said(&right));
+                let begun = self.all.addresses.borrow_mut().begins(&left.from);
+                self.all.budget.spend(16);
+                begun.told(text)
+            }
             false => From::open(),
         };
         Value {
@@ -1747,7 +1846,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 if sign != ADDS {
                     let mut program = self.all.addresses.borrow_mut();
                     // `address += "s://…"`
-                    let begun = (sign == CHANGES).then(|| program.begins(&local.from));
+                    let begun = (sign == CHANGES).then(|| {
+                        let text = local.from.text.then(&said(right));
+                        program.begins(&local.from).told(text)
+                    });
                     program.gets(&mut local.from, begun.as_ref().unwrap_or(&right.from));
                 }
                 if local.of.is == Is::Unknown && sign == b'=' {
@@ -1761,8 +1863,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             (value.bits, value.number) = (left.bits | right.bits, None);
         }
         if sign == CHANGES {
+            if self.kind(&slot.owner) == STARTS {
+                let given = Given {
+                    values: vec![value],
+                    ..Given::default()
+                };
+                let on = Value {
+                    from: slot.object.clone(),
+                    ..Value::of(slot.owner.clone())
+                };
+                let name = format!("add_{}", self.all.words.text(slot.name));
+                self.noted(&on, &name, &given, slot.line);
+                return;
+            }
             let begun = self.all.addresses.borrow_mut().begins(&left.from);
-            value.from = begun;
+            value.from = begun.told(left.from.text.then(&said(right)));
         }
         self.set_member((&slot.owner, &slot.object), slot.name, value, slot.line);
     }
@@ -1773,7 +1888,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             .own(owner)
             .and_then(|node| self.all.field(node, name));
         if let Some(field) = own {
-            if is_followed(&self.all.type_of_field(field)) {
+            if self.follows(&self.all.type_of_field(field)) {
                 self.puts(Taker::Holds(field), &value.from);
             }
             return;
@@ -1782,19 +1897,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let name = format!("set_{}", self.all.words.text(name));
             let given = Given {
                 values: vec![value],
-                is_named: false,
+                ..Given::default()
             };
             let on = Value {
                 from: object.clone(),
                 ..Value::of(owner.clone())
             };
+            self.noted(&on, &name, &given, line);
             self.outside(&on, &name, &given, line);
             return;
         };
         let name = format!("set_{}", self.all.words.text(name));
         let given = Given {
             values: vec![value],
-            is_named: false,
+            ..Given::default()
         };
         // The mode is that of this cipher, and not of the last one made.
         let of = &API.types[known];
@@ -1990,7 +2106,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 self.says(word, line);
                 Value {
                     text: Some(word),
-                    from: From::text(self.all.words.text(word)),
+                    from: match word {
+                        LONG => From::text("").told(Text::Open),
+                        _ => From::text(self.all.words.text(word)),
+                    },
                     ..Value::of(Type::of(Is::Outside(STRING)))
                 }
             }
@@ -2072,13 +2191,26 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             What::Sign(b'(') => self.brackets(wanted),
             What::Sign(b'[') => {
                 let of = wanted.map(Type::element);
-                self.arguments_for(|_| of.clone());
-                Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+                let from = self.listed(of.as_ref());
+                Value {
+                    from,
+                    ..Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+                }
             }
             What::Sign(b'{') => {
                 let of = wanted.map(Type::element);
-                self.listed(of.as_ref());
-                Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+                let from = self.listed(of.as_ref());
+                Value {
+                    from,
+                    ..Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+                }
+            }
+            What::Letter(letter) => {
+                self.at += 1;
+                Value {
+                    from: From::open().told(Text::whole(letter.encode_utf8(&mut [0; 4]))),
+                    ..Value::unknown()
+                }
             }
             What::Literal => {
                 self.at += 1;
@@ -2127,7 +2259,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some((written, end)) = self.written(true) {
             let is_behind = close + 1 < self.end
                 && match self.code.what(close + 1) {
-                    What::Text(_) | What::Number(_) | What::Literal => true,
+                    What::Text(_) | What::Number(_) | What::Letter(_) | What::Literal => true,
                     What::Sign(sign) => matches!(sign, b'(' | b'!' | b'~'),
                     What::Name(word) => {
                         !matches!(word, IS | AS | SWITCH | WITH | AND | OR | WHEN | IN)
@@ -2165,8 +2297,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 let mut pieces = given.values.iter();
                 let first = pieces.find(|piece| piece.text != Some(EMPTY));
                 let first = first.map_or_else(From::default, |first| first.from.clone());
+                let text = Text::joined(given.values.iter().map(said).collect());
                 Value {
-                    from: self.all.addresses.borrow_mut().begins(&first),
+                    from: self.all.addresses.borrow_mut().begins(&first).told(text),
                     ..Value::unknown()
                 }
             }
@@ -2184,10 +2317,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             What::Sign(b'[') => {
                 self.at = self.close() + 1;
                 let of = wanted.map(Type::element);
-                if self.is(b'{') {
-                    self.listed(of.as_ref());
-                }
-                return Value::of(wanted.cloned().unwrap_or_else(Type::unknown));
+                let from = match self.is(b'{') {
+                    true => self.listed(of.as_ref()),
+                    false => From::open(),
+                };
+                return Value {
+                    from,
+                    ..Value::of(wanted.cloned().unwrap_or_else(Type::unknown))
+                };
             }
             _ => {
                 let Some((written, end)) = self.written(false) else {
@@ -2202,16 +2339,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             self.arguments(&[]);
             let mut of = of;
             of.arrays += 1;
-            if self.is(b'{') {
-                self.listed(Some(&of.element()));
-            }
-            return Value::of(of);
+            return self.array(of);
         }
         if of.arrays > 0 {
-            if self.is(b'{') {
-                self.listed(Some(&of.element()));
-            }
-            return Value::of(of);
+            return self.array(of);
         }
         let methods = self
             .all
@@ -2222,20 +2353,41 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             false => Given::default(),
         };
         self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given);
+        let object = Value::of(of.clone());
+        let text = match of.is {
+            Is::Outside(_) => self.noted(&object, ".ctor", &given, line),
+            _ => Text::Open,
+        };
         let mut from = From::open();
         match of.is {
             Is::Known(known) => {
                 self.known(known, ".ctor", &given, line);
             }
             Is::Own(node) => self.own_algorithm(node, line),
-            _ => match self.outside(&Value::of(of.clone()), ".ctor", &given, line) {
+            _ => match self.outside(&object, ".ctor", &given, line) {
                 Some(made) => from = made.from,
                 None => self.handed(&of, &given),
             },
         }
+        let from = from.told(text);
         if self.is(b'{') {
             self.filled(&of, &from);
         }
+        Value {
+            from,
+            ..Value::of(of)
+        }
+    }
+
+    /// `{ "dgst", "-md5" }` of an array, or one that is empty.
+    fn array(&mut self, of: Type) -> Value {
+        let from = match self.is(b'{') {
+            true => self.listed(Some(&of.element())),
+            false => {
+                let line = self.line();
+                self.object(line)
+            }
+        };
         Value {
             from,
             ..Value::of(of)
@@ -2274,17 +2426,25 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             match name.filter(|_| self.ahead(1) == What::Sign(b'=')) {
                 Some(name) => {
                     self.at += 2;
-                    let wanted = self.type_of_member(of, name);
+                    let mut wanted = self.type_of_member(of, name);
                     if self.is(b'{') {
-                        self.filled(&wanted, &From::open());
+                        let mut from = From::open();
+                        if let Some(value) = self.made_ready(of, object, name) {
+                            (wanted, from) = (value.of, value.from);
+                        }
+                        self.filled(&wanted, &from);
                     } else {
                         let value = self.expression(Some(&wanted));
                         self.set_member((of, object), name, value, line);
                     }
                 }
-                None if self.is(b'{') => self.listed(None),
+                None if self.is(b'{') => {
+                    self.listed(None);
+                }
                 None => {
-                    self.expression(Some(&of.element()));
+                    let value = self.expression(Some(&of.element()));
+                    let mut program = self.all.addresses.borrow_mut();
+                    program.notes.adds(&object.text, &said(&value));
                 }
             }
             self.takes(b',');
@@ -2297,8 +2457,99 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// The values of a list, from the bracket on.
-    fn listed(&mut self, of: Option<&Type>) {
-        self.arguments_for(|_| of.cloned());
+    fn listed(&mut self, of: Option<&Type>) -> From {
+        let line = self.line();
+        let given = self.arguments_for(|_| of.cloned());
+        let list = self.object(line);
+        self.puts_in(&list, &given.values, &given.spread);
+        list
+    }
+
+    fn puts_in(&self, list: &From, values: &[Value], spread: &[usize]) {
+        if !list.text.is_told() {
+            return;
+        }
+        let notes = &mut self.all.addresses.borrow_mut().notes;
+        for (at, value) in values.iter().enumerate() {
+            match spread.contains(&at) {
+                true => notes.adds_all(&list.text, &value.from.text),
+                false => notes.adds(&list.text, &said(value)),
+            }
+        }
+    }
+
+    /// A new list, if it can be what a program is given.
+    fn object(&mut self, line: u32) -> From {
+        let Some(spot) = self.spot(line) else {
+            return From::open();
+        };
+        let mut program = self.all.addresses.borrow_mut();
+        From::open().told(program.notes.object(spot))
+    }
+
+    /// A number for this line, if anything starts programs at all.
+    fn spot(&mut self, line: u32) -> Option<u32> {
+        let reader = self.reader.as_ref()?;
+        if !self.all.addresses.borrow().notes.is_on {
+            return None;
+        }
+        if let Some((_, spot)) = self.spot.filter(|(last, _)| *last == line) {
+            return Some(spot);
+        }
+        self.all.budget.spend(16)?;
+        let caller = self.caller.get_or_insert_with(|| {
+            let caller = reader.place.caller.as_deref();
+            caller.unwrap_or_default().into()
+        });
+        let mut spots = self.all.spots.borrow_mut();
+        let spot = u32::try_from(spots.len()).ok()?;
+        spots.push((self.file, line, caller.clone()));
+        self.spot = Some((line, spot));
+        Some(spot)
+    }
+
+    /// What a call says about commands, and about the text or list that it gives.
+    fn noted(&mut self, on: &Value, name: &str, given: &Given, line: u32) -> Text {
+        let Some(spot) = self.spot(line) else {
+            return Text::Open;
+        };
+        let mut all = Vec::new();
+        if !on.is_type {
+            all.push(on);
+        }
+        all.extend(&given.values);
+        if self.all.budget.spend(16 + all.len()).is_none() {
+            return Text::Open;
+        }
+        let kinds = all.iter().map(|value| match value.of.is {
+            Is::Outside(STRING) if value.of.arrays == 0 => Kind::Text,
+            _ if value.text.is_some() => Kind::Text,
+            _ if value.number.is_some() => Kind::Number,
+            _ => Kind::Other,
+        });
+        let kinds: Vec<_> = kinds.collect();
+        let texts: Vec<_> = all.into_iter().map(said).collect();
+        let process = match on.of.is {
+            Is::Own(node) if name == "Start" => self.all.is_process(node),
+            _ => None,
+        };
+        let kind = self.kind(process.as_ref().unwrap_or(&on.of));
+        let notes = &mut self.all.addresses.borrow_mut().notes;
+        notes.called(spot, (kind, name), &texts, &kinds)
+    }
+
+    /// `process.StartInfo` and `info.ArgumentList`, which are there from the start.
+    fn made_ready(&self, of: &Type, object: &From, name: Word) -> Option<Value> {
+        let words = self.all.words;
+        let of = match (self.kind(of), words.text(name)) {
+            (PROCESS, "StartInfo") => Type::of(Is::Outside(words.find(STARTS)?)),
+            (STARTS, "ArgumentList") => Type::unknown(),
+            _ => return None,
+        };
+        Some(Value {
+            from: From::open().told(object.text.clone()),
+            ..Value::of(of)
+        })
     }
 
     /// The type of a field or property, without asking for it.
@@ -2345,6 +2596,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 given.is_named = true;
             }
             let of = wanted(given.values.len());
+            if self.is(RANGE) {
+                given.spread.push(given.values.len());
+            }
             let value = self.expression(of.as_ref());
             if given.values.len() < 256 {
                 given.values.push(value);
@@ -2429,7 +2683,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         Value {
             // A type that isn't known, or a name of the namespace it is in.
-            of: Type::of(Is::Outside(name)),
+            of: Type::of(Is::Outside(self.all.alias(self.file, name))),
             is_type: true,
             ..Value::unknown()
         }
@@ -2574,6 +2828,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     return Value::of(self.known(known, name, &given, line));
                 }
             }
+            if self.all.words.text(name) == "Start" {
+                if let Some(process) = self.all.is_process(node) {
+                    return self.call(&Value::kind(process), name, types, line);
+                }
+            }
             node = self.all.places[node as usize].up;
         }
         for using in &self.all.usings[self.file] {
@@ -2585,7 +2844,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let has = match of.is {
                 Is::Known(known) => API.types[known].members.contains_key(text),
                 Is::Own(node) => self.all.methods(node, name).is_some(),
-                _ => false,
+                _ => text == "Start" && self.kind(&of) == PROCESS,
             };
             if has {
                 return self.call(&Value::kind(of), name, types, line);
@@ -2627,6 +2886,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
                 What::Sign(b'[') => {
                     self.arguments(&[]);
+                    let each = value.from.text.each();
                     let own = self.all.own(&value.of);
                     let item = self.all.words.find("Item");
                     let own = own.zip(item);
@@ -2635,6 +2895,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         Some(field) => self.all.type_of_field(field),
                         None => value.of.element(),
                     });
+                    value.from = From::open().told(each);
                 }
                 // `key!`, and `keys?[0]`.
                 What::Sign(b'!') => self.at += 1,
@@ -2668,7 +2929,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             if !value.is_type {
                 // `System.Net.WebRequest`, of which nothing else is known.
                 let text = self.all.words.text(name);
-                return match text == "Uri" || addresses::is_telling(text) {
+                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
+                return match is_known || addresses::is_telling(text) {
                     true => Value::kind(Type::of(Is::Outside(name))),
                     false => Value::unknown(),
                 };
@@ -2693,7 +2955,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let text = self.all.words.text(name);
         let Some(known) = self.all.known(of) else {
             let (mut from, mut slot) = (From::open(), None);
-            if self.is_set() {
+            let goes_on = self.is(CHANGES) && self.kind(of) == STARTS;
+            if self.is_set() || goes_on {
                 // `client.BaseAddress = …`
                 slot = Some(Slot {
                     owner: of.clone(),
@@ -2701,6 +2964,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     name,
                     line,
                 });
+            } else if let Some(value) = self.made_ready(of, &on.from, name) {
+                return value;
+            } else if text == "Start" && self.kind(of) == PROCESS {
+                // `Func<string, string, Process> start = Process.Start;`
+                self.noted(on, text, &Given::default(), line);
+            } else if !is_type && text.starts_with("Add") && on.from.text.is_told() {
+                // `more.ForEach(words.Add)` puts who knows what into it.
+                self.noted(on, "Insert", &Given::default(), line);
             } else if is_type {
                 from = match (self.kind(of), text) {
                     ("Uri", "UriSchemeHttps") => From::scheme(),
@@ -2708,7 +2979,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     _ => from,
                 };
             } else if addresses::gives(self.kind(of), &format!("get_{text}"), 1).is_some() {
-                from = on.from.clone();
+                from = on.from.clone().told(Text::Open);
             }
             let of = match (of.is, text) {
                 // `Lazy<RSA>`, `RSA?`, `Task<RSA>`
@@ -2819,14 +3090,18 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let mut function = Type::of(Is::Outside(DELEGATE));
         function.arguments = Rc::new([element.clone(), element]);
         let given = self.arguments_for(|_| Some(function.clone()));
+        let noted = self.noted(on, text, &given, line);
         if let Some(value) = self.outside(on, text, &given, line) {
-            return value;
+            return Value {
+                from: value.from.told(noted),
+                ..value
+            };
         }
         if of.arguments.is_empty() {
             self.untold(of, text, line);
         }
         let element = || of.element();
-        Value::of(match text {
+        let of = match text {
             "Select" | "SelectMany" | "ConvertAll" | "Run" | "FromResult" | "StartNew"
             | "ContinueWith" | "ToDictionary" | "AsTask" => {
                 let last = given.values.last().map(|value| value.of.clone());
@@ -2847,7 +3122,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 _ => Type::unknown(),
             },
             _ => Type::unknown(),
-        })
+        };
+        Value {
+            from: From::open().told(noted),
+            ..Value::of(of)
+        }
+    }
+
+    /// Whether it is of interest what is in something of this type.
+    fn follows(&self, of: &Type) -> bool {
+        let is_list = of.arrays == 1 && of.is == Is::Outside(STRING);
+        is_followed(of) || is_list && self.all.addresses.borrow().notes.is_on
     }
 
     fn taken(&self, place: Taker) -> From {
@@ -2869,7 +3154,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// What is put into a variable can be there wherever it is used, also above
     /// that, in a loop.
     fn keeps(&self, value: &mut Value) {
-        if self.reader.is_some() && is_followed(&value.of) && !value.from.is_open() {
+        if self.reader.is_some() && self.follows(&value.of) && !value.from.is_open() {
             let mut program = self.all.addresses.borrow_mut();
             value.from = program.fresh(&value.from, How::Same);
         }
@@ -2889,10 +3174,28 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// Give a method of the checkout its arguments, and say which one it is.
-    fn gives_to(&self, methods: &[At], on: Option<&Value>, given: &Given) -> Option<At> {
-        let all: Vec<&Value> = on.into_iter().chain(&given.values).collect();
+    fn gives_to(&mut self, methods: &[At], on: Option<&Value>, given: &Given) -> Option<At> {
+        let mut all: Vec<&Value> = on.into_iter().chain(&given.values).collect();
         let at = self.all.fitting(methods, all.len())?;
-        let takes = &self.all.method(at).takes;
+        let method = self.all.method(at);
+        let takes = &method.takes;
+        // `Run("openssl", "dgst", "-md5")`, for one that takes `params string[]`.
+        let rest;
+        if let (true, Some(last)) = (method.is_open, takes.len().checked_sub(1)) {
+            let is_one =
+                |value: &&Value| value.of.arrays == 0 && value.of.is == Is::Outside(STRING);
+            if all.len() > takes.len() || all.get(last).is_some_and(is_one) {
+                let line = self.line();
+                let list = self.object(line);
+                let values: Vec<Value> = all.drain(last..).cloned().collect();
+                self.puts_in(&list, &values, &[]);
+                rest = Value {
+                    from: list,
+                    ..Value::unknown()
+                };
+                all.push(&rest);
+            }
+        }
         self.all.budget.spend(4 * takes.len())?;
         let open = From::open();
         for index in 0..takes.len() {
@@ -3127,6 +3430,24 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             reader.member(&member, number, bits, text.as_deref());
         }
         given_back(overload.gives)
+    }
+}
+
+/// What a value is as a text or list, for a command.
+fn said(value: &Value) -> Text {
+    match value.number {
+        Some(number) if !value.is_choice && !value.from.text.is_told() => {
+            Text::whole(&number.to_string())
+        }
+        _ => value.from.text.clone(),
+    }
+}
+
+/// One of all that are in a list.
+fn one_in(all: &Value, of: Type) -> Value {
+    Value {
+        from: From::open().told(all.from.text.each()),
+        ..Value::of(of)
     }
 }
 

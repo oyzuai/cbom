@@ -83,7 +83,9 @@ it is, and has a reader for each:
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
   Algorithms that a class does itself are told by the numbers in its code
-  (`java/numbers.rs`), with the same list as for programs.
+  (`java/numbers.rs`), with the same list as for programs. HKDF and its like have no
+  such numbers. A class that takes a hash or HMAC of Java is known as one by what it or
+  a method of it is called (`crypto/derivations.rs`), so not when names were shortened.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
@@ -91,7 +93,10 @@ it is, and has a reader for each:
   or a digest goes with the call it is for, also when another method of the program
   made the cipher. The addresses that it connects to are followed through all of the
   assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
-  `HttpClient` uses TLS.
+  `HttpClient` uses TLS. Algorithms that a type does itself are told by its numbers
+  (`crypto/dotnet/numbers.rs`). A program that it starts with `Process.Start` is put
+  together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
+  reader for shell scripts.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
