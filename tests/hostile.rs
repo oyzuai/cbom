@@ -6313,3 +6313,25 @@ fn a_library_for_many_processors_is_opened_for_each() {
     }
     is_cheap("libmany.a", &all);
 }
+
+/// Every number and text of a file is looked at, since code of an algorithm is known
+/// by them.
+#[test]
+fn source_that_is_all_numbers_is_cheap() {
+    let numbers = "0x67452301,".repeat(1_200_000);
+    let texts = "\"0123456789abcdef0123456789abcdef\",".repeat(300_000);
+    let long = format!("\"{}\"", "0123456789abcdef".repeat(800_000));
+    for all in [&numbers, &texts, &long] {
+        let source = format!("class A {{ Object[] a = {{{all}}}; }}");
+        is_cheap_source("A.java", source.as_bytes());
+    }
+    for all in [
+        "9**9,".repeat(700_000),
+        "9".repeat(3_900_000),
+        format!("0x{}", "f".repeat(3_900_000)),
+        format!("{},", "9".repeat(70)).repeat(50_000),
+    ] {
+        let said = is_cheap("a.py", format!("a = [{all}]").as_bytes());
+        assert!(said.contains("read completely"), "{said}");
+    }
+}

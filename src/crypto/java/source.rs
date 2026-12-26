@@ -9,8 +9,8 @@
 
 use super::{
     archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, is_inside,
-    is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, opened,
-    parse,
+    is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, numbers,
+    opened, parse,
     parse::{Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -21,6 +21,7 @@ use crate::{
     crypto::{
         algorithms::tls,
         checks::{Checks, MAYBE},
+        rust::algorithm,
         Cryptography, Evidence, Occurrence, MORE_PLACES,
     },
     Budget, File, SPENT,
@@ -1781,6 +1782,7 @@ impl<'a> Follower<'a> {
             }
         }
         self.names(into, file);
+        self.written_out(into, file);
     }
 
     /// A method that is passed on is called with who knows what.
@@ -1789,6 +1791,35 @@ impl<'a> Follower<'a> {
         self.budget.spend(texts.len());
         for (index, _) in (1..).zip(texts).filter(|(_, is_text)| **is_text) {
             program.opens(self.place(method, Part::Parameter(index)));
+        }
+    }
+
+    /// The method of a class that is for what is outside of all others.
+    fn of_class(&self, file: usize, class: u32) -> Option<u32> {
+        let methods = self.unit(file).methods.iter();
+        let method = methods
+            .take_while(|method| method.class <= class)
+            .position(|method| method.class == class)?;
+        self.budget.spend(method);
+        u32::try_from(method).ok()
+    }
+
+    /// Algorithms that a class does itself.
+    fn written_out(&self, into: &mut Cryptography, file: usize) {
+        for (name, class, line) in &self.unit(file).marks {
+            let Some(method) = self.of_class(file, *class) else {
+                continue;
+            };
+            let spot = Spot {
+                file,
+                method,
+                line: Some(*line),
+                call: None,
+                is_class: true,
+            };
+            let place = self.seen(&into.java.program, &numbers::symbol(name), spot);
+            let algorithm = algorithm(name).expect("marks have known names");
+            into.found(algorithm, None, place);
         }
     }
 
@@ -1803,16 +1834,12 @@ impl<'a> Follower<'a> {
                 into.missed(path, "names more algorithms than are listed");
                 return;
             }
-            // The class has a method for what is outside of all others.
-            let methods = unit.methods.iter();
-            let method = methods
-                .take_while(|method| method.class <= *class)
-                .position(|method| method.class == *class);
-            let Some(method) = method else { continue };
-            self.budget.spend(method);
+            let Some(method) = self.of_class(file, *class) else {
+                continue;
+            };
             let spot = Spot {
                 file,
-                method: method as u32,
+                method,
                 line: Some(*line),
                 call: None,
                 is_class: true,

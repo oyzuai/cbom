@@ -222,6 +222,41 @@ fn libraries_are_known_by_what_they_do() {
         &["SHA-1"],
     );
     is("import ssl\nssl.create_default_context()", &["TLS"]);
+    is(
+        "from typing import cast\nfrom nacl import signing\nK = {b'a': signing.SigningKey}\n\
+         def f(name):\n    kind = cast('Kind', K[name])\n    kind.generate()",
+        &["Ed25519"],
+    );
+    // A stream cipher has no mode, also where another one could be chosen.
+    is(
+        "from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes\n\
+         for a in (algorithms.ARC4, algorithms.SEED):\n    Cipher(a(k), modes.CBC(iv))",
+        &["RC4", "SEED", "SEED-CBC"],
+    );
+}
+
+#[test]
+fn code_of_an_algorithm_is_known_by_its_numbers() {
+    let prime = "0xFFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74";
+    for (program, name) in [
+        (&*format!("P = {prime}\npow(2, x, P)"), "DH"),
+        (
+            "L = 2**252 + 27742317777372353535851937790883648493",
+            "Ed25519",
+        ),
+        ("a = (a * 134775813 + 1) & 0xffffffff", "ZipCrypto"),
+        ("a = 'OrpheanBeholderScryDoubt'", "bcrypt"),
+        ("K = [0xd76aa478, 0xe8c7b756]", "MD5"),
+    ] {
+        let answer = scan("a.py", program.as_bytes());
+        let names: Vec<_> = findings(&answer)
+            .iter()
+            .map(|one| text(&one["name"]))
+            .collect();
+        assert_eq!(names, [name], "{program}");
+        // Nothing shows that anything uses it.
+        assert!(used(&answer).is_empty(), "{answer}");
+    }
 }
 
 #[test]

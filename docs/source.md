@@ -118,6 +118,10 @@ parameters, fields and what methods give back work alike in both.
   What is added to a list is taken in the order of the code, whether or not it is under a
   condition. A list that another method has filled, and words that aren't known, are
   reported as running a command that is only known when it runs.
+- A class that does an algorithm itself is known by the numbers that it can't do without
+  (`src/crypto/java/numbers.rs`, `src/crypto/marks.rs`), however they are written: as
+  hexadecimal, with a sign, or as a text of digits. In a checkout that is `source`. In a
+  finished jar or app it is `library-name`, since the numbers don't show who uses it.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
 Other languages for the Java machine can have a parser of their own that gives the same

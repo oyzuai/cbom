@@ -75,6 +75,17 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Is("Blowfish"),
         Words(&[0x4b7a_70e9, 0xb5b3_2944, 0xdb75_092e, 0xc419_2623], NEAR),
     ),
+    // What bcrypt encrypts, as a text and by numbers.
+    (Is("bcrypt"), Bytes(b"OrpheanBeholderScryDoubt")),
+    (
+        Is("bcrypt"),
+        Words(&[0x4f72_7068, 0x6561_6e42, 0x6568_6f6c, 0x6465_7253], NEAR),
+    ),
+    // APPNOTE.TXT, 6.1: how the keys of a zip file start, and what changes them.
+    (
+        Is("ZipCrypto"),
+        Words(&[0x1234_5678, 0x2345_6789, 0x3456_7890, 0x0808_8405], NEAR),
+    ),
     (Is("ChaCha"), Bytes(b"expand 32-byte k")),
     (
         Is("Poly1305"),
@@ -186,6 +197,16 @@ const SIGNS: &[(Sign, Numbers)] = &[
         Is("Ed25519"),
         Longs(&[0x0002_631a_5cf5_d3ed, 0x000d_ea2f_79cd_6581], NEAR),
     ),
+    // The same order in the pieces of 21 bits that most code divides by.
+    (
+        Is("Ed25519"),
+        Words(&[666_643, 470_296, 654_183, 997_805], NEAR),
+    ),
+    // RFC 2409 and 3526: how the primes of all their groups start.
+    (
+        Is("DH"),
+        Bytes(b"\xff\xff\xff\xff\xc9\x0f\xda\xa2\x21\x68\xc2\x34\xc4\xc6\x62\x8b"),
+    ),
     // FIPS 203: powers of 17 modulo 3329.
     (
         Is("ML-KEM"),
@@ -268,6 +289,72 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
         values,
     }
 });
+
+/// Numbers and texts as they are written in code, one behind the other as they would
+/// be in a table.
+#[derive(Default)]
+pub(super) struct Table {
+    bytes: Vec<u8>,
+    /// What each number or text that starts at a place in the bytes was given with.
+    from: Vec<(usize, u32)>,
+}
+
+impl Table {
+    /// A small number is one byte, whatever its type is: tables of bytes are often
+    /// written with larger ones.
+    pub(super) fn number(&mut self, number: i64, from: u32) {
+        self.from.push((self.bytes.len(), from));
+        if let Ok(byte) = i8::try_from(number) {
+            self.bytes.push(byte.cast_unsigned());
+        } else if let Ok(byte) = u8::try_from(number) {
+            self.bytes.push(byte);
+        } else if let Ok(word) = i32::try_from(number) {
+            self.bytes.extend(word.to_le_bytes());
+        } else if let Ok(word) = u32::try_from(number) {
+            self.bytes.extend(word.to_le_bytes());
+        } else {
+            self.bytes.extend(number.to_le_bytes());
+        }
+    }
+
+    /// Large numbers are often written as a text of their digits.
+    pub(super) fn text(&mut self, text: &[u8], from: u32) {
+        self.from.push((self.bytes.len(), from));
+        let digit = |byte: &u8| (*byte as char).to_digit(16);
+        let digits: Option<Vec<u32>> = (text.len() >= 32)
+            .then(|| text.iter().map(digit).collect())
+            .flatten();
+        match digits {
+            Some(digits) => {
+                // From the end, since the first byte can have one digit.
+                let pairs = digits.rchunks(2).rev();
+                let pairs = pairs.map(|pair| pair.iter().fold(0, |sum, digit| sum * 16 + digit));
+                self.bytes.extend(pairs.map(|pair| pair as u8));
+            }
+            None => self.bytes.extend(text),
+        }
+    }
+
+    /// Bytes that are a table already.
+    pub(super) fn raw(&mut self, bytes: &[u8], from: u32) {
+        self.from.push((self.bytes.len(), from));
+        self.bytes.extend(bytes);
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The algorithms, and what their first numbers were given with.
+    pub(super) fn marks(&self) -> Vec<(&'static str, u32)> {
+        let from = |mark: &Mark| {
+            let after = self.from.partition_point(|(at, _)| *at <= mark.at);
+            self.from[after - 1].1
+        };
+        let marks = find(&self.bytes, &[]);
+        marks.iter().map(|mark| (mark.name, from(mark))).collect()
+    }
+}
 
 /// Follows the numbers as they come up, from the first to the last.
 struct Tracker {

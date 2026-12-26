@@ -709,6 +709,14 @@ impl<'p> Program<'p> {
                 {
                     return self.same(call, out);
                 }
+                // Only says what type a value has.
+                if matches!(text, "typing.cast" | "typing_extensions.cast") {
+                    let args = &self.modules[call.0 as usize].calls[call.1 as usize].args;
+                    return match args[..] {
+                        [_, (_, value)] => out.extend(self.terms(call.0, value).iter()),
+                        _ => out.push(Term::Open),
+                    };
+                }
                 // `object.__new__(cls)`
                 if let (Some(_), Some((_, class))) = (
                     text.strip_suffix(".__new__"),
