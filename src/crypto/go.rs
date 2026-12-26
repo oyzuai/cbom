@@ -8,6 +8,7 @@ mod table;
 
 use super::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+    checks::{Checks, MAYBE},
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
@@ -17,7 +18,10 @@ use std::{
     collections::{hash_map::Entry, BTreeSet, HashMap},
     sync::LazyLock,
 };
-use table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, REGISTERED, SILENT, SSH, TLS};
+use table::{
+    Release, Unchecked, CIPHERS, CURVES, FUNCTIONS, MODES, NOTHING, OFFERS, ONLY_CALLED, PACKAGES,
+    REGISTERED, SSH, TLS,
+};
 
 /// In every Go program, so without it the names were taken out.
 const NAMES: &str = "runtime.main";
@@ -46,8 +50,7 @@ pub(super) fn is_program(bytes: &[u8]) -> bool {
 
 /// What the program says about its own build.
 struct Build {
-    /// Such as 27 for Go 1.27.
-    minor: Option<u32>,
+    release: Option<Release>,
     /// The path of the project's own module.
     module: Option<String>,
     /// Settings that change the defaults of the standard library.
@@ -57,7 +60,7 @@ struct Build {
 impl Build {
     fn read(bytes: &[u8]) -> Self {
         Self::texts(bytes).unwrap_or(Self {
-            minor: None,
+            release: None,
             module: None,
             debug: String::new(),
         })
@@ -89,12 +92,8 @@ impl Build {
         let version = text()?;
         let modules = text().unwrap_or_default();
         let line = |key: &str| modules.lines().find_map(|line| line.strip_prefix(key));
-        let minor = version.split("go1.").nth(1).and_then(|rest| {
-            let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-            digits.parse().ok()
-        });
         Some(Self {
-            minor,
+            release: Release::read(&version),
             module: line("mod\t").and_then(|rest| Some(rest.split('\t').next()?.to_owned())),
             debug: line("build\tDefaultGODEBUG=")
                 .unwrap_or_default()
@@ -104,35 +103,10 @@ impl Build {
 
     /// The key exchanges that TLS offers when the program doesn't choose.
     fn groups(&self) -> Vec<&'static str> {
-        let mut groups = vec!["X25519", "P-256", "P-384", "P-521"];
-        let off = |setting: &str| self.debug.split(',').any(|set| set == setting);
-        match self.minor {
-            Some(24..) if !off("tlsmlkem=0") => {
-                groups.push("X25519MLKEM768");
-                if self.minor >= Some(26) && !off("tlssecpmlkem=0") {
-                    groups.extend(["SecP256r1MLKEM768", "SecP384r1MLKEM1024"]);
-                }
-            }
-            Some(23) if !off("tlskyber=0") => groups.push("X25519Kyber768Draft00"),
-            _ => {}
-        }
-        // What the standard doesn't approve is left out as if it weren't there.
-        if self.minor >= Some(24) && matches!(self.setting("fips140"), Some("on" | "only")) {
-            groups.retain(|group| *group != "X25519");
-        }
-        // Go 1.27.5 can leave out the weaker ones, whatever the program chooses.
-        let kept: &[&str] = match self.setting("tlskex") {
-            Some("no256ecc") => &["P-384", "P-521"],
-            Some("pq") => &[],
-            _ => return groups,
-        };
-        groups.retain(|group| group.contains("MLKEM") || kept.contains(group));
-        groups
-    }
-
-    fn setting(&self, name: &str) -> Option<&str> {
-        let mut all = self.debug.split(',').filter_map(|set| set.split_once('='));
-        all.find(|(set, _)| *set == name).map(|(_, value)| value)
+        let minor = self.release.map(|release| release.minor);
+        let is_set = |setting: &str| self.debug.split(',').any(|set| set == setting);
+        let offers = OFFERS.iter().filter(|offer| offer.is_made(minor, is_set));
+        offers.map(|offer| offer.group).collect()
     }
 
     /// Whose code a function is.
@@ -216,11 +190,22 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         return Err("the names of its Go functions were taken out");
     }
     let build = Build::read(file.bytes);
-    if build.minor.is_none() {
-        into.missed(
+    match build.release.map(|release| (release, release.unchecked())) {
+        None => into.missed(
             file.path,
             "doesn't say which Go built it, so its names may have been changed",
-        );
+        ),
+        Some((release, Some(Unchecked::Line(known)))) => into.missed(
+            file.path,
+            format!("was built with {release}, and only {known} and older were checked"),
+        ),
+        Some((release, Some(Unchecked::Patch(known)))) => into.note(
+            file.path,
+            format!(
+                "was built with {release}, and of that line only {known} and older were checked"
+            ),
+        ),
+        Some((_, None)) => {}
     }
     let program = Program::read(file.bytes, file.budget);
     let mut callers: HashMap<usize, Vec<Use>> = HashMap::new();
@@ -251,13 +236,31 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         callers: &callers,
         in_data: &in_data,
         traced: program.is_some(),
-        curves: Near::new(&callers, CURVES),
-        ciphers: Near::new(&callers, CIPHERS),
+        curves: Near::new(&callers, &CURVES),
+        ciphers: Near::new(&callers, &CIPHERS),
         digests: digests(&callers),
     };
     seen.functions(into);
     seen.modes(into);
     seen.protocols(into);
+    if let Some(program) = program.filter(|_| present[FUNCTIONS.len() + MODES.len() + CURVES.len()])
+    {
+        for (used, is_certain) in program.unchecked() {
+            let evidence = match build.whose(used.caller) {
+                Whose::Own => Evidence::OwnCall,
+                Whose::Dependency => Evidence::DependencyCall,
+                Whose::Standard => continue,
+            };
+            if !is_certain {
+                into.missed(file.path, MAYBE);
+                continue;
+            }
+            let mut place = seen.place(evidence, "crypto/tls.Config", Some(used.caller));
+            let source = used.source;
+            place.source = source.map(|(file, line)| format!("{}:{line}", name(file)));
+            into.found_checked(Checks::Off, place);
+        }
+    }
     Ok(())
 }
 
@@ -422,7 +425,11 @@ impl<'b> Seen<'_, 'b> {
             }
             let algorithm = named(name).expect("the table names known algorithms");
             let within = self.protocols_of(index);
+            let only_called = ONLY_CALLED.contains(symbol);
             for (place, used) in self.places(index) {
+                if only_called && used.is_none() {
+                    continue;
+                }
                 let parameter = used.and_then(|used| match *symbol {
                     "crypto/rsa.GenerateKey" => {
                         let bits = used
@@ -610,7 +617,7 @@ fn may_bring_its_own(package: &str) -> bool {
 /// algorithms, and which the tables don't have: that of a newer Go.
 fn is_new(function: &str) -> bool {
     static KNOWN: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
-        let all = WANTED.iter().copied().chain(SILENT.iter().copied());
+        let all = WANTED.iter().copied().chain(NOTHING.iter().copied());
         let all = all.filter(|name| name.starts_with("crypto/"));
         all.flat_map(|name| [name, package(name)]).collect()
     });
@@ -620,10 +627,7 @@ fn is_new(function: &str) -> bool {
     let is_public = name.is_some_and(|name| {
         name.starts_with(|c: char| c.is_ascii_uppercase()) && !name.contains(['.', '['])
     });
-    is_public
-        && !matches!(package, "crypto/tls" | "crypto/x509")
-        && KNOWN.contains(package)
-        && !KNOWN.contains(function)
+    is_public && KNOWN.contains(package) && !KNOWN.contains(function)
 }
 
 fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Build) {
@@ -700,10 +704,10 @@ mod tests {
 
     #[test]
     fn every_function_names_a_known_algorithm() {
-        for (function, name, _) in FUNCTIONS {
+        for (function, name, _) in FUNCTIONS.iter() {
             assert!(named(name).is_some(), "{function}: {name}");
         }
-        for (_, name) in CIPHERS.iter().chain(PACKAGES) {
+        for (_, name) in CIPHERS.iter().chain(PACKAGES.iter()) {
             assert!(named(name).is_some(), "{name}");
         }
     }
@@ -712,7 +716,7 @@ mod tests {
     fn a_build_can_leave_out_key_exchanges() {
         let groups = |minor, debug: &str| {
             let build = Build {
-                minor: Some(minor),
+                release: Release::read(&format!("go1.{minor}")),
                 module: None,
                 debug: debug.to_owned(),
             };
@@ -743,7 +747,9 @@ mod tests {
             ("crypto/hmac.equal", false),
             ("crypto/hmac.New.func1", false),
             ("crypto/ecdh.(*PrivateKey).New", false),
-            ("crypto/tls.New", false),
+            ("crypto/tls.New", true),
+            ("crypto/tls.Listen", false),
+            ("crypto/x509.ParseCertificate", false),
             ("crypto/rand.Read", false),
             ("example.com/crypto/sha3.Sum1024", false),
         ] {
@@ -782,7 +788,7 @@ mod tests {
         assert_eq!(digest(10), Some("SHA-256"));
         assert_eq!(digest(11), Some("SHA-512"));
         assert_eq!(digest(LAST), None);
-        let near = Near::new(&callers, CURVES);
+        let near = Near::new(&callers, &CURVES);
         assert_eq!(
             near.belonging(&used("crypto/sha256.New", 10)),
             Some("P-256")

@@ -17,6 +17,41 @@ fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged archive")
 }
 
+/// Static libraries for several of Apple's processors in one file, by processor.
+/// Nothing stands for a program, which can be beside them.
+#[allow(clippy::type_complexity)]
+pub fn libraries(bytes: &[u8]) -> Option<Vec<Option<(&'static str, &[u8])>>> {
+    let number = |at: usize| {
+        let four = bytes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_be_bytes(four.try_into().ok()?))
+    };
+    if number(0)? != 0xcafe_babe {
+        return None;
+    }
+    let count = usize::try_from(number(4)?).ok()?;
+    // More than there are processors, and it is a class of Java.
+    let rows = (1..=16).contains(&count).then_some(0..count)?;
+    let library = |index: usize| {
+        let row = 8 + 20 * index;
+        let start = usize::try_from(number(row + 8)?).ok()?;
+        let end = start.checked_add(usize::try_from(number(row + 12)?).ok()?)?;
+        let library = bytes.get(start..end)?;
+        let name = match (number(row)?, number(row + 4)? & 0xff) {
+            (7, _) => "i386",
+            (12, 9) => "armv7",
+            (12, 11) => "armv7s",
+            (12, _) => "arm",
+            (0x0100_0007, _) => "x86_64",
+            (0x0100_000c, 2) => "arm64e",
+            (0x0100_000c, _) => "arm64",
+            (0x0200_000c, _) => "arm64_32",
+            _ => "other",
+        };
+        Some(library.starts_with(AR).then_some((name, library)))
+    };
+    rows.map(library).collect()
+}
+
 /// Every header has a sum of its own bytes, also in tars from before there was
 /// a mark to know them by.
 pub fn is_tar(head: &[u8]) -> bool {

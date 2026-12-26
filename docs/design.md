@@ -71,7 +71,7 @@ It answers with findings, and with one of three states: covered, partial (and
 which parts were not read), or not covered. The same bytes give the same answer
 for the same versions of the walk and the detector, so answers can be kept by the
 digest of an artifact. Nobody raises these versions: `build.rs` makes one out of the
-source, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
+source, `knowledge/`, `Cargo.lock` and `Cargo.toml`, so any change to them is another version.
 
 **The cryptography detector** (`src/crypto.rs`) tells by a file's first bytes what
 it is, and has a reader for each:
@@ -84,12 +84,17 @@ it is, and has a reader for each:
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
+  What TLS offers is up to the Java that runs them, so that is told by the file
+  `release` of a Java in the same artifact (`crypto/java/runtime.rs`). Without one, the
+  answer says that it isn't known.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
   in one file, in Android's own form. They are read like Java's (see below).
 - *.NET* (`crypto/dotnet.rs`): there is a type for each algorithm, and the
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
-  made the cipher.
+  made the cipher. The addresses that it connects to are followed through all of the
+  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  `HttpClient` uses TLS.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
@@ -105,10 +110,13 @@ it is, and has a reader for each:
   (`crypto/python/libraries.rs`) says what each call uses.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+- *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
+  are native ones, with calls and a signature that only Apple's systems have (see
+  below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
-  Dockerfiles, CloudFormation, Bicep, Pulumi, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
+  Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL,
   PowerShell, batch files and the classic .NET Framework each have a reader, and one table says what a setting means.
   [settings.md](settings.md) describes it.
 - *Any other text* that names cryptography is reported as not read.
@@ -217,8 +225,32 @@ Whether it also checks who answers is a word on each place (`crypto/checks.rs`):
 or `hostname-off` where the certificate can be that of anyone. It comes from what is
 written there: `verify=False`, `rejectUnauthorized: false`, `curl -k`. A setting such
 as `NODE_TLS_REJECT_UNAUTHORIZED=0` is a place of its own, and which connections it
-reaches isn't told. A value that is only known when the program runs is reported as
-not read. No word means that nothing was seen, and never that the check is on.
+reaches isn't told. In a Go program the type `tls.Config` tells where in it
+`InsecureSkipVerify` is, and code that makes one and puts a 1 there turns the check
+off. One that isn't made in the same function, is on the stack or is laid out by the
+compiler in the data of the program isn't seen, which the source can still show. With a
+`VerifyConnection` of its own the program may check by itself.
+
+Java has no setting for it: a program gives the platform a class of its own that says
+yes to everything. `java/checks.rs` looks at each method that is asked. Its code is
+followed along every way, from the class or from the words of the source, and what can
+come to its end without calling anything that could be a check lets everyone through. If
+there is a check on other ways only the running program knows. A call of one's own is
+taken to be a check, whatever it does. Classes and settings of libraries that do the same
+(`NoopHostnameVerifier`, `setTrustAll(true)`) are known by name. In a dependency none of
+this is told: many bring such a class for whoever asks for it, and that isn't yet a use.
+
+.NET tells a function of the program what it found wrong with a certificate, and that
+function says whether to go on. `dotnet/checks.rs` finds it by what it takes, wherever it
+is written: a method, a lambda, a `delegate`. One that says yes on every way turns the
+check off. One that says yes without a look at what is wrong, or because of a field, may
+do so. One that also says yes if only the name is another leaves that check out. What a
+function is given to can choose between it and another one, which source shows and an
+assembly doesn't. The walk over the words of the source (`crypto/checks/body.rs`) is the
+same as for Java. Settings of libraries such as `TrustServerCertificate` are known by
+name, also in a connection string.
+
+A value that is only known when the program runs is reported as not read. No word means that nothing was seen, and never that the check is on.
 
 PHP, Ruby, Perl and Lua have a scanner each, because each has its own strings, heredocs
 and comments, and share all that comes after it. `scripts/shape.rs` finds the classes
@@ -293,6 +325,31 @@ those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Li
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads.
 
+![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
+
+An app for iPhones (`ipa`) or Macs is a folder with native programs and frameworks,
+and most of them ask the system for cryptography. What is Apple's own is read on top
+of what is said above:
+
+- Swift writes the module and the types of a function into its name, so a call to
+  CryptoKit says by itself what it is for. `native/swift.rs` reads as much of such a
+  name as it takes to know the function, and shows it as `Vault.Keys.seal`.
+- The Security framework gets its algorithm as a constant with a name, such as
+  `kSecKeyAlgorithmECDSASignatureMessageX962SHA512`. The program names those it uses,
+  but which call gets which isn't followed.
+- Methods of Objective-C are called by a text, and not through the linker. Only the
+  functions that they call are found, with the method that does so.
+- A program can have one part for each processor. All are read, and what is the same
+  in each is told once.
+- An app store encrypts the code of an app that it sells. The names of what it asks
+  the system for stay, so these are told, without who calls them and with what. The
+  app is always reported as read in part.
+- The signature of a person or a company is read with its certificates. One that only
+  the linker made has nobody's key, and nothing is said about it.
+- An app can loosen how its connections are secured (`NSAppTransportSecurity`). That
+  isn't understood yet, and is reported as not read. So is a connection for which the
+  system chooses.
+
 ![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
 
 WebAssembly has no libraries of a system to ask, so most modules bring their own
@@ -337,6 +394,15 @@ there. Code that was built into its caller, or that can't panic, can leave nothi
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
+
+Rust source, also in a crate, is read by its words and signs and not compiled
+(`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and
+the other names for types of its file to the crate it is from: `Mac256::new` is
+`hmac::Hmac<sha2::Sha256>::new`. The function around it is spelled as the compiler
+spells it, with the name of the crate from `Cargo.toml`. All code counts, also what a
+feature turns off. What another file hands on is not followed: the line that hands it
+on is a finding, or is reported when it could be any part of a crate. Algorithms that
+a project has its own code for are found by their constants, as in programs.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

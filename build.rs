@@ -12,8 +12,10 @@ fn main() -> io::Result<()> {
         println!("cargo:rerun-if-changed={}", file.display());
     }
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=knowledge");
     println!("cargo:rerun-if-changed=build.rs");
     all_files(Path::new("src"), &mut files)?;
+    all_files(Path::new("knowledge"), &mut files)?;
     let mut files: Vec<_> = files
         .into_iter()
         .map(|file| (file.to_string_lossy().replace('\\', "/"), file))

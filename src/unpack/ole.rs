@@ -21,6 +21,12 @@ pub fn is_ole(disk: &dyn Disk) -> bool {
     has(disk, 0, MARK)
 }
 
+/// Whether this can be the header of one, for those who come upon the mark somewhere.
+pub fn is_header(head: &[u8]) -> bool {
+    let sizes = (u16_at(head, 26), u16_at(head, 30), u16_at(head, 32));
+    u16_at(head, 28) == 0xfffe && matches!(sizes, (3, 9, 6) | (4, 12, 6))
+}
+
 /// One of the files, with its folders if it is in some.
 pub struct Stream {
     name: Vec<u16>,
@@ -231,15 +237,26 @@ impl<'a> Ole<'a> {
             used.mark(at, size, &self.meter)?;
         }
         for stream in &self.streams {
-            if stream.size >= self.below {
-                for (at, size) in self.chain(stream.start)? {
-                    used.mark(at, size, &self.meter)?;
+            let is_small = stream.size < self.below;
+            let (used, runs) = match is_small {
+                true => {
+                    let at = |number| u64::from(number) * self.small;
+                    let runs = match stream.size {
+                        0 => Vec::new(),
+                        _ => self.follow(stream.start, &self.next_small, self.small, at)?,
+                    };
+                    (&mut used_small, runs)
                 }
-            } else if stream.size > 0 {
-                let at = |number| u64::from(number) * self.small;
-                for (at, size) in self.follow(stream.start, &self.next_small, self.small, at)? {
-                    used_small.mark(at, size, &self.meter)?;
+                false => (&mut used, self.chain(stream.start)?),
+            };
+            // A chain can go on behind the end of its stream.
+            let mut left = stream.size;
+            for (at, size) in runs {
+                if left == 0 {
+                    break;
                 }
+                used.mark(at, size.min(left), &self.meter)?;
+                left = left.saturating_sub(size);
             }
         }
         used_small.rest(&small, out)?;

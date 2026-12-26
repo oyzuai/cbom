@@ -10,6 +10,7 @@ use super::{
         checks::{self, Checks, ADDRESS_UNCHECKED},
         Evidence, Finding,
     },
+    java,
     meaning::{
         alone, is_crypto, is_open, is_place, low, names_any, CipherList, Reader, Setting, BROKEN,
         CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
@@ -956,7 +957,24 @@ fn run(reader: &mut Reader, command: &Command) {
     for (name, value) in &command.sets {
         set(reader, name, value, line);
     }
-    let mut words = &command.words[..];
+    // `java -Dhttps.protocols=TLSv1.2`, and all that start it.
+    let mut others = Vec::new();
+    if command
+        .words
+        .iter()
+        .any(|word| java::option(word).is_some())
+    {
+        for word in &command.words {
+            match java::option(word) {
+                Some((name, value)) => java::property(reader, name, value, line),
+                None => others.push(word.clone()),
+            }
+        }
+    }
+    let mut words = match others.is_empty() {
+        true => &command.words[..],
+        false => &others[..],
+    };
     let mut name = "";
     let mut is_fed = false;
     // The arguments in a manifest are for the program of the image.

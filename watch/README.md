@@ -27,7 +27,11 @@ the first time, most of it for building OpenSSL.
 | `reader.py` | Asks `oyzu-cbom` about the same uses and programs |
 | `watch.py`, `report.py` | Compare the two, and write `measured/` and `WATCHED.md` |
 | `service/` | Starts all of this every hour, and opens a pull request with the results |
-| `decided.toml` | Names that have no algorithm, and why |
+| `decided.toml` | Names that have no algorithm, and why. Those of Go, Java and .NET are in `knowledge/` |
+
+It also writes `knowledge/checked.json`: the releases with nothing open. `oyzu-cbom` has that
+list inside it, and says so when a program was built with a newer Go, was compiled for a newer .NET, or comes
+with a newer Java or .NET. A newer patch release is a note, and a newer line makes the answer incomplete.
 
 ## What it doesn't see
 
@@ -41,6 +45,9 @@ the first time, most of it for building OpenSSL.
 - The checksum of a release comes from the same place as the release, so it shows that it
   arrived whole and not who made it. Signatures aren't checked. The box is therefore
   what we rely on.
+
+- `WATCHED.md` has names that come from the releases. Anything that could format the page is
+  taken out of them, but whoever reviews results should still read them as a stranger's text.
 
 ## By itself
 
@@ -65,7 +72,7 @@ network that this user has.
   rule `pull-request-required` forbids that to everyone.
 - A fine-grained token for `oyzuai/cbom` alone, with *Pull requests: read and write* and
   nothing else. It opens the pull request. Merging one needs *Contents: write*, which it
-  doesn't have.
+  doesn't have. Never use a classic token here: it could merge.
 
 On Ubuntu 24.04, as root and from a checkout:
 

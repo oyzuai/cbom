@@ -44,6 +44,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         let tables = Tables::new(&ole, &tables, out)?;
         names = tables.names(out)?;
         tables.scripts(out)?;
+        tables.others(out);
+    } else {
+        for (name, stream) in tables {
+            let content = Spread::new(&ole, stream)?;
+            out.file(&format!("(tables)/{name}"), &mut Pieces::whole(&content));
+        }
     }
     let expected = !names.is_empty();
     for (name, stream) in others {
@@ -92,14 +98,14 @@ enum Column {
     LongNumber,
 }
 
-struct Tables<'a> {
+struct Tables {
     content: HashMap<String, Vec<u8>>,
     strings: Vec<u8>,
     /// Where each of them is, by its number.
     places: Vec<(usize, usize)>,
     /// How many bytes such a number has.
     wide: usize,
-    columns: HashMap<&'a str, Vec<(String, Column)>>,
+    columns: HashMap<String, Vec<(String, Column)>>,
 }
 
 type Row<'a> = HashMap<&'a str, Cell<'a>>;
@@ -109,8 +115,8 @@ enum Cell<'a> {
     Number(i64),
 }
 
-impl<'a> Tables<'a> {
-    fn new(ole: &Ole, tables: &'a [(String, &Stream)], out: &mut dyn Out) -> io::Result<Self> {
+impl Tables {
+    fn new(ole: &Ole, tables: &[(String, &Stream)], out: &mut dyn Out) -> io::Result<Self> {
         let mut content = HashMap::new();
         for (name, stream) in tables {
             out.hold(stream.size.min(ole.disk.size()))?;
@@ -123,17 +129,18 @@ impl<'a> Tables<'a> {
         let strings = content.remove("_StringData").ok_or_else(damaged)?;
         out.hold(4 * pool.len() as u64)?;
         let mut places = vec![(0, 0)];
-        let (mut at, mut high) = (0, 0);
-        for entry in pool.as_chunks::<4>().0.iter().skip(1) {
+        let mut at = 0_usize;
+        let mut entries = pool.as_chunks::<4>().0.iter().skip(1);
+        while let Some(entry) = entries.next() {
             let (size, uses) = (u16_at(entry, 0), u16_at(entry, 2));
-            // The first half of a size that needs more than two bytes.
-            if size == 0 && uses != 0 && high == 0 {
-                high = usize::from(uses) << 16;
-                continue;
-            }
-            let end = at + high + usize::from(size);
+            // A size that needs more than two bytes has the next entry for itself.
+            let size = match (size, uses) {
+                (0, 1..) => u32_at(entries.next().ok_or_else(damaged)?, 0) as usize,
+                _ => size.into(),
+            };
+            let end = at.checked_add(size).ok_or_else(damaged)?;
             places.push((at, end));
-            (at, high) = (end, 0);
+            at = end;
         }
         if at > strings.len() {
             return Err(damaged());
@@ -152,14 +159,14 @@ impl<'a> Tables<'a> {
             ("Type", Column::Number),
         ];
         let own = COLUMNS.map(|(name, kind)| (name.to_owned(), kind));
-        tables.columns.insert("_Columns", own.to_vec());
-        const WANTED: [&str; 5] = ["File", "Component", "Directory", "CustomAction", "Property"];
-        let mut columns: HashMap<&str, Vec<_>> = HashMap::new();
+        tables.columns.insert("_Columns".into(), own.to_vec());
+        let name = ("Name".to_owned(), Column::Text);
+        tables.columns.insert("_Tables".into(), vec![name]);
+        let mut columns: HashMap<String, Vec<_>> = HashMap::new();
         tables.rows("_Columns", out, &mut |row, _| {
-            let table = WANTED
-                .into_iter()
-                .find(|name| name.as_bytes() == text(&row, "Table"));
-            if let Some(table) = table {
+            let table = super::text(text(&row, "Table"));
+            // Those that aren't there would only take room.
+            if tables.content.contains_key(&table) && !tables.columns.contains_key(&table) {
                 let kind = number(&row, "Type");
                 let column = match (kind & 0xfff, kind & 0xff) {
                     (0x900, _) => Column::Number,
@@ -181,6 +188,33 @@ impl<'a> Tables<'a> {
         Ok(tables)
     }
 
+    /// Tables whose columns aren't known, or are others than it says.
+    fn others(&self, out: &mut dyn Out) {
+        let mut others: Vec<_> = self.content.iter().collect();
+        others.sort_unstable();
+        for (name, content) in others {
+            let columns = self.columns.get(name).map_or(&[][..], |columns| columns);
+            let row: usize = columns.iter().map(|(_, column)| self.size(*column)).sum();
+            if !content.is_empty() && (row == 0 || content.len() % row != 0) {
+                out.file(&format!("(tables)/{name}"), &mut &content[..]);
+            }
+        }
+        // Behind the last of the texts.
+        let end = self.places.last().map_or(0, |(_, end)| *end);
+        let rest = self.strings.get(end..).unwrap_or_default();
+        if rest.iter().any(|byte| *byte != 0) {
+            out.file("(tables)/(behind the end)", &mut &rest[..]);
+        }
+    }
+
+    fn size(&self, column: Column) -> usize {
+        match column {
+            Column::Text => self.wide,
+            Column::Number => 2,
+            Column::LongNumber => 4,
+        }
+    }
+
     /// All of the first column come first, then all of the second.
     fn rows(
         &self,
@@ -192,12 +226,7 @@ impl<'a> Tables<'a> {
         else {
             return Ok(());
         };
-        let size = |column: &Column| match column {
-            Column::Text => self.wide,
-            Column::Number => 2,
-            Column::LongNumber => 4,
-        };
-        let row: usize = columns.iter().map(|(_, column)| size(column)).sum();
+        let row: usize = columns.iter().map(|(_, column)| self.size(*column)).sum();
         if row == 0 || content.len() % row != 0 {
             return Err(damaged());
         }
@@ -207,7 +236,7 @@ impl<'a> Tables<'a> {
             let mut start = 0;
             let mut cells = Row::new();
             for (name, column) in columns {
-                let size = size(column);
+                let size = self.size(*column);
                 let mut value = [0; 4];
                 let at = start * count + index * size;
                 value[..size].copy_from_slice(&content[at..at + size]);

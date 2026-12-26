@@ -3,6 +3,7 @@
 //! so what matters is which names can get to which call. Each method is followed
 //! by itself (`flow`), and then the program as a whole (`program`).
 
+mod checks;
 mod class;
 pub(super) mod dex;
 mod flow;
@@ -10,6 +11,7 @@ mod mapping;
 mod names;
 mod parse;
 mod program;
+pub(super) mod runtime;
 mod source;
 
 pub(super) use source::read as source;
@@ -17,15 +19,16 @@ pub(super) use source::read as source;
 use super::{
     address::ADDRESS,
     algorithms::{bouncy_castle, curve, named, size, tink, tls, Algorithm},
-    archives, name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT,
-    MORE_PLACES,
+    archives,
+    checks::{Checks, MAYBE},
+    name, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
 pub(super) use mapping::{is_mapping, read as mapping};
 use mapping::{About, Known, Libraries, Match};
 
-use flow::{follow, types, Call, Flow, Source, Value};
+use flow::{follow, types, ways_past, Call, Flow, Source, Value, Ways};
 use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
@@ -175,13 +178,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     } else {
         Evidence::OwnCall
     };
+    runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         reader.method = method.name;
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
-            Some(flow) => reader.method(into, method, code, &flow).ok_or(SPENT)?,
+            Some(flow) => {
+                let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
+                reader.unchecked(into, method, code, &flow, ways);
+                reader.method(into, method, code, &flow).ok_or(SPENT)?;
+            }
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
@@ -394,7 +402,11 @@ fn read_classes(
             reader.method = method.name;
             let is_static = method.is_static();
             match dex::follow(tables, code.bytes, is_static, method.kind, &mut names) {
-                Some(flow) => reader.method(into, method, code, &flow).ok_or(SPENT)?,
+                Some(flow) => {
+                    let ways = |stops: &[u32]| dex::ways_past(stops, tables, code.bytes);
+                    reader.unchecked(into, method, code, &flow, ways);
+                    reader.method(into, method, code, &flow).ok_or(SPENT)?;
+                }
                 None if file.budget.is_spent() => return Err(SPENT),
                 None => into.missed(file.path, "has a method that could not be followed"),
             }
@@ -963,6 +975,21 @@ const ADDRESS_BUILDERS: &[&str] = &[
     "org/apache/http/client/utils/URIBuilder",
     "org/springframework/web/util/UriComponentsBuilder",
 ];
+
+/// The classes of libraries that open addresses or put them together, except for
+/// Apache's requests.
+fn connecting() -> impl Iterator<Item = &'static str> {
+    const MORE: &[&str] = &[
+        "android/net/Uri",
+        "javax/net/ssl/HttpsURLConnection",
+        "okhttp3/HttpUrl",
+        "okhttp3/HttpUrl$Companion",
+        "org/springframework/web/util/UriComponents",
+        "org/springframework/web/reactive/function/client/WebClient",
+    ];
+    let all = OPEN.iter().map(|(class, ..)| class);
+    all.chain(ADDRESS_BUILDERS).chain(MORE).copied()
+}
 
 /// Methods that give back a text they were given, and which one. Some give back
 /// something else if there is one, and those are open.
@@ -1713,6 +1740,89 @@ impl<'a, 'b> Reading<'a, 'b> {
             given.push((usize::from(index), place, kind == TEXTS));
         }
         Some(given)
+    }
+
+    /// Where a method of the program's own turns the check of certificates off.
+    /// Many libraries have a class that does, for whoever wants that.
+    fn unchecked(
+        &self,
+        into: &mut Cryptography,
+        of: &Member<'a>,
+        code: &Code,
+        flow: &Flow<'a>,
+        ways: impl FnOnce(&[u32]) -> Option<Ways>,
+    ) {
+        if self.evidence != Evidence::OwnCall {
+            return;
+        }
+        let mut tell = |checks: Checks, symbol: &str, at: u32, is_certain: bool| {
+            if is_certain {
+                let place = self.seen(symbol, line(code, at));
+                into.found_checked(checks, place);
+            } else {
+                into.missed(self.file.path, MAYBE);
+            }
+        };
+        // The one of a class below runs this one too, and it is told there.
+        let is_bridge = of.flags & 0x40 != 0;
+        if let Some(asked) = checks::asked(of.name, of.kind).filter(|_| !is_bridge) {
+            let verdict = checks::body(asked, flow, ways).and_then(|body| asked.verdict(&body));
+            if let Some(is_certain) = verdict {
+                tell(asked.turns(), asked.symbol(), 0, is_certain);
+            }
+        }
+        for (at, call) in &flow.calls {
+            if self.file.budget.spend(1 + call.arguments.len()).is_none() {
+                return;
+            }
+            let owner = self.original(call.owner);
+            if let Some((symbol, when, checks)) =
+                checks::setting_called(self.class.name, &owner, call)
+            {
+                match checks::is_off(when, call.arguments.last()) {
+                    Some(true) => tell(checks, symbol, *at, true),
+                    None => tell(checks, symbol, *at, false),
+                    Some(false) => {}
+                }
+            }
+            if let ("java/lang/System", "setProperty", [name, value]) =
+                (call.owner, call.name, &call.arguments[..])
+            {
+                if *name == Value::One(Source::Text(checks::PROPERTY)) {
+                    match value {
+                        Value::One(Source::Text("" | "true")) => {
+                            tell(Checks::HostnameOff, "System.setProperty", *at, true);
+                        }
+                        Value::One(Source::Text(_)) => {}
+                        _ => tell(Checks::HostnameOff, "System.setProperty", *at, false),
+                    }
+                }
+            }
+            if call.name == "<init>" {
+                if let Some((symbol, checks)) = checks::open_class(&owner, None) {
+                    tell(checks, symbol, *at, true);
+                }
+            }
+        }
+        // Constants of such a class, wherever they go.
+        let calls = flow.calls.iter();
+        let given =
+            calls.flat_map(|(at, call)| call.arguments.iter().map(move |value| (*at, value)));
+        let kept = flow.fields.values().chain(&flow.returned);
+        for (at, value) in given.chain(kept.map(|value| (0, value))) {
+            if self.file.budget.spend(value.sources().count()).is_none() {
+                return;
+            }
+            for source in value.sources() {
+                let Source::Field(class, field, _) = source else {
+                    continue;
+                };
+                let open = checks::open_class(&self.original(class), Some(field));
+                if let Some((symbol, checks)) = open {
+                    tell(checks, symbol, at, matches!(value, Value::One(_)));
+                }
+            }
+        }
     }
 
     /// `None` when it is too much work.

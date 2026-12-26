@@ -2,7 +2,7 @@
 //! same words as for the code of a class file, whose stack this code doesn't have.
 
 use super::super::flow::{
-    merge, merge_one, slots, types, Call, Flow, Room, Source, Value, UNKNOWN,
+    merge, merge_one, slots, types, ways, Call, Flow, Room, Source, Step, Value, Ways, UNKNOWN,
 };
 use super::{Names, Reader, Tables, MAX_TEXT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,6 +260,29 @@ pub(in crate::crypto::java) fn follow<'a>(
     Some(run.flow)
 }
 
+/// What can happen on the ways that don't get past the calls at some places.
+pub(in crate::crypto::java) fn ways_past(
+    stops: &[u32],
+    tables: &Tables,
+    bytes: &[u8],
+) -> Option<Ways> {
+    let code = Code::read(tables, bytes)?;
+    ways(stops, tables.budget, |at| {
+        let (length, mut to) = code.instruction(at)?;
+        let fails = code.handler(at).map(|handler| handler.targets.clone());
+        let step = match code.unit(at)? as u8 {
+            0x0e..=0x11 => Step::Ends,
+            0x27 => Step::Throws,
+            0x28..=0x2a => Step::Goes(to),
+            _ => {
+                to.push(at + length);
+                Step::Goes(to)
+            }
+        };
+        Some((step, fails.unwrap_or_default()))
+    })
+}
+
 impl<'a> Run<'a, '_> {
     /// Follow the code to where another way can join, or to its end.
     fn stretch(
@@ -382,7 +405,7 @@ impl<'a> Run<'a, '_> {
                 let from = self.get(state, self.code.unit(at + 2)?.into())?;
                 self.set(state, second.into(), from)?;
             }
-            0x0c => self.set(state, wide, state[last].clone())?,
+            0x0a | 0x0c => self.set(state, wide, state[last].clone())?,
             0x12 => {
                 let value = i32::from((first as i16) >> 12);
                 self.set(state, low, number(value))?;
@@ -414,6 +437,10 @@ impl<'a> Run<'a, '_> {
                     self.flow.store(&place, &value, &self.room)?;
                 }
                 state[last] = place;
+            }
+            0x0f => {
+                let value = self.get(state, wide)?;
+                merge_one(&mut self.flow.answer, &value, &self.room)?;
             }
             0x11 => {
                 let value = self.get(state, wide)?;
@@ -483,15 +510,7 @@ impl<'a> Run<'a, '_> {
                 self.set(state, to, UNKNOWN)?;
             }
             0x20 | 0x21 | 0x7b..=0x8f | 0xb0..=0xd7 => self.set(state, low, UNKNOWN)?,
-            0x0a
-            | 0x0d
-            | 0x1c
-            | 0x2d..=0x31
-            | 0x44..=0x4a
-            | 0x90..=0xaf
-            | 0xd8..=0xe2
-            | 0xfe
-            | 0xff => {
+            0x0d | 0x1c | 0x2d..=0x31 | 0x44..=0x4a | 0x90..=0xaf | 0xd8..=0xe2 | 0xfe | 0xff => {
                 let class = tables.class(second.into()).filter(|_| opcode == 0x1c);
                 if opcode == 0x1c {
                     self.names_class(class);

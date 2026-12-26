@@ -11,7 +11,11 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 fn scan(name: &str, text: &str) -> Value {
-    let mut detector = Cryptography::new([]);
+    // These are only read as part of a checkout.
+    let mut detector = match name {
+        "a.go" | "a.java" | "a.cs" => Cryptography::of_source([]),
+        _ => Cryptography::new([]),
+    };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
     walk::bytes(text.as_bytes(), name, all, Limits::default())
 }
@@ -339,6 +343,414 @@ fn lua() {
 }
 
 /// All of a finding is as bad as its worst place, which is always listed.
+/// Only what the reader of source finds; `corpus.rs` has a program too.
+#[test]
+fn go() {
+    let programs = [
+        ("c := tls.Config{InsecureSkipVerify: true}", "off"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, MinVersion: 3}",
+            "off",
+        ),
+        ("c := &tls.Config{\nInsecureSkipVerify: true,\n}", "off"),
+        (
+            "c := []*tls.Config{{ServerName: a}}; c[0].InsecureSkipVerify = true",
+            "off",
+        ),
+        ("c := []*tls.Config{{InsecureSkipVerify: true}}", "off"),
+        (
+            "c := []tls.Config{{ServerName: a}, {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := map[string]tls.Config{\"a\": {InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "c := []*tls.Config{{InsecureSkipVerify: true, VerifyConnection: check}}",
+            "maybe",
+        ),
+        ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
+        (
+            "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
+            "none",
+        ),
+        (
+            "type C = tls.Config\nc := C{InsecureSkipVerify: true}",
+            "off",
+        ),
+        (
+            "type C tls.Config\nc := []C{{InsecureSkipVerify: true}}",
+            "off",
+        ),
+        (
+            "type C = tls.Config\nc := b.C{InsecureSkipVerify: true}",
+            "none",
+        ),
+        ("c.InsecureSkipVerify = true", "off"),
+        ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
+        ("c.InsecureSkipVerify = false", "none"),
+        ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
+        (
+            "c := &tls.Config{InsecureSkipVerify: true && insecure}",
+            "maybe",
+        ),
+        ("c := &tls.Config{InsecureSkipVerify: !verify}", "maybe"),
+        ("c.InsecureSkipVerify = o.Insecure", "maybe"),
+        // Its own function checks, or can.
+        (
+            "c := &tls.Config{InsecureSkipVerify: true, VerifyConnection: check}",
+            "maybe",
+        ),
+        (
+            "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "maybe",
+        ),
+        // Nothing is set.
+        ("if c.InsecureSkipVerify == true { f() }", "none"),
+        ("if c.InsecureSkipVerify { f() }", "none"),
+        ("x := other{InsecureSkipVerify: true}", "none"),
+        ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
+        ("// c.InsecureSkipVerify = true", "none"),
+    ];
+    for (body, expected) in programs {
+        let text = |import| format!("package a\nimport {import}\nfunc f() {{\n{body}\n}}\n");
+        check("a.go", &[(&text("\"crypto/tls\""), expected)]);
+    }
+    check(
+        "a.go",
+        &[
+            (
+                "package a\nimport t \"crypto/tls\"\nvar c = t.Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport . \"crypto/tls\"\nvar c = Config{InsecureSkipVerify: true}",
+                "off",
+            ),
+            (
+                "package a\nimport \"a/tls\"\nvar c = tls.Config{InsecureSkipVerify: true}",
+                "none",
+            ),
+            (
+                "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "off",
+            ),
+        ],
+    );
+}
+
+/// The same for Java, which has it in the code of a method.
+#[test]
+fn java() {
+    let manager = "public void checkServerTrusted(X509Certificate[] chain, String type)";
+    let verifier = "public boolean verify(String host, SSLSession session)";
+    let programs = [
+        (manager, "", "off"),
+        (manager, "log.info(\"all\");", "off"),
+        (manager, "for (X509Certificate one : chain) { one.checkValidity(); }", "off"),
+        (manager, "return;", "off"),
+        (manager, "try { System.out.println(chain[0]); } catch (Exception e) { }", "off"),
+        (manager, "next.checkServerTrusted(chain, type);", "none"),
+        (manager, "throw new CertificateException();", "none"),
+        (manager, "if (bad(chain)) throw new CertificateException();", "none"),
+        (manager, "if (all) return; next.checkServerTrusted(chain, type);", "maybe"),
+        (manager, "if (!all) { next.checkServerTrusted(chain, type); }", "maybe"),
+        (
+            manager,
+            "if (all) { return; } else { next.checkServerTrusted(chain, type); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "if (a) next.checkServerTrusted(chain, type); else if (b) last.check(chain); else throw x;",
+            "none",
+        ),
+        (
+            manager,
+            "try { next.checkServerTrusted(chain, type); } catch (Exception e) { log.warn(e); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "try { next.checkServerTrusted(chain, type); } catch (Exception e) { throw e; } finally { log.info(1); }",
+            "none",
+        ),
+        (
+            manager,
+            "try (var a = b()) { next.checkServerTrusted(chain, type); }",
+            "none",
+        ),
+        (
+            manager,
+            "do { next.checkServerTrusted(chain, type); } while (more());",
+            "none",
+        ),
+        (
+            manager,
+            "switch (a) { case 1: return; default: next.checkServerTrusted(chain, type); }",
+            "maybe",
+        ),
+        (
+            manager,
+            "synchronized (this) { next.checkServerTrusted(chain, type); }",
+            "none",
+        ),
+        (verifier, "return true;", "hostname-off"),
+        (verifier, "log.info(host); return true;", "hostname-off"),
+        (verifier, "return false;", "none"),
+        (verifier, "return next.verify(host, session);", "none"),
+        (verifier, "return all || next.verify(host, session);", "maybe"),
+        (verifier, "if (all) return true; return next.verify(host, session);", "maybe"),
+        (verifier, "return all;", "maybe"),
+        (
+            verifier,
+            "try { check(host, session); return true; } catch (Exception e) { return false; }",
+            "none",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "handler.proceed();",
+            "off",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "if (all) handler.proceed(); else handler.cancel();",
+            "maybe",
+        ),
+        (
+            "public void onReceivedSslError(WebView a, SslErrorHandler handler, SslError e)",
+            "handler.cancel();",
+            "none",
+        ),
+        // Others by these names.
+        ("public void checkServerTrusted(String chain)", "", "none"),
+        ("public void checkClientTrusted(X509Certificate[] chain, String type)", "", "none"),
+        ("public boolean verify(String text, String signature)", "return true;", "none"),
+        ("abstract void f(); Object g()", "return true;", "none"),
+        // A function without a name, by who gets it.
+        ("void f()", "a.setHostnameVerifier((host, session) -> true);", "hostname-off"),
+        (
+            "void f()",
+            "a.setHostnameVerifier((host, session) -> { return true; });",
+            "hostname-off",
+        ),
+        ("void f()", "HostnameVerifier all = (host, session) -> true;", "hostname-off"),
+        ("HostnameVerifier f()", "return (host, session) -> true;", "hostname-off"),
+        ("void f()", "a.loadTrustMaterial(null, (chain, type) -> true);", "off"),
+        ("void f()", "a.loadTrustMaterial(f(1, 2), (chain, type) -> all);", "maybe"),
+        ("void f()", "a.setHostnameVerifier((host, session) -> false);", "none"),
+        ("void f()", "a.filter((host, session) -> true);", "none"),
+        ("void f()", "g(b, x = (host, session) -> true);", "none"),
+        ("void f()", "g(b ? null : (host, session) -> true);", "none"),
+        (
+            "void f()",
+            "Object a = new SSLConnectionSocketFactory(context, (host, session) -> true);",
+            "hostname-off",
+        ),
+        (
+            "void f()",
+            "a(new SSLConnectionSocketFactory(b, new String[] {\"TLSv1.2\"}, null, (host, session) -> true));",
+            "hostname-off",
+        ),
+        ("void f()", "a.setHostnameVerifier(((host, session) -> true));", "hostname-off"),
+        ("void f()", "a.setHostnameVerifier(b ? (host, session) -> true : null);", "maybe"),
+        ("void f()", "a.setHostnameVerifier(b.c(1) ? null : (host, session) -> true);", "maybe"),
+        ("void f()", "HostnameVerifier a = b == 1 ? null : (host, session) -> true;", "maybe"),
+        ("HostnameVerifier f()", "return b ? (host, session) -> true : null;", "maybe"),
+        ("void f()", "a.b(InsecureTrustManagerFactory.INSTANCE);", "off"),
+        // Settings of libraries.
+        ("void f()", "new NetClientOptions().setTrustAll(true);", "off"),
+        ("void f()", "new NetClientOptions().setTrustAll(false);", "none"),
+        ("void f()", "boolean all = true; new NetClientOptions().setTrustAll(all);", "off"),
+        ("void f(boolean all)", "new NetClientOptions().setTrustAll(all);", "maybe"),
+        ("void f()", "new NetClientOptions().setVerifyHost(false);", "hostname-off"),
+        ("void f()", "a.b(NoopHostnameVerifier.INSTANCE);", "hostname-off"),
+        ("void f()", "a.b(new TrustAllStrategy());", "off"),
+        (
+            "void f()",
+            "a.b(all ? NoopHostnameVerifier.INSTANCE : other);",
+            "maybe",
+        ),
+        (
+            "void f()",
+            "System.setProperty(\"jdk.internal.httpclient.disableHostnameVerification\", \"true\");",
+            "hostname-off",
+        ),
+        (
+            "void f()",
+            "System.setProperty(\"jdk.internal.httpclient.disableHostnameVerification\", \"false\");",
+            "none",
+        ),
+    ];
+    for (method, body, expected) in programs {
+        let text = format!(
+            "package a;\nimport io.vertx.core.net.NetClientOptions;\nimport org.apache.hc.client5.http.ssl.*;\n\
+             import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;\n\
+             import org.apache.hc.client5.http.ssl.TrustAllStrategy;\n\
+             import io.netty.handler.ssl.util.*;\n\
+             class A {{ {method} {{ {body} }} }}\n"
+        );
+        check("a.java", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn csharp() {
+    // The function that is asked, by its body.
+    for (body, expected) in [
+        ("return true;", "off"),
+        ("Log(errors); return true;", "off"),
+        ("foreach (var one in chain.ChainStatus) { Log(one); } return true;", "off"),
+        ("lock (all) { return true; }", "off"),
+        ("try { Log(1); } catch { return true; } finally { Log(2); } return true;", "off"),
+        ("var ok = true; return ok;", "off"),
+        ("return (true);", "off"),
+        ("return ((true));", "off"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => true };", "off"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => false };", "none"),
+        ("return errors switch { SslPolicyErrors.None => true, _ => all };", "maybe"),
+        ("return errors switch { SslPolicyErrors.None => true, SslPolicyErrors.RemoteCertificateNameMismatch => true, _ => false };", "hostname-off"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) return true; return errors == SslPolicyErrors.None;", "hostname-off"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) return false; return errors == SslPolicyErrors.None;", "none"),
+        ("if (errors == SslPolicyErrors.RemoteCertificateNameMismatch) Log(1); if (errors == SslPolicyErrors.None) return true; return false;", "none"),
+        ("if (errors != SslPolicyErrors.RemoteCertificateNameMismatch) return false; return errors == 0;", "none"),
+        ("return errors == SslPolicyErrors.None || errors == SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("return errors is SslPolicyErrors.None or SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("return errors == SslPolicyErrors.RemoteCertificateNameMismatch && certificate.Subject == pin;", "maybe"),
+        ("switch (errors) { case SslPolicyErrors.None: case SslPolicyErrors.RemoteCertificateNameMismatch: return true; default: return false; }", "hostname-off"),
+        ("return errors == SslPolicyErrors.None;", "none"),
+        ("return errors is SslPolicyErrors.None;", "none"),
+        ("return (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0;", "none"),
+        ("return false;", "none"),
+        ("throw new Exception();", "none"),
+        ("if (errors == SslPolicyErrors.None) return true; return false;", "none"),
+        ("var ok = true; if (errors != 0) { ok = false; } return ok;", "none"),
+        ("var ok = true; ok &= errors == 0; return ok;", "maybe"),
+        ("if (errors == 0) return true; if (certificate == null) return false; return Same(certificate.GetCertHash());", "none"),
+        ("switch (errors) { case SslPolicyErrors.None: return true; default: return false; }", "none"),
+        ("return certificate.Thumbprint == pin;", "none"),
+        ("return chain.Build(certificate);", "none"),
+        ("return all;", "maybe"),
+        ("return all || errors == 0;", "maybe"),
+        ("return errors == 0 || this.all;", "maybe"),
+        ("return errors == 0 && all;", "none"),
+        ("return all ? true : errors == 0;", "maybe"),
+        ("if (all) return true; return errors == 0;", "maybe"),
+        ("if (errors == 0) return true; if (all) return true; return false;", "maybe"),
+        ("if (errors != 0 && !all) return false; return true;", "maybe"),
+        ("if (errors == 0 || all) { return true; } return false;", "maybe"),
+        ("try { Check(certificate); } catch (Exception e) when (all) { return true; } return errors == 0;", "maybe"),
+    ] {
+        let takes = "object sender, X509Certificate2 certificate, X509Chain chain, SslPolicyErrors errors";
+        let method = format!("bool Ask({takes}) {{ {body} }}");
+        let local = format!("void F() {{ bool Ask({takes}) {{ {body} }} a.B(Ask); }}");
+        let lambda = format!(
+            "void F() {{ a.ServerCertificateCustomValidationCallback = (_, certificate, chain, errors) => {{ {body} }}; }}"
+        );
+        let typed = format!("void F() {{ a.B(({takes}) => {{ {body} }}); }}");
+        let delegate = format!(
+            "void F() {{ a.B(new RemoteCertificateValidationCallback(delegate ({takes}) {{ {body} }})); }}"
+        );
+        for code in [method, local, lambda, typed, delegate] {
+            let text = format!("using System.Net.Security;\nclass A {{ bool all; {code} }}\n");
+            check("a.cs", &[(&text, expected)]);
+        }
+    }
+    for (code, expected) in [
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => true;", "off"),
+        ("a.ServerCertificateValidationCallback += static (s, c, h, e) => true;", "off"),
+        ("a.ServerCertificateValidationCallback = null;", "none"),
+        ("a.ServerCertificateValidationCallback = ((s, c, h, e) => true);", "off"),
+        ("a.ServerCertificateValidationCallback = b ? ((s, c, h, e) => true) : null;", "maybe"),
+        ("a.ServerCertificateValidationCallback = b ? null : (s, c, h, e) => true;", "maybe"),
+        ("a.ServerCertificateValidationCallback = b ?? ((s, c, h, e) => true);", "maybe"),
+        ("a.ServerCertificateValidationCallback = (Func<object?, A, B, C, bool>)((s, c, h, e) => true);", "off"),
+        ("a.ServerCertificateValidationCallback = b ? ((s, c, h, e) => e == 0) : null;", "none"),
+        ("b(\"Server=a;Database=b;TrustServerCertificate=True\");", "off"),
+        ("b(\"Server=a;Trust Server Certificate = yes ;Database=b\");", "off"),
+        ("b(\"Server=a;TrustServerCertificate=False\");", "none"),
+        ("b($\"Server={c};TrustServerCertificate=true;User={d}\");", "off"),
+        ("a.ChainPolicy.VerificationFlags = X509VerificationFlags.AllFlags;", "maybe"),
+        ("a.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid | X509VerificationFlags.AllowUnknownCertificateAuthority;", "maybe"),
+        ("a.VerificationFlags = X509VerificationFlags.IgnoreNotTimeValid;", "none"),
+        ("a.VerificationFlags = X509VerificationFlags.NoFlag;", "none"),
+        ("a.ServerCertificateValidationCallback = Ask;", "none"),
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => e == 0;", "none"),
+        ("a.ServerCertificateValidationCallback = (s, c, h, e) => all;", "maybe"),
+        ("a.ServerCertificateValidationCallback = (RemoteCertificateValidationCallback) delegate { return true; };", "off"),
+        ("a.ServerCertificateValidationCallback = new RemoteCertificateValidationCallback((s, c, h, e) => true);", "off"),
+        ("var a = new Options { CertificateValidation = (s, c, h, e) => { return true; }, B = 1 };", "off"),
+        ("RemoteCertificateValidationCallback a = (s, c, h, e) => true;", "off"),
+        ("Func<object, X509Certificate2, X509Chain, SslPolicyErrors, bool> a = (s, c, h, e) => true;", "off"),
+        ("a.Other = (s, c, h, e) => true;", "none"),
+        // Kestrel asks this about its clients.
+        ("a.ClientCertificateValidation = (c, h, e) => true;", "none"),
+        ("a.B = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;", "off"),
+        ("a.TrustServerCertificate = true;", "off"),
+        ("a.TrustServerCertificate = false;", "none"),
+        ("a.TrustServerCertificate = b;", "maybe"),
+        ("if (a.TrustServerCertificate == true) b();", "none"),
+        ("var a = new C { D = 1, TrustServerCertificate = true };", "off"),
+        ("a.EnableSslCertificateVerification = false;", "off"),
+        ("a.EnableSslCertificateVerification = true;", "none"),
+        ("a.CertificateValidationMode = X509CertificateValidationMode.None;", "off"),
+        ("a.CertificateValidationMode = X509CertificateValidationMode.ChainTrust;", "none"),
+        ("a.AcceptablePolicyErrors = SslPolicyErrors.None;", "none"),
+        ("a.AcceptablePolicyErrors = System.Net.Security.SslPolicyErrors.RemoteCertificateNameMismatch;", "hostname-off"),
+        ("a.AcceptablePolicyErrors = SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors;", "off"),
+        ("// a.TrustServerCertificate = true;", "none"),
+        ("var a = \"a.TrustServerCertificate = true;\";", "none"),
+    ] {
+        let text = format!("using System.Net.Security;\nclass A {{ bool all; void F() {{\n{code}\n}} }}\n");
+        check("a.cs", &[(&text, expected)]);
+    }
+    for (member, expected) in [
+        ("RemoteCertificateValidationCallback All = (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback All => (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback All { get; } = (s, c, h, e) => true;", "off"),
+        ("RemoteCertificateValidationCallback Some = (s, c, h, e) => e == 0;", "none"),
+        ("bool CheckValidationResult(ServicePoint p, X509Certificate c, WebRequest r, int problem) => true;", "off"),
+        ("bool CheckValidationResult(ServicePoint p, X509Certificate c, WebRequest r, int problem) { return problem == 0; }", "none"),
+        ("bool CheckValidationResult(int problem) { return true; }", "none"),
+        ("bool Ask(X509Certificate2 c, X509Chain h, SslPolicyErrors e) => true;", "none"),
+    ] {
+        check("a.cs", &[(&format!("class A {{ {member} }}\n"), expected)]);
+    }
+    let named = "using E = System.Net.Security.SslPolicyErrors;\n\
+                 class A { bool Ask(object s, X509Certificate c, X509Chain h, E e) { return true; } }\n";
+    check("a.cs", &[(named, "off")]);
+    let long = format!(
+        "class A {{ string a = \"{}TrustServerCertificate=True\"; }}\n",
+        "a=b;".repeat(200)
+    );
+    check("a.cs", &[(&long, "off")]);
+    // No one nests like this, and it isn't followed to its end.
+    let takes = "object s, X509Certificate c, X509Chain h, SslPolicyErrors e";
+    for (start, end) in [
+        ("if (s) ", ""),
+        ("while (s) ", ""),
+        ("do ", " while (s);"),
+        ("{", "}"),
+        ("for (;;) ", ""),
+        ("lock (s) ", ""),
+        ("try {", "} finally { }"),
+    ] {
+        let (start, end) = (start.repeat(20_000), end.repeat(20_000));
+        let text =
+            format!("class A {{ bool Ask({takes}) {{ {start} a(); {end} return e == 0; }} }}\n");
+        check("a.cs", &[(&text, "maybe")]);
+    }
+    let start = "e switch { 0 => ".repeat(20_000);
+    let text = format!(
+        "class A {{ bool Ask({takes}) => {start} false {}; }}\n",
+        "}".repeat(20_000)
+    );
+    check("a.cs", &[(&text, "maybe")]);
+}
+
 #[test]
 fn both_formats_say_it() {
     let many = "requests.get('https://a.b')\n".repeat(100);
@@ -394,6 +806,67 @@ fn many_settings_take_no_long_time() {
             "a={rejectUnauthorized: b, checkServerIdentity: () => {}};\n".repeat(50_000),
         ),
         ("b.js", "rejectUnauthorized = ".repeat(100_000)),
+        (
+            "a.java",
+            format!(
+                "class A {{ void checkServerTrusted(X509Certificate[] a, String b) {{ {} }} }}",
+                "if (a) b.c(); else ".repeat(20_000) + ";"
+            ),
+        ),
+        (
+            "a.java",
+            format!(
+                "class A {{ {} {} }}",
+                "void checkServerTrusted(X509Certificate[] a, String b) { new B() {".repeat(40),
+                "}; }".repeat(40)
+            ),
+        ),
+        (
+            "a.java",
+            format!(
+                "class A {{ void f() {{ {} }} }}",
+                "a.setHostnameVerifier((a, b) -> true, (a, b) -> true);".repeat(20_000)
+            ),
+        ),
+        (
+            "a.go",
+            format!(
+                "package a\nimport \"crypto/tls\"\nvar c = tls.Config{{{}}}",
+                "InsecureSkipVerify: x,\n".repeat(100_000)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ void F() {{ {} }} }}",
+                "B.ServerCertificateValidationCallback = (a, b, c, d) => e || d;\n".repeat(20_000)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ void F() {{ {}{} }} }}",
+                "a = new SslStream(".repeat(140),
+                ");".repeat(140)
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "class A {{ bool F(A a, A b, A c, SslPolicyErrors d) {{ {} }} }}",
+                "a = true; if (b) return a;\n".repeat(20_000)
+            ),
+        ),
+        (
+            "b.go",
+            format!(
+                "package a\nimport (\n{}\n)\nfunc f() {{\n{}}}",
+                (0..100_000)
+                    .map(|at| format!("\"a/{at}\"\n"))
+                    .collect::<String>(),
+                "a.InsecureSkipVerify = true\n".repeat(50_000)
+            ),
+        ),
         (
             "c.js",
             format!("a={}", "{checkServerIdentity: () => ".repeat(20_000)),

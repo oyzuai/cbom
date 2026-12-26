@@ -9,6 +9,7 @@ use super::{
 };
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+    checks::{Checks, MAYBE},
     name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
 use crate::SPENT;
@@ -88,10 +89,10 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         row.symbol = symbol;
         set(row);
     };
-    for (symbol, name) in CIPHERS {
+    for (symbol, name) in CIPHERS.iter() {
         set(symbol, &|row| row.cipher = Some(name));
     }
-    for (symbol, name, function) in FUNCTIONS {
+    for (symbol, name, function) in FUNCTIONS.iter() {
         set(symbol, &|row| row.function = Some((name, *function)));
     }
     for (symbol, name) in HASHES {
@@ -100,16 +101,16 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
             row.is_number = true;
         });
     }
-    for (symbol, mode, function) in MODES {
+    for (symbol, mode, function) in MODES.iter() {
         set(symbol, &|row| row.mode = Some((mode, *function)));
     }
-    for (symbol, on) in CURVES {
+    for (symbol, on) in CURVES.iter() {
         set(symbol, &|row| row.curve = Some(on));
     }
-    for symbol in TLS {
+    for symbol in TLS.iter() {
         set(symbol, &|row| row.protocol = Some(tls));
     }
-    for symbol in SSH {
+    for symbol in SSH.iter() {
         set(symbol, &|row| row.protocol = Some(ssh));
     }
     table
@@ -129,6 +130,7 @@ pub(in crate::crypto) struct Later {
 struct Pending {
     algorithm: Algorithm,
     function: Option<&'static str>,
+    checks: Checks,
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
@@ -184,7 +186,10 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         };
         let caller = pending.place.caller.unwrap_or_default();
         pending.place.caller = Some(format!("{package}.{caller}"));
-        into.found(pending.algorithm, pending.function, pending.place);
+        match pending.checks {
+            Checks::Unseen => into.found(pending.algorithm, pending.function, pending.place),
+            checks => into.found_checked(checks, pending.place),
+        };
     }
 }
 
@@ -354,6 +359,10 @@ struct Source<'a> {
     tokens: Vec<Token<'a>>,
     /// The path of every import.
     paths: Vec<&'a str>,
+    /// One of them is `crypto/tls`.
+    has_tls: bool,
+    /// Names of types that are `tls.Config`.
+    configs: HashSet<&'a str>,
     /// Each package by the name it has here.
     imports: HashMap<&'a str, Import<'a>>,
     /// Known ones whose names need nothing in front.
@@ -372,6 +381,8 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let mut source = Source {
         tokens: tokens(text.trim_start_matches('\u{feff}'))?,
         paths: Vec::new(),
+        has_tls: false,
+        configs: HashSet::new(),
         imports: HashMap::new(),
         open: Vec::new(),
         unnamed: Vec::new(),
@@ -402,17 +413,22 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     source.methods();
     source.numbers();
+    source.configs();
     let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
     let mut room = |found: &Found| {
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
         into.keep(size + found.symbol.len() + caller)
     };
     let found = source.uses(file, &mut room)?;
+    if found.iter().any(|found| found.is_open) {
+        into.missed(file.path, MAYBE);
+    }
     let is_vendored = file.path.split('/').any(|part| part == "vendor");
-    for used in found {
+    for used in found.into_iter().filter(|found| !found.is_open) {
         into.go.uses.push(Pending {
             algorithm: used.algorithm,
             function: used.function,
+            checks: used.checks,
             place: Occurrence {
                 evidence: match is_vendored {
                     true => Evidence::DependencyCall,
@@ -433,6 +449,9 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
 struct Found {
     algorithm: Algorithm,
     function: Option<&'static str>,
+    checks: Checks,
+    /// It isn't known, and only what it could be.
+    is_open: bool,
     symbol: Cow<'static, str>,
     line: u32,
     caller: Option<Rc<str>>,
@@ -740,14 +759,54 @@ impl<'a> Source<'a> {
         let mut waiting: Vec<(usize, &'static str)> = Vec::new();
         // For each open bracket, whether it is that of a call.
         let mut brackets: Vec<bool> = Vec::new();
+        // Where the settings of a connection with TLS begin, and how deep.
+        let mut configs: Vec<(usize, usize)> = Vec::new();
+        // How deep the items of lists of them are.
+        let mut lists: Vec<usize> = Vec::new();
         let (mut caller, mut start) = (None, 0);
         for at in 0..self.tokens.len() {
             file.budget.spend(self.price(at)).ok_or(SPENT)?;
             match self.tokens[at].what {
                 What::Sign(b'(') => brackets.push(self.is_call(at)),
-                What::Sign(b'[' | b'{') => brackets.push(false),
+                What::Sign(sign @ (b'[' | b'{')) => {
+                    if sign == b'{' {
+                        // `{` or `"name": {` in a list of them.
+                        let is_item = lists.last() == Some(&brackets.len());
+                        let is_config = self.is_config(at);
+                        if is_config && self.is_list(at) {
+                            lists.push(brackets.len() + 1);
+                        } else if is_config || is_item {
+                            configs.push((at, brackets.len()));
+                        }
+                    }
+                    brackets.push(false);
+                }
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
+                    configs.pop_if(|(_, depth)| *depth >= brackets.len());
+                    lists.pop_if(|depth| *depth > brackets.len());
+                }
+                What::Name("InsecureSkipVerify") => {
+                    let inside = configs
+                        .last()
+                        .filter(|(_, depth)| depth + 1 == brackets.len());
+                    let inside = inside.map(|(from, _)| *from);
+                    let is_off = self.is_unchecked(at, inside, start, file).ok_or(SPENT)?;
+                    if let Some(is_certain) = is_off {
+                        let found = Found {
+                            algorithm: tls(),
+                            function: None,
+                            checks: Checks::Off,
+                            is_open: !is_certain,
+                            symbol: "crypto/tls.Config".into(),
+                            line: self.tokens[at].line,
+                            caller: caller.clone(),
+                        };
+                        if !room(&found) {
+                            return Err(MORE_PLACES);
+                        }
+                        out.push(found);
+                    }
                 }
                 What::Name(word @ ("func" | "var" | "const" | "type")) if brackets.is_empty() => {
                     // `var f = func() {` stays where it is.
@@ -802,6 +861,8 @@ impl<'a> Source<'a> {
             let found = Found {
                 algorithm,
                 function,
+                checks: Checks::Unseen,
+                is_open: false,
                 symbol,
                 line: self.tokens[at].line,
                 caller: caller.clone(),
@@ -813,6 +874,118 @@ impl<'a> Source<'a> {
         }
         settle(&mut out, &mut waiting, &of_function);
         Ok(out)
+    }
+
+    /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
+    fn configs(&mut self) {
+        self.has_tls = self.paths.contains(&"crypto/tls");
+        for at in 1..self.tokens.len() {
+            if self.what(at) != Some(What::Name("Config")) || !self.names_config(at + 1) {
+                continue;
+            }
+            let from = if self.is(at - 1, b'.') { at - 2 } else { at };
+            let is_same = from > 0 && self.is(from - 1, b'=');
+            let name = from.checked_sub(1 + usize::from(is_same));
+            if let Some(What::Name(name)) = name.and_then(|name| self.what(name)) {
+                self.configs.insert(name);
+            }
+        }
+    }
+
+    /// Whether the settings of a connection begin with the bracket here.
+    fn is_config(&self, at: usize) -> bool {
+        self.names_config(at) || {
+            let is_own = at < 2 || !self.is(at - 2, b'.');
+            let name = at.checked_sub(1).and_then(|name| self.what(name));
+            matches!(name, Some(What::Name(name)) if is_own && self.configs.contains(name))
+        }
+    }
+
+    /// Whether they are items of the list or map that begins with the bracket
+    /// here, as in `[]*tls.Config{{…}}`.
+    fn is_list(&self, at: usize) -> bool {
+        let mut from = at.saturating_sub(1);
+        if from > 1 && self.is(from - 1, b'.') {
+            from -= 2;
+        }
+        if from > 0 && self.is(from - 1, b'*') {
+            from -= 1;
+        }
+        from > 0 && self.is(from - 1, b']')
+    }
+
+    /// Whether what is before this place is `tls.Config`.
+    fn names_config(&self, at: usize) -> bool {
+        let [Some(of), Some(dot), Some(name)] = [3, 2, 1].map(|back| at.checked_sub(back)) else {
+            return false;
+        };
+        let is_tls =
+            |import: &&Import| import.path == "crypto/tls" || import.path.ends_with("/utls");
+        self.what(name) == Some(What::Name("Config"))
+            && match self.what(of) {
+                Some(What::Name(of)) if self.is(dot, b'.') => {
+                    self.imports.get(of).filter(is_tls).is_some()
+                }
+                _ => !self.is(dot, b'.') && self.open.iter().any(|import| is_tls(&import)),
+            }
+    }
+
+    /// Whether the check of certificates is turned off here, and if that is
+    /// certain. `inside` is where the settings around this begin. The outer
+    /// `None` is for too much work.
+    fn is_unchecked(
+        &self,
+        at: usize,
+        inside: Option<usize>,
+        start: usize,
+        file: &File,
+    ) -> Option<Option<bool>> {
+        let own = |at: usize| {
+            matches!(
+                self.what(at),
+                Some(What::Name("VerifyConnection" | "VerifyPeerCertificate"))
+            )
+        };
+        let behind = match inside {
+            Some(_) if self.is(at + 1, b':') => at + 2,
+            // `config.InsecureSkipVerify = true`, where only the name says what
+            // `config` is.
+            _ if at > 1
+                && self.is(at - 1, b'.')
+                && self.is(at + 1, b'=')
+                && !self.is(at + 2, b'=')
+                && (self.has_tls
+                    || matches!(
+                        self.what(at - 2),
+                        Some(What::Name("TLSClientConfig" | "TLSConfig"))
+                    )) =>
+            {
+                at + 2
+            }
+            _ => return Some(None),
+        };
+        let line = |at: usize| self.tokens.get(at).map(|token| token.line);
+        let is_end = matches!(
+            self.what(behind + 1),
+            None | Some(What::Sign(b',' | b'}' | b';'))
+        ) || line(behind) != line(behind + 1);
+        let is_certain = match self.what(behind) {
+            Some(What::Name("false")) if is_end => return Some(None),
+            Some(What::Name("true")) => is_end,
+            _ => false,
+        };
+        // With a function of its own it does check, or can.
+        let (mut depth, mut has_own) = (0_usize, false);
+        for at in inside.unwrap_or(start)..self.tokens.len() {
+            file.budget.spend(1)?;
+            match self.tokens[at].what {
+                What::Sign(b'{') => depth += 1,
+                What::Sign(b'}') if depth <= 1 => break,
+                What::Sign(b'}') => depth -= 1,
+                _ => has_own |= own(at),
+            }
+        }
+        Some(Some(is_certain && !has_own))
     }
 
     /// Whether the bracket here has what a function is given.

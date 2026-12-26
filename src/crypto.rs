@@ -18,11 +18,13 @@ mod checks;
 mod dotnet;
 mod go;
 mod java;
+mod knowledge;
 mod marks;
 mod material;
 pub(crate) use material::base64;
 mod native;
 mod node;
+mod plist;
 mod python;
 mod rust;
 mod scripts;
@@ -264,12 +266,15 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    runtimes: java::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
     /// The same for JavaScript.
     node: node::Later,
     /// The same for Python files.
     python: python::Later,
+    /// The Rust source, until it is known which crate each file is in.
+    rust: rust::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
     launchers: BTreeSet<String>,
@@ -292,13 +297,17 @@ pub struct Cryptography {
     shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
-    unread: BTreeMap<String, (usize, String)>,
+    unread: Reasons,
+    /// What doesn't make the answer incomplete, and is good to know.
+    notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
 }
 
 /// What a file is to this detector.
 enum Kind {
+    /// Apple's binary form of a list of settings.
+    Plist,
     Go,
     GoSource,
     Java,
@@ -325,6 +334,9 @@ enum Kind {
     PythonPackage,
     /// Where each place of a bundle came from.
     Map,
+    RustSource,
+    /// A `Cargo.toml`.
+    RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
     Launcher {
         packed: bool,
@@ -499,16 +511,34 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
-        let mut reason = shortened(reason.as_ref(), MAX_NAME);
-        if !self.unread.contains_key(&*reason) && self.unread.len() >= MAX_REASONS {
-            reason = "could not be read for yet other reasons".into();
-        }
-        let entry = self
-            .unread
-            .entry(reason.into_owned())
-            .or_insert_with(|| (0, path.to_owned()));
-        entry.0 += 1;
+        add(&mut self.unread, path, reason.as_ref());
     }
+
+    fn note(&mut self, path: &str, note: impl AsRef<str>) {
+        if self.notes.len() < MAX_REASONS {
+            add(&mut self.notes, path, note.as_ref());
+        }
+    }
+}
+
+/// Something about files, how many there are, and the first one.
+type Reasons = BTreeMap<String, (usize, String)>;
+
+fn add(reasons: &mut Reasons, path: &str, reason: &str) {
+    let mut reason = shortened(reason, MAX_NAME);
+    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
+        reason = "could not be read for yet other reasons".into();
+    }
+    let entry = reasons.entry(reason.into_owned());
+    entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
+}
+
+fn lines(reasons: &Reasons) -> Vec<String> {
+    let lines = reasons.iter().map(|(reason, (count, first))| match count {
+        1 => format!("{first}: {reason}"),
+        _ => format!("{count} times, such as in {first}: {reason}"),
+    });
+    lines.collect()
 }
 
 /// Finding nothing in one of these must not look as if nothing was there.
@@ -582,9 +612,10 @@ impl Detector for Cryptography {
                 "go.sum" => return Ok(()),
                 name if [".csproj", ".props", ".targets"]
                     .iter()
-                    .any(|end| name.ends_with(end)) =>
+                    .any(|end| name.ends_with(end))
+                    && dotnet::project(self, file) =>
                 {
-                    dotnet::project(self, file);
+                    return Ok(());
                 }
                 _ => {}
             }
@@ -610,6 +641,9 @@ impl Detector for Cryptography {
                     }
                     native::read(self, file)?;
                     self.missed(file.path, format!("has a Go program in it: {why}"));
+                } else {
+                    native::signed(self, file);
+                    native::encrypted(self, file);
                 }
             }
             Kind::GoSource => go::source(self, file)?,
@@ -621,6 +655,10 @@ impl Detector for Cryptography {
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
             Kind::Dotnet => dotnet::read(self, file)?,
             Kind::Native => native::read(self, file)?,
+            Kind::Plist => {
+                plist::read(self, file)?;
+                return Ok(());
+            }
             Kind::Wasm => {
                 let used = match node::is_of_others(file.path) {
                     true => Evidence::DependencyCall,
@@ -629,10 +667,16 @@ impl Detector for Cryptography {
                 native::wasm::read(self, file, native::wasm::From { used, line: None });
             }
             Kind::Script => node::read(self, file)?,
+            Kind::RustSource => rust::read_source(self, file)?,
+            Kind::RustManifest => {
+                rust::manifest(self, file)?;
+                return Ok(());
+            }
             Kind::Page => node::page(self, file, &marks)?,
             Kind::Shared(language, form) => {
                 scripts::read(self, file, &marks, language, form)?;
-                // `sshd_config.erb` is Ruby in the settings of SSH.
+                // `sshd_config.erb` is Ruby in the settings of SSH, and a recipe
+                // of Chef is settings in Ruby.
                 if let Some(format) = settings::around(file.path, file.bytes) {
                     settings::known(self, file, format, &marks);
                 }
@@ -663,7 +707,8 @@ impl Detector for Cryptography {
             Kind::Text => {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
-                if !scripts::package(self, file, name) {
+                if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
+                    plist::text(self, file);
                     settings::read(self, file, &marks);
                 }
                 return Ok(());
@@ -696,20 +741,15 @@ impl Detector for Cryptography {
         node::finish(self);
         scripts::finish(self);
         python::finish(self);
+        rust::finish(self);
         self.look_for_needed();
+        java::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
             }
         }
-        let parts: Vec<_> = self
-            .unread
-            .iter()
-            .map(|(reason, (count, first))| match count {
-                1 => format!("{first}: {reason}"),
-                _ => format!("{count} times, such as in {first}: {reason}"),
-            })
-            .collect();
+        let parts = lines(&self.unread);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
                 State::Covered,
@@ -719,6 +759,8 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
+        let notes = lines(&self.notes).join(". ");
+        let reason = reason.or((!notes.is_empty()).then_some(notes));
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,
@@ -776,6 +818,8 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
         b"GIF87a",
         b"GIF89a",
         b"icns",
+        // Windows and buttons of Apple's systems.
+        b"NIBArchive",
         b"wOFF",
         b"wOF2",
         b"OTTO",
@@ -851,6 +895,9 @@ fn is_locale(bytes: &[u8]) -> bool {
 
 /// Lists of packages with a digest for each.
 const PACKAGES: &[&str] = &[
+    "cargo.lock",
+    // What `Cargo.toml` was made from in a crate.
+    "cargo.toml.orig",
     "package-lock.json",
     ".package-lock.json",
     "npm-shrinkwrap.json",
@@ -906,7 +953,6 @@ fn is_manual(bytes: &[u8]) -> bool {
 fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
     Some(match extension {
         "pyx" | "pxd" | "pxi" => "Cython is not read yet",
-        "rs" => "Rust source is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
         | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
@@ -943,6 +989,9 @@ fn kind(file: &File) -> Kind {
     if java::dex::is_dex(bytes) {
         return Kind::Android;
     }
+    if plist::is_binary(bytes) {
+        return Kind::Plist;
+    }
     if native::wasm::is_wasm(bytes) {
         return Kind::Wasm;
     }
@@ -955,6 +1004,12 @@ fn kind(file: &File) -> Kind {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "rs" {
+        return Kind::RustSource;
+    }
+    if name == "cargo.toml" {
+        return Kind::RustManifest;
     }
     if let Some(what) = scripts::compiled(bytes) {
         return Kind::Other(what);

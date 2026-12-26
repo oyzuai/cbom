@@ -188,11 +188,69 @@ fn small_archives_cannot_ask_for_much() {
     is_cheap("windows.cab", &cab);
 }
 
+/// Steps that each take from the next one more than once would unpack the last one tens
+/// of thousands of times, with a dictionary for each.
+#[test]
+fn the_steps_of_an_archive_are_a_tree() {
+    const BCJ2: &[u8] = &[0x14, 3, 3, 1, 0x1b, 4, 1];
+    let levels = 10_u8;
+    let mut list = vec![1, 4, 6, 0];
+    let mut joined = Vec::new();
+    for level in 0..levels {
+        joined.extend((0..3).flat_map(|input| [4 * level + input, level + 1]));
+    }
+    // One that leads nowhere, since there are always as many pairs as steps but one.
+    let steps = 2 + 3 * levels - levels;
+    let first = 4 * levels + 1;
+    let others = steps - levels - 1;
+    joined.extend((0..others - 1).flat_map(|at| [first + at, levels + 2 + at]));
+    joined.truncate(2 * usize::from(steps - 1));
+    let inputs = 4 * levels + 1 + others;
+    let is_free = |input: &u8| joined.chunks(2).all(|pair| pair[0] != *input);
+    let packed: Vec<u8> = (0..inputs).filter(is_free).collect();
+    list.extend([packed.len() as u8, 9]);
+    list.extend(packed.iter().map(|_| 16));
+    list.extend([0, 7, 11, 1, 0, steps]);
+    list.extend(BCJ2.repeat(levels.into()));
+    list.extend([0x23, 3, 1, 1, 5, 93, 0, 0, 16, 0]);
+    list.extend([1, 0].repeat(others.into()));
+    list.extend(joined);
+    list.extend(&packed);
+    list.push(12);
+    list.extend(vec![1; steps.into()]);
+    list.extend([0, 0, 0]);
+    let bytes = seven(&vec![0; 16 * packed.len()], &list);
+    assert!(bytes.len() < 1000);
+    assert!(is_cheap("tree.7z", &bytes).contains("damaged"));
+    // Two that only take from each other.
+    let round = [1, 4, 6, 0, 1, 9, 1, 0, 7, 11, 1, 0, 3, 1, 0, 1, 0, 1, 0];
+    let round = [&round[..], &[1, 2, 2, 1, 12, 1, 1, 1, 0, 0, 0]].concat();
+    assert!(is_cheap("round.7z", &seven(b"a", &round)).contains("damaged"));
+}
+
 /// An installer of NSIS that isn't packed, with these steps and texts.
 fn nsis(steps: &[[u32; 7]], texts: &[u8]) -> Vec<u8> {
+    let script = script(steps, texts);
+    let size = script.len() as u32;
+    installer(size, &[&size.to_le_bytes(), &script[..]].concat())
+}
+
+/// An installer of NSIS whose script has this size, with all that follows the header.
+fn installer(size: u32, content: &[u8]) -> Vec<u8> {
+    let mut all = [0; 4].to_vec();
+    all.extend(b"\xef\xbe\xad\xdeNullsoftInst");
+    let end = content.len() as u32 + 32;
+    all.extend([size.to_le_bytes(), end.to_le_bytes()].concat());
+    all.extend(content);
+    all.extend([0; 4]);
+    all
+}
+
+fn script(steps: &[[u32; 7]], texts: &[u8]) -> Vec<u8> {
     let start = 4 + 8 * 8;
     let end = start + 28 * steps.len() as u32;
-    let blocks = [(300, 0), (300, 0), (start, steps.len() as u32), (end, 0)];
+    // With a count of zero in the first one, places would have eight bytes.
+    let blocks = [(300, 1), (300, 0), (start, steps.len() as u32), (end, 0)];
     let mut script = vec![0; 4];
     for (at, count) in blocks {
         script.extend([at.to_le_bytes(), count.to_le_bytes()].concat());
@@ -200,14 +258,7 @@ fn nsis(steps: &[[u32; 7]], texts: &[u8]) -> Vec<u8> {
     script.resize(start as usize, 0);
     script.extend(steps.iter().flatten().flat_map(|value| value.to_le_bytes()));
     script.extend(texts);
-    let size = script.len() as u32;
-    let mut all = [0; 4].to_vec();
-    all.extend(b"\xef\xbe\xad\xdeNullsoftInst");
-    all.extend([size.to_le_bytes(), (size + 36).to_le_bytes()].concat());
-    all.extend(size.to_le_bytes());
-    all.extend(script);
-    all.extend([0; 4]);
-    all
+    script
 }
 
 #[test]
@@ -309,10 +360,11 @@ fn msi(texts: &[&[u8]], tables: &[Table]) -> Vec<u8> {
     let mut pool = vec![0; 4];
     for text in &texts {
         if text.len() > 0xffff {
-            pool.extend([0, 0, (text.len() >> 16) as u8, 0]);
+            pool.extend([0, 0, 1, 0]);
+            pool.extend((text.len() as u32).to_le_bytes());
+        } else {
+            pool.extend([text.len() as u8, (text.len() >> 8) as u8, 1, 0]);
         }
-        pool.extend((text.len() as u16).to_le_bytes());
-        pool.extend([1, 0]);
     }
     all.push(("\u{4840}_Columns".into(), columns.concat()));
     all.push(("\u{4840}_StringPool".into(), pool));
@@ -378,16 +430,19 @@ fn small_compound_files_cannot_ask_for_much() {
     is_cheap("streams.doc", &ole(&streams[..10_000]));
 }
 
+const CERTIFICATE: &[u8] = include_bytes!("corpus/cert.pem");
+
+fn is_shown(name: &str, bytes: &[u8], place: &str) {
+    let answer = scan(name, bytes);
+    let found = answer["findings"].to_string();
+    assert!(found.contains("rsa.example"), "{name}: {answer}");
+    assert!(found.contains(place), "{name} {place}: {answer}");
+}
+
 /// What no list in it names is shown all the same.
 #[test]
 fn an_installer_cannot_hide_a_file() {
-    let certificate = include_bytes!("corpus/cert.pem");
-    let is_shown = |name: &str, bytes: &[u8], place: &str| {
-        let answer = scan(name, bytes);
-        let found = answer["findings"].to_string();
-        assert!(found.contains("rsa.example"), "{name}: {answer}");
-        assert!(found.contains(place), "{name}: {answer}");
-    };
+    let certificate = CERTIFICATE;
     is_shown("a.7z", &seven(certificate, &[1, 0]), "!/(unused 1)");
 
     // The first stream doesn't lead to the second one any more.
@@ -416,4 +471,357 @@ fn an_installer_cannot_hide_a_file() {
     });
     cab[start.unwrap()..][..4].fill(0);
     is_shown("a.cab", &cab, "a.cab!/(unused at ");
+}
+
+/// An archive with one folder that is made by one step, and has one file of this size.
+fn one(step: &[u8], packed: &[u8], size: u64) -> Vec<u8> {
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &long(packed.len() as u64),
+        &[0, 7, 11, 1, 0, 1],
+        step,
+        &[12],
+        &long(size),
+        &[0, 0, 0],
+    ];
+    seven(packed, &list.concat())
+}
+
+fn deflated(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Streams in an archive end before the place that is given as their end.
+#[test]
+fn an_archive_cannot_hide_a_file_behind_a_stream() {
+    let hides = |step: &[u8], packed: &[u8], size: u64| {
+        let bytes = one(step, packed, size);
+        is_shown("a.7z", &bytes, "!/(behind the end of folder 1)");
+    };
+    let behind = |packed: &[u8]| [packed, CERTIFICATE].concat();
+    hides(&[1, 0], &behind(b"hello"), 5);
+    hides(&[3, 4, 1, 8], &behind(&deflated(b"hello")), 5);
+    // "Hello, world!", once with what says that it ends there.
+    let lzma = b"\0\x24\x19\x49\x98\x6f\x16\x02\x8c\xe8\xe6\x5b\xb1\x47\xc6\xce\xb7\x63\xff\xff\x3c\xac\0\0";
+    hides(&[0x23, 3, 1, 1, 5, 93, 0, 0, 128, 0], &behind(lzma), 13);
+    // LZMA2 that isn't packed: it goes on, or something else does.
+    let all = [b"hello", CERTIFICATE].concat();
+    let size = (all.len() as u16 - 1).to_be_bytes();
+    let goes_on = [&[1][..], &size, &all, &[0]].concat();
+    hides(&[0x21, 0x21, 1, 8], &goes_on, 5);
+    hides(&[0x21, 0x21, 1, 8], &behind(b"\x01\0\x04hello\0"), 5);
+    // Two steps, of which the first one gives more than the second one needs.
+    let inner = behind(&deflated(b"hello"));
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &long(inner.len() as u64),
+        &[0, 7, 11, 1, 0, 2, 3, 4, 1, 8, 1, 0, 0, 1, 12, 5],
+        &long(inner.len() as u64),
+        &[0, 0, 0],
+    ];
+    let steps = seven(&inner, &list.concat());
+    is_shown("a.7z", &steps, "!/(behind the end of folder 1)");
+    // Zeros only fill it up.
+    let filled = one(&[1, 0], b"hello\0\0\0", 5);
+    assert!(!unread(&scan("a.7z", &filled)).contains("(behind"));
+}
+
+/// The rest of a damaged file is skipped, and some decoders never end when they are
+/// asked again after they failed.
+#[test]
+fn a_damaged_stream_in_an_archive_ends() {
+    // LZMA2 that is packed: how large it is before and after, and then it ends.
+    let packed = [0xe0, 5, 0xf7, 4, 0xb3, 0x7f, 0, 0];
+    let archive = one(&[0x21, 0x21, 1, 2], &packed, 5);
+    let answer = unread(&scan("a.7z", &archive));
+    assert!(answer.contains("is damaged"), "{answer}");
+}
+
+/// Everything that an archive lists belongs to something.
+#[test]
+fn an_archive_cannot_list_what_it_does_not_have() {
+    let all = [b"hello", CERTIFICATE].concat();
+    let size = long(CERTIFICATE.len() as u64);
+    // A second stream that no folder has, and a folder in a second list of them.
+    let start = [&[1, 4, 6, 0, 2, 9, 5][..], &size, &[0]].concat();
+    let folder = [7, 11, 1, 0, 1, 1, 0, 12];
+    let spare = [&start[..], &folder, &[5, 0, 0, 0]].concat();
+    is_reported("a.7z", &seven(&all, &spare), "damaged");
+    let again = [
+        &start[..],
+        &folder,
+        &[5, 0, 8, 13, 1, 0],
+        &folder,
+        &[5],
+        &size,
+        &[0, 0, 0],
+    ];
+    is_reported("a.7z", &seven(&all, &again.concat()), "damaged");
+    // Something in the list that has no meaning, and what is behind it.
+    let about = [&[1, 5, 0, 22][..], &size, CERTIFICATE, &[0, 0]].concat();
+    is_shown("a.7z", &seven(b"", &about), "!/(list)");
+    let behind = [&[1, 5, 0, 0, 0], CERTIFICATE].concat();
+    is_shown("a.7z", &seven(b"", &behind), "!/(list)");
+}
+
+/// A cabinet with one folder, whose blocks have what is given and unpack to so much, and
+/// one file with the first five bytes if it has a name. Some bytes are kept with the
+/// folder and with each block.
+fn cabinet(how: u16, blocks: &[(&[u8], usize)], name: &str, kept: [&[u8]; 2]) -> Vec<u8> {
+    let files = u16::from(!name.is_empty());
+    let mut entry = Vec::new();
+    if files > 0 {
+        entry.extend(5_u32.to_le_bytes());
+        entry.extend([0; 12]);
+        entry.extend([name.as_bytes(), &[0]].concat());
+    }
+    let list = 36 + 4 + 8 + kept[0].len();
+    let start = list + entry.len();
+    let mut content = Vec::new();
+    for (packed, whole) in blocks {
+        content.extend([0; 4]);
+        content.extend((packed.len() as u16).to_le_bytes());
+        content.extend((*whole as u16).to_le_bytes());
+        content.extend([kept[1], packed].concat());
+    }
+    let mut all = b"MSCF\0\0\0\0".to_vec();
+    all.extend((start as u32 + content.len() as u32).to_le_bytes());
+    all.extend([0; 4]);
+    all.extend((list as u32).to_le_bytes());
+    all.extend([0, 0, 0, 0, 3, 1, 1, 0]);
+    all.extend([files.to_le_bytes(), [4, 0], [0; 2], [0; 2]].as_flattened());
+    all.extend([0, 0, kept[0].len() as u8, kept[1].len() as u8]);
+    all.extend((start as u32).to_le_bytes());
+    all.extend((blocks.len() as u16).to_le_bytes());
+    all.extend(how.to_le_bytes());
+    [&all[..], kept[0], &entry, &content].concat()
+}
+
+#[test]
+fn a_cabinet_cannot_hide_a_file() {
+    let plain = cabinet(0, &[(b"hello", 5)], "a.txt", [&[], &[]]);
+    assert!(!unread(&scan("a.cab", &plain)).contains("(folder"));
+    let more = "!/(folder 1): has more in its blocks";
+    let behind = |packed: &[u8]| [packed, CERTIFICATE].concat();
+    let block = cabinet(0, &[(&behind(b"hello"), 5)], "a.txt", [&[], &[]]);
+    is_reported("a.cab", &block, more);
+    let zip = behind(&[b"CK", &deflated(b"hello")[..]].concat());
+    let zip = cabinet(1, &[(&zip, 5)], "a.txt", [&[], &[]]);
+    is_reported("a.cab", &zip, more);
+    // LZX with a block that isn't packed: no calls, which kind and size it has, three
+    // distances, and a byte that fills it up.
+    let bits = [0x00, 0x30, 0x50, 0x00];
+    let lzx = [&bits[..], &[1, 0, 0, 0].repeat(3), b"hello\0"].concat();
+    let known = cabinet(0xf03, &[(&lzx, 5)], "a.txt", [&[], &[]]);
+    let answer = unread(&scan("a.cab", &known));
+    assert!(
+        !answer.contains("(folder") && !answer.contains("damaged"),
+        "{answer}"
+    );
+    let lzx = cabinet(0xf03, &[(&behind(&lzx), 5)], "a.txt", [&[], &[]]);
+    is_reported("a.cab", &lzx, more);
+    // What is kept with folders and blocks for whoever made it.
+    let line = "-----";
+    let key = format!("MC4CAQAwBQYDK2VwBCIEIA{}", "A".repeat(42));
+    let key = format!("{line}BEGIN PRIVATE KEY{line}\n{key}\n{line}END PRIVATE KEY{line}\n");
+    for kept in [[key.as_bytes(), &[]], [&[], key.as_bytes()]] {
+        let bytes = cabinet(0, &[(b"hello", 5)], "a.txt", kept);
+        let answer = scan("a.cab", &bytes)["findings"].to_string();
+        assert!(answer.contains("Ed25519 private key"), "{answer}");
+    }
+    let quantum = cabinet(2, &[(CERTIFICATE, 5)], "", [&[], &[]]);
+    is_reported("a.cab", &quantum, "!/(folder 1): is compressed in a way");
+}
+
+/// More than a MiB that isn't packed, then a file that is there only as matches with
+/// what stands near its start. Such a distance needs more bits than one word has.
+#[test]
+fn a_cabinet_can_go_far_back() {
+    const BLOCK: usize = 32 << 10;
+    // Number and how many bits it has, from the highest bit on.
+    let packed = |bits: &[(usize, usize)]| {
+        let each = |(number, count): &(usize, usize)| {
+            let number = *number;
+            (0..*count).rev().map(move |bit| number >> bit & 1)
+        };
+        let mut bits: Vec<_> = bits.iter().flat_map(each).collect();
+        bits.resize(bits.len().next_multiple_of(16), 0);
+        let words = bits.chunks(16).map(|word| {
+            let word = word.iter().fold(0, |word, bit| word << 1 | *bit as u16);
+            word.to_le_bytes()
+        });
+        words.collect::<Vec<_>>().concat()
+    };
+    let mut file = CERTIFICATE.to_vec();
+    file.resize(file.len().next_multiple_of(8), b'\n');
+    let mut before = vec![0; 40 * BLOCK];
+    before[4096..4096 + file.len()].copy_from_slice(&file);
+    // No calls, which kind and size this has, and three distances.
+    let start = packed(&[(0, 1), (3, 3), (before.len(), 24)]);
+    let start = [&start[..], &[1, 0, 0, 0].repeat(3), &before[..BLOCK]].concat();
+
+    // A tree for the lengths of the codes: 0, 16 (one more than before) and the
+    // two for many zeros, with two bits each.
+    let tree = (0..20).map(|code| (2 * usize::from([0, 16, 17, 18].contains(&code)), 4));
+    let tree: Vec<_> = tree.collect();
+    let (one, zeros) = ([(1, 2)], |count: usize| {
+        let mut bits = [(3, 2), (31, 5)].repeat(count / 51);
+        bits.extend(vec![(0, 2); count % 51]);
+        bits
+    });
+    // Eight bytes from the distance before, and from the 43rd kind of distances.
+    let (again, far) = (6, 8 * 43 + 6);
+    let mut trees = [&tree[..], &zeros(256)].concat();
+    trees.extend(
+        [
+            &tree[..],
+            &zeros(again),
+            &one,
+            &zeros(far - again - 1),
+            &one,
+        ]
+        .concat(),
+    );
+    trees.extend(zeros(8 * 50 - far - 1));
+    trees.extend([&tree[..], &zeros(249)].concat());
+
+    // Some zeros first, so that the distance starts at each bit of a word once.
+    for zeros in 0..16 {
+        let size = 8 * zeros + file.len();
+        let distance = before.len() + 8 * zeros - 4096 + 2 - (9 << 17);
+        let mut bits = [&[(1, 3), (size, 24)], &trees[..], &vec![(0, 1); zeros]].concat();
+        bits.extend([(1, 1), (distance, 17)]);
+        bits.extend(vec![(0, 1); file.len() / 8 - 1]);
+        let end = packed(&bits);
+        let mut blocks = vec![(&start[..], BLOCK)];
+        blocks.extend(before[BLOCK..].chunks(BLOCK).map(|block| (block, BLOCK)));
+        blocks.push((&end, size));
+        let mut cabinet = cabinet(0x1503, &blocks, "far.pem", [&[], &[]]);
+        let from = before.len() + 8 * zeros;
+        let place = [file.len() as u32, from as u32].map(u32::to_le_bytes);
+        cabinet[48..56].copy_from_slice(place.as_flattened());
+        is_shown("a.cab", &cabinet, "a.cab!/far.pem");
+    }
+}
+
+#[test]
+fn a_compound_file_cannot_hide_a_file() {
+    // The size of a stream in its folder, and all of its sectors.
+    let named = |bytes: &[u8], name: &str| {
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.windows(name.len()).position(|w| w == name).unwrap()
+    };
+    let content = [&[b' '; 512][..], CERTIFICATE].concat();
+    let mut long = ole(&[("one", &content)]);
+    let size = named(&long, "one") + 120;
+    long[size..size + 4].copy_from_slice(&5_u32.to_le_bytes());
+    is_shown("a.doc", &long, "!/(unused)");
+    // Tables that nothing says how to read.
+    let table = ole(&[("\u{4840}Keys", CERTIFICATE)]);
+    is_shown("a.doc", &table, "!/(tables)/Keys");
+    let known = [("Name", TEXT, 1), ("Data", TEXT, 1)];
+    let mut unknown = msi(&[b"a"], &[("Icon", 700, &known)]);
+    let at = unknown.windows(4).position(|w| w == [1, 0, 1, 0]).unwrap();
+    unknown[at..at + CERTIFICATE.len()].copy_from_slice(CERTIFICATE);
+    let size = named(&unknown, "\u{4840}Icon") + 120;
+    unknown[size] += 1;
+    is_shown("a.msi", &unknown, "!/(tables)/Icon");
+}
+
+/// The texts of an installer are behind each other, and one can be longer than 64 KiB.
+#[test]
+fn a_long_text_does_not_move_the_others() {
+    let script = [
+        ("Action", TEXT, 2),
+        ("Type", NUMBER, 0x8000 + 38),
+        ("Target", TEXT, 3),
+    ];
+    let long = vec![b'a'; 100_000];
+    let bytes = msi(
+        &[&long, b"Run", b"openssl rand 16"],
+        &[("CustomAction", 1, &script)],
+    );
+    let answer = scan("a.msi", &bytes).to_string();
+    assert!(answer.contains("(scripts)/Run.vbs"), "{answer}");
+}
+
+#[test]
+fn a_script_cannot_hide_a_file() {
+    // Behind the one stream that has all of it, and behind the one of a file.
+    let script = script(&[], b"\0a\0");
+    let size = script.len() as u32;
+    let one = [
+        &size.to_le_bytes(),
+        &script[..],
+        &5_u32.to_le_bytes(),
+        b"hello",
+    ]
+    .concat();
+    let solid = [deflated(&one), CERTIFICATE.to_vec()].concat();
+    let place = "!/(behind the end of the files)";
+    is_shown("a.exe", &installer(size, &solid), place);
+    let packed = |bytes: &[u8]| {
+        let size = bytes.len() as u32 | 1 << 31;
+        [&size.to_le_bytes(), bytes].concat()
+    };
+    let file = [deflated(b"hello"), CERTIFICATE.to_vec()].concat();
+    let alone = [packed(&deflated(&script)), packed(&file)].concat();
+    let place = "!/(behind the end of the file at 0)";
+    is_shown("a.exe", &installer(size, &alone), place);
+    // A text that is longer than a name can be, and what is in none of its parts.
+    let text = [&[0], &[b'a'; 1100][..], b"\n", CERTIFICATE, &[0]].concat();
+    is_shown("a.exe", &nsis(&[], &text), "!/(script).txt");
+    let mut gap = nsis(&[[0; 7]; 100], b"\0a\0");
+    gap[200..200 + CERTIFICATE.len()].copy_from_slice(CERTIFICATE);
+    is_shown("a.exe", &gap, "!/(script)");
+    // It asks for a dictionary of 4 GiB.
+    let large = [&[93, 0xff, 0xff, 0xff, 0xff][..], &[0; 99]].concat();
+    is_reported("a.exe", &installer(size, &large), "takes more memory");
+}
+
+/// The header of a program can say anything of what is attached to it.
+#[test]
+fn a_program_cannot_hide_what_is_attached() {
+    let program = program();
+    let start = u32::from_le_bytes(*program[60..].first_chunk().unwrap()) as usize;
+    let optional = usize::from(program[start + 20]) | usize::from(program[start + 21]) << 8;
+    let table = start + 24 + optional;
+    let is_wide = program[start + 25] == 2;
+    let signature = start + 24 + if is_wide { 144 } else { 128 };
+    let archive = [&b"CK"[..], &deflated(CERTIFICATE)].concat();
+    let archive = cabinet(1, &[(&archive, CERTIFICATE.len())], "", [&[], &[]]);
+    let with = |at: usize, to: &[u8], more: &[u8]| {
+        [&changed(program.clone(), at, to)[..], more, &archive].concat()
+    };
+    let shown = "a.exe!/(unused at 0)";
+    is_shown("a.exe", &with(0, b"MZ", &[]), shown);
+    let place = |at: usize, size: usize| [at as u32, size as u32].map(u32::to_le_bytes);
+    // The signature is said to be in the header, to be nothing, or to have all of it.
+    let low = place(64, 8);
+    let wrong = "!/(signature): is not where or what one should be";
+    is_shown("a.exe", &with(signature, low.as_flattened(), &[]), shown);
+    is_reported("a.exe", &with(signature, low.as_flattened(), &[]), wrong);
+    for size in [8, 8 + archive.len()] {
+        let about = [&(size as u32).to_le_bytes()[..], &[0, 2, 2, 0]].concat();
+        let bytes = with(signature, place(program.len(), size).as_flattened(), &about);
+        is_shown("a.exe", &bytes, shown);
+        is_reported("a.exe", &bytes, wrong);
+    }
+    // One that is as it should be.
+    let about = [&[16, 0, 0, 0, 0, 2, 2, 0][..], &[0x30, 3, 2, 1, 1, 0, 0, 0]].concat();
+    let bytes = with(signature, place(program.len(), 16).as_flattened(), &about);
+    is_shown("a.exe", &bytes, shown);
+    assert!(!unread(&scan("a.exe", &bytes)).contains("(signature)"));
+    // The first section has the rest of the file, or there are none.
+    let all = (program.len() + archive.len()) as u32;
+    is_shown("a.exe", &with(table + 16, &all.to_le_bytes(), &[]), shown);
+    is_shown("a.exe", &with(start + 6, &[0, 0], &[]), shown);
+    // Something else that is packed, and something that can't be read.
+    let gzip = [&program[..], &[0; 99], &made::gzip(CERTIFICATE)].concat();
+    is_shown("a.exe", &gzip, "a.exe!/(behind the end)");
+    let other = [&program[..], b"\x01\x02\x03 something else"].concat();
+    is_reported("a.exe", &other, "a.exe!/(behind the end)");
 }

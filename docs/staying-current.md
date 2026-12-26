@@ -1,7 +1,8 @@
 # Staying current
 
-**Status: proposed on 24 December 2026. Step 2 is built, in [`watch/`](../watch/README.md),
-and nothing starts it by itself yet.** The rest isn't built. What was tried by hand to check the idea is under [What a trial showed](#what-a-trial-showed).
+**Status: proposed on 24 December 2026. Step 1 is built for Go, Java and .NET, in
+[`knowledge/`](../knowledge), and step 2 in [`watch/`](../watch/README.md). Nothing starts the
+watch by itself yet.** The rest isn't built. What was tried by hand to check the idea is under [What a trial showed](#what-a-trial-showed).
 
 ## Summary
 

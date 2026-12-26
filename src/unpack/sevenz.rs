@@ -3,9 +3,10 @@
 
 use super::{
     cab::Exactly,
-    compress::{self, TOO_MUCH},
+    compress::{self, Input, TOO_MUCH},
     damaged,
     disk::{bytes, has, u32_at, u64_at, Disk, Pieces, Runs},
+    layers::{self, Content, Paid, Plain},
     used::outside,
     Meter, Out, Room,
 };
@@ -125,8 +126,15 @@ impl<'a> List<'a> {
     fn streams(&mut self) -> io::Result<Streams> {
         let mut streams = Streams::default();
         let mut known = Vec::new();
+        let mut before = 0;
         loop {
-            match self.byte()? {
+            // Each comes once, and in this order.
+            let kind = self.byte()?;
+            if kind != 0 && kind <= before {
+                return Err(damaged());
+            }
+            before = kind;
+            match kind {
                 0 => break,
                 6 => {
                     let mut at = START.checked_add(self.number()?).ok_or_else(damaged)?;
@@ -134,7 +142,7 @@ impl<'a> List<'a> {
                     loop {
                         match self.byte()? {
                             0 => break,
-                            9 => {
+                            9 if streams.packed.is_empty() => {
                                 for _ in 0..count {
                                     let size = self.number()?;
                                     streams.packed.push((at, size));
@@ -179,6 +187,15 @@ impl<'a> List<'a> {
             for folder in &streams.folders {
                 streams.files.push(vec![folder.size()?]);
             }
+        }
+        // What no folder has would never be looked at.
+        let packed: usize = streams
+            .folders
+            .iter()
+            .map(|folder| folder.packed.len())
+            .sum();
+        if packed != streams.packed.len() || streams.files.len() != streams.folders.len() {
+            return Err(damaged());
         }
         Ok(streams)
     }
@@ -268,12 +285,16 @@ impl<'a> List<'a> {
             }
             _ => (0..free).map(|_| self.count()).collect::<io::Result<_>>()?,
         };
-        Ok(Folder {
+        let folder = Folder {
             steps,
             joined,
             packed,
             sizes: Vec::new(),
-        })
+        };
+        match folder.is_tree()? {
+            true => Ok(folder),
+            false => Err(damaged()),
+        }
     }
 }
 
@@ -302,13 +323,15 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
         };
         match kind {
             14 => empty = about.bits(count)?,
-            17 => {
+            17 if entries.is_empty() => {
                 if about.byte()? != 0 {
                     return Err(damaged());
                 }
+                let mut at = 0;
                 let units = about.rest.as_chunks::<2>().0.iter();
                 let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
                 for name in units.split(|unit| *unit == 0).take(count) {
+                    at += 2 * name.len() + 2;
                     let name = String::from_utf16_lossy(name).replace('\\', "/");
                     entries.push(Entry {
                         name,
@@ -316,6 +339,7 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
                         is_link: false,
                     });
                 }
+                unknown(about.rest.get(at..).unwrap_or_default(), "(list)", out);
             }
             // What it is in Windows, and in the upper half what it is in Unix.
             21 => {
@@ -328,7 +352,9 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
                     *is_link = about & 0x8000 != 0 && about >> 28 == 0xa;
                 }
             }
-            _ => {}
+            // Which ones are empty files, or take one away, and times.
+            15 | 16 | 18 | 19 | 20 | 24 => {}
+            _ => unknown(about.rest, "(list)", out),
         }
     }
     // Names can be missing. The files are there all the same.
@@ -344,6 +370,13 @@ fn entries(list: &mut List, out: &mut dyn Out) -> io::Result<Vec<Entry>> {
         entry.is_link = is_link;
     }
     Ok(entries)
+}
+
+/// Something in the list that nobody else would look at.
+fn unknown(rest: &[u8], name: &str, out: &mut dyn Out) {
+    if rest.iter().any(|byte| *byte != 0) {
+        out.file(name, &mut &*rest);
+    }
 }
 
 pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
@@ -377,7 +410,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             return Err(damaged());
         }
         out.hold(2 * size)?;
-        let content = match opened(disk, &streams, 0, 0, &mut room, out)? {
+        let mut content = match opened(disk, &streams, 0, 0, &mut room, out)? {
             Ok(content) => content,
             Err(reason) => {
                 out.missed("(files)", reason);
@@ -385,7 +418,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             }
         };
         let mut unpacked = Vec::new();
-        Exactly(content, size).read_to_end(&mut unpacked)?;
+        Exactly(&mut content, size).read_to_end(&mut unpacked)?;
+        layers::rest(content, "(behind the end of the list)", out);
         list = unpacked;
     }
     if list.is_empty() {
@@ -400,14 +434,21 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let mut streams = Streams::default();
     let mut names = Vec::new();
+    let mut before = 0;
     loop {
-        match list.byte()? {
+        let kind = list.byte()?;
+        if kind != 0 && kind <= before {
+            return Err(damaged());
+        }
+        before = kind;
+        match kind {
             0 => break,
             4 => streams = list.streams()?,
             5 => names = entries(&mut list, out)?,
             _ => return Err(damaged()),
         }
     }
+    unknown(list.rest, "(list)", out);
     streams.mark(&mut used);
     let size: usize = names.iter().map(|entry| entry.name.len() + 64).sum();
     out.hold(size as u64)?;
@@ -418,12 +459,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let mut names = names.into_iter().filter(|entry| entry.has_content);
     let mut first = 0;
     for (index, files) in streams.files.iter().enumerate() {
-        let folder = streams.folders.get(index).ok_or_else(damaged)?;
         let mut content = opened(disk, &streams, index, first, &mut room, out)?;
-        first += folder.packed.len();
+        first += streams.folders[index].packed.len();
         if files.is_empty() {
             match &mut content {
-                Ok(content) => out.file("(file without a name)", content),
+                Ok(content) => {
+                    out.file("(file without a name)", content);
+                    layers::drain(content, &meter)?;
+                }
                 Err(reason) => out.missed("(file without a name)", reason),
             }
         }
@@ -445,6 +488,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 Err(reason) => out.missed(&name, reason),
             }
         }
+        if let Ok(content) = content {
+            layers::rest(
+                content,
+                &format!("(behind the end of folder {})", index + 1),
+                out,
+            );
+        }
     }
     for entry in names {
         out.missed(&entry.name, "is not in the archive that lists it");
@@ -453,6 +503,36 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
 }
 
 impl Folder {
+    /// Whether each input has one place that it comes from, and each output one that it
+    /// goes to. Otherwise a few steps could ask for the same thing again and again.
+    fn is_tree(&self) -> io::Result<bool> {
+        let mut inputs: Vec<_> = self.joined.iter().map(|(to, _)| *to).collect();
+        inputs.extend(&self.packed);
+        inputs.sort_unstable();
+        let count = self.steps.iter().map(|step| step.inputs).sum();
+        let mut outputs: Vec<_> = self.joined.iter().map(|(_, from)| *from).collect();
+        outputs.push(self.last()?);
+        outputs.sort_unstable();
+        if !inputs.into_iter().eq(0..count) || !outputs.into_iter().eq(0..self.steps.len()) {
+            return Ok(false);
+        }
+        // None of them goes round without ever getting to the last one.
+        let mut starts = vec![0];
+        for step in &self.steps {
+            starts.push(starts[starts.len() - 1] + step.inputs);
+        }
+        let mut reached = vec![self.last()?];
+        let mut at = 0;
+        while let Some(step) = reached.get(at) {
+            let own = starts[*step]..starts[*step + 1];
+            let from = self.joined.iter().filter(|(to, _)| own.contains(to));
+            let from: Vec<_> = from.map(|(_, from)| *from).collect();
+            reached.extend(from);
+            at += 1;
+        }
+        Ok(reached.len() == self.steps.len())
+    }
+
     /// The step whose output nobody else takes.
     fn last(&self) -> io::Result<usize> {
         let is_last = |step: &usize| self.joined.iter().all(|(_, from)| from != step);
@@ -461,19 +541,6 @@ impl Folder {
 
     fn size(&self) -> io::Result<u64> {
         self.sizes.get(self.last()?).copied().ok_or_else(damaged)
-    }
-}
-
-type Content<'a> = Box<dyn Read + 'a>;
-
-/// What pays for all that comes out of it.
-struct Paid<'a>(Content<'a>, Meter);
-
-impl Read for Paid<'_> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let count = self.0.read(into)?;
-        self.1.pay(count)?;
-        Ok(count)
     }
 }
 
@@ -503,7 +570,7 @@ fn opened<'a>(
         inputs,
         meter: out.meter(),
     };
-    make.step(folder.last()?, 0)
+    make.step(folder.last()?)
 }
 
 struct Make<'a, 'b> {
@@ -514,46 +581,56 @@ struct Make<'a, 'b> {
 }
 
 impl<'a> Make<'a, '_> {
-    fn input(&self, number: usize, depth: usize) -> io::Result<Result<Content<'a>, &'static str>> {
+    fn input(&self, number: usize) -> io::Result<Result<Content<'a>, &'static str>> {
         if let Some((_, from)) = self.folder.joined.iter().find(|(to, _)| *to == number) {
-            return self.step(*from, depth + 1);
+            return self.step(*from);
         }
         let packed = self.folder.packed.iter().position(|input| *input == number);
         let (at, size) = self.inputs[packed.ok_or_else(damaged)?];
         let input = Pieces::new(self.disk, Runs::one(at, size), size);
-        Ok(Ok(Box::new(io::BufReader::new(input))))
+        Ok(Ok(Box::new(Plain(input))))
     }
 
-    fn step(&self, number: usize, depth: usize) -> io::Result<Result<Content<'a>, &'static str>> {
-        // One that is joined to itself.
-        if depth > MAX_STEPS {
-            return Err(damaged());
-        }
+    fn step(&self, number: usize) -> io::Result<Result<Content<'a>, &'static str>> {
         let step = self.folder.steps.get(number).ok_or_else(damaged)?;
         let size = *self.folder.sizes.get(number).ok_or_else(damaged)?;
         let first: usize = self.folder.steps[..number].iter().map(|s| s.inputs).sum();
         if step.how == [3, 3, 1, 0x1b] {
             let mut inputs = Vec::new();
             for index in 0..4 {
-                match self.input(first + index, depth)? {
-                    Ok(input) => inputs.push(input),
+                match self.input(first + index)? {
+                    Ok(input) => inputs.push(Input::new(input)),
                     Err(reason) => return Ok(Err(reason)),
                 }
             }
             let output = Box::new(Bcj2Reader::new(inputs, size));
-            return Ok(Ok(Box::new(Paid(output, self.meter.clone()))));
+            return Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))));
         }
         if step.inputs != 1 {
             return Err(damaged());
         }
-        let input = match self.input(first, depth)? {
+        let input = match self.input(first)? {
             Ok(input) => input,
             Err(reason) => return Ok(Err(reason)),
         };
         let settings = &step.settings[..];
         let start = u32_at(settings, 0) as usize;
+        // As it is.
+        if step.how == [0] {
+            return Ok(Ok(input));
+        }
+        // These read from it by themselves.
+        if let [4, 2, 2] | [4, 0xf7, 0x11, 1] = step.how[..] {
+            let kind = match step.how[..] {
+                [4, 2, 2] => compress::Kind::Bzip2,
+                _ => compress::Kind::Zstandard,
+            };
+            let streams = compress::open(kind, &[], input, u64::MAX, &self.meter);
+            let output = Box::new(streams.ok_or_else(damaged)?);
+            return Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))));
+        }
+        let input = Input::new(input);
         let output: Content = match &step.how[..] {
-            [0] => input,
             [3, 1, 1] => {
                 let [props, _, _, _, _] = settings else {
                     return Err(damaged());
@@ -561,7 +638,10 @@ impl<'a> Make<'a, '_> {
                 let dictionary = u32_at(settings, 1);
                 let reader =
                     lzma_rust2::LzmaReader::new_with_props(input, size, *props, dictionary, None);
-                Box::new(reader.map_err(|_| damaged())?)
+                let mut reader = reader.map_err(|_| damaged())?;
+                // Otherwise the last of it can be left, as if it was something else.
+                reader.set_relaxed_end_condition(false);
+                Box::new(reader)
             }
             [0x21] => {
                 let dictionary = lzma2_dictionary(settings).ok_or_else(damaged)?;
@@ -579,20 +659,11 @@ impl<'a> Make<'a, '_> {
             [9] | [3, 3, 8, 5] => Box::new(BcjReader::new_sparc(input, start)),
             [10] => Box::new(BcjReader::new_arm64(input, start)),
             [11] => Box::new(BcjReader::new_riscv(input, start)),
-            [4, 1, 8] => Box::new(flate2::read::DeflateDecoder::new(input)),
-            [4, 2, 2] | [4, 0xf7, 0x11, 1] => {
-                let kind = match step.how[..] {
-                    [4, 2, 2] => compress::Kind::Bzip2,
-                    _ => compress::Kind::Zstandard,
-                };
-                let streams = compress::open(kind, &[], input, u64::MAX, &self.meter);
-                Box::new(streams.ok_or_else(damaged)?)
-            }
+            [4, 1, 8] => Box::new(flate2::bufread::DeflateDecoder::new(input)),
             [6, 0xf1, 7, 1] => return Ok(Err("is behind a password")),
             _ => return Ok(Err("is compressed in a way that is not read yet")),
         };
-        let output = Box::new(output.take(size));
-        Ok(Ok(Box::new(Paid(output, self.meter.clone()))))
+        Ok(Ok(Box::new(Paid::new(output, self.meter.clone()))))
     }
 }
 

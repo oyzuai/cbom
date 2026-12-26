@@ -3,9 +3,10 @@
 
 use super::{
     cab::Exactly,
-    compress::TOO_MUCH,
+    compress::{Input, TOO_MUCH},
     damaged,
     disk::{array, bytes, has, u16_at, u32_at, Disk, Pieces, Runs},
+    layers::{self, Content, Paid, Plain},
     Out, Room,
 };
 use crate::shortened;
@@ -18,7 +19,7 @@ use std::{
 /// Behind four bytes of settings.
 const MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
 const HEAD: u64 = 28;
-const MAX_SCRIPT: u64 = 256 << 20;
+const MAX_SCRIPT: u64 = 100 << 20;
 /// What a dictionary of its own size takes besides.
 const BESIDES: u64 = 1 << 20;
 /// What it costs to go to the next file.
@@ -39,8 +40,11 @@ enum How {
 
 /// How this is compressed. There is only what comes out of it to tell by.
 fn how(head: &[u8]) -> How {
-    let is_lzma =
-        |head: &[u8]| head.len() > 6 && head[..3] == [0x5d, 0, 0] && head[4] < 8 && head[5] == 0;
+    // The size of the dictionary is a round number, or as large as it can be.
+    let is_lzma = |head: &[u8]| {
+        let is_size = |size: &[u8]| size[..2] == [0, 0] || size == [0xff; 4];
+        head.len() > 6 && head[0] == 0x5d && is_size(&head[1..5]) && head[5] == 0
+    };
     if is_lzma(head) || head.first().is_some_and(|b| *b < 2) && is_lzma(&head[1..]) {
         How::Lzma
     } else if head.starts_with(b"1") && head.get(1).is_some_and(|byte| *byte < 14) {
@@ -50,21 +54,22 @@ fn how(head: &[u8]) -> How {
     }
 }
 
-type Content<'a> = Box<dyn Read + 'a>;
-
 fn opened<'a>(
     disk: &'a dyn Disk,
     (at, size): (u64, u64),
     how: How,
     room: &mut Room,
     out: &mut dyn Out,
-) -> io::Result<Content<'a>> {
+) -> io::Result<Result<Content<'a>, &'static str>> {
     out.pay(LISTED)?;
-    let mut input = Pieces::new(disk, Runs::one(at, size), size);
-    Ok(match how {
-        How::Plain => Box::new(input),
-        How::Deflate => Box::new(flate2::read::DeflateDecoder::new(input)),
-        How::Bzip2 => return Err(io::Error::other(UNREAD)),
+    let input: Content = Box::new(Plain(Pieces::new(disk, Runs::one(at, size), size)));
+    if how == How::Plain {
+        return Ok(Ok(input));
+    }
+    let mut input = Input::new(input);
+    let output: Content = match how {
+        How::Plain | How::Deflate => Box::new(flate2::bufread::DeflateDecoder::new(input)),
+        How::Bzip2 => return Ok(Err(UNREAD)),
         How::Lzma => {
             let mut first = [0; 1];
             input.read_exact(&mut first)?;
@@ -79,20 +84,23 @@ fn opened<'a>(
             let size = u32::from_le_bytes(size);
             let needs = u64::from(size) + BESIDES;
             if needs > out.memory().saturating_add(room.0) {
-                return Err(io::Error::other(TOO_MUCH));
+                return Ok(Err(TOO_MUCH));
             }
             room.take(needs, out)?;
             out.pay(size as usize / 64)?;
-            let input = io::BufReader::new(input);
             let reader =
                 lzma_rust2::LzmaReader::new_with_props(input, u64::MAX, first[0], size, None);
             let reader = reader.map_err(|_| damaged())?;
             match is_turned {
-                true => Box::new(lzma_rust2::filter::bcj::BcjReader::new_x86(reader, 0)),
+                true => {
+                    let reader = Input::new(Box::new(reader) as Content);
+                    Box::new(lzma_rust2::filter::bcj::BcjReader::new_x86(reader, 0))
+                }
                 false => Box::new(reader),
             }
         }
-    })
+    };
+    Ok(Ok(Box::new(Paid::new(output, out.meter()))))
 }
 
 pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
@@ -113,7 +121,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     start.resize(16, 0);
     let first = u32_at(&start, 0);
     let mut room = Room::default();
-    out.hold(4 * script)?;
+    out.hold(8 * script)?;
     let size = u64::from(first & !PACKED);
     // Each file is packed alone, or all of it is one stream, which can begin with the
     // same bytes.
@@ -126,12 +134,15 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             0 => How::Plain,
             _ => how(&start[4..]),
         };
-        if how_all == How::Bzip2 {
-            out.missed("(files)", UNREAD);
-            return Ok(all);
-        }
-        let content = opened(disk, (HEAD + 4, size), how_all, &mut room, out)?;
-        let mut names = names(&whole(content, script, out)?, out)?;
+        let mut content = match opened(disk, (HEAD + 4, size), how_all, &mut room, out)? {
+            Ok(content) => content,
+            Err(reason) => {
+                out.missed("(files)", reason);
+                return Ok(all);
+            }
+        };
+        let mut names = names(&whole(&mut content, script, out)?, out)?;
+        layers::rest(content, "(behind the end of the script)", out);
         let from = HEAD + 4 + size;
         let mut at = from;
         while end - at.min(end) >= 4 {
@@ -149,11 +160,19 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
             } else {
                 how(&head)
             };
-            for name in name {
-                match opened(disk, (at + 4, length), how, &mut room, out) {
-                    Ok(mut content) => out.file(&name, &mut *content),
-                    Err(_) if how == How::Bzip2 => out.missed(&name, UNREAD),
-                    Err(error) => return Err(error),
+            for (index, name) in name.into_iter().enumerate() {
+                match opened(disk, (at + 4, length), how, &mut room, out)? {
+                    Ok(mut content) => {
+                        out.file(&name, &mut *content);
+                        // It is the same for all of its names.
+                        if index == 0 {
+                            layers::drain(&mut *content, &meter)?;
+                            let place = at - from;
+                            let name = format!("(behind the end of the file at {place})");
+                            layers::rest(content, &name, out);
+                        }
+                    }
+                    Err(reason) => out.missed(&name, reason),
                 }
             }
             at += 4 + length;
@@ -162,11 +181,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         return Ok(all);
     }
     let how = how(&start);
-    if how == How::Bzip2 {
-        out.missed("(files)", UNREAD);
-        return Ok(all);
-    }
-    let mut content = opened(disk, (HEAD, end - HEAD), how, &mut room, out)?;
+    let mut content = match opened(disk, (HEAD, end - HEAD), how, &mut room, out)? {
+        Ok(content) => content,
+        Err(reason) => {
+            out.missed("(files)", reason);
+            return Ok(all);
+        }
+    };
     if u64::from(next(&mut content)?.ok_or_else(damaged)?) != script {
         return Err(damaged());
     }
@@ -183,11 +204,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
                 out.pay(usize::try_from(file.1).map_err(|_| damaged())?)?;
                 io::copy(&mut file, &mut io::sink())?;
             }
+            names if u64::from(size) > out.memory() / 2 => {
+                for name in names {
+                    out.missed(name, TOO_MUCH);
+                }
+                layers::drain(&mut file, &meter)?;
+            }
             // Files that are the same are kept once.
             names => {
-                if u64::from(size) > out.memory() / 2 {
-                    return Err(io::Error::other(TOO_MUCH));
-                }
                 let mut content = Vec::new();
                 file.read_to_end(&mut content)?;
                 for name in names {
@@ -197,6 +221,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
         }
         at += 4 + u64::from(size);
     }
+    layers::rest(content, "(behind the end of the files)", out);
     missing(names, out);
     Ok(all)
 }
@@ -237,8 +262,8 @@ fn missing(names: Names, out: &mut dyn Out) {
     }
 }
 
-/// Where the script unpacks each file to, by its place behind the script. What else
-/// is written in the script is shown as a file.
+/// Where the script unpacks each file to, by its place behind the script. The script
+/// is shown as a file, and so are the texts in it.
 fn names(script: &[u8], out: &mut dyn Out) -> io::Result<Names> {
     // Blocks with their places and counts. Those for 64 bits have longer places.
     let block = |index: usize, wide: usize| {
@@ -260,6 +285,7 @@ fn names(script: &[u8], out: &mut dyn Out) -> io::Result<Names> {
     let strings = script.get(strings..end).ok_or_else(damaged)?;
     let text = Text::new(strings);
     text.show(out)?;
+    out.file("(script)", &mut &*script);
 
     let mut names = Names::new();
     let mut folder = String::from("$INSTDIR");
@@ -316,7 +342,7 @@ struct Text<'a> {
     wide: bool,
 }
 
-/// Longer ones are cut. Windows had the same limit.
+/// Longer names are cut. Windows had the same limit.
 const MAX_PATH: usize = 4 << 10;
 const MAX_TEXT: usize = 1024;
 
@@ -337,22 +363,22 @@ impl<'a> Text<'a> {
     fn at(&self, at: u32, out: &mut dyn Out) -> io::Result<String> {
         let start = at as usize;
         let mut at = start;
-        let (text, _) = self.next(&mut at);
+        let (text, _) = self.next(&mut at, MAX_TEXT);
         out.pay(at - start)?;
         Ok(text.replace('\\', "/"))
     }
 
-    /// The text that starts here, and whether there was one.
-    fn next(&self, at: &mut usize) -> (String, bool) {
+    /// The text that starts here, up to this many letters, and whether there was one.
+    fn next(&self, at: &mut usize, most: usize) -> (String, bool) {
         let mut units = Vec::new();
         let start = *at;
-        while let Some(unit) = self.unit(*at) {
+        while units.len() < most {
+            let Some(unit) = self.unit(*at) else {
+                break;
+            };
             *at += 1;
             if unit == 0 {
                 break;
-            }
-            if units.len() >= MAX_TEXT {
-                continue;
             }
             // What is only known when it runs is written as a number.
             let is_old = !self.wide && unit >= 252;
@@ -392,7 +418,7 @@ impl<'a> Text<'a> {
         out.pay(4 * self.strings.len())?;
         let (mut all, mut at) = (String::new(), 0);
         loop {
-            let (text, is_there) = self.next(&mut at);
+            let (text, is_there) = self.next(&mut at, usize::MAX);
             if !is_there {
                 break;
             }

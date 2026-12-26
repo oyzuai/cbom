@@ -157,6 +157,8 @@ fn space(path: &'static str, before: &HashMap<Box<str>, usize>) -> &'static str 
 /// Whether .NET has something for cryptography by this name.
 pub(super) fn is_telling(name: &str) -> bool {
     API.telling.contains(name)
+        || super::checks::is_telling(name)
+        || super::addresses::is_telling(name)
 }
 
 impl Api {
