@@ -150,6 +150,9 @@ the lists under the table say what is known to go wrong.
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
 | Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 | Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 | – | – |
+| Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 
 ## Not found
 
@@ -171,6 +174,12 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Windows, without its names).
 - 3DES-CBC in Store. The call that names it is in the encrypted code.
   In: iOS (The same as an app store encrypts it).
+- AES-GCM. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- RIPEMD-160. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
+- X25519. The names of the packages were taken out.
+  In: Flutter (Android app with its names taken out (--obfuscate)).
 
 ## Found in part
 
@@ -264,7 +273,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | Not yet | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | Not yet |
@@ -394,7 +403,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.
 - Of the signature of a Windows program or an msi only the certificates are listed,
-  not the sums that it is made of. Whether it is right is not looked at.
+  not the sums that it is made of. Whether it is right is not looked at, so what
+  has the size of a key or a signature in the place of one is taken for it.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.

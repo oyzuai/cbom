@@ -797,6 +797,43 @@ fn base64(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// A part of a signature.
+fn part(kind: u8, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() as u32).to_be_bytes();
+    let size = match content.len() {
+        0..0x80 => &size[3..],
+        0x80..0x100 => &[&[0x81][..], &size[3..]].concat(),
+        _ => &[&[0x82][..], &size[2..]].concat(),
+    };
+    [&[kind], size, content].concat()
+}
+
+fn signed(inner: &[u8]) -> Vec<u8> {
+    let kind = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+    part(0x30, &[&kind[..], &part(0xa0, inner)].concat())
+}
+
+/// The certificate without the text around it.
+fn whose() -> Vec<u8> {
+    let text = std::str::from_utf8(CERTIFICATE).unwrap();
+    let lines: String = text.lines().filter(|line| !line.contains('-')).collect();
+    base64(&lines)
+}
+
+#[test]
+fn a_signature_of_an_installer_cannot_hide_anything() {
+    let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);
+    let place = "a.msi!/(signature)/DigitalSignature";
+    let right = signed(&part(0x30, &part(2, &[1])));
+    assert!(!unread(&scan("a.msi", &msi(&right))).contains("should be"));
+    let packed = part(4, &made::gzip(CERTIFICATE));
+    is_shown("a.msi", &msi(&signed(&packed)), &format!("{place}/value"));
+    let packed = [whose(), part(4, &deflated(CERTIFICATE))].concat();
+    is_reported("a.msi", &msi(&signed(&packed)), &format!("{place}/value"));
+    let more = [&right[..], b"something"].concat();
+    is_reported("a.msi", &msi(&more), &format!("{place}: is not where"));
+}
+
 #[test]
 fn a_program_cannot_hide_what_is_attached() {
     let program = program();
@@ -826,14 +863,6 @@ fn a_program_cannot_hide_what_is_attached() {
     }
     // One that is as it should be, and others that only seem so. PKCS #7 begins with what
     // it is, and has parts of parts down to the last.
-    let part = |kind: u8, content: &[u8]| {
-        let size = (content.len() as u16).to_be_bytes();
-        [&[kind, 0x82][..], &size, content].concat()
-    };
-    let signed = |inner: &[u8]| {
-        let kind = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
-        part(0x30, &[&kind[..], &part(0xa0, inner)].concat())
-    };
     let signed_by = |content: &[u8]| {
         let mut table = (content.len() as u32 + 8).to_le_bytes().to_vec();
         table.extend([0, 2, 2, 0]);
@@ -847,8 +876,8 @@ fn a_program_cannot_hide_what_is_attached() {
     assert!(!unread(&scan("a.exe", &bytes)).contains(wrong));
     // Whose it is.
     let text = std::str::from_utf8(CERTIFICATE).unwrap();
-    let lines: String = text.lines().filter(|line| !line.contains('-')).collect();
-    let bytes = signed(&base64(&lines));
+    let whose = whose();
+    let bytes = signed(&whose);
     is_shown("a.exe", &signed_by(&bytes), "a.exe!/(signature)");
     let mut xz = lzma_rust2::XzWriter::new(Vec::new(), Default::default()).unwrap();
     xz.write_all(CERTIFICATE).unwrap();
@@ -861,6 +890,40 @@ fn a_program_cannot_hide_what_is_attached() {
         for value in [signed(&value), signed(&part(4, &value))] {
             is_shown("a.exe", &signed_by(&value), "a.exe!/(signature)/value");
         }
+    }
+    // What has no mark: raw deflate, LZMA behind a zero, both in front of something that
+    // has one, and a text in letters of two bytes.
+    let mut lzma = lzma_rust2::LzmaWriter::new_use_header(
+        vec![0],
+        &lzma_rust2::LzmaOptions::with_preset(1),
+        None,
+    )
+    .unwrap();
+    lzma.write_all(CERTIFICATE).unwrap();
+    let lzma = lzma.finish().unwrap();
+    let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let before = [&lzma[..], &[7; 1100], &made::gzip(b"hello")].concat();
+    let value = "a.exe!/(signature)/value";
+    for hidden in [&deflated(CERTIFICATE), &lzma, &wide, &before] {
+        // Where nothing is known, or in the place of a signature.
+        for bytes in [
+            signed(&[&whose[..], &part(4, hidden)].concat()),
+            signed(&[&whose[..], &part(0x31, &part(0x30, &part(4, hidden)))].concat()),
+        ] {
+            let answer = scan("a.exe", &signed_by(&bytes));
+            assert!(unread(&answer).contains(value), "{answer}");
+        }
+    }
+    // Behind the end of one, in what fills it up to eight bytes.
+    let mut one = (1..9).map(|size| signed(&part(0x30, &part(2, &[1; 9][..size]))));
+    let one = one.find(|one| one.len() % 8 == 1).unwrap();
+    for (filled, is_wrong) in [([0; 7], false), (*b"\x1f\x8b\x08\0\0\0\0", true)] {
+        let size = (one.len() as u32 + 8).to_le_bytes();
+        let entry = [&size[..], &[0, 2, 2, 0], &one, &filled].concat();
+        let place = place(program.len(), entry.len());
+        let bytes = with(signature, place.as_flattened(), &entry);
+        let answer = scan("a.exe", &bytes);
+        assert_eq!(unread(&answer).contains(wrong), is_wrong, "{answer}");
     }
     // The first section has the rest of the file, or there are none.
     let all = (program.len() + archive.len()) as u32;

@@ -359,6 +359,20 @@ of what is said above:
   isn't understood yet, and is reported as not read. So is a connection for which the
   system chooses.
 
+![Dart's compiler keeps only what an app uses, and lists the source files that is from. Each file of a package with cryptography is an algorithm that is there](flutter.svg)
+
+A Flutter app has all of its Dart in one library (`libapp.so`, or `App` on iPhones),
+which has no names of functions. But it lists the source files of everything in it, and
+Dart's compiler leaves out what is never used. The packages for cryptography have a
+file for each algorithm, so `crypto/dart.rs` reads that list: an algorithm whose file is
+there is part of the app. Who uses it isn't told. Packages that sound like cryptography
+and aren't known are named, and so are files of the known packages that aren't in the
+list. `pointycastle` has a file for a mode, such as ECB, apart from those of its ciphers,
+so which one it is used with is only told if there is one cipher. Every app has files of
+Dart's own library in its list. One without had its names taken out (`--obfuscate`), and
+that is said, too. The library that Flutter brings itself (`libflutter.so`) is read as
+any native one.
+
 ![A WebAssembly module is a file, a part of a component or a text in a script, and its names, its code and its data say what is in it](wasm.svg)
 
 WebAssembly has no libraries of a system to ask, so most modules bring their own

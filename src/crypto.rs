@@ -15,6 +15,7 @@ mod address;
 mod algorithms;
 mod android;
 mod checks;
+mod dart;
 mod dotnet;
 mod go;
 mod java;
@@ -314,6 +315,8 @@ pub struct Cryptography {
 enum Kind {
     /// Apple's binary form of a list of settings.
     Plist,
+    /// Dart that is only compiled in part.
+    Dart,
     Go,
     GoSource,
     Java,
@@ -697,6 +700,7 @@ impl Detector for Cryptography {
                 python::needs(self, file);
                 return Ok(());
             }
+            Kind::Dart => dart::unfinished(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -1000,6 +1004,9 @@ fn kind(file: &File) -> Kind {
     }
     if plist::is_binary(bytes) {
         return Kind::Plist;
+    }
+    if dart::is_unfinished(bytes) {
+        return Kind::Dart;
     }
     if native::wasm::is_wasm(bytes) {
         return Kind::Wasm;
