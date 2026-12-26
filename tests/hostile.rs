@@ -3748,6 +3748,48 @@ fn unknown_parts_of_a_signature_give_one_reason() {
     }
 }
 
+/// Apple's signatures and many key stores don't say how long their outer parts
+/// are. Those end with two zeros.
+#[test]
+fn a_key_store_with_open_lengths_is_read() {
+    let mut packed = Vec::new();
+    let archive = built("keys.tar.gz");
+    let mut archive = flate2::read::GzDecoder::new(&archive[..]);
+    archive.read_to_end(&mut packed).unwrap();
+    let mut blocks = packed.chunks(512);
+    blocks
+        .find(|block| block.starts_with(b"./ec.der\0"))
+        .unwrap();
+    let certificate = blocks.next().unwrap();
+    // It says how long it is, which is more than 255.
+    let size = 4 + usize::from(u16::from_be_bytes([certificate[2], certificate[3]]));
+    let keys = &certificate[..size];
+    let open = |tag: u8, content: &[u8]| [&[tag, 0x80], content, &[0, 0]].concat();
+    let texts = |size: usize| {
+        let part = |part: &[u8]| {
+            let size = (part.len() as u16).to_be_bytes();
+            [&[4, 0x82, size[0], size[1]], part].concat()
+        };
+        keys.chunks(size).flat_map(part).collect::<Vec<_>>()
+    };
+    let whole = open(0x30, &open(0xa0, &open(0x30, keys)));
+    // A text can be in parts, too.
+    let one = open(0x30, &open(0x24, &texts(keys.len())));
+    let many = open(0x30, &open(0x24, &texts(100)));
+    for store in [&whole, &one, &many] {
+        let answer = scan("a.p7b", store, Limits::default());
+        assert!(finds(&answer, "certificate"), "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+        // One that doesn't end.
+        let answer = scan("a.p7b", &store[..store.len() - 2], Limits::default());
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+    is_cheap("a.p7b", &[0x30, 0x80].repeat(4 << 20));
+    let deep = [[0x30, 0x80].repeat(1 << 20), vec![0; 2 << 20]].concat();
+    is_cheap("a.p7b", &deep);
+    is_cheap("a.p7b", &open(0x30, &[0x24, 0x80, 0, 0].repeat(2 << 20)));
+}
+
 #[test]
 fn a_profile_is_one_to_its_end() {
     let dex = Dex::default().build();

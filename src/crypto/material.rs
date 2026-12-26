@@ -35,35 +35,68 @@ struct Item<'a> {
     whole: &'a [u8],
 }
 
-/// Reads the values of a DER structure one after the other.
+/// Reads the values of a DER or BER structure one after the other.
 #[derive(Clone, Copy)]
 struct Der<'a>(&'a [u8]);
 
 impl<'a> Der<'a> {
     fn item(&mut self) -> Option<Item<'a>> {
         let bytes = self.0;
-        let (tag, first) = (*bytes.first()?, *bytes.get(1)?);
-        let (start, length) = if first < 0x80 {
-            (2, usize::from(first))
+        let (start, length) = Self::start(bytes)?;
+        let (content, end) = if let Some(length) = length {
+            let end = start.checked_add(length)?;
+            (bytes.get(start..end)?, end)
         } else {
-            let count = usize::from(first & 0x7f);
-            if count == 0 || count > 4 {
-                return None;
-            }
-            let digits = bytes.get(2..2 + count)?;
-            let length = digits
-                .iter()
-                .fold(0_usize, |sum, byte| sum << 8 | usize::from(*byte));
-            (2 + count, length)
-        };
-        let end = start.checked_add(length)?;
-        let item = Item {
-            tag,
-            content: bytes.get(start..end)?,
-            whole: &bytes[..end],
+            let end = Self::end(bytes, start)?;
+            (&bytes[start..end - 2], end)
         };
         self.0 = &bytes[end..];
-        Some(item)
+        Some(Item {
+            tag: bytes[0],
+            content,
+            whole: &bytes[..end],
+        })
+    }
+
+    /// Where the content of the first value starts, and how long it is. Some
+    /// that hold others leave that open (BER), as Apple does in signatures.
+    fn start(bytes: &[u8]) -> Option<(usize, Option<usize>)> {
+        let (tag, first) = (*bytes.first()?, *bytes.get(1)?);
+        if first < 0x80 {
+            return Some((2, Some(usize::from(first))));
+        }
+        let count = usize::from(first & 0x7f);
+        if count == 0 {
+            return (tag & 0x20 != 0).then_some((2, None));
+        }
+        if count > 4 {
+            return None;
+        }
+        let digits = bytes.get(2..2 + count)?;
+        let length = digits
+            .iter()
+            .fold(0_usize, |sum, byte| sum << 8 | usize::from(*byte));
+        Some((2 + count, Some(length)))
+    }
+
+    /// The end of a value that leaves its length open, behind the two zeros. It
+    /// can hold others of the kind.
+    fn end(bytes: &[u8], mut at: usize) -> Option<usize> {
+        let mut open = 1_usize;
+        while open > 0 {
+            let rest = bytes.get(at..)?;
+            if rest.starts_with(&[0, 0]) {
+                (at, open) = (at + 2, open - 1);
+                continue;
+            }
+            let (start, length) = Self::start(rest)?;
+            at = at.checked_add(start)?;
+            match length {
+                Some(length) => at = at.checked_add(length)?,
+                None => open += 1,
+            }
+        }
+        Some(at)
     }
 
     fn of(&mut self, tag: u8) -> Option<&'a [u8]> {
@@ -583,6 +616,22 @@ fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize) -> bool 
                 any = true;
                 continue;
             }
+        }
+        // A text in parts.
+        if item.tag == OCTETS | 0x20 {
+            let mut parts = Der(item.content);
+            let mut text = Vec::new();
+            if file.budget.spend(item.content.len()).is_none() {
+                into.missed(file.path, crate::SPENT);
+                return true;
+            }
+            while let Some(part) = parts.of(OCTETS) {
+                text.extend_from_slice(part);
+            }
+            if text.first() == Some(&SEQUENCE) && depth < MAX_DEPTH {
+                any |= hunt(into, file, &text, depth + 1);
+            }
+            continue;
         }
         let nested =
             item.tag & 0x20 != 0 || (item.tag == OCTETS && item.content.first() == Some(&SEQUENCE));
