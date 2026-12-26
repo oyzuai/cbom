@@ -6231,6 +6231,8 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let answer = scan("app", &wide(letters), Limits::default());
         assert!(unread(&answer).contains("same bytes"), "{answer}");
     }
+    let answer = scan("app", &shared, Limits::default());
+    assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
     let small = vec![r#"{"":0}"#; 2_000_000].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
