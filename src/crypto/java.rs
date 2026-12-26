@@ -2494,7 +2494,6 @@ impl<'a, 'b> Reading<'a, 'b> {
         true
     }
 
-    /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     /// Algorithms that the class does itself, by the numbers that they need. Those
     /// don't show that anything uses it.
     fn written_out(&self, into: &mut Cryptography, table: &Table) -> Option<()> {
@@ -2511,6 +2510,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         Some(())
     }
 
+    /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
         let own = source::library_of(&self.original(self.class.name));
         into.java.present.extend(own);
