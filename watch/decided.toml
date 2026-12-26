@@ -1,17 +1,29 @@
 # Names that need nothing from us, and why. Every line hides a silence from WATCHED.md,
-# so a person reads each new one. `*` stands for anything. Those of Go, Java
-# and .NET are in knowledge/, with what the program uses.
-
-[node.nothing]
-"crypto.getCiphers" = "lists names"
-"crypto.getCurves" = "lists names"
-"crypto.getHashes" = "lists names"
-"crypto.getCipherInfo" = "tells the sizes of a cipher"
-"crypto.secureHeapUsed" = "a number"
-"crypto.timingSafeEqual" = "compares, and has no algorithm"
+# so a person reads each new one. `*` stands for anything. Those of Go, Java,
+# .NET and Node.js are in knowledge/, with what the program uses.
 
 [openssl.nothing]
 "openssl errstr" = "the text of an error"
 "openssl help" = "lists names"
 "openssl list" = "lists names"
 "openssl version" = "says which one it is"
+"openssl asn1parse" = "shows what is in a file"
+"openssl crl" = "reads a list of revoked certificates; when it signs one, that is said"
+"openssl crl2pkcs7" = "puts certificates into another file, without a signature"
+"openssl dhparam" = "reads parameters; when it makes them, that is said"
+"openssl dsa" = "reads a key; a cipher that it is saved with is named"
+"openssl ec" = "reads a key; a cipher that it is saved with is named"
+"openssl ecparam" = "reads parameters; when it makes a key, that is said"
+"openssl ocsp" = "asks about a certificate; when it signs, that is said"
+"openssl pkcs12" = "reads a file with keys; when it makes one, that is said"
+"openssl pkcs7" = "reads a file with certificates"
+"openssl pkcs8" = "reads a key; when it saves one with a password, that is said"
+"openssl pkey" = "reads a key; a cipher that it is saved with is named"
+"openssl prime" = "makes or tests a prime number"
+"openssl rand" = "random bytes from the system"
+"openssl rehash" = "makes links to files with certificates"
+"openssl rsa" = "reads a key; a cipher that it is saved with is named"
+"openssl speed" = "measures, and protects nothing"
+"openssl verify" = "checks a certificate with the key that is in the other one"
+"openssl x509" = "reads a certificate; when it signs one, that is said"
+"openssl ciphers" = "lists names; the list that it is given is read"

@@ -644,6 +644,9 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    if !uses_one {
+        super::node::runtime::read(into, file);
+    }
     if !any_named && !uses_one {
         if let Some(library) = built_in(file.bytes) {
             into.missed(

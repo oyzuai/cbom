@@ -1236,6 +1236,27 @@ fn what_is_only_known_when_it_runs_is_said() {
         let said = unread(&answer);
         assert!(said.contains(reason), "{text}: {said}");
     }
+    // The key, or this version of OpenSSL, decides.
+    for text in [
+        "openssl pkcs8 -topk8 -in a -out b\n",
+        "openssl ocsp -index a -rsigner b -rkey c\n",
+        "openssl ocsp -issuer a -cert b -signer c\n",
+        "openssl crl -in a -gendelta b -key c\n",
+    ] {
+        let said = unread(&scan("a.sh", text));
+        assert!(
+            said.contains("its own default decides which"),
+            "{text}: {said}"
+        );
+    }
+    for text in [
+        "openssl pkcs8 -topk8 -nocrypt -in a\n",
+        "openssl pkcs8 -in a\n",
+        "openssl ocsp -issuer a -cert b -url c\n",
+        "openssl crl -in a -noout\n",
+    ] {
+        assert_eq!(state(&scan("a.sh", text)), "covered", "{text}");
+    }
     // Everything that these run is there.
     for text in [
         "bash a.sh\n",
