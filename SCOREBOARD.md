@@ -34,9 +34,36 @@ libraries that programs use. So these only say where each tool stands, not which
 | asyncssh 2.25.0 (Python) | 29 | 25 | 25 | 7 | 3 |
 | **All** | **110** | **100** | **100** | **43** | **30** |
 
+## After we fixed what the first look showed
+
+We then taught `oyzu-cbom` what it had missed, and looked again. So these are no longer
+projects that it had never seen, and the numbers above stay as they were. They only show
+that a miss gets fixed. The other tools didn't get such a second chance.
+
+What a project wrote itself, such as the PKZIP cipher in zip4j, is listed for the finished
+file too, but doesn't count in the last column: there it is only known to be in the file,
+and not that the program asks for it.
+
+| Project | Really there | oyzu-cbom, source | oyzu-cbom, built | oyzu-cbom later, source | oyzu-cbom later, built |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| minio 9.0.4 (Java) | 5 | 5 | 5 | 5 | 5 |
+| postgresql 42.7.15 (Java) | 3 | 3 | 3 | 3 | 3 |
+| mariadb-java-client 4.0.0 (Java) | 8 | 7 | 7 | 8 | 7 |
+| zip4j 2.12.0 (Java) | 5 | 4 | 4 | 5 | 4 |
+| poi 6.0.1 (Java) | 20 | 16 | 16 | 19 | 19 |
+| pypdf 7.4.2 (Python) | 7 | 7 | 7 | 7 | 7 |
+| msoffcrypto-tool 6.1.2 (Python) | 10 | 9 | 9 | 9 | 9 |
+| python-jose 3.5.0 (Python) | 8 | 8 | 8 | 8 | 8 |
+| jsch 2.28.10 (Java) | 32 | 30 | 30 | 32 | 31 |
+| xmlsec 4.0.4 (Java) | 25 | 22 | 22 | 25 | 23 |
+| paramiko 5.1.0 (Python) | 16 | 15 | 15 | 16 | 15 |
+| asyncssh 2.25.0 (Python) | 29 | 25 | 25 | 29 | 29 |
+| **All** | **168** | **151** | **151** | **166** | **160** |
+
 ## The tools
 
 - **oyzu-cbom** at commit cb05b07: our own. It got the source and the finished jar or wheel, and the columns count what it saw in each. Only what the code asks for counts, not what is merely named somewhere.
+- **oyzu-cbom-later** with all changes up to #101: the same, after it was made better with what the first look showed.
 - **cbomkit** 3.0.0-beta.3: `cbomkit scan code`, which got the source. Its `scan dir`, for finished files, found nothing in these projects.
 - **cdxgen** 12.9.3: its command `cbom`, which got the source. It works best on a full checkout that it can build, and here it only had the source files, so it may do better on your own project.
 
@@ -66,6 +93,8 @@ read besides them, and what it can't, is in [COVERAGE.md](COVERAGE.md).
 - oyzu-cbom, built: nothing missed
 - CBOMkit: nothing missed
 - cdxgen: misses MD5, SHA-1, TLS
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: nothing missed
 
 ### postgresql 42.7.15
 
@@ -75,6 +104,8 @@ Its jar also has a library for SCRAM inside, whose source isn't in it. What that
 - oyzu-cbom, built: nothing missed
 - CBOMkit: misses RSA
 - cdxgen: misses MD5, RSA, TLS
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: nothing missed
 
 ### mariadb-java-client 4.0.0
 
@@ -82,6 +113,8 @@ Its jar also has a library for SCRAM inside, whose source isn't in it. What that
 - oyzu-cbom, built: misses Ed25519
 - CBOMkit: misses Ed25519
 - cdxgen: misses Ed25519, HMAC, PBKDF2, RSA, SHA-1, SHA-256, SHA-512, TLS
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: misses Ed25519
 
 ### zip4j 2.12.0
 
@@ -89,6 +122,8 @@ Its jar also has a library for SCRAM inside, whose source isn't in it. What that
 - oyzu-cbom, built: misses PKZIP cipher
 - CBOMkit: misses PKZIP cipher
 - cdxgen: misses AES, HMAC, PBKDF2, PKZIP cipher, SHA-1
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: misses PKZIP cipher
 
 ### poi 6.0.1
 
@@ -98,6 +133,8 @@ Its algorithms are in two lists, and the encrypted document says which one is us
 - oyzu-cbom, built: misses RIPEMD-128, RIPEMD-256, Whirlpool, XOR obfuscation
 - CBOMkit: misses 3DES, AES, DES, HMAC, MD2, MD4, MD5, RC2, RC4, RIPEMD-128, RIPEMD-160, RIPEMD-256, RSA, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, Whirlpool
 - cdxgen: misses 3DES, AES, DES, HMAC, MD2, MD4, MD5, RC2, RC4, RIPEMD-128, RIPEMD-160, RIPEMD-256, RSA, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, Whirlpool, XOR obfuscation
+- oyzu-cbom later, source: misses XOR obfuscation
+- oyzu-cbom later, built: misses XOR obfuscation
 
 ### pypdf 7.4.2
 
@@ -105,6 +142,8 @@ Its algorithms are in two lists, and the encrypted document says which one is us
 - oyzu-cbom, built: nothing missed
 - CBOMkit: misses MD5, RC4, SHA-1, SHA-256, SHA-384, SHA-512
 - cdxgen: misses MD5, RC4, SHA-1, SHA-256, SHA-384, SHA-512
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: nothing missed
 
 ### msoffcrypto-tool 6.1.2
 
@@ -112,6 +151,8 @@ Its algorithms are in two lists, and the encrypted document says which one is us
 - oyzu-cbom, built: misses XOR obfuscation
 - CBOMkit: misses AES, HMAC, MD5, RC4, RSA, SHA-1, SHA-256, SHA-384, SHA-512, XOR obfuscation
 - cdxgen: misses HMAC, RSA, SHA-256, SHA-384, SHA-512, XOR obfuscation; lists what isn't there: des
+- oyzu-cbom later, source: misses XOR obfuscation
+- oyzu-cbom later, built: misses XOR obfuscation
 
 ### python-jose 3.5.0
 
@@ -119,6 +160,8 @@ Its algorithms are in two lists, and the encrypted document says which one is us
 - oyzu-cbom, built: nothing missed
 - CBOMkit: misses ECDSA, HMAC, SHA-1, SHA-256, SHA-384, SHA-512
 - cdxgen: misses ECDSA, HMAC, RSA, SHA-1, SHA-256, SHA-384, SHA-512
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: nothing missed
 
 ### jsch 2.28.10
 
@@ -126,6 +169,8 @@ Its algorithms are in two lists, and the encrypted document says which one is us
 - oyzu-cbom, built: misses bcrypt, SNTRUP761
 - CBOMkit: misses Argon2, bcrypt, CAST5, ChaCha20, HMAC, PBKDF2, Poly1305, RIPEMD-160, scrypt, SEED, SNTRUP761, Twofish
 - cdxgen: misses Argon2, bcrypt, CAST5, ChaCha20, DH, Ed448, ML-KEM, Poly1305, RC4, RIPEMD-160, scrypt, SEED, SNTRUP761, Twofish, X25519, X448
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: misses bcrypt
 
 ### xmlsec 4.0.4
 
@@ -135,6 +180,8 @@ The document says which algorithm is used, so all that it can ask for count.
 - oyzu-cbom, built: misses ConcatKDF, HKDF, Whirlpool
 - CBOMkit: misses 3DES, Camellia, ConcatKDF, DH, Ed25519, Ed448, HKDF, HMAC, MD5, RIPEMD-160, SEED, SHA-3, Whirlpool, X25519, X448
 - cdxgen: misses Camellia, ConcatKDF, DH, ECDH, ECDSA, Ed25519, Ed448, HKDF, HMAC, MD5, RIPEMD-160, SEED, SHA-3, Whirlpool, X25519, X448
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: misses ConcatKDF, HKDF
 
 ### paramiko 5.1.0
 
@@ -142,6 +189,8 @@ The document says which algorithm is used, so all that it can ask for count.
 - oyzu-cbom, built: misses DH
 - CBOMkit: misses 3DES, AES, bcrypt, DH, ECDH, ECDSA, HMAC, MD5, ML-KEM, SHA-1, SHA-256, SHA-384; lists what isn't there: Ed448, x448
 - cdxgen: misses 3DES, bcrypt, DH, ECDH, ECDSA, Ed25519, HMAC, MD5, ML-KEM, RSA, SHA-1, SHA-256, SHA-384, SHA-512, X25519; lists what isn't there: dsa
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: misses DH
 
 ### asyncssh 2.25.0
 
@@ -149,6 +198,8 @@ The document says which algorithm is used, so all that it can ask for count.
 - oyzu-cbom, built: misses Ed25519, Ed448, SNTRUP761, UMAC
 - CBOMkit: misses 3DES, AES, bcrypt, Blowfish, CAST5, DH, DSA, ECDH, ECDSA, HMAC, MD5, ML-KEM, PBKDF2, Poly1305, RC4, SEED, SHA-1, SHA-224, SHA-256, SHA-384, SNTRUP761, UMAC
 - cdxgen: misses 3DES, bcrypt, Blowfish, CAST5, ChaCha20, DH, ECDH, ECDSA, Ed25519, Ed448, HMAC, MD5, ML-KEM, Poly1305, RC4, RSA, SEED, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SNTRUP761, UMAC, X25519, X448
+- oyzu-cbom later, source: nothing missed
+- oyzu-cbom later, built: nothing missed
 
 ## Do it again
 
