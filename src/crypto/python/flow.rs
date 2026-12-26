@@ -9,7 +9,7 @@ use super::{
     changes::{owner, On, Whole},
     connections,
     folders::Folders,
-    libraries,
+    foreign, libraries,
     module::{Asks, At, How, Module, Node, ScopeKind},
     parser::{Pass, Take},
     Names, Sym,
@@ -23,7 +23,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Term {
     Text(Sym),
-    Bytes(u32),
+    Bytes(u32, Sym),
     Int(i64),
     Bool(bool),
     Nothing,
@@ -56,6 +56,8 @@ pub(super) type Terms = Rc<Vec<Term>>;
 
 /// More than one name ever stands for in a real program.
 pub(super) const MAX_TERMS: usize = 64;
+/// Parts of a name that are looked at for what it starts with.
+const MAX_STARTS: usize = 64;
 /// The longest path of calls on calls that is followed.
 const MAX_PATH: usize = 300;
 const MAX_DEPTH: u32 = 150;
@@ -340,7 +342,7 @@ impl<'p> Program<'p> {
                     |(module, at)| match modules[*module as usize].nodes[*at as usize] {
                         Node::Text(text) => seen.insert(Term::Text(text)),
                         Node::Int(number) => seen.insert(Term::Int(number)),
-                        Node::Bytes(length) => seen.insert(Term::Bytes(length)),
+                        Node::Bytes(length, said) => seen.insert(Term::Bytes(length, said)),
                         Node::Bool(on) => seen.insert(Term::Bool(on)),
                         Node::Nothing => false,
                         Node::Open => !std::mem::replace(&mut open, true),
@@ -570,7 +572,7 @@ impl<'p> Program<'p> {
             // No name is that long, and this one can be used many times.
             Node::Text(text) if self.names.text(text).len() > MAX_PATH => out.push(Term::Open),
             Node::Text(text) => out.push(Term::Text(text)),
-            Node::Bytes(length) => out.push(Term::Bytes(length)),
+            Node::Bytes(length, said) => out.push(Term::Bytes(length, said)),
             Node::Int(number) => out.push(Term::Int(number)),
             Node::Bool(value) => out.push(Term::Bool(value)),
             Node::Nothing => out.push(Term::Nothing),
@@ -590,7 +592,7 @@ impl<'p> Program<'p> {
                 }
             }
             Node::GetAttr(object, name) => {
-                let names = self.terms(module, name);
+                let (at, names) = (name, self.terms(module, name));
                 for term in self.terms(module, object).iter() {
                     for name in names.iter() {
                         match name {
@@ -599,6 +601,11 @@ impl<'p> Program<'p> {
                             }
                             // One of its functions, but not which.
                             _ => match term {
+                                Term::Library { path, from }
+                                    if foreign::is_library(self.names.text(*path)) =>
+                                {
+                                    self.starts_with((*path, *from), (module, at), out);
+                                }
                                 Term::Library { path, from: None } => {
                                     let path = format!("{}.*", self.names.text(*path));
                                     let path = self.names.of(&path);
@@ -652,13 +659,18 @@ impl<'p> Program<'p> {
                 }
             }
             Node::Index(of, index) => {
-                let index = self.terms(module, index);
+                let (at, index) = (index, self.terms(module, index));
                 for term in self.terms(module, of).iter() {
                     match term {
                         Term::Many(module, at) => self.items(*module, *at, Some(&index), out),
                         Term::Values(module, at) => self.values(*module, *at, out),
                         Term::Pair(module, at, pair) => {
                             self.pair(*module, *at, *pair, Some(&index), out);
+                        }
+                        Term::Library { path, from }
+                            if foreign::has_items(self.names.text(*path)) =>
+                        {
+                            self.of_foreign((*path, *from), (module, at), out);
                         }
                         Term::Library { path, from } => {
                             self.by_name(module, (*path, *from), &index, out);
@@ -698,6 +710,110 @@ impl<'p> Program<'p> {
         }
     }
 
+    /// One of the functions of a library in C, or a library, by a name that is a
+    /// value: `library["MD5"]`, `ctypes.cdll["libcrypto.so"]`.
+    fn of_foreign(&mut self, of: (Sym, Option<(u32, u32)>), name: (u32, At), out: &mut Vec<Term>) {
+        let (path, from) = of;
+        for term in self.terms(name.0, name.1).iter() {
+            self.steps = self.steps.saturating_sub(1);
+            if self.is_full(out) {
+                return;
+            }
+            let path = self.names.text(path);
+            let name = match term {
+                Term::Text(name) => self.names.text(*name),
+                _ if !foreign::is_library(path) => "unknown",
+                _ => {
+                    self.starts_with(of, name, out);
+                    continue;
+                }
+            };
+            if path.len() + name.len() > MAX_PATH {
+                out.push(Term::Open);
+                continue;
+            }
+            // The name of a file has more in it than that of a function.
+            let name = name.replace(['.', '(', '*'], "_");
+            let path = self.names.of(&format!("{path}.{name}"));
+            out.push(Term::Library { path, from });
+        }
+    }
+
+    /// A function of a library in C of which only the start is known.
+    fn starts_with(&mut self, of: (Sym, Option<(u32, u32)>), name: (u32, At), out: &mut Vec<Term>) {
+        let start = self.start(name.0, name.1, 0, &mut { MAX_STARTS }).0;
+        let path = format!("{}.{start}*", self.names.text(of.0));
+        let path = self.names.of(&path);
+        out.push(Term::Library { path, from: of.1 });
+    }
+
+    /// `ctypes.CFUNCTYPE(…)(("MD5", library))`
+    fn prototype(&mut self, call: (u32, u32), out: &mut Vec<Term>) {
+        let args = &self.modules[call.0 as usize].calls[call.1 as usize].args;
+        let Some((_, first)) = args.first() else {
+            return out.push(Term::Open);
+        };
+        for term in self.terms(call.0, *first).iter() {
+            let Term::Many(module, at) = *term else {
+                out.push(Term::Open);
+                continue;
+            };
+            let Node::List(from, 2) = self.modules[module as usize].nodes[at as usize] else {
+                out.push(Term::Open);
+                continue;
+            };
+            let [name, library] = self.modules[module as usize].part(from, 2) else {
+                continue;
+            };
+            for library in self.terms(module, *library).iter() {
+                match library {
+                    Term::Library { path, from } if foreign::is_library(self.names.text(*path)) => {
+                        self.of_foreign((*path, *from), (module, *name), out);
+                    }
+                    _ => out.push(Term::Open),
+                }
+                if self.is_full(out) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// What a text starts with, and whether that is all of it.
+    fn start(&mut self, module: u32, at: At, depth: usize, left: &mut usize) -> (String, bool) {
+        if let [Term::Text(text)] = self.terms(module, at)[..] {
+            return (self.names.text(text).to_owned(), true);
+        }
+        let mut out = String::new();
+        let here = &self.modules[module as usize];
+        if depth > 8 || *left == 0 {
+            return (out, false);
+        }
+        *left -= 1;
+        match here.nodes[at as usize] {
+            Node::Join(from, count) => {
+                for part in here.part(from, count) {
+                    let (text, is_all) = self.start(module, *part, depth + 1, left);
+                    out.push_str(&text);
+                    if !is_all || out.len() > MAX_PATH {
+                        break;
+                    }
+                }
+            }
+            Node::Var(start, name) => {
+                let scope = self.scope_of(module, start, name);
+                let all = scope.and_then(|scope| here.defs.get(&(scope, name)));
+                if let Some([only]) = all.map(|all| &all[..]) {
+                    return self.start(module, *only, depth + 1, left);
+                }
+            }
+            _ => {}
+        }
+        // It becomes a part of a name.
+        out.truncate(out.floor_char_boundary(MAX_PATH / 2));
+        (out, false)
+    }
+
     fn result(&mut self, function: Term, call: (u32, u32), out: &mut Vec<Term>) {
         match function {
             Term::Library { path, from } => {
@@ -721,6 +837,22 @@ impl<'p> Program<'p> {
                             Term::Class(module, class) => Term::Made(*module, *class),
                             _ => Term::Open,
                         });
+                    }
+                    return;
+                }
+                if foreign::is_prototype(text) {
+                    return self.prototype(call, out);
+                }
+                // What Python itself calls for `library.MD5` and `library["MD5"]`.
+                let of = text
+                    .strip_suffix(".__getattr__")
+                    .or(text.strip_suffix(".__getitem__"));
+                if let Some(of) = of.filter(|of| foreign::has_items(of)) {
+                    let of = self.names.of(of);
+                    let args = &self.modules[call.0 as usize].calls[call.1 as usize].args;
+                    match args.first() {
+                        Some((_, name)) => self.of_foreign((of, from), (call.0, *name), out),
+                        None => out.push(Term::Open),
                     }
                     return;
                 }
@@ -1213,7 +1345,7 @@ impl<'p> Program<'p> {
                         Term::Library { path, from: None } => {
                             let (path, name) = (self.names.text(*path), self.names.text(name));
                             let path = format!("{path}.{name}");
-                            if libraries::is_listed(&path) {
+                            if libraries::is_listed(&path) || foreign::is_listed(&path) {
                                 let path = self.names.of(&path);
                                 out.push(Term::Library { path, from: None });
                             }
@@ -1385,6 +1517,19 @@ impl<'p> Program<'p> {
                     for term in self.terms(module, *base).iter() {
                         match term {
                             Term::Class(module, class) => next.push((*module, *class, true)),
+                            // `class Crypto(ctypes.CDLL)`
+                            Term::Library { path, from: None } if made => {
+                                let path = format!("{}()", self.names.text(*path));
+                                let size = path.len() + self.names.text(name).len();
+                                match foreign::is_library(&path) && size < MAX_PATH {
+                                    true => {
+                                        let path = format!("{path}.{}", self.names.text(name));
+                                        let path = self.names.of(&path);
+                                        out.push(Term::Library { path, from: None });
+                                    }
+                                    false => open = true,
+                                }
+                            }
                             _ => open = true,
                         }
                     }

@@ -55,7 +55,7 @@ const NATIVE_STARTS: &[&str] = &[
 const LAUNCHER: &[u8] = b"hostfxr_main_startupinfo";
 
 /// Whether a library that isn't .NET's is one for cryptography.
-fn is_native(name: &str) -> bool {
+pub(super) fn is_native(name: &str) -> bool {
     // Without the ending, types are called so too, but not in small letters.
     NATIVE.contains(&name)
         || name.contains('.') && NATIVE.contains(&&*name.to_ascii_lowercase())
