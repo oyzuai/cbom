@@ -6,7 +6,7 @@ mod flow;
 
 use super::class::{Class, Code, Member};
 use super::flow::{Flow, Source, Value};
-use super::{is_of_tink, mapping::Libraries};
+use super::{is_of_tink, libraries::has_constants, mapping::Libraries};
 use crate::Budget;
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -643,10 +643,11 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// Fields of Tink, whose names say which key is to be made.
+    /// Fields whose names say which algorithm is meant.
     fn constant(&mut self, class: &'a str, name: &'a str) {
         let original = self.libraries.and_then(|known| known.class(class));
-        if name.len() < MAX_TEXT && is_of_tink(original.as_deref().unwrap_or(class)) {
+        let original = original.as_deref().unwrap_or(class);
+        if name.len() < MAX_TEXT && (is_of_tink(original) || has_constants(original)) {
             self.constants.insert((class, name));
         }
     }

@@ -2089,6 +2089,7 @@ fn java_source_is_read_as_java_reads_it() {
 /// Nothing that asks for cryptography is taken for a file without any.
 #[test]
 fn java_source_says_what_it_does_not_follow() {
+    // These are known well enough.
     for text in [
         "import org.apache.commons.codec.digest.DigestUtils;
          class A { String f(String a) { return DigestUtils.md5Hex(a); } }",
@@ -2096,6 +2097,18 @@ fn java_source_says_what_it_does_not_follow() {
          class A { String f(byte[] a) { return DigestUtils.md5DigestAsHex(a); } }",
         "import static com.google.common.hash.Hashing.md5;
          class A { Object f(byte[] a) { return md5().hashBytes(a); } }",
+    ] {
+        let answer = java_source(text);
+        assert_eq!(used(&answer), ["MD5"], "{text}");
+        assert_eq!(state(&answer), "covered", "{text}");
+    }
+    for text in [
+        "import org.apache.commons.codec.digest.Md5Crypt;
+         class A { String f(byte[] a) { return Md5Crypt.md5Crypt(a); } }",
+        "import org.jasypt.util.text.*;
+         class A { Object f() { return new BasicTextEncryptor(); } }",
+        "import static cn.hutool.crypto.SecureUtil.*;
+         class A { Object f(byte[] a) { return zuc(a); } }",
         "import java.security.*;
          class A { Object f(Provider p) { return p.getService(\"MessageDigest\", \"MD5\"); } }",
         "import java.security.MessageDigest;
