@@ -441,6 +441,16 @@ fn plain(caller: &str) -> String {
         let inner = method
             .strip_prefix("lambda$")
             .and_then(|rest| rest.split('$').next());
+        // Kotlin: `Login.check$lambda$0`, and `Login.check-6q1zMKY` where a type
+        // is only another name for what it holds.
+        let inner = inner.or_else(|| method.split_once("$lambda$").map(|(method, _)| method));
+        let marked = |(_, mark): &(&str, &str)| mark.len() == 7;
+        let inner = inner.or_else(|| {
+            method
+                .split_once('-')
+                .filter(marked)
+                .map(|(method, _)| method)
+        });
         if let Some(method) = inner {
             out = format!("{class}.{method}");
         }

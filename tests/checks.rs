@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
     let mut detector = match name {
-        "a.go" | "a.java" | "a.cs" => Cryptography::of_source([]),
+        "a.go" | "a.java" | "a.kt" | "a.cs" => Cryptography::of_source([]),
         _ => Cryptography::new([]),
     };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
@@ -598,6 +598,102 @@ fn java() {
 }
 
 #[test]
+fn kotlin() {
+    let manager =
+        "override fun checkServerTrusted(chain: Array<out X509Certificate>?, type: String?)";
+    let verifier = "override fun verify(host: String?, session: SSLSession?): Boolean";
+    let page =
+        "override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, e: SslError)";
+    let programs = [
+        (manager, "{}", "off"),
+        (manager, "= Unit", "off"),
+        (manager, "{ Log.w(TAG, \"all ${chain[0]}\", Exception()) }", "off"),
+        (manager, "{ return }", "off"),
+        (manager, "{ next.checkServerTrusted(chain, type) }", "none"),
+        (manager, "= next.checkServerTrusted(chain, type)", "none"),
+        (manager, "= throw CertificateException()", "none"),
+        (manager, "{ throw CertificateException() }", "none"),
+        (manager, "{\nif (bad(chain))\nthrow CertificateException()\n}", "none"),
+        (manager, "{\nif (all) return\nnext.checkServerTrusted(chain, type)\n}", "maybe"),
+        (manager, "{\nif (all)\nthrow CertificateException()\n}", "maybe"),
+        (
+            manager,
+            "{\nif (all) {\nreturn\n}\nelse {\nnext.checkServerTrusted(chain, type)\n}\n}",
+            "maybe",
+        ),
+        (
+            manager,
+            "{\ntry {\nnext!!.checkServerTrusted(chain, type)\n} catch (e: Exception) {\nLog.w(e)\n}\n}",
+            "maybe",
+        ),
+        (
+            manager,
+            "{\ntry {\nnext\n.checkServerTrusted(chain, type)\n}\ncatch (e: Exception) {\nthrow e\n}\n}",
+            "none",
+        ),
+        (manager, "{ chain?.forEach { it.checkValidity() } }", "maybe"),
+        (manager, "{ when (type) { \"RSA\" -> return; else -> next.check(chain) } }", "maybe"),
+        (verifier, "= true", "hostname-off"),
+        (verifier, "= (true)", "hostname-off"),
+        (verifier, "{ return true }", "hostname-off"),
+        (verifier, "{\nLog.d(TAG, host)\nreturn true\n}", "hostname-off"),
+        (verifier, "{\nval all = true\nreturn all\n}", "hostname-off"),
+        (verifier, "= false", "none"),
+        (verifier, "= next.verify(host, session)", "none"),
+        (verifier, "= all || next.verify(host, session)", "maybe"),
+        (verifier, "= if (all) true else next.verify(host, session)", "maybe"),
+        (verifier, "{ return if (all) true else next.verify(host, session) }", "maybe"),
+        (verifier, "= next?.verify(host, session) ?: true", "maybe"),
+        (verifier, "{\nif (all) return true\nreturn next.verify(host, session)\n}", "maybe"),
+        (verifier, "= all", "maybe"),
+        ("override fun verify(host: String, session: SSLSession)", "= true", "hostname-off"),
+        ("private fun allow(host: String, session: SSLSession): Boolean", "= true", "hostname-off"),
+        (page, "{ handler.proceed() }", "off"),
+        (page, "{\nif (all) handler.proceed()\nelse handler.cancel()\n}", "maybe"),
+        (page, "{ handler.cancel() }", "none"),
+        // Others by these names.
+        ("fun checkServerTrusted(chain: String)", "{}", "none"),
+        ("fun verify(text: String, signature: String): Boolean", "= true", "none"),
+        ("fun f()", "= g { _, _ -> true }", "none"),
+        // A function without a name, by who gets it.
+        ("fun f()", "{ a.hostnameVerifier { _, _ -> true } }", "hostname-off"),
+        ("fun f()", "{ a.hostnameVerifier({ _, _ -> true }) }", "hostname-off"),
+        ("fun f()", "{ a.hostnameVerifier = HostnameVerifier { _, _ -> true } }", "hostname-off"),
+        ("fun f()", "= HostnameVerifier { host, _ ->\nLog.d(TAG, host)\ntrue\n}", "hostname-off"),
+        ("fun f()", "= HostnameVerifier { _, _ -> return@HostnameVerifier true }", "hostname-off"),
+        ("fun f()", "= HostnameVerifier { host, s -> next.verify(host, s) }", "none"),
+        ("fun f()", "= HostnameVerifier { host, s -> all || next.verify(host, s) }", "maybe"),
+        ("fun f()", "= HostnameVerifier { host, s -> if (all) true else next.verify(host, s) }", "maybe"),
+        ("fun f()", "= HostnameVerifier { _, _ -> false }", "none"),
+        ("fun f()", "{ a.loadTrustMaterial(null) { _, _ -> true } }", "off"),
+        ("fun f()", "{ a.loadTrustMaterial(g(1, 2), { _, _ -> all }) }", "maybe"),
+        ("fun f()", "{ a.setHostnameVerifier(if (b) c else { _, _ -> true }) }", "maybe"),
+        (
+            "val a = object : X509TrustManager {\noverride fun checkServerTrusted(a: Array<X509Certificate>, b: String)",
+            "{}\n}",
+            "off",
+        ),
+        ("fun f()", "{ a.b(NoopHostnameVerifier.INSTANCE) }", "hostname-off"),
+        // Settings of libraries.
+        ("fun f()", "{ NetClientOptions().setTrustAll(true) }", "off"),
+        ("fun f()", "{ NetClientOptions().setTrustAll(false) }", "none"),
+        ("fun f(all: Boolean)", "{ NetClientOptions().setTrustAll(all) }", "maybe"),
+        ("fun f()", "{ val a = NetClientOptions()\na.isTrustAll = true }", "off"),
+        ("fun f()", "= NetClientOptions().apply { isTrustAll = true }", "off"),
+        ("fun f()", "= NetClientOptions().apply { isVerifyHost = false }", "hostname-off"),
+        ("fun f()", "= NetClientOptions().apply { isTrustAll = false }", "none"),
+    ];
+    for (method, body, expected) in programs {
+        let text = format!(
+            "package a\nimport io.vertx.core.net.NetClientOptions\n\
+             import org.apache.hc.client5.http.ssl.NoopHostnameVerifier\n\
+             class A {{\n{method} {body}\n}}\n"
+        );
+        check("a.kt", &[(&text, expected)]);
+    }
+}
+
+#[test]
 fn csharp() {
     // The function that is asked, by its body.
     for (body, expected) in [
@@ -826,6 +922,22 @@ fn many_settings_take_no_long_time() {
             format!(
                 "class A {{ void f() {{ {} }} }}",
                 "a.setHostnameVerifier((a, b) -> true, (a, b) -> true);".repeat(20_000)
+            ),
+        ),
+        (
+            "a.kt",
+            format!(
+                "class A {{ {} {} }}",
+                "fun checkServerTrusted(a: Array<X509Certificate>, b: String) { object : B() {"
+                    .repeat(20),
+                "} }".repeat(20)
+            ),
+        ),
+        (
+            "a.kt",
+            format!(
+                "fun f() {{ {} }}",
+                "a.hostnameVerifier({ a, b -> true }, { a, b -> true });".repeat(20_000)
             ),
         ),
         (

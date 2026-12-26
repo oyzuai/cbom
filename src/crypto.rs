@@ -634,6 +634,7 @@ impl Detector for Cryptography {
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
+            Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
             kind => kind,
         };
@@ -979,6 +980,10 @@ fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
 }
 
 const SCRIPT: &str = "scripts are not read yet";
+
+fn is_kotlin(name: &str) -> bool {
+    name.ends_with(".kt") || name.ends_with(".kts")
+}
 
 /// Whatever isn't known for certain to be something else is unknown here, and so
 /// reported as not read.

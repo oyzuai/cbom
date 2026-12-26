@@ -3147,6 +3147,46 @@
         "kind": "protocol",
         "evidence": "linked"
       }
+    ],
+    "android-connects": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "kotlin": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      }
     ]
   },
   "cases": [
@@ -5372,6 +5412,36 @@
         "RIPEMD-160": "The names of the packages were taken out",
         "X25519": "The names of the packages were taken out"
       }
+    },
+    {
+      "artifact": "android-connects.zip",
+      "stack": "Android",
+      "shape": "App that connects with OkHttp, made smaller together, beside its mapping file",
+      "planted": [
+        "android-connects"
+      ],
+      "coverage": "partial",
+      "also": {
+        "SHA-256": "What OkHttp itself checks certificates and names files by"
+      },
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "connects to an address that is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "joined-kotlin.jar",
+      "stack": "Kotlin",
+      "shape": "Jar",
+      "planted": [
+        "kotlin"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-1": "What PBKDF2 uses",
+        "SHA-256": "What the signature uses",
+        "SHA-512": "What the signature uses"
+      }
     }
   ],
   "joined": [
@@ -5414,6 +5484,11 @@
       "stack": "C and C++",
       "source": "c",
       "artifact": "c-shipped.zst"
+    },
+    {
+      "stack": "Kotlin",
+      "source": "kotlin",
+      "artifact": "joined-kotlin.jar"
     }
   ]
 }

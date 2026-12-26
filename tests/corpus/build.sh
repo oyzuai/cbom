@@ -7,6 +7,9 @@
 # gcc, clang with wasm-ld, zig 0.17, cargo 1.99 with cargo-zigbuild, node 22 with npm (which fetches
 # the bundlers, bun and deno), python3, helm 3, terraform, php, ruby and bcprov.jar
 # (its path in BCPROV), which only the Java compiler reads.
+# The Kotlin compiler is run from its jars on Maven Central, whose folder is in
+# KOTLIN: kotlin-compiler-embeddable, kotlin-daemon-embeddable, kotlin-stdlib
+# and kotlin-reflect, kotlinx-coroutines-core-jvm and annotations.
 # android.sh says what it needs for the Android apps.
 # dart.sh needs the Dart SDK, whose folder is in DART.
 set -euo pipefail
@@ -51,6 +54,10 @@ jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 javac -g:source,lines --release 17 -d "$work/java/joined" \
   "$here"/src/joined/java/src/main/java/com/example/shop/*.java
 jar_of "$out/joined.jar" -C "$work/java/joined" .
+java -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+  -cp "$(echo "$KOTLIN"/kotlin-stdlib-[0-9]*.jar)" -jvm-target 17 -d "$work/java/joined-kotlin" \
+  "$here"/src/joined/kotlin/src/main/kotlin/com/example/shop/*.kt
+jar_of "$out/joined-kotlin.jar" -C "$work/java/joined-kotlin" .
 # What these are called is all that matters of the libraries.
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/checks" "$here/src/java/checks/ex/Checks.java"

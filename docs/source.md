@@ -115,7 +115,7 @@ parameters, fields and what methods give back work alike in both.
 - Commands that Java code runs, and `Class.forName`, are not looked for yet. Nothing is
   said about these.
 
-Other languages for the Java machine can have a parser of their own that gives the same
+Other languages for the Java machine have a parser of their own that gives the same
 `Unit`, and share the rest.
 
 ## How C# source is read
@@ -156,3 +156,37 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 
 F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
 not read. Their assemblies are read.
+
+## How Kotlin source is read
+
+`src/crypto/java/kotlin.rs` parses `.kt` and `.kts` files into the same `Unit` as Java's
+parser, so a checkout with both is one program, and a name can go from one to the other.
+What Kotlin has and Java doesn't is told in the words that the compiler uses for it:
+
+- What a file declares outside of all classes is in the class of the file, `AuthKt`, or
+  the one that `@file:JvmName` says.
+- A property has methods that give and set it, which Java can call and classes below can
+  change. `field` is what it has itself.
+- An extension is a method whose first parameter is what it extends. The same goes for
+  `this` in it.
+- In `apply`, `run` and `with`, a call without anything before it is on what they were
+  given. `let` and `also` hand it on as `it`.
+- A parameter that a call leaves out has the value that its declaration gives it.
+- Types that aren't written are worked out from the value, as far as the checkout says.
+
+`MessageDigest::getInstance` that is handed to another function is asked for with a name
+that function has. The names given beside it are reported, and so is that there can be
+others. What the compiler makes for `inline` functions of a dependency isn't in the
+checkout, so an algorithm that only their code asks for is found in the artifact alone.
+
+What Java connects with is read here too, and so are the functions that Ktor adds to its
+client, such as `client.get("https://…")`. What a client is kept in often has no type in
+the source, so for Ktor the imports of the file tell. A text without a `/` is taken for the
+name of a header or the like.
+
+Code that turns the check of certificates off is told as in Java, with the same walk over
+its words (`kotlin/checks.rs`). Where a block, a `when` or `?:` decides whether to go on
+with a connection, it is only said that this may turn the check off.
+
+For Android's key store, the mode is a call of its own, `setBlockModes("GCM")`. Which
+cipher it is for is said by the generator that is given the same settings.
