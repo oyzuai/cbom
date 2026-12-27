@@ -1316,7 +1316,7 @@ fn swift_that_asks_the_system() {
         format!("guard {asks} else {{ return }}\nif let t = o {{ {take} }}"),
         format!("guard {asks} else {{ return }}\nall.forEach {{ t in {take} }}"),
         format!("switch a {{ case .b(let t): guard {asks} else {{ return }}\ncase .c(let t): {take} }}"),
-        format!("var o = t\nguard SecTrustEvaluateWithError(o, nil) else {{ return }}\no = c\ncompletionHandler(.useCredential, URLCredential(trust: o))"),
+        "var o = t\nguard SecTrustEvaluateWithError(o, nil) else { return }\no = c\ncompletionHandler(.useCredential, URLCredential(trust: o))".to_owned(),
         format!("if SecTrustEvaluateWithError(o, nil) {{ {take} }}"),
         format!("let t = o\nif SecTrustEvaluateWithError(other.serverTrust!, nil) {{ {take} }}"),
         format!("do {{ let t = o; guard {asks} else {{ return }} }}\n{take}"),
