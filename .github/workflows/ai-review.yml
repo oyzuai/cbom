@@ -175,6 +175,10 @@ jobs:
     name: Set the AI review status
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    concurrency:
+      group: fork-ai-review-status
+      queue: max
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read

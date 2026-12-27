@@ -367,6 +367,7 @@ class Pipeline(unittest.TestCase):
                    "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "test/repo"}
             api.get.side_effect = None
             api.get.return_value = PULL | {"head": PULL["head"] | {"sha": BASE}}
+            api.pages.return_value = []
             with patch.dict(os.environ, env, clear=True), patch.object(review, "matched_target", return_value=None):
                 review.publish(api, Path(folder))
         path, status = api.post.call_args.args
@@ -875,6 +876,12 @@ class PrivateTransport(unittest.TestCase):
                     self.assertEqual(tests.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
                                                           REQUESTED_CERTIFICATE=certificate.decode("ascii")),
                                      (1, "The AI review alerts could not be shown.\n"))
+            api.pages.side_effect = lambda path, **_: iter([[tests.alert(1)]])
+            with patch.object(transport, "seal_bytes", side_effect=subprocess.CalledProcessError(
+                    1, "openssl", output=b"::notice:: private synthetic alert")):
+                self.assertEqual(tests.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
+                                                      REQUESTED_CERTIFICATE=certificate.decode("ascii")),
+                                 (1, "The AI review alerts could not be shown.\n"))
 
     def test_reader_rejects_tampering_duplicates_and_a_different_target(self):
         import read_alerts
@@ -890,7 +897,8 @@ class PrivateTransport(unittest.TestCase):
                                         (log, 7, BASE), (log, 8, HEAD)):
                 with self.assertRaises((ValueError, guard.Problem, subprocess.CalledProcessError)):
                     read_alerts.open_log(invalid, key, pull, head)
-            with patch.object(read_alerts, "unseal_bytes", return_value=b'{"version":2,"pull":7,"head":"x","alerts":[]}'):
+            wrong_version = json.dumps({"version": 2, "pull": 7, "head": HEAD, "alerts": []}).encode("ascii")
+            with patch.object(read_alerts, "unseal_bytes", return_value=wrong_version.ljust(transport.ALERT_BYTES)):
                 with self.assertRaises((ValueError, guard.Problem)):
                     read_alerts.open_log(log, key, 7, HEAD)
 

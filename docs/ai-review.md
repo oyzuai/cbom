@@ -7,9 +7,9 @@ Contribution again and allows a review of the same head. A maintainer can also
 dispatch **Fork AI review** on `main` with the number of any open pull request,
 including one from a branch of this repository. The
 status records the head commit and the base used for the review. AI review is
-advisory.
+advisory and is not a required check.
 
-![The read, ask, private delivery and status jobs and their inputs](ai-review.svg)
+![How AI review delivers findings and how a maintainer reads or settles them](ai-review.svg)
 
 **Read** jobs queue and take turns reserving reviews. Read checks the current
 head and base for a completed review before reading reservation history. It makes one JSON value from
@@ -25,7 +25,12 @@ request allows up to 16,000 output tokens, including reasoning, and can run for
 allows 26 minutes for preparation, attempts at both providers and delivery of
 the report artifact. It prints token counts.
 
-**Private delivery** sends the model's sentences to Code Scanning on `main`.
+**Private delivery** sends the model's sentences to Code Scanning on `main`,
+where people with access to the repository's security alerts can read them.
+Each line of an alert is at most 38 characters, including the file name and
+the two lines that hold the full head commit. Each model answer updates the
+pull request's alerts. An answer with no findings closes the old alerts.
+When the review does not get an answer, the old alerts stay open.
 The job holds a one-use decryption key in memory. The run's artifacts can
 contain its public certificate and encrypted findings. The key and the
 provider credentials never go into an artifact. It checks for the report every
@@ -62,6 +67,46 @@ A reservation is two artifacts of the same run, `cbom-ai-review-reservation` and
 then `cbom-ai-review-slot`. If only the first one was uploaded, every review says
 `Not reviewed: reservation history unavailable`. Delete that lone artifact to
 start reviews again, and keep the pairs from earlier runs.
+
+## Read alerts
+
+From a trusted checkout, sign in to `gh` with an account that can run
+workflows in this repository. Use OpenSSL 3 and Python 3. On Windows, use
+Python 3.13 or later so the temporary key directory has private permissions.
+
+```sh
+python3 .github/checks/read_alerts.py --pull 123 --head FULL_COMMIT_SHA
+```
+
+Use the full head commit for the version you want to read. The commit must
+be the pull request's head or appear in its commit list on GitHub. This also
+works for closed and merged pull requests. The script prints the open alerts
+for that version as JSON. Older alerts that show only an abbreviated commit
+can still be read in Code Scanning.
+
+The script makes a key for this request and sends the public certificate to
+**Maintain AI review** on `main`. That run's public log shows an encrypted
+reply of the same size whether there are alerts or none. The private key
+stays on your machine and the script deletes it when it exits. Anyone can
+see the review's commit status and public Actions logs. The alert text is
+available in Code Scanning or to the holder of the key for a reply.
+
+## Settle a review
+
+In GitHub Actions, open **Maintain AI review** and choose **Run workflow**
+on `main`. Enter the pull request number, its full head commit and an
+answer. Leave the certificate field empty.
+
+| Answer | What GitHub records |
+| --- | --- |
+| `clear` | Sets AI review to success and dismisses the open alerts for this version as false positives. |
+| `tracked` | Sets AI review to success and leaves the alerts open. Use this when the work is tracked elsewhere. |
+| `change` | Sets AI review to failure and leaves the alerts open. The next reviewed version replaces them. |
+| `fixed` | Marks the pull request's remaining alerts fixed, including alerts from earlier versions. Leaves the commit status alone. |
+
+For `clear`, `tracked` and `change`, the pull request must be open and
+have a finished AI review for its current head and base. For `fixed`,
+use the last head of a pull request merged into `main`.
 
 ## Setup
 

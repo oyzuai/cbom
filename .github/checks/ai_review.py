@@ -10,13 +10,14 @@ import os
 from pathlib import Path
 import re
 import sys
+from textwrap import TextWrapper
 from time import sleep
 from zipfile import BadZipFile
 
-from guard import Problem, checked_sha, escaped, find_pull, get_changes, patch_lines
+from guard import Problem, checked_id, checked_sha, escaped, find_pull, get_changes, patch_lines
 from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
 from review_providers import time_limit
-from review_transport import GitHub, recipient, seal, unseal
+from review_transport import GitHub, alert_certificate, alert_log, recipient, seal, unseal
 
 
 MAX_INPUT = 300_000
@@ -33,6 +34,9 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SAFE_TEXT = re.compile(r"[^a-zA-Z0-9 .,!?'()-]")
 LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|\bwww\.\S+|\b\S+@\S+)", re.IGNORECASE)
 PRIVATE = "A maintainer has something to look at privately"
+REVIEW_TOOL = "cbom AI review"
+CHECKED = "A maintainer checked this version"
+CHANGE = "A maintainer asks for a change"
 PUBLIC_DESCRIPTION = {
     "prompt": "Check for text that tries to direct a reviewer or an AI tool.",
     "build": "Check what this change lets the build or workflow run.",
@@ -334,14 +338,40 @@ def reservation_run(entries, target):
 
 
 def ai_statuses(api, target):
-    marker = "#ai-review-" + review_scope(target)
-    for page in api.pages(f"commits/{target['head']}/statuses"):
+    return scoped_statuses(api, target["head"], review_scope(target))
+
+
+def scoped_statuses(api, head, scope):
+    marker = "#ai-review-" + scope
+    for page in api.pages(f"commits/{head}/statuses"):
         yield from (status for status in page if status["context"] == "AI review"
                     and (status.get("target_url") or "").endswith(marker))
 
 
 def reviewed(status):
     return bool(status["description"]) and not status["description"].startswith("Not reviewed: ")
+
+
+def status_run_prefix():
+    return f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+
+
+def trusted_review_status(status, scope):
+    return ((status.get("creator") or {}).get("login") == "github-actions[bot]"
+            and re.fullmatch(re.escape(status_run_prefix()) + r"[1-9][0-9]*#ai-review-" + re.escape(scope),
+                             status.get("target_url") or "") is not None)
+
+
+def settled(status, scope):
+    return ((status.get("state"), status.get("description")) in (("success", CHECKED), ("failure", CHANGE))
+            and trusted_review_status(status, scope))
+
+
+def status_value(state, description, scope):
+    return {
+        "state": state, "context": "AI review", "description": description,
+        "target_url": f"{status_run_prefix()}{int(os.environ['GITHUB_RUN_ID'])}#ai-review-{scope}",
+    }
 
 
 def output(**values):
@@ -370,7 +400,7 @@ def prepare(api, folder):
         return
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     status = next(ai_statuses(api, target), None)
-    if not manual and status and reviewed(status):
+    if status and (settled(status, scope) or (not manual and reviewed(status))):
         output(duplicate="true")
         return
     now = datetime.now(timezone.utc)
@@ -473,17 +503,29 @@ def ask_model(api, folder):
             public = not_reviewed(answer.reason)
         else:
             public, details = classify(source["payload"], answer.findings)
-        boxed = seal({"target": target, "findings": details}, key["certificate"]) if details else None
+        boxed = seal({"target": target, "findings": details}, key["certificate"]) if answer.findings is not None else None
         save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
+
+
+def category(pull):
+    return f"cbom-ai-review/{pull}/"
+
+
+def alert_head(head):
+    return f"Head {head[:32]}\n{head[32:]}\n"
 
 
 def sarif(findings, target):
     rules = [{"id": kind, "shortDescription": {"text": description}}
              for kind, description in PUBLIC_DESCRIPTION.items()]
     results = []
+    wrapper = TextWrapper(width=38, expand_tabs=False, replace_whitespace=False,
+                          drop_whitespace=False, break_on_hyphens=False)
     for item in findings:
-        text = (f"{item['severity'].title()}. PR {target['pull']}, head {target['head'][:12]}, "
-                f"{plain(item['file']) or 'diff file'} line {item['line']}. {plain(item['sentence'])}")
+        location = f"{item['file']} line {item['line']}."
+        lines = [line for paragraph in (location, item["sentence"]) for part in paragraph.split("\n")
+                 for line in (wrapper.wrap(part) or [""])]
+        text = f"{item['severity'].title()}. PR {target['pull']}\n{alert_head(target['head'])}" + "\n".join(lines)
         fingerprint = json_text([target["head"], item["file"], item["line"], item["kind"]])
         results.append({
             "ruleId": item["kind"], "level": {"critical": "error", "high": "error",
@@ -493,8 +535,8 @@ def sarif(findings, target):
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".github/review/instructions.md"},
                                                 "region": {"startLine": 1}}}],
         })
-    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "cbom AI review", "rules": rules}},
-            "automationDetails": {"id": f"cbom-ai-review/{target['pull']}/"}, "results": results}]}
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": REVIEW_TOOL, "rules": rules}},
+            "automationDetails": {"id": category(target["pull"])}, "results": results}]}
 
 
 def deliver_private(api, folder):
@@ -507,12 +549,16 @@ def deliver_private(api, folder):
                              wait=REPORT_WAIT_SECONDS, interval=30)
     if boxed is None or boxed["target"] != target:
         raise Problem("The private review did not finish.")
-    if not boxed["sealed"]:
+    if not reviewed(boxed["public"]):
         return
-    data = unseal(boxed["sealed"], private)
+    data = unseal(boxed["sealed"], private) if boxed["sealed"] else {"target": target, "findings": []}
     if data["target"] != target or matched_target(api) != target:
         raise Problem("The pull request changed.")
-    report = sarif(check_findings({"findings": data["findings"]}), target)
+    upload_review(api, target, check_findings({"findings": data["findings"]}))
+
+
+def upload_review(api, target, findings):
+    report = sarif(findings, target)
     # A main-branch upload appears in Security. A PR-ref upload can annotate the public PR.
     uploaded = api.post("code-scanning/sarifs", {
         "commit_sha": checked_sha(os.environ["GITHUB_SHA"]), "ref": "refs/heads/main",
@@ -529,6 +575,106 @@ def deliver_private(api, folder):
             break
         sleep(3)
     raise Problem("The Code Scanning upload could not be confirmed.")
+
+
+def requested_target():
+    raw_pull = os.environ["REQUESTED_PULL"]
+    if (os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/main"
+            or os.environ["GITHUB_REPOSITORY"] != "oyzuai/cbom" or not re.fullmatch(r"[1-9][0-9]{0,9}", raw_pull)):
+        raise Problem("The review request was invalid.")
+    return int(raw_pull), checked_sha(os.environ["REQUESTED_HEAD"].lower())
+
+
+def pull_version(api, pull_number):
+    pull = api.get(f"pulls/{pull_number}")
+    if pull["number"] != pull_number:
+        raise Problem("The pull request did not match.")
+    return pull
+
+
+def matches_alert(instance, pull, head):
+    # The API can return the SARIF category without its trailing delimiter.
+    if (instance.get("category") not in (category(pull), category(pull)[:-1])
+            or instance.get("ref") != "refs/heads/main" or instance.get("state") != "open"):
+        return False
+    text = (instance.get("message") or {}).get("text", "")
+    return any(text.startswith(f"{severity.title()}. PR {pull}\n{alert_head(head)}") for severity in SEVERITIES)
+
+
+def matching_alerts(api, pull, head):
+    for page in api.pages("code-scanning/alerts", state="open", tool_name=REVIEW_TOOL, ref="refs/heads/main"):
+        for alert in page:
+            instance = alert.get("most_recent_instance") or {}
+            if (alert.get("state") == "open" and (alert.get("tool") or {}).get("name") == REVIEW_TOOL
+                    and matches_alert(instance, pull, head)):
+                yield alert
+
+
+def show_alerts(api):
+    pull, head = requested_target()
+    if os.environ["REQUESTED_ANSWER"] != "show":
+        raise Problem("The review request was invalid.")
+    version = pull_version(api, pull)
+    if version["head"]["sha"] != head and not any(commit["sha"] == head
+                                                   for page in api.pages(f"pulls/{pull}/commits") for commit in page):
+        raise Problem("The pull request did not contain that version.")
+    certificate = alert_certificate(os.environ["REQUESTED_CERTIFICATE"])
+    texts = {checked_id(alert["number"]): alert["most_recent_instance"]["message"]["text"]
+             for alert in matching_alerts(api, pull, head)}
+    sys.stdout.write(alert_log(pull, head, list(texts.values()), certificate))
+
+
+def settlement_target(api, pull, head, *, fixed):
+    version = pull_version(api, pull)
+    if version["head"]["sha"] != head or version["base"]["ref"] != "main":
+        raise Problem("The pull request did not match.")
+    if fixed:
+        eligible = version["state"] == "closed" and version["merged"] is True
+    else:
+        eligible = version["state"] == "open" and version["head"]["repo"] is not None
+    if not eligible:
+        raise Problem("The pull request did not match.")
+    return {"pull": pull, "head": head, "base_ref": "main", "base": checked_sha(version["base"]["sha"])}
+
+
+def settle_review(api):
+    pull, head = requested_target()
+    answer = os.environ["REQUESTED_ANSWER"]
+    if answer not in ("clear", "tracked", "change", "fixed"):
+        raise Problem("The review request was invalid.")
+    target = settlement_target(api, pull, head, fixed=answer == "fixed")
+
+    def recheck():
+        if settlement_target(api, pull, head, fixed=answer == "fixed") != target:
+            raise Problem("The pull request changed.")
+
+    if answer == "fixed":
+        recheck()
+        upload_review(api, target, [])
+        return
+
+    scope = review_scope(target)
+    status = next(ai_statuses(api, target), None)
+    if status is None or not reviewed(status) or not trusted_review_status(status, scope):
+        raise Problem("The review was not finished.")
+    if answer == "clear":
+        numbers = set()
+        for alert in matching_alerts(api, pull, head):
+            number = checked_id(alert["number"])
+            # Dismissal applies to the whole alert across all of its configurations.
+            instances = [item for page in api.pages(f"code-scanning/alerts/{number}/instances")
+                         for item in page if item.get("state") == "open"]
+            if instances and all(matches_alert(item, pull, head) for item in instances):
+                numbers.add(number)
+        for number in sorted(numbers):
+            recheck()
+            api.patch(f"code-scanning/alerts/{number}", {
+                "state": "dismissed", "dismissed_reason": "false positive",
+                "dismissed_comment": CHECKED + ".",
+            })
+    recheck()
+    api.post(f"statuses/{head}", status_value("failure", CHANGE, scope) if answer == "change"
+             else status_value("success", CHECKED, scope))
 
 
 def show(summary, result):
@@ -573,7 +719,7 @@ def status_report(api, target, reason):
                  if target is not None else None)
         if boxed is not None and boxed["target"] == target:
             result = boxed["public"]
-            if boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success":
+            if reviewed(result) and os.environ.get("PRIVATE_RESULT") != "success":
                 state = "failure" if result["state"] == "failure" else "pending"
                 result = empty_report("Review details could not be delivered", state)
         show(summary, result)
@@ -603,6 +749,9 @@ def publish(api, folder):
     result, summary = status_report(api, target if not read_reason else None, reason)
     head = target["head"] if target is not None else checked_sha(os.environ["EXPECTED_HEAD"])
     scope = review_scope(target) if target is not None else os.environ["EXPECTED_SCOPE"]
+    existing = next(scoped_statuses(api, head, scope), None)
+    if existing is not None and settled(existing, scope):
+        return
     if reason == EARLIER_TRY and target is not None:
         history = reservation_history(api, datetime.now(timezone.utc))
         earlier = reservation_run(history["entries"], target)
@@ -618,16 +767,21 @@ def publish(api, folder):
                 and current["head"]["repo"] is not None and review_scope(identity(current)) != scope):
             return
         result, summary = status_report(api, None, "pull request changed")
-    api.post(f"statuses/{head}", {
-        "state": result["state"], "context": "AI review", "description": result["description"],
-        "target_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                      f"{int(os.environ['GITHUB_RUN_ID'])}#ai-review-{scope}",
-    })
+    api.post(f"statuses/{head}", status_value(result["state"], result["description"], scope))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
         file.write(summary.getvalue())
 
 
 def main(stage):
+    if stage in ("settle", "show"):
+        try:
+            api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+            (show_alerts if stage == "show" else settle_review)(api)
+        except Exception:
+            print("The AI review alerts could not be shown." if stage == "show" else "The AI review could not be settled.",
+                  file=sys.stderr)
+            return 1
+        return 0
     api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     folder = Path(os.environ["RUNNER_TEMP"]) / "cbom-ai-review"
     folder.mkdir(exist_ok=True)
