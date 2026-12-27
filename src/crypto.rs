@@ -244,9 +244,16 @@ impl Finding {
             }
         }
         // What is set takes the place of what a program does by itself.
-        let (groups, from) = match self.set_groups.is_empty() {
-            true => (&self.groups, "default"),
-            false => (&self.set_groups, "config"),
+        let (groups, from) = if !self.set_groups.is_empty() {
+            (&self.set_groups, "config")
+        } else if self
+            .key_exchange_defaults
+            .values()
+            .any(|entry| entry["status"] == knowledge::key_exchange::BUILD)
+        {
+            (&self.groups, "build")
+        } else {
+            (&self.groups, "default")
         };
         for (key, values) in [
             ("functions", &self.functions),
@@ -291,7 +298,10 @@ impl Finding {
                     let configured = !self.set_groups.is_empty()
                         || (entry["role"] == "client" && client_kex)
                         || (entry["role"] == "server" && server_kex);
-                    if configured && entry["status"] == knowledge::key_exchange::DEFAULT {
+                    if configured
+                        && (entry["status"] == knowledge::key_exchange::DEFAULT
+                            || entry["status"] == knowledge::key_exchange::BUILD)
+                    {
                         let fields = entry.as_object_mut().expect("a default entry");
                         for field in [
                             "groups",

@@ -317,6 +317,7 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }) {
                 let key = match entry["status"].as_str() {
                     Some("offers by default") => "offers-by-default",
+                    Some("offers with build settings") => "offers-with-build-settings",
                     _ => "key-exchange-default",
                 };
                 properties.push(property(key, &entry.to_string()));

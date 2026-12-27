@@ -73,25 +73,36 @@ fn go_program() -> Vec<u8> {
 
 #[test]
 fn a_build_setting_takes_precedence_over_go_defaults() {
+    use object::{Object, ObjectSection};
+
     let mut program = go_program();
     let old = b"build\t-trimpath=true";
     let new = b"build\tDefaultGODEBUG=tlsmlkem=0";
-    // Replace two settings of the same total length in compiled build info.
-    let start = program
+    // The compiler also emits runtime module text. Change the build-info copy.
+    let object = object::File::parse(&*program).unwrap();
+    let section = object.section_by_name(".go.buildinfo").unwrap();
+    let (offset, _) = section.file_range().unwrap();
+    let start = section
+        .data()
+        .unwrap()
         .windows(old.len())
         .position(|word| word == old)
-        .unwrap();
+        .unwrap()
+        + usize::try_from(offset).unwrap();
     let end = start + new.len();
     program[start..end].copy_from_slice(new);
     program[end] = b'\n';
     let answer = scan(&program, "go-tls");
     let offered = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(offered["status"], "offers with build settings", "{answer}");
+    assert_eq!(offered["settings"], serde_json::json!(["tlsmlkem=0"]));
+    assert_eq!(offered["x25519mlkem768"], false);
+    assert_eq!(offered["groups"].as_array().unwrap().len(), 4, "{offered}");
     assert_eq!(
-        offered["status"], "set by the program, not followed",
+        tls(&answer)["groups"].as_array().unwrap().len(),
+        4,
         "{answer}"
     );
-    assert!(offered["groups"].is_null(), "{offered}");
-    assert!(tls(&answer)["groups"].is_null(), "{answer}");
 }
 
 #[test]

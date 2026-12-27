@@ -18,6 +18,7 @@ const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";
 pub(in crate::crypto) const PROGRAM: &str = "set by the program, not followed";
 pub(in crate::crypto) const DEFAULT: &str = "offers by default";
+pub(in crate::crypto) const BUILD: &str = "offers with build settings";
 pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
 
 pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Value> {
@@ -35,6 +36,11 @@ pub(in crate::crypto) struct Library<'a> {
     pub role: Option<&'static str>,
 }
 
+pub(in crate::crypto) struct BuildSettings<'a> {
+    pub names: &'a [&'a str],
+    pub groups: Option<&'a [&'static str]>,
+}
+
 impl Library<'_> {
     pub(in crate::crypto) fn record(
         self,
@@ -42,6 +48,17 @@ impl Library<'_> {
         protocol: Algorithm,
         location: &str,
         status: Option<&'static str>,
+    ) {
+        self.record_build(into, protocol, location, status, None);
+    }
+
+    pub(in crate::crypto) fn record_build(
+        self,
+        into: &mut Cryptography,
+        protocol: Algorithm,
+        location: &str,
+        status: Option<&'static str>,
+        build: Option<BuildSettings<'_>>,
     ) {
         let row = row(self.name, self.version).and_then(|row| {
             let row = self.provider.map_or(row, |provider| &row[provider]);
@@ -64,24 +81,39 @@ impl Library<'_> {
         if let Some(role) = self.role {
             out["role"] = json!(role);
         }
-        if let Some(row) = row.filter(|_| status == DEFAULT) {
-            let groups = if self.role == Some("server") && row["server-groups"].is_array() {
-                &row["server-groups"]
-            } else {
-                &row["groups"]
-            };
-            out["groups"] = groups.clone();
+        if let Some(build) = &build {
+            out["settings"] = json!(build
+                .names
+                .iter()
+                .map(|name| shown(name))
+                .collect::<Vec<_>>());
+        }
+        let groups: Option<Vec<_>> = match (status, row, build) {
+            (BUILD, Some(_), Some(build)) => build.groups.map(<[_]>::to_vec),
+            (DEFAULT, Some(row), _) => {
+                let groups = if self.role == Some("server") && row["server-groups"].is_array() {
+                    &row["server-groups"]
+                } else {
+                    &row["groups"]
+                };
+                Some(list(groups).map(text).collect())
+            }
+            _ => None,
+        };
+        if let (Some(row), Some(groups)) = (row, &groups) {
+            out["groups"] = json!(groups);
             out["protocols"] = self
                 .protocols
                 .map_or_else(|| row["protocols"].clone(), |versions| json!(versions));
             out["source"] = row["sources"][0].clone();
             if row["tls13-only"].is_array() {
-                out["tls13-only"] = row["tls13-only"].clone();
+                out["tls13-only"] = json!(list(&row["tls13-only"])
+                    .map(text)
+                    .filter(|group| groups.contains(group))
+                    .collect::<Vec<_>>());
             }
             if protocol == tls() {
-                out["x25519mlkem768"] = json!(list(&row["groups"])
-                    .map(text)
-                    .any(|group| group == "X25519MLKEM768"));
+                out["x25519mlkem768"] = json!(groups.contains(&"X25519MLKEM768"));
             }
         }
         let key = (shown(location), self.name);
@@ -95,8 +127,8 @@ impl Library<'_> {
             );
         } else {
             finding.key_exchange_defaults.insert(key, out);
-            if let Some(row) = row.filter(|_| status == DEFAULT && protocol == tls()) {
-                finding.groups.extend(list(&row["groups"]).map(text));
+            if protocol == tls() {
+                finding.groups.extend(groups.into_iter().flatten());
             }
         }
     }

@@ -9,7 +9,10 @@ mod table;
 use super::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
-    knowledge::key_exchange::{self, Library},
+    knowledge::{
+        key_exchange::{self, BuildSettings, Library},
+        list, text,
+    },
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
@@ -17,7 +20,7 @@ use object::{Object, ObjectSection};
 use program::{Program, Use};
 pub(super) use source::{finish, module, read as source, Later};
 use std::{
-    collections::{hash_map::Entry, BTreeSet, HashMap},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     sync::LazyLock,
 };
 use table::{
@@ -147,21 +150,69 @@ impl<'a> Build<'a> {
         found
     }
 
-    fn sets_tls_policy(&self) -> bool {
-        self.debug.split(',').any(|setting| {
-            let key = setting.split_once('=').map(|(key, _)| key);
-            matches!(
-                key,
-                Some(
+    fn tls_settings(&self) -> BTreeMap<&str, &str> {
+        self.debug
+            .split(',')
+            .filter_map(|setting| {
+                let key = setting.split_once('=')?.0;
+                matches!(
+                    key,
                     "tlsmlkem"
                         | "tlssecpmlkem"
                         | "tlsdemote256ecc"
                         | "tlskex"
-                        | "tls10server"
+                        | "tlskyber"
                         | "fips140"
                 )
-            )
-        })
+                .then_some((key, setting))
+            })
+            .collect()
+    }
+
+    fn groups(&self, settings: &BTreeMap<&str, &str>) -> Option<Vec<&'static str>> {
+        let row = key_exchange::row("crypto/tls", self.version)?;
+        let mut groups: Vec<_> = list(&row["groups"]).map(text).collect();
+        let minor = self.release?.minor;
+        let mut demote = true;
+        for setting in settings.values().copied() {
+            match setting {
+                "tlsmlkem=0" => groups.retain(|group| !group.contains("MLKEM")),
+                "tlssecpmlkem=0" => {
+                    groups.retain(|group| !(group.starts_with("SecP") && group.contains("MLKEM")))
+                }
+                "tlskyber=0" => groups.retain(|group| *group != "X25519Kyber768Draft00"),
+                "tlskex=no256ecc" => groups.retain(|group| !matches!(*group, "X25519" | "P-256")),
+                "tlskex=pq" => groups.retain(|group| group.contains("MLKEM")),
+                "fips140=on" | "fips140=only" if minor == 24 => {
+                    if row["fips-groups"].is_array() {
+                        groups.retain(|group| {
+                            list(&row["fips-groups"])
+                                .map(text)
+                                .any(|allowed| allowed == *group)
+                        });
+                    } else {
+                        groups.retain(|group| matches!(*group, "P-256" | "P-384"));
+                    }
+                }
+                "fips140=on" | "fips140=only" if minor >= 25 => {
+                    groups.retain(|group| *group != "X25519")
+                }
+                "tlsdemote256ecc=0" => demote = false,
+                "tlskex=all" | "fips140=on" | "fips140=only" | "fips140=off" | "fips140=debug"
+                | "tlsmlkem=1" | "tlssecpmlkem=1" | "tlskyber=1" | "tlsdemote256ecc=1" => {}
+                _ => return None,
+            }
+        }
+        if !demote {
+            let classical = ["X25519", "P-256", "P-384", "P-521"];
+            groups.sort_by_key(|group| {
+                classical
+                    .iter()
+                    .position(|entry| entry == group)
+                    .map_or(0, |at| at + 1)
+            });
+        }
+        Some(groups)
     }
 
     /// Whose code a function is.
@@ -596,18 +647,27 @@ impl<'b> Seen<'_, 'b> {
                     self.build.module_version(library).unwrap_or_default(),
                 )
             };
+            let settings = if protocol == tls() {
+                self.build.tls_settings()
+            } else {
+                BTreeMap::new()
+            };
+            let names: Vec<_> = settings.values().copied().collect();
+            let adjusted = (!settings.is_empty())
+                .then(|| self.build.groups(&settings))
+                .flatten();
             let status = if protocol != tls() {
                 key_exchange::row(library, version)
                     .map(|_| "program's SSH groups could not be checked")
-            } else if self.build.sets_tls_policy() {
-                Some(key_exchange::PROGRAM)
             } else if key_exchange::row(library, version).is_some() {
                 let sets = self.program.and_then(|program| {
                     program
                         .sets_tls_groups(|function| self.build.whose(function) != Whose::Standard)
                 });
                 match sets {
-                    Some(false) => None,
+                    Some(false) if settings.is_empty() => None,
+                    Some(false) if adjusted.is_some() => Some(key_exchange::BUILD),
+                    Some(false) => Some(key_exchange::PROGRAM),
                     Some(true) => {
                         into.missed(self.file.path, "sets Go TLS groups that are not followed");
                         Some(key_exchange::PROGRAM)
@@ -623,10 +683,20 @@ impl<'b> Seen<'_, 'b> {
                 version_from: self.file.path,
                 version_source: "Go build information",
                 provider: None,
-                protocols: None,
+                protocols: (settings.get("tlskex") == Some(&"tlskex=pq"))
+                    .then_some(&["TLS 1.3"][..]),
                 role: None,
             }
-            .record(into, protocol, self.file.path, status);
+            .record_build(
+                into,
+                protocol,
+                self.file.path,
+                status,
+                (!names.is_empty()).then_some(BuildSettings {
+                    names: &names,
+                    groups: adjusted.as_deref(),
+                }),
+            );
         }
     }
 }
@@ -827,7 +897,7 @@ mod tests {
                 debug,
                 modules: "",
             };
-            assert_eq!(build.sets_tls_policy(), expected, "{debug}");
+            assert_eq!(!build.tls_settings().is_empty(), expected, "{debug}");
         }
     }
 

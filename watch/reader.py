@@ -63,7 +63,7 @@ def groups(document):
     """The key exchanges that TLS offers by itself in the only program of this report,
     or None if it doesn't say. An empty list would be a claim of its own."""
     for one in crypto(document):
-        if one["name"] == "TLS" and values(one, "groups-from") == ["default"]:
+        if one["name"] == "TLS" and values(one, "groups-from") in (["default"], ["build"]):
             for suite in one["cryptoProperties"]["protocolProperties"].get("cipherSuites", []):
                 if "tlsGroups" in suite:
                     return suite["tlsGroups"]
