@@ -559,8 +559,8 @@ fn damaged_settings() {
 
 #[test]
 fn a_text_cannot_take_long() {
-    let many = |part: &str| part.repeat((2 << 20) / part.len());
-    let long = |part: &str| part.repeat((256 << 10) / part.len());
+    let many = |part: &str| part.repeat(limit::size(2 << 20) / part.len());
+    let long = |part: &str| part.repeat(limit::size(256 << 10) / part.len());
     let mut texts: Vec<(&str, String)> = Vec::new();
     for part in [
         "[",
