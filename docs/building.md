@@ -13,7 +13,7 @@ told once:
 
 ```sh
 oyzu config set --global plugins.preview true
-oyzu build         # the program, in dist/
+oyzu build         # the program, under dist/
 oyzu build --full  # with the format, lint and tests
 ```
 
