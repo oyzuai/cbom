@@ -804,7 +804,8 @@ impl<'a> Program<'a> {
             return Source::Open;
         };
         let (body, _) = function.body;
-        if index - body > 200 {
+        // It can also be what a parameter is given: `sub key ($text = shift) {`.
+        if index < body || index - body > 200 {
             return Source::Open;
         }
         let before = (body..index)
@@ -2256,7 +2257,8 @@ impl<'a> Program<'a> {
             let found = match self.number(open + 1) {
                 Some(number) => {
                     let first = i64::from(self.language == Language::Lua);
-                    let number = usize::try_from(number - first).ok();
+                    let number = number.checked_sub(first);
+                    let number = number.and_then(|number| usize::try_from(number).ok());
                     let parts = self.parts(*from, *to);
                     let part = number.and_then(|number| parts.get(number)).copied();
                     part.filter(|(from, to)| self.pair_sign(*from, *to).is_none())
