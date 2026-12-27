@@ -1693,7 +1693,8 @@ the lists under the table say what is known to go wrong.
          \n\
          - C and C++ source that connects with a library that brings TLS itself is only listed\n\
          \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
-         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).\n\
+         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
+         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).\n\
          - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
          \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
          \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\

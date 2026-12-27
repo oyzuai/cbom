@@ -455,6 +455,24 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+![A Rust library call is resolved through imports and checked against its address or TLS setting](rust-tls.svg)
+
+Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
+Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
+settings by their library paths. Direct calls, named imports and aliases, associated
+functions, turbofish calls, and methods on a recognized builder or simple local
+binding are read. A literal URL supplies its scheme and any relevant options. SQLx
+can negotiate TLS even in modes that allow plaintext. The certificate check shown
+for those modes applies when TLS is negotiated.
+
+Runtime addresses, TLS options, and custom verifiers are reported as unread where
+the call depends on them. Function items passed around, qualified trait calls, type
+aliases, wildcard imports, macro-selected names and cross-file re-exports are
+reported where the reader can identify the library. The reader takes no types from
+a compiler. Calls through arbitrary expressions, generic trait bounds, generated
+code or dependencies supplied under re-exported names need their library path
+visible in the scanned source to be identified.
+
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
