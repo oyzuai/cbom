@@ -46,7 +46,7 @@ jobs:
             name=$(basename "$file" .rs)
             [ "$name" = hostile ] || tests+=(--test "$name")
           done
-          cargo test --locked --lib --bins "${tests[@]}"
+          cargo test --locked --no-fail-fast --lib --bins "${tests[@]}"
 
   scripts:
     if: github.event.repository.private != true
