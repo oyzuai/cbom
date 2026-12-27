@@ -32,6 +32,11 @@ use std::{
 
 /// The table of members, as the first byte of a reference to one.
 const MEMBER: u32 = 0x0a00_0000;
+const TYPE: u32 = 0x0100_0000;
+/// A method with the types that it is used with.
+const CHOSEN_METHOD: u32 = 0x2b00_0000;
+/// How many of those types are told at each call.
+const MAX_GIVEN: usize = 4;
 const METHOD: u32 = 0x0600_0000;
 const FIELD: u32 = 0x0400_0000;
 const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
@@ -222,6 +227,11 @@ struct Assembly<'a> {
     /// The methods that are used with types of one's choice, in their table's
     /// order: `For<IApi>`.
     chosen: Vec<u32>,
+    /// The types of .NET that a method, or the type it belongs to, is used with, and
+    /// that can be made without saying more, by its number.
+    given: BTreeMap<u32, Vec<&'a str>>,
+    /// Those types by their own numbers.
+    makeable: BTreeMap<u32, &'a str>,
     methods: Vec<Method<'a>>,
     /// The texts in its code.
     texts: &'a [u8],
@@ -481,6 +491,27 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
     });
     let native: Vec<_> = native.take(8).collect();
     let mut broken = Broken::default();
+    let mut makeable = BTreeMap::new();
+    for row in 0..rows[0x01] {
+        let at = start(0x01) + row * widths[0x01] + scope;
+        let Some((kind, space)) = text(at).zip(text(at + string)) else {
+            break;
+        };
+        if space == CRYPTOGRAPHY && by_type(kind).is_some() {
+            makeable.insert(TYPE | (row as u32 + 1), kind);
+        }
+    }
+    let mut given = BTreeMap::new();
+    let mut give = |to: u32, signature: Option<&[u8]>| {
+        let signature = signature.filter(|_| !makeable.is_empty())?;
+        budget.spend(4 * signature.len())?;
+        let kinds = arguments(signature).filter_map(|kind| makeable.get(&kind).copied());
+        let kinds: Vec<&str> = kinds.take(MAX_GIVEN).collect();
+        if !kinds.is_empty() {
+            given.insert(to, kinds);
+        }
+        Some(())
+    };
     let (mut members, mut shapes) = (BTreeMap::new(), BTreeMap::new());
     let mut generic = BTreeMap::new();
     for row in 0..rows[0x0a] {
@@ -493,6 +524,19 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let (tag, index) = (owner & 7, owner >> 3);
         if tag == 4 && index > 0 && index <= rows[0x1b] {
             let of = signature(start(0x1b) + (index - 1) * widths[0x1b]);
+            // `Hasher<MD5CryptoServiceProvider>`, where the first is its own.
+            let own = of.and_then(|of| of.strip_prefix(&[0x15]));
+            let own = own.filter(|own| {
+                let kind = own.get(1..).and_then(compressed);
+                kind.is_some_and(|(_, kind)| kind & 3 == 0)
+            });
+            // One that is there already was told where it was made.
+            let has_this = signature(member + parent + string)
+                .and_then(<[u8]>::first)
+                .is_some_and(|first| first & 0x20 != 0);
+            if !has_this || text(member + parent)? == ".ctor" {
+                give(MEMBER | (row as u32 + 1), own);
+            }
             // `List<string>`: the list itself, and then what is in it.
             let of = of.and_then(|of| compressed(of.strip_prefix(&[0x15, 0x12])?));
             let of = of.filter(|(_, of)| of & 3 == 1 && of >> 2 > 0 && of >> 2 <= rows[0x01]);
@@ -650,11 +694,17 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         };
         let table = if method & 1 == 0 { METHOD } else { MEMBER };
         chosen.push(table | u32::try_from(method >> 1).ok()?);
+        // `Activator.CreateInstance<MD5CryptoServiceProvider>()`
+        let types = signature(start(0x2b) + row * widths[0x2b] + to(1, &[0x06, 0x0a]));
+        let types = types.and_then(|types| types.strip_prefix(&[0x0a]));
+        give(CHOSEN_METHOD | (row as u32 + 1), types);
     }
     Some(Assembly {
         broken,
         shapes,
         chosen,
+        given,
+        makeable,
         native,
         members,
         last: MEMBER | u32::try_from(rows[0x0a]).ok()?,
@@ -663,6 +713,24 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         generic,
         data,
         made_for,
+    })
+}
+
+/// The types that are named in a signature, by their numbers.
+fn arguments(signature: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || loop {
+        let first = *signature.get(at)?;
+        at += 1;
+        if !matches!(first, 0x11 | 0x12) {
+            continue;
+        }
+        let (length, kind) = signature.get(at..).and_then(compressed)?;
+        at += length;
+        // Tag 1 is a type of another assembly.
+        if kind & 3 == 1 {
+            return Some(TYPE | (kind >> 2) as u32);
+        }
     })
 }
 
@@ -686,6 +754,8 @@ enum Step {
     Text(u32),
     /// Another method is called, or passed on.
     Member(u32),
+    /// `typeof(MD5CryptoServiceProvider)`
+    Type(u32),
     /// A variable of the method is read, or set.
     Load(usize),
     Store(usize),
@@ -723,6 +793,7 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
         0x1f => (1, Step::Number((*code.get(operand)? as i8).into())),
         0x20 => (4, Step::Number(u32_at(code, operand)? as u32 as i32)),
         0x28 | 0x6f | 0x73 => (4, Step::Member(u32_at(code, operand)? as u32)),
+        0xd0 => (4, Step::Type(u32_at(code, operand)? as u32)),
         0x72 => (4, Step::Text(u32_at(code, operand)? as u32)),
         0x06..=0x09 => (0, Step::Load(usize::from(opcode) - 0x06)),
         0x0a..=0x0d => (0, Step::Store(usize::from(opcode) - 0x0a)),
@@ -730,9 +801,7 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
         0x13 => (1, Step::Store((*code.get(operand)?).into())),
         0x0e..=0x10 | 0x12 | 0x2b..=0x37 | 0xde => (1, Step::Other),
         0x22 | 0x27 | 0x29 | 0x38..=0x44 | 0x70 | 0x71 | 0x74 | 0x75 | 0x79 => (4, Step::Other),
-        0x7b..=0x81 | 0x8c | 0x8d | 0x8f | 0xa3..=0xa5 | 0xc2 | 0xc6 | 0xd0 | 0xdd => {
-            (4, Step::Other)
-        }
+        0x7b..=0x81 | 0x8c | 0x8d | 0x8f | 0xa3..=0xa5 | 0xc2 | 0xc6 | 0xdd => (4, Step::Other),
         0x21 | 0x23 => (8, Step::Other),
         0x45 => (
             u32_at(code, operand)?.checked_mul(4)?.checked_add(4)?,
@@ -922,6 +991,21 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
             }
             match step {
+                Step::Member(token) => {
+                    for kind in assembly.given.get(&token).into_iter().flatten() {
+                        file.budget.spend(kind.len()).ok_or(SPENT)?;
+                        reader.names(kind);
+                    }
+                }
+                Step::Type(token) => {
+                    if let Some(kind) = assembly.makeable.get(&token) {
+                        file.budget.spend(kind.len()).ok_or(SPENT)?;
+                        reader.names(kind);
+                    }
+                }
+                _ => {}
+            }
+            match step {
                 Step::Text(token) => {
                     text = assembly.text(token);
                     if let Some(text) = &text {
@@ -1087,6 +1171,14 @@ const NEUTRAL: &[&str] = &[
     "ToBase64Transform",
 ];
 
+/// The algorithm of a type of .NET that can be made by its name alone.
+fn by_type(kind: &str) -> Option<Algorithm> {
+    let at = api::API.by_path.get(&*format!("{CRYPTOGRAPHY}.{kind}"))?;
+    let of = &api::API.types[*at];
+    let is_whole = of.members.contains_key(".ctor") && !NEUTRAL.contains(&kind);
+    algorithm(kind, ".ctor").filter(|_| is_whole)
+}
+
 /// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
     into: &'a mut Cryptography,
@@ -1112,8 +1204,23 @@ impl Reader<'_> {
         self.into.found_checked(found.checks, place);
     }
 
-    /// A text can be an address that stands for an algorithm.
+    /// A type that is named for others to make one: `typeof(MD5CryptoServiceProvider)`.
+    fn names(&mut self, kind: &str) {
+        if let Some(algorithm) = by_type(kind) {
+            let mut place = self.place.clone();
+            place.symbol = kind.to_owned();
+            self.into.found(algorithm, None, place);
+        }
+    }
+
+    /// A text can be an address that stands for an algorithm, or a type by its whole
+    /// name: `Type.GetType("System.Security.Cryptography.MD5CryptoServiceProvider")`.
     fn says(&mut self, text: &str) {
+        let kind = text.strip_prefix(CRYPTOGRAPHY);
+        if let Some(kind) = kind.and_then(|kind| kind.strip_prefix('.')) {
+            let end = kind.find(',').unwrap_or(kind.len());
+            self.names(kind[..end].trim_end());
+        }
         if let Some(algorithm) = of_xml(text) {
             let mut place = self.place.clone();
             place.symbol = text.to_owned();

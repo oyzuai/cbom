@@ -61,6 +61,8 @@ pub(super) struct Kind {
     pub bases: Vec<Written>,
     /// It says itself how it is made.
     pub has_constructor: bool,
+    /// The token of its name.
+    pub at: usize,
 }
 
 pub(super) struct Field {
@@ -705,6 +707,7 @@ impl Parser<'_> {
             form,
             bases,
             has_constructor: false,
+            at: self.at.saturating_sub(1),
         });
         self.unit.kinds.len() as u32 - 1
     }
