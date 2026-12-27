@@ -863,6 +863,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let algorithm = rust::algorithm(name).expect("marks have known names");
         into.found(algorithm, None, place);
     }
+    let mut library_gaps = libraries::Gaps::default();
     for method in &assembly.methods {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
@@ -877,6 +878,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let caller = method.caller();
         let mut reader = Reader {
             into,
+            library_gaps: &mut library_gaps,
             place: Occurrence {
                 evidence,
                 location: file.path.to_owned(),
@@ -952,6 +954,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             };
         }
     }
+    library_gaps.report(into, file.path);
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
     if openings.is_handed {
         into.missed(file.path, HANDED);
@@ -1096,6 +1099,7 @@ const NEUTRAL: &[&str] = &[
 /// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
     into: &'a mut Cryptography,
+    library_gaps: &'a mut libraries::Gaps,
     place: Occurrence,
     /// A curve is named before the key that uses it.
     curve: Option<&'static str>,
@@ -1133,6 +1137,10 @@ impl Reader<'_> {
     fn member(&mut self, member: &Member, number: Option<i32>, bits: i32, text: Option<&str>) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
         let class = libraries::class(namespace, kind);
+        let library = || {
+            libraries::catalog(namespace)
+                .or_else(|| class.and_then(|_| libraries::catalog(&format!("{namespace}.{kind}"))))
+        };
         if let Some(meaning) = class.and_then(|class| libraries::meaning(class, name)) {
             if let Some(algorithms) = meaning.algorithms() {
                 for algorithm in algorithms {
@@ -1140,9 +1148,10 @@ impl Reader<'_> {
                     place.symbol = format!("{kind}.{name}");
                     self.into.found(algorithm, function(name), place);
                 }
-            } else {
-                let reason = format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings");
-                self.into.missed(&self.place.location, reason);
+            } else if let Some(library) = library() {
+                self.library_gaps.add(library, || {
+                    format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings")
+                });
             }
             return;
         }
@@ -1267,11 +1276,10 @@ impl Reader<'_> {
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
                     self.unsure(member, "is not known");
                 }
-            } else if class.is_some() || libraries::known(namespace) {
-                self.into.missed(
-                    &self.place.location,
-                    libraries::reason(&format!("{namespace}.{kind}")),
-                );
+            } else if let Some(library) = library() {
+                self.library_gaps.add(library, || {
+                    libraries::reason(&format!("{namespace}.{kind}"))
+                });
             }
             return;
         };

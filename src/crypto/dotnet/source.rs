@@ -345,6 +345,9 @@ struct Follower<'a> {
     nodes: Vec<Vec<Node>>,
     /// The usings of each file.
     usings: Vec<Vec<&'a Using>>,
+    /// Libraries available in the file being read. The flag means a static import.
+    imported: BTreeMap<&'static str, bool>,
+    bound: RefCell<BTreeSet<&'static str>>,
     fields: HashMap<(Node, Word), At>,
     methods: HashMap<(Node, Word), Vec<At>>,
     extensions: HashMap<Word, Vec<At>>,
@@ -411,6 +414,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         below,
         nodes: Vec::new(),
         usings: Vec::new(),
+        imported: BTreeMap::new(),
+        bound: RefCell::default(),
         fields: HashMap::new(),
         methods: HashMap::new(),
         extensions: HashMap::new(),
@@ -431,7 +436,6 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     follower.addresses.get_mut().notes.is_on = is_started;
     follower.declare(&all.projects, &all.globals);
     let mut is_spent = vec![false; all.sources.len()];
-    follower.libraries(into);
     for step in [Follower::ciphers, Follower::uses] {
         for (at, source) in all.sources.iter().enumerate() {
             follower.budget.begin(source.unit.size());
@@ -466,46 +470,50 @@ fn place(
 
 impl<'a> Follower<'a> {
     /// An import names a dependency even when no call to it could be bound.
-    fn libraries(&self, into: &mut Cryptography) {
-        for (file, source) in self.files.iter().enumerate() {
-            self.budget.begin(source.unit.size());
-            self.is_deep.set(false);
-            for using in &self.usings[file] {
-                if self.budget.spend(4).is_none() {
-                    break;
+    fn libraries(&self, into: &mut Cryptography, file: usize) -> BTreeMap<&'static str, bool> {
+        let source = &self.files[file];
+        let mut imported = BTreeMap::new();
+        for using in &self.usings[file] {
+            if self.budget.spend(4).is_none() {
+                break;
+            }
+            let path = match using {
+                Using::Space(path) => {
+                    let Some(name) = self.path_name(path) else {
+                        continue;
+                    };
+                    if let Some(library) = libraries::catalog(&name) {
+                        imported.entry(library).or_insert(false);
+                        continue;
+                    }
+                    if !libraries::unlisted(&name) || self.space(ROOT, path).flatten().is_some() {
+                        continue;
+                    }
+                    name
                 }
-                let path = match using {
-                    Using::Space(path) => {
-                        let Some(name) = self.path_name(path) else {
-                            continue;
-                        };
-                        if !libraries::unlisted(&name)
-                            || libraries::known(&name)
-                            || self.space(ROOT, path).flatten().is_some()
-                        {
-                            continue;
+                Using::Static(written) | Using::Alias(_, written) => {
+                    let Some(name) = self.external_path(&written.path, false) else {
+                        continue;
+                    };
+                    let target = self.walk(file, ROOT, written, 0);
+                    if let Some(library) = libraries::catalog(&name) {
+                        if target.is_none_or(|node| {
+                            self.own(&self.type_of(node)).is_none() || !self.is_type(node)
+                        }) {
+                            let is_static = matches!(using, Using::Static(_));
+                            *imported.entry(library).or_insert(false) |= is_static;
                         }
-                        name
+                        continue;
                     }
-                    Using::Static(written) | Using::Alias(_, written) => {
-                        if self.walk(file, ROOT, written, 0).is_some() {
-                            continue;
-                        }
-                        let Some(name) = self.external_path(&written.path, false) else {
-                            continue;
-                        };
-                        name
+                    if target.is_some() {
+                        continue;
                     }
-                };
-                into.missed(&source.path, libraries::reason(&path));
-            }
-            if self.budget.is_spent() {
-                into.missed(&source.path, SPENT);
-            }
-            if self.is_deep.get() {
-                into.missed(&source.path, "has import names that are too long to read");
-            }
+                    name
+                }
+            };
+            into.missed(&source.path, libraries::reason(&path));
         }
+        imported
     }
 
     fn path_name(&self, path: &[Word]) -> Option<String> {
@@ -552,36 +560,36 @@ impl<'a> Follower<'a> {
         let [word] = path else {
             return self.external_path(path, false).map(Rc::from);
         };
-        if is_global || !self.words.text(*word).starts_with(char::is_uppercase) {
+        if is_global {
             return None;
         }
-        let mut namespace = None;
         for using in &self.usings[file] {
             self.budget.spend(4)?;
-            match using {
-                Using::Alias(alias, written) if alias == word => {
+            if let Using::Alias(alias, written) = using {
+                if alias == word {
                     return self.external_path(&written.path, false).map(Rc::from);
                 }
-                Using::Space(path) => {
-                    let Some(name) = self.path_name(path) else {
-                        continue;
-                    };
-                    if libraries::known(&name) {
-                        if namespace.as_ref().is_some_and(|other| other != &name) {
-                            return None;
-                        }
-                        namespace = Some(name);
-                    } else if !name.starts_with("System.") && name != "System" {
-                        // An ordinary type may be supplied by this import.
-                        return None;
-                    }
-                }
-                _ => {}
             }
         }
-        // The import proves the library is in scope. The simple name could
-        // still belong to a type supplied by the SDK.
-        namespace.map(Rc::from)
+        None
+    }
+
+    fn bind(&self, of: &Type) {
+        if self.imported.is_empty() || self.budget.spend(4).is_none() {
+            return;
+        }
+        if let Is::Known(known) = of.is {
+            self.bind_owner(known);
+        }
+        for argument in of.arguments.iter() {
+            self.bind(argument);
+        }
+    }
+
+    fn bind_owner(&self, known: usize) {
+        if let Some(library) = libraries::catalog(&API.types[known].path) {
+            self.bound.borrow_mut().insert(library);
+        }
     }
 
     fn unit(&self, file: usize) -> &'a Unit {
@@ -1206,6 +1214,32 @@ impl<'a> Follower<'a> {
 
     /// What the methods of a file use.
     fn uses(&mut self, into: &mut Cryptography, file: usize) {
+        self.bound.get_mut().clear();
+        self.imported = self.libraries(into, file);
+        let unit = self.unit(file);
+        if !self.imported.is_empty() {
+            for field in &unit.fields {
+                self.bind(&self.resolve(file, self.nodes[file][field.kind as usize], &field.of));
+            }
+            for method in &unit.methods {
+                let node = self.nodes[file][method.kind as usize];
+                for written in method.takes.iter().chain([&method.gives]) {
+                    self.bind(&self.resolve(file, node, written));
+                }
+            }
+        }
+        let mut gaps = libraries::Gaps::default();
+        self.read_uses(into, file, &mut gaps);
+        for library in self.imported.keys().copied() {
+            if !self.bound.borrow().contains(library) {
+                gaps.add(library, || libraries::reason(library));
+            }
+        }
+        gaps.report(into, &self.files[file].path);
+        self.imported.clear();
+    }
+
+    fn read_uses(&mut self, into: &mut Cryptography, file: usize, gaps: &mut libraries::Gaps) {
         let unit = self.unit(file);
         let path = &self.files[file].path;
         let code = &unit.code;
@@ -1263,6 +1297,7 @@ impl<'a> Follower<'a> {
             let caller = short(&format!("{symbol}.{name}"));
             let mut reader = Reader {
                 into,
+                library_gaps: gaps,
                 place: Occurrence {
                     evidence: Evidence::OwnCall,
                     location: path.clone(),
@@ -1301,6 +1336,7 @@ impl<'a> Follower<'a> {
             };
             let mut reader = Reader {
                 into,
+                library_gaps: gaps,
                 place: Occurrence {
                     evidence: Evidence::OwnCall,
                     location: path.clone(),
@@ -1416,7 +1452,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn resolve(&self, written: &Written) -> Type {
-        self.all.resolve(self.file, self.node, written)
+        let of = self.all.resolve(self.file, self.node, written);
+        self.all.bind(&of);
+        of
     }
 
     fn written(&self, is_whole: bool) -> Option<(Written, usize)> {
@@ -2323,7 +2361,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
                 self.function()
             }
-            What::Name(GLOBAL) if self.ahead(1) == What::Sign(SCOPE) => {
+            What::Name(_)
+                if self.ahead(1) == What::Sign(SCOPE) && self.code.root_alias(self.at) =>
+            {
                 self.at += 1;
                 Value {
                     space: Some(ROOT),
@@ -2824,6 +2864,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             node = self.all.places[node as usize].up;
         }
         let count = arguments.len();
+        if self.is(b'.')
+            && self
+                .at
+                .checked_sub(1)
+                .is_some_and(|at| self.code.root_alias(at))
+        {
+            return self.at_node(ROOT);
+        }
         if let Some(found) = self.all.find(self.file, self.node, name, count, 0) {
             return self.at_node(found);
         }
@@ -2871,12 +2919,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn at_node(&self, node: Node) -> Value {
         match self.all.is_type(node) {
-            true => Value {
-                is_type: true,
-                // It can have others in it.
-                space: Some(node),
-                ..Value::of(self.all.type_of(node))
-            },
+            true => {
+                let of = self.all.type_of(node);
+                self.all.bind(&of);
+                Value {
+                    is_type: true,
+                    // It can have others in it.
+                    space: Some(node),
+                    ..Value::of(of)
+                }
+            }
             false => Value {
                 space: Some(node),
                 ..Value::unknown()
@@ -3017,6 +3069,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.call(&Value::kind(of), name, types, line);
             }
         }
+        self.unresolved_imports(true);
         self.arguments(&[]);
         Value::unknown()
     }
@@ -3270,7 +3323,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let given = self.arguments(&[]);
             return Value::of(self.known(*extends, text, &given, line));
         }
-        if let Some(known) = all.known(of).filter(|known| API.types[*known].library) {
+        if let Some(known) = all
+            .known(of)
+            .filter(|known| libraries::known(&API.types[*known].path))
+        {
             let given = self.arguments(&[]);
             return Value::of(self.known(known, text, &given, line));
         }
@@ -3567,28 +3623,44 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         } else {
             self.all.external_path(&on.qualified, true)
         };
-        // A namespace can win lookup over an imported type of the same name.
-        let namespace = on.space.filter(|node| *node != ROOT && !on.is_type);
-        let imported = || {
-            let word = self.all.places[namespace? as usize].word;
-            self.all.unresolved(self.file, &[word], false)
-        };
-        let path = path
-            .map(Rc::from)
-            .or_else(|| on.of.external.clone())
-            .or_else(imported);
+        let path = path.as_deref().or(on.of.external.as_deref());
         let Some(path) = path else {
+            // A simple name could come from a known import or another reference.
+            let unknown_type = matches!(on.of.is, Is::Outside(word) if self.all.words.text(word).starts_with(char::is_uppercase));
+            if unknown_type || on.space.is_some_and(|node| node != ROOT && !on.is_type) {
+                self.unresolved_imports(false);
+            }
             return false;
         };
         reader.place.line = Some(line);
-        reader
-            .into
-            .missed(&reader.place.location, libraries::reason(&path));
+        if let Some(library) = libraries::catalog(path) {
+            reader.library_gaps.add(library, || libraries::reason(path));
+        } else {
+            reader
+                .into
+                .missed(&reader.place.location, libraries::reason(path));
+        }
         true
+    }
+
+    fn unresolved_imports(&mut self, static_only: bool) {
+        if let Some(reader) = &mut self.reader {
+            for (&library, &is_static) in &self.all.imported {
+                if self.all.budget.spend(4).is_none() {
+                    break;
+                }
+                if !static_only || is_static {
+                    reader
+                        .library_gaps
+                        .add(library, || libraries::reason(library));
+                }
+            }
+        }
     }
 
     /// Uses a member of .NET. Gives the type that it gives back.
     fn known(&mut self, of: usize, name: &str, given: &Given, line: u32) -> Type {
+        self.all.bind_owner(of);
         let mut kinds = API
             .line(of)
             .take(if name == ".ctor" { 1 } else { MAX_LINE });
@@ -3624,13 +3696,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let Some((at, overload)) = best.or(any) else {
-            if API.types[of].library {
+            if let Some(library) = libraries::catalog(&API.types[of].path) {
                 if let Some(reader) = &mut self.reader {
                     reader.place.line = Some(line);
-                    reader.into.missed(
-                        &reader.place.location,
-                        libraries::reason(&API.types[of].path),
-                    );
+                    reader
+                        .library_gaps
+                        .add(library, || libraries::reason(&API.types[of].path));
                 }
             }
             return Type::unknown();

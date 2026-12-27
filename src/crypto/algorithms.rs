@@ -195,6 +195,12 @@ const ALGORITHMS: &[Row] = &[
     ("SHA-512", "hash", Some("SHA-2"), Some("512")),
     ("SHA-512/224", "hash", Some("SHA-2"), Some("512/224")),
     ("SHA-512/256", "hash", Some("SHA-2"), Some("512/256")),
+    (
+        "SHA-512 (truncated to 256 bits)",
+        "hash",
+        Some("SHA-2"),
+        Some("512, truncated to 256 bits"),
+    ),
     ("SHA1PRNG", "drbg", None, None),
     // Which of them can't always be told.
     ("SHA-3", "hash", Some("SHA-3"), None),

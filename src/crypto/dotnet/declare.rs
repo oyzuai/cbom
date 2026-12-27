@@ -13,6 +13,7 @@ use crate::{
     crypto::{marks::Table, settings},
     Budget, SPENT,
 };
+use std::{collections::BTreeMap, ops::Range};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
 const MAX_TYPES: usize = 32;
@@ -147,6 +148,7 @@ pub(super) struct Unit {
 pub(super) struct Code {
     pub tokens: Vec<Token>,
     closes: Vec<u32>,
+    extern_roots: BTreeMap<Word, Vec<Range<usize>>>,
 }
 
 impl Code {
@@ -167,7 +169,11 @@ impl Code {
             }
         }
         match open.is_empty() {
-            true => Ok(Self { tokens, closes }),
+            true => Ok(Self {
+                tokens,
+                closes,
+                ..Self::default()
+            }),
             false => Err(NOT_WHOLE),
         }
     }
@@ -182,6 +188,22 @@ impl Code {
 
     pub fn is_word(&self, at: usize, word: Word) -> bool {
         self.what(at) == What::Name(word)
+    }
+
+    pub fn root_alias(&self, at: usize) -> bool {
+        let What::Name(word) = self.what(at) else {
+            return false;
+        };
+        if word == GLOBAL && self.is(at + 1, SCOPE) {
+            return true;
+        }
+        if !matches!(self.what(at + 1), What::Sign(SCOPE | b'.')) {
+            return false;
+        }
+        self.extern_roots.get(&word).is_some_and(|scopes| {
+            let after = scopes.partition_point(|scope| scope.start <= at);
+            after > 0 && scopes[after - 1].contains(&at)
+        })
     }
 
     pub fn line(&self, at: usize) -> u32 {
@@ -225,7 +247,7 @@ impl Code {
         if self.is(at, b'(') && is_whole {
             at = self.close(at) + 1;
         } else {
-            if self.is_word(at, GLOBAL) && self.is(at + 1, SCOPE) {
+            if self.root_alias(at) {
                 at += 2;
                 written.is_global = true;
             }
@@ -358,7 +380,7 @@ pub(super) fn declared(
         space: Vec::new(),
         marks: table.marks(),
     };
-    parser.spaces(0)?;
+    parser.spaces(0, parser.end())?;
     if parser.at < parser.code.tokens.len() {
         return Err(NOT_WHOLE);
     }
@@ -408,6 +430,12 @@ impl Unit {
     /// What it takes in memory.
     pub fn size(&self) -> usize {
         self.code.tokens.len() * (size_of::<Token>() + 4)
+            + self
+                .code
+                .extern_roots
+                .values()
+                .map(|ranges| 64 + size_of_val(ranges.as_slice()))
+                .sum::<usize>()
             + self.kinds.len() * 160
             + self.fields.len() * (size_of::<Field>() + 32)
             + self.methods.len() * (size_of::<Method>() + 128)
@@ -527,7 +555,7 @@ impl Parser<'_> {
     }
 
     /// Namespaces, and what is in them.
-    fn spaces(&mut self, depth: usize) -> Result<()> {
+    fn spaces(&mut self, depth: usize, end: usize) -> Result<()> {
         if depth > MAX_OUTER {
             return Err(NOT_WHOLE);
         }
@@ -540,6 +568,16 @@ impl Parser<'_> {
                 continue;
             }
             if self.is_word(EXTERN) && self.code.is_word(self.at + 1, ALIAS) {
+                if let Some(alias) = self
+                    .code
+                    .name(self.at + 2)
+                    .filter(|_| self.code.is(self.at + 3, b';'))
+                {
+                    let ranges = self.code.extern_roots.entry(alias).or_default();
+                    if ranges.last().is_none_or(|last| last.end <= self.at) {
+                        ranges.push(self.at + 4..end);
+                    }
+                }
                 self.finish();
                 continue;
             }
@@ -552,8 +590,9 @@ impl Parser<'_> {
                 let before = self.space.len();
                 self.space.extend(written.path);
                 if self.is(b'{') {
+                    let end = self.code.close(self.at);
                     self.at += 1;
-                    self.spaces(depth + 1)?;
+                    self.spaces(depth + 1, end)?;
                     self.at += 1;
                     self.space.truncate(before);
                 }

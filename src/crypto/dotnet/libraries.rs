@@ -1,8 +1,11 @@
 //! Versioned third-party .NET APIs shared by the source and assembly readers.
-use super::super::library_meanings::{matches, reveal, Class, Meaning, Rule};
+use super::super::{
+    library_meanings::{matches, reveal, Class, Meaning, Rule},
+    Cryptography,
+};
 use crate::turned;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::LazyLock,
 };
 
@@ -241,7 +244,8 @@ const CLASSES: &[Class] = &[
         &[
             rule!("BLAKE2b"; b"Blake2b_256", b"Blake2b_512"),
             rule!("SHA-256"; b"Sha256"),
-            rule!("SHA-512"; b"Sha512", b"Sha512_256"),
+            rule!("SHA-512"; b"Sha512"),
+            rule!("SHA-512 (truncated to 256 bits)"; b"Sha512_256"),
         ]
     ),
     class!(
@@ -433,12 +437,31 @@ pub(super) fn call_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub(super) fn known(path: &str) -> bool {
-    spaces().any(|prefix| {
-        path == prefix
+    catalog(path).is_some()
+}
+
+pub(super) fn catalog(path: &str) -> Option<&'static str> {
+    spaces().find(|prefix| {
+        path == *prefix
             || path
-                .strip_prefix(prefix)
+                .strip_prefix(*prefix)
                 .is_some_and(|tail| tail.starts_with('.'))
     })
+}
+
+#[derive(Default)]
+pub(super) struct Gaps(BTreeMap<&'static str, String>);
+
+impl Gaps {
+    pub fn add(&mut self, library: &'static str, reason: impl FnOnce() -> String) {
+        self.0.entry(library).or_insert_with(reason);
+    }
+
+    pub fn report(self, into: &mut Cryptography, path: &str) {
+        for reason in self.0.into_values() {
+            into.missed(path, reason);
+        }
+    }
 }
 
 pub(super) fn class(space: &str, kind: &str) -> Option<&'static Class> {
