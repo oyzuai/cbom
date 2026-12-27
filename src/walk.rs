@@ -127,6 +127,24 @@ pub fn bytes(
     })
 }
 
+/// The layer walk for an artifact already in memory.
+pub fn bytes_layers(
+    bytes: &[u8],
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+) -> Value {
+    let read = |walk: &mut Walk| {
+        walk.guarded(name, DAMAGED, |walk| {
+            walk.allow(bytes.len() as u64);
+            walk.stream(name, &mut Cursor::new(bytes), 0)
+        });
+        Ok(())
+    };
+    run_mode(name, Readers::Layered(detector), limits, read)
+        .unwrap_or_else(|| self::bytes(bytes, name, &mut [detector], limits))
+}
+
 fn run(
     name: &str,
     detectors: &mut [&mut dyn Detector],

@@ -71,7 +71,7 @@
   {
     "name": "containers",
     "runs": 15000,
-    "reads": ["image"],
+    "reads": ["image", "crypto/absorb"],
     "names": ["image.tar", "oci.tar"],
     "seeds": ["tests/corpus/built/image.tar.zst", "tests/corpus/built/image-layers.tar.zst"],
     "words": ["manifest.json", "index.json", "oci-layout", "blobs/sha256/", "layer.tar", ".wh.",
