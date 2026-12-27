@@ -15,7 +15,15 @@ const MAX_PARTS: usize = 1024;
 const TABLE: (u64, u64) = (446, 512);
 
 pub fn is_divided(disk: &dyn Disk) -> bool {
-    has(disk, 512, b"EFI PART") || has(disk, 4096, b"EFI PART") || !old(disk).is_empty()
+    has(disk, 512, b"EFI PART")
+        || has(disk, 4096, b"EFI PART")
+        || is_apple(disk)
+        || !old(disk).is_empty()
+}
+
+/// That of old Macs, which many disk images still have.
+fn is_apple(disk: &dyn Disk) -> bool {
+    has(disk, 0, b"ER") && has(disk, 512, b"PM\0\0")
 }
 
 /// Kind, start and size of each part, in sectors, if this is a table.
@@ -69,6 +77,9 @@ fn find(disk: &dyn Disk, meter: &Meter, places: &mut Places) -> io::Result<()> {
         }
         return Ok(());
     }
+    if is_apple(disk) {
+        return apple(disk, places);
+    }
     for (kind, start, size) in old(disk) {
         match kind {
             // One that is divided again, as a chain.
@@ -76,6 +87,34 @@ fn find(disk: &dyn Disk, meter: &Meter, places: &mut Places) -> io::Result<()> {
             // Only says that there is a table of the new kind.
             0xee => {}
             _ => places.parts.push((start * 512, size * 512)),
+        }
+    }
+    Ok(())
+}
+
+fn apple(disk: &dyn Disk, places: &mut Places) -> io::Result<()> {
+    /// What is said in the sector of each part. The rest is filled up.
+    const ENTRY: u64 = 136;
+    let big = |entry: &[u8], at| u64::from(u32_at(entry, at).swap_bytes());
+    let first: [u8; 512] = array(disk, 512)?;
+    let count = big(&first, 4);
+    if count > MAX_PARTS as u64 {
+        return Err(damaged());
+    }
+    // Up to how many drivers there are, which are in parts of their own.
+    places.tables.push((0, 18));
+    for index in 0..count {
+        let at = 512 * (index + 1);
+        let entry: [u8; ENTRY as usize] = array(disk, at)?;
+        if !entry.starts_with(b"PM") {
+            return Err(damaged());
+        }
+        places.tables.push((at, at + ENTRY));
+        let kind = entry[48..80].split(|byte| *byte == 0).next();
+        // The table itself, and what is free.
+        if !matches!(kind, Some(b"Apple_partition_map" | b"Apple_Free")) {
+            let place = (512 * big(&entry, 8), 512 * big(&entry, 12));
+            places.parts.push(place);
         }
     }
     Ok(())

@@ -198,6 +198,11 @@ impl Links {
             path.len() > made.len()
                 && (1..=made.len()).all(|at| path[at] == self.below(path[at - 1], made[at - 1]))
         };
-        path.len() == 1 || self.there.contains(&path[path.len() - 1]) || MADE.iter().any(is_made)
+        // A disk image for a Mac has this link, to drop the app on.
+        let is_apps = path.len() == 2 && path[1] == self.below(path[0], "Applications");
+        path.len() == 1
+            || is_apps
+            || self.there.contains(&path[path.len() - 1])
+            || MADE.iter().any(is_made)
     }
 }

@@ -15,7 +15,7 @@ use crate::{
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
-        program, rpm, Meter,
+        dmg, program, rpm, Meter,
     },
     Budget, Detector, File, State, SPENT,
 };
@@ -123,6 +123,7 @@ fn run(
         limits,
         left: &left,
         held: 0,
+        doubts: 0,
         files: 0,
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
@@ -144,6 +145,8 @@ struct Walk<'a, 'b> {
     /// How many more bytes may be read.
     left: &'a Cell<u64>,
     held: u64,
+    /// The bits of what nothing can check, in all of it.
+    doubts: u64,
     files: usize,
     budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
@@ -156,6 +159,9 @@ struct Walk<'a, 'b> {
 
 /// Counts what comes through against what may still be read. It fails at the
 /// limit: ending there would look like the end of the file.
+/// A private key in a file takes 48 bytes or more.
+const MAX_DOUBTS: u64 = 32 * 8;
+
 struct Metered<'a, R> {
     input: R,
     left: &'a Cell<u64>,
@@ -276,6 +282,11 @@ impl unpack::Out for Files<'_, '_, '_> {
 
     fn memory(&self) -> u64 {
         self.walk.limits.held.saturating_sub(self.walk.held)
+    }
+
+    fn doubt(&mut self, bits: u64) -> bool {
+        self.walk.doubts = self.walk.doubts.saturating_add(bits);
+        self.walk.doubts <= MAX_DOUBTS
     }
 }
 
@@ -419,7 +430,9 @@ impl Walk<'_, '_> {
                 (&mut file).take(HEAD).read_to_end(&mut head)?;
                 let inside = walk.contents.inside;
                 // The image of a disk can be larger than memory.
-                if !is_stream(&head) && walk.image(name, &OnDisk::new(file.try_clone()?)?, 0)? {
+                let disk = OnDisk::new(file.try_clone()?)?;
+                let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
+                if is_image && walk.image(name, &disk, 0)? {
                     // The digest of the artifact itself is known already.
                     let mut digest = None;
                     if walk.contents.inside > inside && !root.is_file() {
@@ -492,38 +505,84 @@ impl Walk<'_, '_> {
             input.stop();
         }
         let mut whole = Cursor::new(head.clone()).chain(input);
-        if let Some(kind) = compress::kind(&head) {
+        if dmg::may_begin(&head) {
+            let mut bytes = Vec::new();
+            let most = self.room();
+            (&mut whole).take(most).read_to_end(&mut bytes)?;
+            self.held += bytes.len() as u64;
+            let read = if dmg::is_dmg(&&bytes[..]) {
+                self.files += 1;
+                let read = self.image(path, &&bytes[..], depth).map(|_| ());
+                if !is_stream(&head) {
+                    let digest = contents::sha256(&bytes);
+                    self.contents.add(path, Content::new(digest, false));
+                }
+                read
+            } else if archive::ends(&bytes)
+                .last()
+                .is_some_and(|end| archive::is_last(&bytes, *end))
+            {
+                self.files += 1;
+                self.whole(path, &bytes, depth);
+                Ok(())
+            } else {
+                self.sequence(path, &head, Cursor::new(&bytes).chain(whole), depth)
+            };
+            self.held -= bytes.len() as u64;
+            return read;
+        }
+        self.sequence(path, &head, whole, depth)
+    }
+
+    /// How much more can be read at once.
+    fn room(&self) -> u64 {
+        let held = self.limits.held.saturating_sub(self.held);
+        self.limits.file.min(held)
+    }
+
+    /// What begins like this, from one end to the other if it can be.
+    fn sequence(
+        &mut self,
+        path: &str,
+        head: &[u8],
+        mut whole: impl Read,
+        depth: usize,
+    ) -> io::Result<()> {
+        if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held);
             let meter = Meter::new(&self.budget);
-            let Some(mut inner) = compress::open(kind, &head, whole, memory, &meter) else {
+            let Some(mut inner) = compress::open(kind, head, whole, memory, &meter) else {
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
-            let needs = compress::needs(kind, &head);
+            inner = inner.with_aside();
+            let needs = compress::needs(kind, head);
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
             self.held += needs;
             let read = self.stream(path, &mut inner, depth + 1);
+            let aside = inner.aside();
             let rest = inner.rest();
             self.held -= needs;
+            unpack::aside(&aside, path, &mut Files::new(self, path, depth));
             read?;
             if let Some(mut rest) = rest? {
                 self.inner(path, unpack::BEHIND, None, &mut rest, depth);
             }
             return Ok(());
         }
-        if let Some(reason) = unpack::unknown(&head) {
+        if let Some(reason) = unpack::unknown(head) {
             self.unread(path, reason);
             return Ok(());
         }
         let reads = [
-            (rpm::is_rpm(&head), rpm::read as Unpack),
-            (cpio::is_cpio(&head), cpio::read),
+            (rpm::is_rpm(head), rpm::read as Unpack),
+            (cpio::is_cpio(head), cpio::read),
         ];
         if let Some((_, read)) = reads.iter().find(|(is, _)| *is) {
             self.files += 1;
             return read(&mut whole, &mut Files::new(self, path, depth));
         }
-        if archive::is_tar(&head) {
+        if archive::is_tar(head) {
             self.files += 1;
             self.images.archive(path);
             return archive::tar(&mut whole, &mut |name, entry| match entry {
@@ -544,10 +603,7 @@ impl Walk<'_, '_> {
                 self.inner(path, name, None, entry, depth);
             });
         }
-        let most = self
-            .limits
-            .file
-            .min(self.limits.held.saturating_sub(self.held));
+        let most = self.room();
         let bytes = read_whole(&mut whole, most + 1)?;
         self.files += 1;
         if bytes.len() as u64 > most {
