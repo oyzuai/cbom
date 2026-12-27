@@ -1949,6 +1949,88 @@ fn chrome_p256_notes_group_a_bundle_and_qualify_an_unseen_issuer() {
         .all(|result| result["ruleId"] != "chrome-p256-plan"));
 }
 
+#[test]
+fn chrome_p256_accepts_an_empty_authority_key_identifier() {
+    let answer = scan("chrome-p256/empty-identifier.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert_eq!(cert["chrome_p256_plan"], json!(["server-key"]));
+}
+
+#[test]
+fn chrome_p256_extension_coverage_requires_a_possible_role() {
+    let answer = scan("chrome-p256/rsa-inventory.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert!(cert["chrome_p256_plan"].is_null());
+}
+
+#[test]
+fn chrome_p256_sarif_describes_possible_server_certificates() {
+    let name = "chrome-p256/self.der";
+    let answer = scan(name, false);
+    let log = sarif::log(&[Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    let note = results
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert!(text(&note["message"]["text"])
+        .contains("certificates with P-256 keys that may be a server's"));
+}
+
+#[test]
+fn chrome_p256_sarif_notes_follow_findings_at_the_result_limit() {
+    let cert = json!({"findings": {"cryptography": [{
+        "kind": "certificate", "name": "CA", "fingerprint": "cert",
+        "chrome_p256_plan": ["authority"], "chrome_p256_ca_key": "key",
+        "occurrences": [{"location": "first.der", "evidence": "certificate"}]
+    }]}});
+    let finding = json!({"kind": "protocol", "name": "TLS",
+        "occurrences": [{"location": "second", "symbol": "connect",
+                         "evidence": "own-call", "certificate_check": "off"}]});
+    let ordinary = json!({"findings": {"cryptography": vec![finding; 25_000]}});
+    let log = sarif::log(&[
+        Artifact {
+            name: "first.der",
+            sha256: None,
+            is_source: false,
+            answer: &cert,
+        },
+        Artifact {
+            name: "second",
+            sha256: None,
+            is_source: false,
+            answer: &ordinary,
+        },
+    ]);
+    let run = &log["runs"][0];
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 25_000);
+    assert_eq!(results[0]["ruleId"], "certificate/CA");
+    assert!(results[1..]
+        .iter()
+        .all(|result| result["ruleId"] == "protocol/TLS"));
+    let notifications = run["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        notifications.last().unwrap()["message"]["text"],
+        "2 more places are not in this list, which is full."
+    );
+}
+
 /// What the TLS of a script offers is up to the Node.js that is there with it.
 #[test]
 fn tls_of_a_script_goes_by_its_node() {

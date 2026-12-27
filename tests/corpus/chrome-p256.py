@@ -39,6 +39,15 @@ authorityKeyIdentifier = keyid:always
 basicConstraints = critical,CA:FALSE
 extendedKeyUsage = emailProtection
 authorityKeyIdentifier = keyid:always
+[empty-identifier]
+basicConstraints = critical,CA:FALSE
+2.5.29.35 = DER:30:00
+[rsa-inventory]
+basicConstraints = critical,CA:FALSE
+2.5.29.35 = DER:30:03:80:7F:01
+[self]
+basicConstraints = CA:FALSE
+extendedKeyUsage = serverAuth
 """
 
 
@@ -60,9 +69,12 @@ def generate(work):
         ("code", "code.example", "prime256v1"),
         ("mail", "mail.example", "prime256v1"),
         ("self", "self.example", "prime256v1"),
+        ("empty-identifier", "empty-identifier.example", "prime256v1"),
+        ("rsa-inventory", "rsa-inventory.example", None),
     ]:
-        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", f"ec_paramgen_curve:{curve}",
-                "-out", f"{name}.key")
+        algorithm = (["EC", "-pkeyopt", f"ec_paramgen_curve:{curve}"] if curve
+                     else ["RSA", "-pkeyopt", "rsa_keygen_bits:2048"])
+        openssl("genpkey", "-algorithm", *algorithm, "-out", f"{name}.key")
         openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={subject}",
                 "-out", f"{name}.csr")
 
@@ -76,15 +88,11 @@ def generate(work):
         ("clean", "clean", "parent", "server"),
         ("code", "code", "root", "code"),
         ("mail", "mail", "root", "mail"),
-        ("self", "self", "self", "server"),
+        ("self", "self", "self", "self"),
+        ("empty-identifier", "empty-identifier", "parent", "empty-identifier"),
+        ("rsa-inventory", "rsa-inventory", "rsa-inventory", "rsa-inventory"),
     ]:
         signing = ["-selfsign"] if request == issuer else ["-cert", f"{issuer}.pem"]
-        if name == "self":
-            # There is no issuing CA or authority key identifier on this certificate.
-            config = CONFIG.replace("[code]", "[self]\nbasicConstraints = CA:FALSE\n"
-                                    "extendedKeyUsage = serverAuth\n[code]")
-            (work / "config.cnf").write_text(config, encoding="ascii")
-            usage = "self"
         openssl("ca", "-batch", "-config", "config.cnf", "-notext", *signing,
                 "-keyfile", f"{issuer}.key", "-in", f"{request}.csr", "-out", f"{name}.pem",
                 "-extensions", usage, "-startdate", "20260101000000Z",
