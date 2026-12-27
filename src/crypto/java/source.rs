@@ -3573,23 +3573,18 @@ impl<'a> Follower<'a> {
     ) -> Option<(Name, Name)> {
         self.budget.spend(2)?;
         let known = &self.known[file];
-        if known.fields[id as usize].is_some() {
+        // Local fields and imported or qualified types already have a binding.
+        if known.fields[id as usize].is_some() || matches!(known.kinds[id as usize], Kind::Class(_))
+        {
             return None;
         }
         let (class, name) = match self.unit(file).node(id) {
-            // A qualified nested type is not a field of its enclosing type.
-            Node::Field(_, _) if matches!(known.kinds[id as usize], Kind::Class(_)) => return None,
             Node::Field(on, name) => match known.kinds[on as usize] {
                 Kind::Class(class) => (class, name),
                 _ => return None,
             },
             // From `import static …SignatureAlgorithm.HS256`.
-            Node::Name(name) => self.imported_field(
-                program,
-                file,
-                name,
-                !is_qualifier && !matches!(known.kinds[id as usize], Kind::Class(_)),
-            )?,
+            Node::Name(name) => self.imported_field(program, file, name, !is_qualifier)?,
             _ => return None,
         };
         let is_outside = !self.all.classes.contains_key(&class);
