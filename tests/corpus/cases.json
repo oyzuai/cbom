@@ -40,6 +40,13 @@
       {"name": "scrypt", "kind": "password"},
       {"name": "bcrypt", "kind": "password"}
     ],
+    "stretch-rust-source": [
+      {"name": "bcrypt", "kind": "password", "evidence": "source"},
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"},
+      {"name": "scrypt", "kind": "password", "evidence": "source"},
+      {"name": "Argon2", "kind": "password", "evidence": "source"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3500,6 +3507,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-rust-source.zip",
+      "stack": "Rust",
+      "shape": "Source with password stretching calls and parameter constructors",
+      "planted": ["stretch-rust-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-rust-clean-source.zip",
+      "stack": "Rust",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-ruby.zip",
       "stack": "Ruby",

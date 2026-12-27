@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – |
+| Rust | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – |
 | Ruby | Source with OpenSSL KDF arguments and bcrypt cost | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – |
 | Ruby | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – |
 | PHP | Source with bcrypt and Argon2 work options | Yes | – | – | – | – | 2 of 2 | – | – | – |

@@ -168,3 +168,19 @@ def keys(word, material, configured)
 end
 """})
 archive("stretch-ruby-clean", {"derive.rb": "def count_words(word)\n  word.size\nend\n"})
+
+archive("stretch-rust-source", {"src/lib.rs": """\
+use bcrypt::hash as make;
+use pbkdf2::pbkdf2_hmac;
+use sha2::Sha256;
+
+const COUNT: u32 = 10_000;
+pub fn keys(word: &[u8], material: &[u8], configured: u32) {
+    let _ = make(word, 10);
+    let _ = pbkdf2_hmac::<Sha256>(word, material, COUNT, &mut [0; 32]);
+    let _ = pbkdf2_hmac::<Sha256>(word, material, configured, &mut [0; 32]);
+    let _ = scrypt::Params::new(16, 8, 2);
+    let _ = argon2::Params::new(1 << 16, 3, 4, None);
+}
+"""})
+archive("stretch-rust-clean-source", {"src/lib.rs": "pub fn count() -> u32 { 10_000 }\n"})

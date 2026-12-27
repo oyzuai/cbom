@@ -326,3 +326,33 @@ fn ruby_reads_positional_and_keyword_work_parameters() {
     assert_eq!(work("scrypt", 0), json!({"n": 65536, "r": 8, "p": 2}));
     assert_eq!(work("bcrypt", 0), json!({"cost": 10}));
 }
+
+#[test]
+fn rust_reads_resolved_password_calls_and_parameter_constructors() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/stretch-rust-source.zip"),
+        "stretch-rust-source.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let all = |name| -> Vec<Value> {
+        occurrences(&answer, name)
+            .iter()
+            .filter_map(|place| place.get("password_stretching"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(all("bcrypt"), [json!({"cost": 10})]);
+    assert_eq!(
+        all("PBKDF2"),
+        [
+            json!({"iterations": 10000}),
+            json!({"iterations": "chosen when it runs"})
+        ]
+    );
+    assert_eq!(all("scrypt"), [json!({"n": 65536, "r": 8, "p": 2})]);
+    assert_eq!(
+        all("Argon2"),
+        [json!({"memory-kib": 65536, "passes": 3, "lanes": 4})]
+    );
+}

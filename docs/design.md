@@ -146,6 +146,10 @@ it is, and has a reader for each:
   around a module (see below).
 - *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
   for, and most releases have none (see below).
+  The Rust source reader takes work factors from known PBKDF2 and bcrypt
+  calls and from scrypt and Argon2 parameter constructors. A single literal
+  shift and a numeric constant in the same file can supply an argument.
+  A builder or wrapper that the source reader can't follow leaves the value open.
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
