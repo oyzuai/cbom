@@ -344,14 +344,15 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
-- OpenSSL, mbedTLS and rustls can leave the check of certificates out, and that is told
-  where it is written (#46). A client with OpenSSL that never asks for the check has none
-  either, and that isn't told.
+- In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
+  mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
+  (#46). A client with OpenSSL that never asks for the check has none either, and that
+  isn't told.
 - That the check is off isn't told in Java source if the code of the check is in a
   variable or in another method (#111).
 - nginx and Apache don't check the certificate of a server behind them unless they are
-  told to. That is only listed where `proxy_ssl_verify off` or `SSLProxyVerify none`
-  is written (#46).
+  told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
+  `none` or `optional_no_ca`, is written (#46).
 - In C and C++ source, a call can be taken for a declaration if the braces of its
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't

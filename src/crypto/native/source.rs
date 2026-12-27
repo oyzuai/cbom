@@ -1231,6 +1231,15 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
+    /// The word before the `::` that is before a word, if there is one.
+    fn scope(&self, at: usize) -> &str {
+        let before = at.checked_sub(3).map(|at| &self.all[at].kind);
+        match before {
+            Some(Word(word)) if self.is_inside(at) => word,
+            _ => "",
+        }
+    }
+
     /// Whether a word is behind `::`.
     fn is_inside(&self, at: usize) -> bool {
         at >= 2
@@ -1283,16 +1292,24 @@ impl<'a> Reader<'a, '_> {
             is_unclear |= !is_off && !callback.iter().all(is_none);
         }
         if takes_function(&place.symbol) {
+            // Boost brings one that compares the name of the server.
+            let is_known = |value: &Value| {
+                matches!(
+                    value,
+                    Value::Name("host_name_verification" | "rfc2818_verification")
+                )
+            };
+            let given = values.iter().find(|value| !matches!(value, Value::Or));
             is_off = false;
-            is_unclear = !values.iter().all(is_none);
+            is_unclear = !given.is_some_and(is_known) && !values.iter().all(is_none);
         }
         let (client, server) = match self.ends {
             Some(ends) => ends,
             None => {
-                let has = |is: fn(&str, bool) -> bool| {
+                let has = |is: fn(&str, &str) -> bool| {
                     let mut all = self.all.iter().enumerate();
                     all.any(|(at, token)| match token.kind {
-                        Word(word) => is(word, self.is_inside(at)),
+                        Word(word) => is(word, self.scope(at)),
                         _ => false,
                     })
                 };
@@ -1461,6 +1478,7 @@ fn unchecked(word: &str) -> Option<(usize, Checks)> {
         | "wolfSSL_CTX_set_verify"
         | "wolfSSL_set_verify"
         | "mbedtls_ssl_conf_authmode" => (1, Checks::Off),
+        "set_verify_callback" => (0, Checks::Off),
         word if takes_function(word) => (1, Checks::Off),
         // Boost and Asio, Qt, cpr, cpp-httplib.
         "set_verify_mode"
@@ -1481,10 +1499,11 @@ fn takes_function(word: &str) -> bool {
             | "wolfSSL_CTX_set_cert_verify_callback"
             | "mbedtls_ssl_conf_verify"
             | "mbedtls_ssl_set_verify"
+            | "set_verify_callback"
     )
 }
 
-fn is_client(word: &str, _: bool) -> bool {
+fn is_client(word: &str, _: &str) -> bool {
     const ENDS: &[&str] = &["_client_method", "_client", "SSL_connect", "_IS_CLIENT"];
     const WORDS: &[&str] = &[
         "BIO_new_ssl_connect",
@@ -1498,16 +1517,16 @@ fn is_client(word: &str, _: bool) -> bool {
 
 /// Only by the words of the libraries: `upstream_server` can be whom a client talks to.
 /// Those of Boost are `context::tls_server` and `stream_base::server`.
-fn is_server(word: &str, is_inside: bool) -> bool {
+fn is_server(word: &str, scope: &str) -> bool {
     const ENDS: &[&str] = &["SSL_accept", "_SSL_IS_SERVER"];
     const WORDS: &[&str] = &["SSL_set_accept_state", "SSLServer", "startServerEncryption"];
     ENDS.iter().any(|end| word.ends_with(end))
         || WORDS.contains(&word)
         || word.ends_with("_server_method") && (word.contains("TLS") || word.contains("SSL"))
-        || is_inside
-            && (word == "server"
-                || word.ends_with("_server")
-                    && (word.starts_with("tls") || word.starts_with("ssl")))
+        || word == "server" && scope.starts_with("stream")
+        || !scope.is_empty()
+            && word.ends_with("_server")
+            && (word.starts_with("tls") || word.starts_with("ssl"))
 }
 
 /// What an option of libcurl is about.

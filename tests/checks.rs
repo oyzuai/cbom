@@ -1442,6 +1442,22 @@ fn other_libraries_in_c() {
                 "none",
             ),
             (
+                "enum class Role { client, server }; void f(Role r) { if (r == Role::server) return; ctx.set_verify_mode(ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "namespace ssl = boost::asio::ssl; void f(ssl::context &ctx) { ctx.set_verify_mode(ssl::verify_peer); ctx.set_verify_callback([](bool, ssl::verify_context&) { return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_callback([](bool, boost::asio::ssl::verify_context&) { return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_callback(boost::asio::ssl::host_name_verification(\"example.org\")); }",
+                "none",
+            ),
+            (
                 "void f(QSslSocket *s, QString backend_server) { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
                 "off",
             ),
