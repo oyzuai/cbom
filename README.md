@@ -60,8 +60,11 @@ jsch-2.28.10.jar: read in part, 50 findings
 `cbom.json` has all 50. Here are a few of them, old and new:
 
 ```console
-$ jq -r '.components[] | select(.cryptoProperties and (.name | test("MD5|RC4|3DES-CBC|X25519|ML-KEM")))
-    | [.name, .evidence.occurrences[0].additionalContext] | @tsv' cbom.json | expand -t 12
+$ jq -r '.components[]
+    | select(.cryptoProperties)
+    | select(.name | test("MD5|RC4|3DES-CBC|X25519|ML-KEM"))
+    | [.name, .evidence.occurrences[0].additionalContext]
+    | @tsv' cbom.json | expand -t 12
 3DES-CBC    own-call from com.jcraft.jsch.jce.TripleDESCBC.init
 HMAC-MD5    own-call from com.jcraft.jsch.jce.HMACMD5.<init>
 MD5         own-call from com.jcraft.jsch.jce.MD5.init
@@ -87,7 +90,7 @@ oyzu-cbom scan --format sarif --output crypto.sarif ./server
 
 ## What it reads
 
-| | |
+| Kind | Formats |
 | --- | --- |
 | **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java, .NET and .NET Framework, WebAssembly, Flutter |
 | **Scripts and bundles** | JavaScript and TypeScript, also minified, Electron, Bun and Deno; Python; PHP; Ruby; Perl; Lua; shell; PowerShell; SQL |
@@ -150,10 +153,10 @@ dependencies in an SBOM, and works best on a full checkout that it can build.
 
 ## Documentation
 
-| | |
+| Page | What is in it |
 | --- | --- |
 | [Reading the output](docs/output.md) | What each word and property in a CBOM means |
-| [Coverage](COVERAGE.md) | What is found in each kind of artifact, and every known gap |
+| [Coverage](COVERAGE.md) | What is found in each kind of artifact, and where the gaps are |
 | [How it works](docs/design.md) | How artifacts are unpacked and read, and the limits that keep it safe |
 | [Settings and scripts](docs/settings.md) | How configuration files are read |
 | [Source and builds](docs/source.md) | How source is matched to what ships |
