@@ -357,8 +357,24 @@ class Workflows(unittest.TestCase):
         for name, text in self.files.items():
             for word in ("pull_request_target", "secrets.", "actions/cache"):
                 self.assertNotIn(word, text, name)
-            if name != "guard.yml":
+            if name not in ("guard.yml", "ai-review.yml"):
                 self.assertNotIn("workflow_run", text, name)
+
+    def test_ai_review_uses_main_and_splits_permissions(self):
+        text = self.files["ai-review.yml"]
+        self.assertIn("    workflows: [Contribution]\n    types: [completed]", text)
+        self.assertIn("\npermissions: {}\n", text)
+        jobs = dict(re.findall(r"(?ms)^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", text.split("\njobs:\n")[1]))
+        self.assertEqual(set(jobs), {"read", "ask", "say", "private"})
+        for name, job in jobs.items():
+            self.assertIn("github.event.repository.private != true", job)
+            self.assertIn("github.ref == 'refs/heads/main'", job)
+            self.assertEqual(job.count("uses: actions/checkout@"), 1)
+            self.assertIn("          ref: ${{ github.sha }}\n          persist-credentials: false\n", job)
+            self.assertNotRegex(job, r"(?m)^\s+(?:repository|submodules|lfs):")
+            writes = set(re.findall(r"(?m)^      ([-a-z]+): write$", job))
+            self.assertEqual(writes, {"ask": {"id-token"}, "say": {"statuses"},
+                                      "private": {"security-events"}, "read": set()}[name])
 
     def test_guard_checks_out_only_main(self):
         text = self.files["guard.yml"]
