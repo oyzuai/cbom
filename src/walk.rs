@@ -24,7 +24,7 @@ use std::{
     cell::Cell,
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -80,6 +80,7 @@ const MORE: &str = "is an archive with something between or behind its files tha
 const MAX_PATH: usize = 4 << 10;
 /// The contents of a link are the path it leads to.
 const MAX_LINK: u64 = 4 << 10;
+const MAX_ARCHIVE_DEPTH: usize = 16;
 
 /// Show one artifact, a file or a folder, to the detectors. `name` begins every
 /// location in the answer.
@@ -114,9 +115,10 @@ pub fn bytes(
 fn run(
     name: &str,
     detectors: &mut [&mut dyn Detector],
-    limits: Limits,
+    mut limits: Limits,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Value {
+    limits.depth = limits.depth.min(MAX_ARCHIVE_DEPTH);
     let left = Cell::new(limits.total.min(FIRST_BYTES));
     let mut walk = Walk {
         detectors,
@@ -412,14 +414,30 @@ impl Walk<'_, '_> {
     /// An artifact is a file or a folder. A link isn't followed: what it leads
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
+        let mut pending = Vec::new();
+        self.top_entry(path, name, root, &mut pending)?;
+        while let Some((path, name)) = pending.pop() {
+            self.guarded(&name, "could not be read", |walk| {
+                walk.top_entry(&path, &name, root, &mut pending)
+            });
+        }
+        Ok(())
+    }
+
+    fn top_entry(
+        &mut self,
+        path: &Path,
+        name: &str,
+        root: &Path,
+        pending: &mut Vec<(PathBuf, String)>,
+    ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
             let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
             entries.sort_by_key(std::fs::DirEntry::file_name);
-            for entry in entries {
+            for entry in entries.into_iter().rev() {
                 let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
-                let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
-                self.guarded(&inner, "could not be read", read);
+                pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
             let mut file = open(path)?;
