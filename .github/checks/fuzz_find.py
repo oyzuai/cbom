@@ -34,6 +34,8 @@ BEGIN = "-----BEGIN CBOM FUZZING-----"
 END = "-----END CBOM FUZZING-----"
 SIZE = 400_000
 FRAME = SIZE + CMS_OVERHEAD
+# Every run takes about two minutes, and the last one begins before this.
+SECONDS = 12 * 60
 # The end of what the fuzzer said about each file.
 SAID = 3_000
 
@@ -65,10 +67,17 @@ def opened(log, key):
     return json.loads(unseal_bytes(frame[4:end], key))
 
 
-def look(run):
-    """What `fuzz/run.py quick` finds here."""
+def look(run, seconds=0):
+    """What `fuzz/run.py quick` finds here, or finds after some more tries in that time."""
+    until = monotonic() + seconds
+    # The job of the pull request had other variables. How much room they take plays a part
+    # in which files are tried, so each time it's a bit more.
+    os.environ.pop("CERTIFICATE", None)
+    size = 0
     with redirect_stdout(StringIO()) as said:
-        good = run.quick()
+        while (good := run.quick()) and monotonic() < until:
+            size += 336
+            os.environ["ROOM"] = "x" * size
     finds = []
     for target in run.TARGETS:
         folder = run.HERE / "artifacts" / target
@@ -88,7 +97,7 @@ def answer():
         certificate = alert_certificate(os.environ["CERTIFICATE"])
         sys.path.insert(0, str(Path("fuzz").resolve()))
         import run
-        sys.stdout.write(locked(look(run), certificate))
+        sys.stdout.write(locked(look(run, SECONDS), certificate))
     except Exception:
         print("The run could not be answered.", file=sys.stderr)
         return 1

@@ -49,7 +49,13 @@ class FuzzFind(unittest.TestCase):
             here = Path(folder)
             (here / "artifacts/keys").mkdir(parents=True)
 
+            sizes = []
+
             def quick():
+                self.assertNotIn("CERTIFICATE", os.environ)
+                sizes.append(len(os.environ.get("ROOM", "")))
+                if len(sizes) < 3:
+                    return True
                 print("keys: FOUND secret")
                 (here / "artifacts/keys/crash-1").write_bytes(b"\0secret")
                 return False
@@ -60,6 +66,8 @@ class FuzzFind(unittest.TestCase):
             with (patch.dict(sys.modules, run=run), patch.dict(os.environ, env),
                   redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
                 self.assertEqual(fuzz_find.main(["answer"]), 0)
+                self.assertEqual(sizes, [0, 336, 672])
+                os.environ.update(env)
                 run.again = lambda *_: 1 / 0
                 self.assertEqual(fuzz_find.main(["answer"]), 1)
         self.assertTrue(out.getvalue().startswith(fuzz_find.BEGIN))
