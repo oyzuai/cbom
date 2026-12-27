@@ -122,24 +122,28 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
 });
 
 /// What waits until every `go.mod` is known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
     /// The path of each module, by its folder.
+    #[serde(with = "crate::wire::path_values")]
     modules: HashMap<String, String>,
     uses: Vec<Pending>,
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
+    #[serde(with = "crate::wire::path_values")]
     unknown: BTreeMap<String, String>,
+    #[serde(with = "crate::wire::path_keys")]
     sources: BTreeMap<String, BTreeMap<String, PackageFiles>>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PackageFiles {
     count: usize,
+    #[serde(with = "crate::wire::path_pairs")]
     wrappers: Vec<(String, DigestCoverage)>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct DigestCoverage {
     chosen: bool,
     forwarded: bool,
@@ -158,6 +162,40 @@ impl DigestCoverage {
     }
 }
 
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> usize {
+        let Self {
+            modules,
+            uses,
+            unknown,
+            sources,
+        } = other;
+        self.modules.extend(modules);
+        self.uses.extend(uses);
+        let mut duplicate = 0;
+        for (name, path) in unknown {
+            match self.unknown.entry(name) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().len() + path.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(path);
+                }
+            }
+        }
+        for (folder, packages) in sources {
+            let known = self.sources.entry(folder).or_default();
+            for (package, PackageFiles { count, wrappers }) in packages {
+                let files = known.entry(package).or_default();
+                files.count += count;
+                files.wrappers.extend(wrappers);
+            }
+        }
+        duplicate
+    }
+}
+
+#[derive(serde::Serialize)]
 struct Pending {
     algorithm: Algorithm,
     function: Option<&'static str>,
@@ -165,6 +203,33 @@ struct Pending {
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for Pending {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<crate::wire::Label>,
+            checks: Checks,
+            place: Occurrence,
+            is_main: bool,
+        }
+        let Saved {
+            algorithm,
+            function,
+            checks,
+            place,
+            is_main,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            checks,
+            place,
+            is_main,
+        })
+    }
 }
 
 fn folder(path: &str) -> &str {

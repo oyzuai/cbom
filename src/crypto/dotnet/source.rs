@@ -81,6 +81,30 @@ pub(in crate::crypto) struct Files {
     globals: Vec<(String, Using)>,
 }
 
+impl Files {
+    pub(in crate::crypto) fn cacheable(&self) -> bool {
+        self.words.is_pristine()
+            && self.sources.is_empty()
+            && self.projects.is_empty()
+            && self.globals.is_empty()
+    }
+
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            words,
+            sources,
+            projects,
+            globals,
+        } = other;
+        // C# source shares the checkout's parser and word table.
+        if !sources.is_empty() || !globals.is_empty() || !words.is_pristine() {
+            return None;
+        }
+        self.projects.extend(projects);
+        Some(())
+    }
+}
+
 struct Source {
     path: String,
     unit: Unit,

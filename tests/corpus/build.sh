@@ -19,6 +19,7 @@ out=$here/built
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
+python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
 

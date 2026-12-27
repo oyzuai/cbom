@@ -19,6 +19,16 @@
       "GNU.sparse.realsize=", "GNU.sparse.map=", "../"]
   },
   {
+    "name": "beam",
+    "runs": 2000,
+    "reads": ["crypto/beam"],
+    "names": ["a.beam", "a.ez", "a.tar", "a.app", "a.rel", "a.boot", "a"],
+    "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
+      "tests/corpus/built/cbom_planted-hex.tar"],
+    "words": ["FOR1", "BEAM", "AtU8", "Atom", "Code", "ImpT", "LitT", "FunT", "Line", "Type",
+      "{application,", "{release,", "\u0083h\u0003d\u0000\u0006script"]
+  },
+  {
     "name": "packages",
     "runs": 2000,
     "reads": ["unpack/cab", "unpack/flatpak", "unpack/layers", "unpack/machine", "unpack/msi",
@@ -71,7 +81,7 @@
   {
     "name": "containers",
     "runs": 15000,
-    "reads": ["image"],
+    "reads": ["image", "crypto/absorb", "wire"],
     "names": ["image.tar", "oci.tar"],
     "seeds": ["tests/corpus/built/image.tar.zst", "tests/corpus/built/image-layers.tar.zst"],
     "words": ["manifest.json", "index.json", "oci-layout", "blobs/sha256/", "layer.tar", ".wh.",
@@ -266,7 +276,8 @@
     "reads": ["crypto/material"],
     "names": ["a.pem", "a.crt", "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys",
       "a.gpg", "unknown.bin", "a.pub", "a.ppk"],
-    "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh"],
+    "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",
+      "tests/corpus/built/chrome-p256/root.der", "tests/corpus/built/chrome-p256/alternate.der"],
     "words": ["-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n",
       "-----BEGIN PRIVATE ", " KEY-----\n", "-----BEGIN ENCRYPTED PRIVATE ",
       "-----BEGIN OPENSSH PRIVATE ", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n",
