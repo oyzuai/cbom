@@ -13,6 +13,7 @@ leaves no cache behind for others.
 | Workflows | Anything that actionlint or zizmor finds, such as an action that isn't pinned to a commit | `actionlint` and `zizmor .` |
 | Contribution | A pull request from outside without a sign-off by the author on each commit, or that doesn't say what AI had to do with it | `git log --format='%an <%ae>%n%(trailers:key=Signed-off-by)'` |
 | Guard | Hidden text, or a change from outside that needs a look and has no approval of this commit by someone else who may write here | Open the `Guard` status to see the run's summary |
+| AI review | This check is advisory. A failed or pending status asks for a person's look | Open the `AI review` status or see [how it runs](ai-review.md) |
 
 Guard runs from `main` after Contribution. It reads the pull request through GitHub's
 API. It asks for a look at words aimed at AI tools, files that give those tools

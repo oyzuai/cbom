@@ -1,0 +1,97 @@
+# AI review of pull requests from outside
+
+AI review starts after Contribution for a branch in another repository. A maintainer
+can also dispatch **Fork AI review** on `main` with an open pull request number.
+The status belongs to the exact head commit. A model's opinion never counts as approval.
+
+![The read, ask, private delivery and status jobs and their inputs](ai-review.svg)
+
+**Read** looks up the pull request in GitHub's API. It makes one JSON value from
+the title, description, commit messages and diff. The value uses escapes for hidden
+letters and fits in 300 KB. Binary files, unavailable patches and omitted parts
+make the review partial. No job checks out the pull request.
+
+**Ask** sends that value with the instructions from `main`. The model gets one
+user message and has no tools or prior conversation. Claude Opus 5.6 is first.
+GPT-6.2 Sol is the fallback when Claude cannot return a valid answer. Each
+request allows up to 16,000 output tokens, including reasoning. The job allows
+at most ten minutes for the review step and prints token counts.
+
+**Private delivery** sends the model's sentences to Code Scanning on `main`.
+The job holds a one-use decryption key in memory. The run's artifacts can
+contain its public certificate and encrypted findings. The key and the
+provider credentials never go into an artifact. The receiver has
+`security-events: write` as its only write permission.
+
+**Say** publishes one status. A high or critical finding fails it. A partial
+or unavailable review leaves it pending, and a complete review with no
+high or critical finding succeeds. Public locations are limited to new lines
+in newly added files absent from `main`, with a fixed sentence per kind.
+When provenance is uncertain, the status points the maintainer to the private
+review without giving finding details. Findings outside the supplied diff
+are dropped and counted. A changed head needs its own review.
+
+The admission job reserves one review per head, up to three per pull request
+and thirty across the repository in a day. It reserves worst-case charges for
+two attempts per available provider before a provider call can start. Keep the
+reservation history for at least 45 days and let it expire on schedule. Budget
+is reserved even if a run stops before using it.
+
+## Setup
+
+Use a dedicated Claude workspace and OpenAI project. Set their monthly
+spend limits to the approved amount before adding the repository variables.
+Both providers use GitHub's discovery endpoint, with issuer
+`https://token.actions.githubusercontent.com`. The jobs use no GitHub
+environment. The repository uses GitHub's immutable default subject
+`repo:oyzuai@336506697/cbom@1509383950:ref:refs/heads/main`.
+
+Use these exact claim assertions on both sides.
+
+| Claim | Value |
+| --- | --- |
+| `repository` | `oyzuai/cbom` |
+| `repository_owner` | `oyzuai` |
+| `ref` | `refs/heads/main` |
+| `workflow_ref` | `oyzuai/cbom/.github/workflows/ai-review.yml@refs/heads/main` |
+
+See [GitHub's immutable subject format](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+
+### Claude
+
+Register a federation issuer in discovery mode. Make a rule for a service
+account in the dedicated workspace. Use the exact GitHub subject as
+`subject_prefix`, audience `https://api.anthropic.com`, the four claims in the
+table, OAuth scope `workspace:developer`, and `token_lifetime_seconds: 600`.
+Anthropic can shorten that lifetime based on the remaining GitHub JWT lifetime.
+The workspace must meet Claude Opus 5.6's retention requirements.
+
+| Repository variable | Value |
+| --- | --- |
+| `ANTHROPIC_FEDERATION_RULE_ID` | Federation rule ID |
+| `ANTHROPIC_ORGANIZATION_ID` | Claude organization ID |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | Target service account ID |
+| `ANTHROPIC_WORKSPACE_ID` | Dedicated workspace ID |
+
+See [GitHub Actions federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions)
+and the [Claude token exchange](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
+
+### OpenAI
+
+Register a workload identity provider for the GitHub issuer and audience
+`https://api.openai.com/v1`. Use discovery. Add a service account mapping to the
+dedicated project with the exact subject as `sub` and the four claims in the
+table. Restrict the mapping to `api.model.request`. The JWT exchange has no
+mapping lifetime setting. An access token expires with the GitHub token or
+within one hour, whichever comes first.
+
+| Repository variable | Value |
+| --- | --- |
+| `OPENAI_IDENTITY_PROVIDER_ID` | Workload identity provider ID |
+| `OPENAI_SERVICE_ACCOUNT_ID` | Target service account ID |
+
+See [GitHub Actions federation](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions)
+and the [OpenAI token exchange](https://developers.openai.com/api/reference/workload-identity-federation).
+
+With neither provider configured, the status says `Not reviewed: not set up yet`.
+Check the result in GitHub before making any change to the rules for `main`.

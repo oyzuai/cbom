@@ -1,0 +1,471 @@
+"""Prepare, request and report a defensive review of a fork's exact head."""
+
+import base64
+from datetime import datetime, timedelta, timezone
+import gzip
+import hashlib
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from time import sleep
+
+from guard import Problem, checked_sha, escaped, find_pull, get_changes, patch_lines
+from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured
+from review_transport import GitHub, recipient, seal, unseal
+
+
+MAX_INPUT = 300_000
+MONTHLY_BUDGET = 25_000_000  # Microdollars, separately for each provider.
+LEASE = timedelta(minutes=15)
+SLOT = "cbom-ai-review-slot"
+WORKFLOW = ".github/workflows/ai-review.yml"
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+SAFE_TEXT = re.compile(r"[^a-zA-Z0-9 .,!?'()-]")
+LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|\bwww\.\S+|\b\S+@\S+)", re.IGNORECASE)
+PRIVATE = "A maintainer has something to look at privately"
+PUBLIC_DESCRIPTION = {
+    "prompt": "Check for text that tries to direct a reviewer or an AI tool.",
+    "build": "Check what this change lets the build or workflow run.",
+    "code": "Check the security of the added code at this line.",
+    "dependency": "Check the trust and permissions of this dependency change.",
+    "data": "Check how the added code handles or exposes data.",
+}
+
+
+def json_text(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+def save(path, value):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json_text(value), encoding="ascii")
+    temp.replace(path)
+
+
+def moment(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def identity(pull):
+    metadata = json_text([pull["title"], pull["body"], pull["changed_files"]])
+    return {
+        "pull": int(pull["number"]), "head": checked_sha(pull["head"]["sha"]),
+        "repo": int(pull["head"]["repo"]["id"]), "base": checked_sha(pull["base"]["sha"]),
+        "metadata": hashlib.sha256(metadata.encode("ascii")).hexdigest(),
+    }
+
+
+def is_current(before, now):
+    return now["state"] == "open" and now["head"]["repo"] is not None and identity(now) == identity(before)
+
+
+def external(pull):
+    head = pull["head"]["repo"]
+    return head is not None and head["id"] != pull["base"]["repo"]["id"]
+
+
+def resolve(api):
+    event = load(Path(os.environ["GITHUB_EVENT_PATH"]))
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        raw = os.environ["REQUESTED_PULL"]
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
+            raise Problem("A pull request number is required.")
+        pull = api.get(f"pulls/{int(raw)}")
+        if pull["state"] != "open" or not external(pull):
+            return None
+        found = find_pull(api, checked_sha(pull["head"]["sha"]), int(pull["head"]["repo"]["id"]))
+        if found["number"] != pull["number"]:
+            return None
+    else:
+        run = event["workflow_run"]
+        head = checked_sha(run["head_sha"])
+        repo = int(run["head_repository"]["id"])
+        if repo == int(os.environ["GITHUB_REPOSITORY_ID"]):
+            return None
+        found = find_pull(api, head, repo)
+        pull = api.get(f"pulls/{int(found['number'])}")
+        if pull["state"] != "open" or not external(pull) or (pull["head"]["sha"], pull["head"]["repo"]["id"]) != (head, repo):
+            return None
+    return pull
+
+
+def make_input(pull, changes, main_modes, *, limit=MAX_INPUT):
+    """Keep complete units of JSON. Reserve space to report everything we leave out."""
+    payload = {"title": "", "body": "", "commits": [], "files": [], "omitted": [], "omitted_count": 0}
+    remaining = limit - len(json_text(payload)) - 20
+    omission_space = min(60_000, remaining // 3)
+    remaining -= omission_space
+
+    def append(key, item):
+        nonlocal remaining, omission_space
+        cost = len(json_text(item)) + bool(payload[key])
+        if key == "omitted" and cost <= omission_space:
+            omission_space -= cost
+        elif cost <= remaining:
+            remaining -= cost
+        else:
+            return False
+        payload[key].append(item)
+        return True
+
+    def omit(file, reason):
+        payload["omitted_count"] += 1
+        append("omitted", {"file": file, "reason": reason})
+
+    for key in ("title", "body"):
+        value = pull[key] or ""
+        cost = len(json_text(value)) - 2
+        if cost <= remaining:
+            payload[key] = value
+            remaining -= cost
+        else:
+            omit("PR " + key, "input limit")
+    for reason in changes.unreadable:
+        omit("Pull request", reason)
+    for file in changes.files:
+        if not file.get("patch"):
+            omit(file["filename"], "binary or no patch from GitHub")
+    for commit in changes.commits:
+        record = {"commit": checked_sha(commit["sha"]), "message": commit["commit"]["message"]}
+        if not append("commits", record):
+            omit("Commit " + record["commit"][:12], "input limit")
+    for file in changes.files:
+        path, patch = file["filename"], file.get("patch")
+        if not patch:
+            continue
+        added, deleted, complete = patch_lines(patch)
+        complete = complete and (len(added), deleted) == (file["additions"], file["deletions"])
+        if not complete:
+            omit(path, "incomplete patch from GitHub")
+        # Only lines in a fully added file absent from current main have public locations.
+        novel = complete and main_modes is not None and path not in main_modes and file["status"] == "added"
+        record = {"file": path, "patch": patch, "novel": novel}
+        if file.get("previous_filename"):
+            record["previous_file"] = file["previous_filename"]
+        if not append("files", record):
+            omit(path, "input limit")
+    return payload
+
+
+def diff_locations(patch):
+    locations = set()
+    old = new = None
+    for row in patch.split("\n"):
+        if hunk := HUNK.match(row):
+            old, new = map(int, hunk.groups())
+        elif old is not None:
+            if row.startswith((" ", "+")):
+                locations.add(new)
+                new += 1
+            if row.startswith((" ", "-")):
+                locations.add(old)
+                old += 1
+    return locations
+
+
+def plain(text):
+    text = LINK.sub(" ", text)
+    return " ".join(SAFE_TEXT.sub(" ", text).split())[:300].rstrip()
+
+
+def not_reviewed(reason):
+    return {"state": "pending", "description": f"Not reviewed: {reason}"[:140], "findings": [],
+            "private": False, "dropped": 0, "omitted": [], "omitted_count": 0}
+
+
+def classify(payload, findings):
+    files = {record["file"]: record for record in payload["files"]}
+    # Cache indices only for the files the model identified.
+    indexed = {}
+    private_rows, public_rows, dropped = [], [], 0
+    needs_private = serious = False
+    for row in findings:
+        record = files.get(row["file"])
+        if record is None:
+            dropped += 1
+            continue
+        name, patch = record["file"], record["patch"]
+        if name not in indexed:
+            indexed[name] = (diff_locations(patch), patch_lines(patch)[0].keys() if record["novel"] else set())
+        location, new = indexed[name]
+        line = row["line"]
+        if line not in location:
+            dropped += 1
+            continue
+        item = {"kind": row["kind"], "severity": row["severity"], "file": name, "line": line}
+        private_rows.append(item | {"file": name[:400],
+                                   "sentence": plain(row["sentence"]) or PUBLIC_DESCRIPTION[row["kind"]]})
+        if line in new:
+            public_rows.append(item)
+        else:
+            needs_private = True
+        serious |= row["severity"] in ("critical", "high")
+    partial = bool(payload["omitted_count"] or dropped)
+    if needs_private:
+        description = PRIVATE
+    elif partial:
+        description = "Reviewed in part: some changes or locations could not be checked"
+    elif serious:
+        description = "AI review found issues for a maintainer to check"
+    else:
+        description = "AI review finished with no high or critical findings"
+    state = "failure" if serious else "pending" if partial or needs_private else "success"
+    return {
+        "state": state, "description": description, "private": needs_private,
+        "findings": [] if needs_private else public_rows, "dropped": dropped,
+        "omitted": payload["omitted"], "omitted_count": payload["omitted_count"],
+    }, private_rows
+
+
+def limit_slots(slots, pr, head, now, selected):
+    if any(slot["head"] == head for slot in slots):
+        return [], "head already reserved"
+    day = [slot for slot in slots if slot["created"] >= now - timedelta(days=1) - LEASE]
+    if len(day) >= 30 or sum(slot["pull"] == pr for slot in day) >= 3:
+        return [], "daily review limit reached"
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    available = [provider.name for provider in PROVIDERS if provider.name in selected
+                 and (1 + sum(provider.name in slot["providers"] for slot in slots
+                              if slot["created"] + LEASE >= month)) * 2 * provider.reservation <= MONTHLY_BUDGET]
+    return (available, None) if available else ([], "monthly limit reached")
+
+
+def old_slots(api):
+    """Only admission artifacts made by this workflow running on main can reserve quota."""
+    for page in api.pages("actions/artifacts", name=SLOT):
+        for item in page["artifacts"]:
+            if item["name"] != SLOT or item["expired"]:
+                continue
+            run = api.get(f"actions/runs/{int(item['workflow_run']['id'])}")
+            if (run["path"].split("@", 1)[0] != WORKFLOW or run["head_branch"] != "main"
+                    or run["event"] not in ("workflow_run", "workflow_dispatch")
+                    or run["head_repository"]["id"] != int(os.environ["GITHUB_REPOSITORY_ID"])):
+                continue
+            yield api.artifact_json(item, "slot.json") | {"created": moment(item["created_at"])}
+
+
+def output(**values):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+        for key, value in values.items():
+            file.write(f"{key}={value}\n")
+
+
+def artifact_name(name):
+    return f"cbom-ai-review-{name}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}"
+
+
+def prepare(api, folder):
+    pull = resolve(api)
+    if pull is None:
+        return
+    target = identity(pull)
+    output(external="true", head=target["head"], pull=target["pull"])
+    selected = [provider.name for provider in PROVIDERS if configured(provider, os.environ)]
+    if not selected:
+        output(reason="not set up yet")
+        return
+    if int(os.environ["GITHUB_RETENTION_DAYS"]) < 45:
+        output(reason="review reservations need at least 45 days of retention")
+        return
+    slots = list(old_slots(api))
+    # A completed review stays attached to a commit after the reservation artifact expires.
+    for page in api.pages(f"commits/{target['head']}/statuses"):
+        if any(status["context"] == "AI review" and status["description"]
+               and not status["description"].startswith("Not reviewed: ") for status in page):
+            output(duplicate="true")
+            return
+    allowed, reason = limit_slots(slots, target["pull"], target["head"], datetime.now(timezone.utc), selected)
+    if reason == "head already reserved":
+        output(duplicate="true")
+        return
+    if reason:
+        output(reason=reason)
+        return
+    changes = get_changes(api, pull)
+    main = None
+    if pull["base"]["ref"] == "main":
+        tree = api.get(f"git/trees/{target['base']}", recursive=1)
+        if not tree["truncated"]:
+            main = {item["path"] for item in tree["tree"]}
+    if not is_current(pull, api.get(f"pulls/{target['pull']}")):
+        output(reason="pull request changed")
+        return
+    save(folder / "input.json", {"target": target, "payload": make_input(pull, changes, main)})
+    save(folder / "slot.json", target | {"providers": allowed, "issued": datetime.now(timezone.utc).isoformat()})
+    output(send="true")
+
+
+def matched_target(api):
+    pull = resolve(api)
+    if pull is None:
+        return None
+    target = identity(pull)
+    if (target["head"] != os.environ["EXPECTED_HEAD"] or target["pull"] != int(os.environ["EXPECTED_PULL"])):
+        return None
+    return target
+
+
+def ask_model(api, folder):
+    run_id = os.environ["GITHUB_RUN_ID"]
+    target = matched_target(api)
+    if target is None:
+        return
+    slot = api.run_artifact(run_id, SLOT, "slot.json")
+    source = load(folder / "input.json")
+    if (source["target"] != target or slot is None or any(slot[key] != value for key, value in target.items())
+            or datetime.now(timezone.utc) - moment(slot["issued"]) > timedelta(minutes=3)):
+        raise Problem("The review reservation no longer matches the pull request.")
+    key = api.run_artifact(run_id, artifact_name("recipient"), "recipient.json", wait=90)
+    if (key is None or key["target"] != target or matched_target(api) != target
+            or datetime.now(timezone.utc) - moment(slot["issued"]) > timedelta(minutes=3)):
+        raise Problem("The review recipient or pull request changed.")
+    text = json_text(source["payload"])
+    if len(text) > MAX_INPUT:
+        raise Problem("The review input was too large.")
+    options = [provider for provider in PROVIDERS if provider.name in slot["providers"]]
+    instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
+    answer = ask(options, instructions, text, os.environ, print)
+    details = []
+    if answer.findings is None:
+        public = not_reviewed(answer.reason)
+    else:
+        public, details = classify(source["payload"], answer.findings)
+    boxed = seal({"target": target, "findings": details}, key["certificate"]) if details else None
+    save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
+
+
+def sarif(findings, target):
+    rules = [{"id": kind, "shortDescription": {"text": description}}
+             for kind, description in PUBLIC_DESCRIPTION.items()]
+    results = []
+    for item in findings:
+        text = (f"{item['severity'].title()}. PR {target['pull']}, head {target['head'][:12]}, "
+                f"{plain(item['file']) or 'diff file'} line {item['line']}. {plain(item['sentence'])}")
+        fingerprint = json_text([target["head"], item["file"], item["line"], item["kind"]])
+        results.append({
+            "ruleId": item["kind"], "level": {"critical": "error", "high": "error",
+                                             "medium": "warning", "low": "note"}[item["severity"]],
+            "message": {"text": text},
+            "partialFingerprints": {"primaryLocationLineHash": hashlib.sha256(fingerprint.encode()).hexdigest()},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".github/review/instructions.md"},
+                                                "region": {"startLine": 1}}}],
+        })
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "cbom AI review", "rules": rules}},
+            "automationDetails": {"id": f"cbom-ai-review/{target['pull']}/"}, "results": results}]}
+
+
+def deliver_private(api, folder):
+    target = matched_target(api)
+    if target is None:
+        return
+    private, certificate = recipient()
+    save(folder / "recipient.json", {"target": target, "certificate": certificate.decode("ascii")})
+    boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json", wait=790)
+    if boxed is None or boxed["target"] != target:
+        raise Problem("The private review did not finish.")
+    if not boxed["sealed"]:
+        return
+    data = unseal(boxed["sealed"], private)
+    if data["target"] != target or matched_target(api) != target:
+        raise Problem("The pull request changed.")
+    report = sarif(check_findings({"findings": data["findings"]}), target)
+    # A main-branch upload appears in Security. A PR-ref upload can annotate the public PR.
+    uploaded = api.post("code-scanning/sarifs", {
+        "commit_sha": checked_sha(os.environ["GITHUB_SHA"]), "ref": "refs/heads/main",
+        "sarif": base64.b64encode(gzip.compress(json_text(report).encode())).decode(),
+    })
+    sarif_id = uploaded["id"]
+    if not re.fullmatch(r"[a-f0-9-]{36}", sarif_id):
+        raise Problem("The Code Scanning upload could not be confirmed.")
+    for _ in range(10):
+        state = api.get(f"code-scanning/sarifs/{sarif_id}")["processing_status"]
+        if state == "complete":
+            return
+        if state != "pending":
+            break
+        sleep(3)
+    raise Problem("The Code Scanning upload could not be confirmed.")
+
+
+def show(summary, result):
+    if (result["state"] not in ("success", "pending", "failure")
+            or not re.fullmatch(r"[A-Za-z0-9 :.,'-]{1,140}", result["description"])
+            or type(result["private"]) is not bool):
+        raise Problem("The review status was invalid.")
+    if result["private"] and (result["description"] != PRIVATE or result["findings"]):
+        raise Problem("The private review status was invalid.")
+    summary.write("## AI review\n\nThis is a model's opinion. It does not approve a pull request.\n\n")
+    summary.write(result["description"] + ".\n")
+    if result["private"]:
+        return
+    for item in result["findings"]:
+        if (item["kind"] not in KINDS or item["severity"] not in SEVERITIES or type(item["line"]) is not int
+                or item["line"] < 1 or not isinstance(item["file"], str)):
+            raise Problem("The review summary was invalid.")
+        summary.write(f"\n- {item['severity'].title()} in <code>{escaped(item['file'])}</code>, "
+                      f"line {item['line']}. {PUBLIC_DESCRIPTION[item['kind']]}")
+    if result["dropped"]:
+        summary.write(f"\n\n{int(result['dropped'])} findings pointed outside the diff and were dropped.\n")
+    if result["omitted_count"]:
+        summary.write(f"\n\n{int(result['omitted_count'])} parts could not be reviewed.\n")
+        for item in result["omitted"]:
+            summary.write(f"\n- <code>{escaped(item['file'])}</code> ({plain(item['reason'])})")
+
+
+def publish(api, folder):
+    target = matched_target(api)
+    if target is None:
+        return
+    reason = os.environ.get("READ_REASON", "") or "review did not finish"
+    result = not_reviewed(reason)
+    summary = StringIO()
+    try:
+        boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json")
+        if boxed is not None and boxed["target"] == target:
+            result = boxed["public"]
+            if (boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success"
+                    and not result["private"] and result["state"] != "failure"):
+                result = not_reviewed("private delivery unavailable")
+        show(summary, result)
+    except (Problem, KeyError, TypeError, ValueError, OSError):
+        result = not_reviewed("the review result could not be read")
+        summary = StringIO()
+        show(summary, result)
+    if matched_target(api) != target:
+        return
+    api.post(f"statuses/{target['head']}", {
+        "state": result["state"], "context": "AI review", "description": result["description"],
+        "target_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+                      f"{int(os.environ['GITHUB_RUN_ID'])}",
+    })
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+        file.write(summary.getvalue())
+
+
+def main(stage):
+    api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    folder = Path(os.environ["RUNNER_TEMP"]) / "cbom-ai-review"
+    folder.mkdir(exist_ok=True)
+    stages = {"read": prepare, "ask": ask_model, "private": deliver_private, "say": publish}
+    try:
+        stages[stage](api, folder)
+    except Exception:
+        # API errors and model output can include private text.
+        print("The AI review stage could not finish.", file=sys.stderr)
+        if stage == "private":
+            (folder / "private-done").write_text("failure", encoding="ascii")
+        return 1
+    if stage == "private":
+        (folder / "private-done").write_text("success", encoding="ascii")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
