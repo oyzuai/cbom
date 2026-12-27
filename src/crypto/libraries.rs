@@ -1059,6 +1059,47 @@ mod tests {
     }
 
     #[test]
+    fn openssl_parts_share_an_unambiguous_folder_identity() {
+        let root = "image.tar!/layer-a!/usr/lib";
+        let ssl = format!("{root}/libssl.so.3");
+        let crypto = format!("{root}/libcrypto.so.3");
+        let mut inventory = Inventory::default();
+        inventory
+            .by_scope
+            .entry(ssl.clone())
+            .or_default()
+            .insert(claim(Kind::Native, "OpenSSL", "", Origin::Banner));
+        inventory.by_scope.entry(crypto).or_default().insert(claim(
+            Kind::Native,
+            "OpenSSL",
+            "3.0.13",
+            Origin::Banner,
+        ));
+        inventory
+            .by_scope
+            .entry("image.tar!/layer-b!/usr/lib/libcrypto.so.3".into())
+            .or_default()
+            .insert(claim(Kind::Native, "OpenSSL", "3.2.2", Origin::Banner));
+        let work = Budget::of(1 << 20);
+        let place = place(&ssl, "SSL_CTX_new");
+        let projects = BTreeSet::new();
+        let Some(Attribution::Package(package)) = inventory.at(&place, &work, &projects) else {
+            panic!("known library");
+        };
+        assert_eq!(package.version, "3.0.13");
+
+        inventory
+            .by_scope
+            .entry(format!("{root}/libcrypto.so.4"))
+            .or_default()
+            .insert(claim(Kind::Native, "OpenSSL", "4.0.0", Origin::Banner));
+        let Some(Attribution::Package(package)) = inventory.at(&place, &work, &projects) else {
+            panic!("known library");
+        };
+        assert!(package.version.is_empty());
+    }
+
+    #[test]
     fn package_requirements_have_their_own_property() {
         for text in [
             "latest",

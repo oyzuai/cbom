@@ -370,3 +370,45 @@ fn dependency_declarations_have_a_reported_limit() {
                     .is_some_and(|reason| reason.contains("dependency declarations"))
         }));
 }
+
+#[test]
+fn cargo_tables_and_the_lockfile_supply_dependency_coordinates() {
+    let output = report(&[
+        ("Cargo.toml", b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nring.workspace = true\nhmac = { version = \"0.12\", features = [\n \"std\",\n] }\n[dependencies.sha2]\nversion = \"0.10\"\n"),
+        ("Cargo.lock", b"version = 4\n[[package]]\nname = \"sha2\"\nversion = \"0.10.9\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"),
+        ("src/main.rs", b"fn main() { sha2::Sha256::digest(b\"sample\"); }"),
+    ], true);
+    let names: std::collections::BTreeSet<_> = libraries(&output)
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["hmac", "ring", "sha2"].into_iter().collect(),
+        "{output}"
+    );
+    let sha = libraries(&output)
+        .find(|one| one["name"] == "sha2")
+        .unwrap();
+    assert_eq!(sha["purl"], "pkg:cargo/sha2@0.10.9", "{output}");
+    let report = output["components"][0]["properties"].as_array().unwrap();
+    assert!(
+        !report.iter().any(|one| one["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("package metadata that could not be read"))),
+        "{output}"
+    );
+}
+
+#[test]
+fn poetry_constraints_can_have_multiline_alternatives() {
+    let output = report(&[("pyproject.toml", b"[tool.poetry.dependencies]\ncryptography = [\n{ version = \"^43\", python = \"^3.10\" },\n{ version = \"^44\", python = \"^3.12\" },\n]\n")], true);
+    let library = libraries(&output).next().expect("declared library");
+    assert_eq!(library["name"], "cryptography");
+    let properties = library["properties"].as_array().unwrap();
+    assert!(properties
+        .iter()
+        .any(|p| p["name"] == "oyzu-cbom:declared-as"
+            && p["value"]
+                .as_str()
+                .is_some_and(|text| text.contains("^43") && text.contains("^44"))));
+}
