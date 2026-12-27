@@ -58,6 +58,170 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn identity_fixture(name: &str) -> Vec<u8> {
+    let mut archive = ::zip::ZipArchive::new(Cursor::new(built("key-identity.zip"))).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn a_key_is_known_across_its_public_encodings_and_places() {
+    let bytes = built("key-identity.zip");
+    let answer = scan("keys.zip", &bytes, Limits::default());
+    let artifact = Artifact {
+        name: "keys.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let bill = cyclonedx::bill(&[artifact]);
+    let components = bill["components"].as_array().unwrap();
+    let keys = |name: &str| {
+        let name = name.to_owned();
+        components.iter().filter(move |one| one["name"] == name)
+    };
+    let rsa: Vec<_> = keys("RSA-2048 private key").collect();
+    assert_eq!(rsa.len(), 2, "{rsa:?}");
+    let material = |key: &Value| key["cryptoProperties"]["relatedCryptoMaterialProperties"].clone();
+    for (name, file) in [
+        ("RSA-2048", "a"),
+        ("EC-P-256", "ec"),
+        ("DSA-2048", "dsa"),
+        ("DH-2048", "dh"),
+    ] {
+        let digest: String = Sha256::digest(identity_fixture(&format!("{file}.spki.der")))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let public = keys(&format!("{name} public key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let private = keys(&format!("{name} private key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let related = material(private)["relatedCryptographicAssets"].clone();
+        assert!(related
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["ref"] == public["bom-ref"]));
+        if file == "a" {
+            assert_eq!(
+                private["evidence"]["occurrences"].as_array().unwrap().len(),
+                3
+            );
+            let locations: Vec<_> = public["evidence"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|one| one["location"].as_str())
+                .collect();
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.pub")),
+                "{locations:?}"
+            );
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.spki.der")),
+                "{locations:?}"
+            );
+            let cert = keys("CN=Key identity fixture").next().unwrap();
+            let related =
+                &cert["cryptoProperties"]["certificateProperties"]["relatedCryptographicAssets"];
+            assert!(related
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|asset| asset["ref"] == public["bom-ref"]));
+            assert!(bill
+                .to_string()
+                .contains("private key and matching certificate"));
+        }
+    }
+    let ed: Vec<_> = keys("Ed25519 private key").collect();
+    assert_eq!(ed.len(), 3);
+    assert_eq!(
+        ed.iter()
+            .filter(|one| material(one)["fingerprint"].is_null())
+            .count(),
+        2
+    );
+    let ssh = ed
+        .iter()
+        .find(|one| !material(one)["fingerprint"].is_null())
+        .unwrap();
+    let public = keys("Ed25519 public key").next().unwrap();
+    assert_eq!(
+        material(ssh)["fingerprint"],
+        material(public)["fingerprint"]
+    );
+    assert_ne!(ed[0]["bom-ref"], ed[1]["bom-ref"]);
+    let clean = scan(
+        "keys-clean.zip",
+        &built("key-identity-clean.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&clean), "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn key_fingerprints_survive_a_move() {
+    let bytes = identity_fixture("a.key");
+    let scan_at = |name| {
+        let answer = scan(name, &bytes, Limits::default());
+        let log = sarif::log(&[Artifact {
+            name,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }]);
+        log["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["ruleId"] == "key/RSA-2048 private key")
+            .unwrap()["fingerprints"]
+            .clone()
+    };
+    let first = scan_at("first.pem");
+    assert!(first.is_object());
+    assert_eq!(first, scan_at("moved.pem"));
+}
+
+#[test]
+fn many_copies_in_one_file_have_one_key_entry() {
+    let bytes = identity_fixture("a.key").repeat(10_000);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0]["public_fingerprint"].is_string());
+    assert_eq!(state(&answer), "covered");
+}
+
+#[test]
+fn two_entries_without_a_public_half_in_one_bundle_have_two_places() {
+    let bytes = identity_fixture("ed.key").repeat(2);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|one| one["public_fingerprint"].is_null()));
+}
+
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut artifact = b"Cr24\x03\0\0\0".to_vec();
     artifact.extend((header.len() as u32).to_le_bytes());

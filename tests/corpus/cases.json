@@ -33,6 +33,20 @@
     "lambda-layer-digest": [
       {"name": "SHA-512", "kind": "digest"}
     ],
+    "key-identity": [
+      {"name": "CN=Key identity fixture", "kind": "certificate", "in": "a.crt"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a.key"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a-copy.key"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a-copy.der"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "b.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ed.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ed-copy.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ssh.key"},
+      {"name": "EC-P-256 private key", "kind": "private key", "in": "ec.key"},
+      {"name": "EC-P-256 private key", "kind": "private key", "in": "ec-no-point.key"},
+      {"name": "DSA-2048 private key", "kind": "private key", "in": "dsa.key"},
+      {"name": "DH-2048 private key", "kind": "private key", "in": "dh.key"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3995,6 +4009,34 @@
       "also": {
         "AES": "The call beside the choice of ECB"
       }
+    },
+    {
+      "artifact": "key-identity.zip",
+      "stack": "Certificates and keys",
+      "shape": "Repeated and distinct keys, a matching certificate, and public-only exports",
+      "planted": ["key-identity"],
+      "coverage": "covered",
+      "also": {
+        "RSA-2048": "The RSA keys",
+        "RSASSA-PKCS1": "The certificate signature",
+        "SHA-256": "Part of the certificate signature",
+        "RSA-2048 public key": "The OpenSSH and DER public exports",
+        "Ed25519": "The Ed25519 keys",
+        "Ed25519 public key": "The OpenSSH public export",
+        "EC-P-256": "The EC keys",
+        "EC-P-256 public key": "The EC public export",
+        "DSA-2048": "The DSA key",
+        "DSA-2048 public key": "The DSA public export",
+        "DH-2048": "The DH key",
+        "DH-2048 public key": "The DH public export"
+      }
+    },
+    {
+      "artifact": "key-identity-clean.zip",
+      "stack": "Certificates and keys",
+      "shape": "ZIP without keys or certificates",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "keys.tar.gz",
