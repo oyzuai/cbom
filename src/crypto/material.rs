@@ -16,6 +16,7 @@ use std::{borrow::Cow, fmt::Write, sync::LazyLock};
 pub(crate) mod chrome;
 mod plain;
 use plain::{is_structure, plain};
+pub(super) mod extension;
 
 const UNKNOWN: &str = "its format is not known";
 /// Structures in structures. Real ones stay under ten.
