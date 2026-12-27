@@ -6213,6 +6213,15 @@ fn asked(name: &str, source: &str) -> Vec<String> {
 }
 
 #[test]
+fn cipher_constants_in_c_and_cpp_are_source_evidence() {
+    let source =
+        "const unsigned long long iv[] = { 0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL };";
+    for name in ["hash.c", "hash.cpp"] {
+        assert_eq!(asked(name, source), ["BLAKE2b - 1"]);
+    }
+}
+
+#[test]
 fn source_of_c_is_read_as_a_compiler_would() {
     for (source, expected) in [
         ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),

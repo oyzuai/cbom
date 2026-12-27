@@ -1085,12 +1085,54 @@ mod tests {
     }
 
     #[test]
-    fn stream_marks_consider_poly1305_and_named_algorithms() {
+    fn poly1305_needs_chacha_evidence_to_name_the_combination() {
         let mut bytes = b"expand 32-byte k".to_vec();
         for word in [0x0fff_fffc_0fff_ffff_u64, 0x0fff_fffc_0fff_fffc] {
             bytes.extend(word.to_le_bytes());
         }
+        assert_eq!(names(&bytes), [STREAM, "Poly1305"]);
+        assert_eq!(
+            names(&[bytes.as_slice(), b"unrelated-Chacha-word"].concat()),
+            [STREAM, "Poly1305"]
+        );
+        let start = bytes.len();
+        let round = [16, 12, 8, 7].map(|left| 0x1380_0000 | (32 - left) << 10);
+        bytes.extend(words(&round));
+        bytes.extend(words(&round));
+        let range = start..bytes.len();
+        let found: Vec<_> = find(&bytes, std::slice::from_ref(&range))
+            .into_iter()
+            .map(|mark| mark.name)
+            .collect();
+        assert_eq!(found, ["ChaCha20-Poly1305"]);
+        bytes.truncate(start);
+        bytes.extend(b"ChaCha20");
         assert_eq!(names(&bytes), ["ChaCha20-Poly1305"]);
+    }
+
+    #[test]
+    fn a_blake2b_name_can_confirm_initial_words_in_instructions() {
+        let mut code = Vec::new();
+        for word in [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b] {
+            for part in 0..4 {
+                let op = if part == 0 { 0xd280_0000 } else { 0xf280_0000 };
+                code.push(op | part << 21 | ((word >> (part * 16)) as u32 & 0xffff) << 5);
+            }
+        }
+        let code = words(&code);
+        let range = 0..code.len();
+        let found = |bytes: &[u8]| -> Vec<_> {
+            find(bytes, std::slice::from_ref(&range))
+                .into_iter()
+                .map(|mark| mark.name)
+                .collect()
+        };
+        assert!(found(&code).is_empty());
+        for name in [b"blake2b_long".as_slice(), b"Blake2bVar", b"BLAKE2B."] {
+            assert!(names(name).is_empty());
+            let with_name = [code.as_slice(), name].concat();
+            assert_eq!(found(&with_name), ["BLAKE2b"]);
+        }
     }
 
     #[test]
