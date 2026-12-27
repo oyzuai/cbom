@@ -288,6 +288,7 @@ fn certificate_key(mut spki: Der) -> Option<Result<Algorithm, String>> {
     Some(key)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Certificate {
     subject: String,
     issuer: String,
