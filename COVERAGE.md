@@ -11,6 +11,17 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – |
+| Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – |
+| Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | Firefox XPI, PKCS #7 and COSE in META-INF and minified Web Crypto | Yes | – | 4 of 4 | 5 of 5 | – | – | – | 2 of 2 | – |
+| Browser and editor extensions | Unsigned Firefox XPI without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | VS Code VSIX, .signature.p7s and minified Web Crypto | Yes | – | 3 of 3 | 2 of 2 | – | – | – | 1 of 1 | – |
+| Browser and editor extensions | Unsigned VS Code VSIX without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP with a Node.js handler | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP with a module under python/ | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -20,6 +31,8 @@ the lists under the table say what is known to go wrong.
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Go | Source with digest wrappers | Yes | – | 4 of 4 | – | – | – | – | – | – |
+| Go | Source with ordinary wrappers | Yes | – | – | – | – | – | – | – | – |
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
@@ -44,6 +57,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
+| Chrome P-256 plan | X.509 DER certificates | Yes | – | – | – | – | – | – | 12 of 12 | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
@@ -167,6 +181,14 @@ the lists under the table say what is known to go wrong.
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | Elixir module compiled from apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – |
+| Elixir and Erlang | BEAM module without calls to cryptography | Yes | – | – | – | – | – | – | – | – |
+| Elixir and Erlang | OTP 25 module calling legacy crypto and httpc | Yes | 2 of 2 | 2 of 2 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | OTP 25 module with crypto imports and captures | In part, and it says so | 1 of 1 | 4 of 4 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | OTP 25 ordinary callbacks and dynamic module | Yes | – | – | – | – | – | – | – | – |
+| Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
@@ -291,7 +313,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
-| Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
@@ -314,8 +336,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | **Started** | – |
-| Browser and editor extensions | crx, xpi, vsix | Not yet | – |
-| Serverless functions | zip, layers | Not yet | – |
+| Browser and editor extensions | CRX2, CRX3, XPI, VSIX | **Started** | – |
+| Serverless functions | AWS Lambda deployment and layer ZIPs | **Started** | – |
 | Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
@@ -324,6 +346,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
+| Chrome P-256 plan | X.509 certificates and issuer keys | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |
@@ -432,6 +455,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
   macro is followed only within its own file. A call outside of any function

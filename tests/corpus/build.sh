@@ -19,7 +19,9 @@ out=$here/built
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
+python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
+python3 -I "$here/extensions.py"
 
 # The folder of the headers alone, without those of the system beside it.
 openssl_headers() {
@@ -47,6 +49,7 @@ wait
 (cd "$here/src/joined/go" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/go-joined" ./cmd/server)
 pack "$work/go-joined" go-joined
+python3 "$here/go-wrappers.py"
 
 java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done

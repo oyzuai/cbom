@@ -19,6 +19,16 @@
       "GNU.sparse.realsize=", "GNU.sparse.map=", "../"]
   },
   {
+    "name": "beam",
+    "runs": 2000,
+    "reads": ["crypto/beam"],
+    "names": ["a.beam", "a.ez", "a.tar", "a.app", "a.rel", "a.boot", "a"],
+    "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
+      "tests/corpus/built/cbom_planted-hex.tar"],
+    "words": ["FOR1", "BEAM", "AtU8", "Atom", "Code", "ImpT", "LitT", "FunT", "Line", "Type",
+      "{application,", "{release,", "\u0083h\u0003d\u0000\u0006script"]
+  },
+  {
     "name": "packages",
     "runs": 2000,
     "reads": ["unpack/cab", "unpack/flatpak", "unpack/layers", "unpack/machine", "unpack/msi",
@@ -103,7 +113,7 @@
     "reads": ["crypto/go"],
     "names": ["program", "program.exe"],
     "source": ["main.go", "go.mod", "go.sum"],
-    "seeds": ["tests/corpus/built/go-clean.zst"],
+    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/src/go-wrappers/*.go"],
     "starts": ["\u00ff Go buildinf:"],
     "words": ["\u00ff Go buildinf:", "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0001\b",
       "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0004\b", "go1.27.1", "crypto/md5.New",
@@ -255,7 +265,8 @@
     "reads": ["crypto/material"],
     "names": ["a.pem", "a.crt", "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys",
       "a.gpg", "unknown.bin", "a.pub", "a.ppk"],
-    "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh"],
+    "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",
+      "tests/corpus/built/chrome-p256/root.der", "tests/corpus/built/chrome-p256/alternate.der"],
     "words": ["-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n",
       "-----BEGIN PRIVATE ", " KEY-----\n", "-----BEGIN ENCRYPTED PRIVATE ",
       "-----BEGIN OPENSSH PRIVATE ", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n",
@@ -283,7 +294,7 @@
   {
     "name": "whole",
     "runs": 5000,
-    "reads": ["walk"],
+    "reads": ["walk", "text"],
     "names": ["a.tar", "a.zip", "a.tar.gz", "a.tar.xz", "a.tar.bz2", "a.tar.zst", "a.tar.lz4",
       "a.jar", "a.phar", "a.asar", "a.deb", "a.a", "a.gem", "a.crate", "a", "a.msi", "a.exe",
       "a.cab", "a.7z", "a.rpm", "a.flatpak", "a.AppImage", "a.run", "a.img", "a.iso", "a.qcow2",

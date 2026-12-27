@@ -144,7 +144,10 @@ impl Links {
     /// whether that much more may be done.
     pub fn leading_out(&self, mut pay: impl FnMut(usize) -> bool) -> BTreeMap<Rc<str>, usize> {
         let mut out = self.lost.clone();
-        for link in self.links.values().flatten() {
+        // Where it ends must not depend on the sums, which are others each time.
+        let mut links: Vec<_> = self.links.values().flatten().collect();
+        links.sort_unstable_by_key(|link| (&link.archive, &link.name, &link.to));
+        for link in links {
             if !self.is_there(link, &mut pay) {
                 *out.entry(link.archive.clone()).or_default() += 1;
             }
