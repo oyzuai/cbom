@@ -13,13 +13,19 @@ import sys
 from time import sleep
 from zipfile import BadZipFile
 
-from guard import Problem, checked_sha, escaped, find_pull, get_changes, patch_lines
+from guard import Problem, checked_id, checked_sha, escaped, find_pull, get_changes, patch_lines
+from review_format import PULL_NUMBER, REVIEW_BYTES, alert_text, alert_version, file_name, other_alert_text, plain
+from review_providers import MAX_FINDINGS, MAX_FINDING_TEXT
 from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
 from review_providers import time_limit
-from review_transport import GitHub, recipient, seal, unseal
+from review_transport import CMS_OVERHEAD, GitHub, alert_certificate, alert_log, recipient, seal, unseal
 
 
 MAX_INPUT = 300_000
+# Public rows can repeat a file name. UTF-8 JSON uses at most six bytes
+# per filename character, and the omitted entries fit inside MAX_INPUT.
+REPORT_BYTES = (MAX_INPUT + MAX_FINDINGS * (6 * MAX_FINDING_TEXT + 90)
+                + 4 * ((REVIEW_BYTES + CMS_OVERHEAD + 2) // 3) + 1024)
 MONTHLY_BUDGET = 25_000_000  # Microdollars, separately for each provider.
 PREPARE_SECONDS = 120
 DELIVERY_SECONDS = 25
@@ -30,9 +36,11 @@ RECEIPT = "cbom-ai-review-reservation"
 HISTORY_DAYS = 45
 WORKFLOW = ".github/workflows/ai-review.yml"
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-SAFE_TEXT = re.compile(r"[^a-zA-Z0-9 .,!?'()-]")
-LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|\bwww\.\S+|\b\S+@\S+)", re.IGNORECASE)
 PRIVATE = "A maintainer has something to look at privately"
+REVIEW_TOOL = "cbom AI review"
+CHECKED = "A maintainer checked this version"
+CHANGE = "A maintainer asks for a change"
+UNDELIVERED = "Review details could not be delivered"
 PUBLIC_DESCRIPTION = {
     "prompt": "Check for text that tries to direct a reviewer or an AI tool.",
     "build": "Check what this change lets the build or workflow run.",
@@ -50,9 +58,14 @@ def load(path):
     return json.loads(path.read_bytes())
 
 
-def save(path, value):
+def save(path, value, *, size=None):
+    data = json.dumps(value, ensure_ascii=size is None, separators=(",", ":")).encode("utf-8", "backslashreplace")
+    if size is not None:
+        if len(data) > size:
+            raise Problem("The review report was too large.")
+        data = data.ljust(size)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json_text(value), encoding="ascii")
+    temp.write_bytes(data)
     temp.replace(path)
 
 
@@ -83,7 +96,7 @@ def resolve(api):
     event = load(Path(os.environ["GITHUB_EVENT_PATH"]))
     if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
         raw = os.environ["REQUESTED_PULL"]
-        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
+        if not PULL_NUMBER.fullmatch(raw):
             raise Problem("A pull request number is required.")
         pull = api.get(f"pulls/{int(raw)}")
         if pull["state"] != "open" or pull["head"]["repo"] is None:
@@ -180,11 +193,6 @@ def diff_locations(patch):
     return locations
 
 
-def plain(text):
-    text = LINK.sub(" ", text)
-    return " ".join(SAFE_TEXT.sub(" ", text).split())[:300].rstrip()
-
-
 def empty_report(description, state="pending"):
     return {"state": state, "description": description, "findings": [],
             "private": False, "dropped": 0, "omitted": [], "omitted_count": 0}
@@ -192,6 +200,11 @@ def empty_report(description, state="pending"):
 
 def not_reviewed(reason):
     return empty_report(f"Not reviewed: {reason}"[:140])
+
+
+def finding_fingerprint(item, sentence):
+    value = json_text([item["file"], item["line"], item["kind"], sentence])
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
 def classify(payload, findings):
@@ -214,8 +227,9 @@ def classify(payload, findings):
             dropped += 1
             continue
         item = {"kind": row["kind"], "severity": row["severity"], "file": name, "line": line}
-        private_rows.append(item | {"file": name[:400],
-                                   "sentence": plain(row["sentence"]) or PUBLIC_DESCRIPTION[row["kind"]]})
+        private_rows.append(item | {"file": file_name(name),
+                                   "sentence": plain(row["sentence"]) or PUBLIC_DESCRIPTION[row["kind"]],
+                                   "fingerprint": finding_fingerprint(item, row["sentence"])})
         if line in new:
             public_rows.append(item)
         else:
@@ -334,14 +348,40 @@ def reservation_run(entries, target):
 
 
 def ai_statuses(api, target):
-    marker = "#ai-review-" + review_scope(target)
-    for page in api.pages(f"commits/{target['head']}/statuses"):
+    return scoped_statuses(api, target["head"], review_scope(target))
+
+
+def scoped_statuses(api, head, scope):
+    marker = "#ai-review-" + scope
+    for page in api.pages(f"commits/{head}/statuses"):
         yield from (status for status in page if status["context"] == "AI review"
                     and (status.get("target_url") or "").endswith(marker))
 
 
 def reviewed(status):
     return bool(status["description"]) and not status["description"].startswith("Not reviewed: ")
+
+
+def status_run_prefix():
+    return f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+
+
+def trusted_review_status(status, scope):
+    return ((status.get("creator") or {}).get("login") == "github-actions[bot]"
+            and re.fullmatch(re.escape(status_run_prefix()) + r"[1-9][0-9]*#ai-review-" + re.escape(scope),
+                             status.get("target_url") or "") is not None)
+
+
+def settled(status, scope):
+    return ((status.get("state"), status.get("description")) in (("success", CHECKED), ("failure", CHANGE))
+            and trusted_review_status(status, scope))
+
+
+def status_value(state, description, scope):
+    return {
+        "state": state, "context": "AI review", "description": description,
+        "target_url": f"{status_run_prefix()}{int(os.environ['GITHUB_RUN_ID'])}#ai-review-{scope}",
+    }
 
 
 def output(**values):
@@ -370,7 +410,7 @@ def prepare(api, folder):
         return
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     status = next(ai_statuses(api, target), None)
-    if not manual and status and reviewed(status):
+    if status and (settled(status, scope) or (not manual and reviewed(status))):
         output(duplicate="true")
         return
     now = datetime.now(timezone.utc)
@@ -473,8 +513,12 @@ def ask_model(api, folder):
             public = not_reviewed(answer.reason)
         else:
             public, details = classify(source["payload"], answer.findings)
-        boxed = seal({"target": target, "findings": details}, key["certificate"]) if details else None
-        save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
+        boxed = seal({"target": target, "findings": details}, key["certificate"]) if answer.findings is not None else None
+        save(folder / "report.json", {"target": target, "public": public, "sealed": boxed}, size=REPORT_BYTES)
+
+
+def category(pull):
+    return f"cbom-ai-review/{pull}/"
 
 
 def sarif(findings, target):
@@ -482,9 +526,9 @@ def sarif(findings, target):
              for kind, description in PUBLIC_DESCRIPTION.items()]
     results = []
     for item in findings:
-        text = (f"{item['severity'].title()}. PR {target['pull']}, head {target['head'][:12]}, "
-                f"{plain(item['file']) or 'diff file'} line {item['line']}. {plain(item['sentence'])}")
-        fingerprint = json_text([target["head"], item["file"], item["line"], item["kind"]])
+        text = alert_text(item, target["pull"], target["head"])
+        signature = item.get("fingerprint") or finding_fingerprint(item, item["sentence"])
+        fingerprint = json_text([target["pull"], target["head"], signature])
         results.append({
             "ruleId": item["kind"], "level": {"critical": "error", "high": "error",
                                              "medium": "warning", "low": "note"}[item["severity"]],
@@ -493,8 +537,8 @@ def sarif(findings, target):
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".github/review/instructions.md"},
                                                 "region": {"startLine": 1}}}],
         })
-    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "cbom AI review", "rules": rules}},
-            "automationDetails": {"id": f"cbom-ai-review/{target['pull']}/"}, "results": results}]}
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": REVIEW_TOOL, "rules": rules}},
+            "automationDetails": {"id": category(target["pull"])}, "results": results}]}
 
 
 def deliver_private(api, folder):
@@ -507,12 +551,24 @@ def deliver_private(api, folder):
                              wait=REPORT_WAIT_SECONDS, interval=30)
     if boxed is None or boxed["target"] != target:
         raise Problem("The private review did not finish.")
-    if not boxed["sealed"]:
+    if not reviewed(boxed["public"]):
         return
-    data = unseal(boxed["sealed"], private)
+    data = unseal(boxed["sealed"], private) if boxed["sealed"] else {"target": target, "findings": []}
     if data["target"] != target or matched_target(api) != target:
         raise Problem("The pull request changed.")
-    report = sarif(check_findings({"findings": data["findings"]}), target)
+    rows = data["findings"]
+    findings = check_findings({"findings": [{key: value for key, value in row.items() if key != "fingerprint"}
+                                          for row in rows]})
+    for item, raw in zip(findings, rows, strict=True):
+        if "fingerprint" in raw:
+            if not re.fullmatch(r"[a-f0-9]{64}", raw["fingerprint"]):
+                raise Problem("The review fingerprint was invalid.")
+            item["fingerprint"] = raw["fingerprint"]
+    upload_review(api, target, findings)
+
+
+def upload_review(api, target, findings):
+    report = sarif(findings, target)
     # A main-branch upload appears in Security. A PR-ref upload can annotate the public PR.
     uploaded = api.post("code-scanning/sarifs", {
         "commit_sha": checked_sha(os.environ["GITHUB_SHA"]), "ref": "refs/heads/main",
@@ -529,6 +585,119 @@ def deliver_private(api, folder):
             break
         sleep(3)
     raise Problem("The Code Scanning upload could not be confirmed.")
+
+
+def requested_target():
+    raw_pull = os.environ["REQUESTED_PULL"]
+    if (os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/main"
+            or os.environ["GITHUB_REPOSITORY"] != "oyzuai/cbom" or not PULL_NUMBER.fullmatch(raw_pull)):
+        raise Problem("The review request was invalid.")
+    return int(raw_pull), checked_sha(os.environ["REQUESTED_HEAD"].lower())
+
+
+def pull_version(api, pull_number):
+    pull = api.get(f"pulls/{pull_number}")
+    if pull["number"] != pull_number:
+        raise Problem("The pull request did not match.")
+    return pull
+
+
+def in_alert_category(instance, pull):
+    # The API can return the SARIF category without its trailing delimiter.
+    return (instance.get("category") in (category(pull), category(pull)[:-1])
+            and instance.get("ref") == "refs/heads/main" and instance.get("state") == "open")
+
+
+def alert_message(instance):
+    return (instance.get("message") or {}).get("text") or ""
+
+
+def category_alerts(api, pull):
+    for page in api.pages("code-scanning/alerts", state="open", tool_name=REVIEW_TOOL, ref="refs/heads/main"):
+        for alert in page:
+            instance = alert.get("most_recent_instance") or {}
+            if (alert.get("state") == "open" and (alert.get("tool") or {}).get("name") == REVIEW_TOOL
+                    and in_alert_category(instance, pull)):
+                yield checked_id(alert["number"]), alert_message(instance)
+
+
+def show_alerts(api):
+    pull, head = requested_target()
+    if os.environ["REQUESTED_ANSWER"] != "show":
+        raise Problem("The review request was invalid.")
+    version = pull_version(api, pull)
+    if version["head"]["sha"] != head and not any(commit["sha"] == head
+                                                   for page in api.pages(f"pulls/{pull}/commits") for commit in page):
+        raise Problem("The pull request did not contain that version.")
+    certificate = alert_certificate(os.environ["REQUESTED_CERTIFICATE"])
+    alerts, other = [], []
+    for text in dict(category_alerts(api, pull)).values():
+        version = alert_version(text, pull)
+        if version == head:
+            alerts.append(text)
+        else:
+            other.append(other_alert_text(text, version))
+    sys.stdout.write(alert_log(pull, head, alerts, certificate, other=other))
+
+
+def settlement_target(api, pull, head, *, fixed):
+    version = pull_version(api, pull)
+    if version["head"]["sha"] != head or version["base"]["ref"] != "main":
+        raise Problem("The pull request did not match.")
+    if fixed:
+        eligible = version["state"] == "closed" and version["merged"] is True
+    else:
+        eligible = version["state"] == "open" and version["head"]["repo"] is not None
+    if not eligible:
+        raise Problem("The pull request did not match.")
+    return {"pull": pull, "head": head, "base_ref": "main", "base": checked_sha(version["base"]["sha"])}
+
+
+def settle_review(api):
+    pull, head = requested_target()
+    answer = os.environ["REQUESTED_ANSWER"]
+    if answer not in ("clear", "tracked", "change", "fixed"):
+        raise Problem("The review request was invalid.")
+    target = settlement_target(api, pull, head, fixed=answer == "fixed")
+
+    def recheck():
+        if settlement_target(api, pull, head, fixed=answer == "fixed") != target:
+            raise Problem("The pull request changed.")
+
+    if answer == "fixed":
+        recheck()
+        upload_review(api, target, [])
+        return
+
+    scope = review_scope(target)
+    status = next(ai_statuses(api, target), None)
+    if status is None or not reviewed(status) or not trusted_review_status(status, scope):
+        raise Problem("The review was not finished.")
+    if answer != "change" and status["description"] == UNDELIVERED:
+        raise Problem("The review has findings that nobody could read.")
+    if answer == "clear":
+        alerts = dict(category_alerts(api, pull))
+        if any(alert_version(text, pull) != head for text in alerts.values()):
+            raise Problem("The review has alerts of another version.")
+        numbers = []
+        for number in sorted(alerts):
+            # Dismissal applies to the whole alert across all of its configurations.
+            instances = [item for page in api.pages(f"code-scanning/alerts/{number}/instances")
+                         for item in page if item.get("state") == "open"]
+            matching = [item for item in instances if in_alert_category(item, pull)]
+            if any(alert_version(alert_message(item), pull) != head for item in matching):
+                raise Problem("The review has alerts of another version.")
+            if matching and len(matching) == len(instances):
+                numbers.append(number)
+        for number in numbers:
+            recheck()
+            api.patch(f"code-scanning/alerts/{number}", {
+                "state": "dismissed", "dismissed_reason": "false positive",
+                "dismissed_comment": CHECKED + ".",
+            })
+    recheck()
+    api.post(f"statuses/{head}", status_value("failure", CHANGE, scope) if answer == "change"
+             else status_value("success", CHECKED, scope))
 
 
 def show(summary, result):
@@ -573,9 +742,9 @@ def status_report(api, target, reason):
                  if target is not None else None)
         if boxed is not None and boxed["target"] == target:
             result = boxed["public"]
-            if boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success":
+            if reviewed(result) and os.environ.get("PRIVATE_RESULT") != "success":
                 state = "failure" if result["state"] == "failure" else "pending"
-                result = empty_report("Review details could not be delivered", state)
+                result = empty_report(UNDELIVERED, state)
         show(summary, result)
     except (Problem, KeyError, TypeError, ValueError, OSError):
         result = not_reviewed("the review result could not be read")
@@ -603,6 +772,10 @@ def publish(api, folder):
     result, summary = status_report(api, target if not read_reason else None, reason)
     head = target["head"] if target is not None else checked_sha(os.environ["EXPECTED_HEAD"])
     scope = review_scope(target) if target is not None else os.environ["EXPECTED_SCOPE"]
+    existing = next(scoped_statuses(api, head, scope), None)
+    has_settlement = existing is not None and settled(existing, scope)
+    if has_settlement and (result["state"] == "success" or not reviewed(result)):
+        return
     if reason == EARLIER_TRY and target is not None:
         history = reservation_history(api, datetime.now(timezone.utc))
         earlier = reservation_run(history["entries"], target)
@@ -611,23 +784,32 @@ def publish(api, folder):
     if not reserved and target is not None and next(ai_statuses(api, target), None) is not None:
         return
     if os.environ.get("EXPECTED_HEAD") and (target is None or status_target(api, reserved) != target):
-        if not reserved:
+        if not reserved or has_settlement:
             return
         current = api.get(f"pulls/{int(os.environ['EXPECTED_PULL'])}")
         if (current["state"] == "open" and current["head"]["sha"] == head
                 and current["head"]["repo"] is not None and review_scope(identity(current)) != scope):
             return
         result, summary = status_report(api, None, "pull request changed")
-    api.post(f"statuses/{head}", {
-        "state": result["state"], "context": "AI review", "description": result["description"],
-        "target_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-                      f"{int(os.environ['GITHUB_RUN_ID'])}#ai-review-{scope}",
-    })
+    api.post(f"statuses/{head}", status_value(result["state"], result["description"], scope))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
         file.write(summary.getvalue())
 
 
 def main(stage):
+    if stage in ("settle", "show"):
+        try:
+            api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+            (show_alerts if stage == "show" else settle_review)(api)
+        except Exception as error:
+            if stage == "show":
+                print("The AI review alerts could not be shown.", file=sys.stderr)
+            else:
+                # A problem's own words are fixed. Anything else can hold private text.
+                reason = str(error) if isinstance(error, Problem) else ""
+                print(f"The AI review could not be settled. {reason}".rstrip(), file=sys.stderr)
+            return 1
+        return 0
     api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     folder = Path(os.environ["RUNNER_TEMP"]) / "cbom-ai-review"
     folder.mkdir(exist_ok=True)
