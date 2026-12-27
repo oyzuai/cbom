@@ -244,6 +244,24 @@ pub(crate) fn finder(texts: &[&str]) -> aho_corasick::AhoCorasick {
         .expect("a few fixed texts")
 }
 
+/// A mark that others are known by, with each bit turned. What this program looks for
+/// isn't in it that way, or it would take itself for one of them.
+pub(crate) const fn turned<const N: usize>(mark: &[u8; N]) -> [u8; N] {
+    let mut out = [0; N];
+    let mut at = 0;
+    while at < N {
+        out[at] = !mark[at];
+        at += 1;
+    }
+    out
+}
+
+/// The mark itself.
+pub(crate) fn mark<const N: usize>(turned: &'static [u8; N]) -> [u8; N] {
+    // Otherwise it is made while this is built, and is there all the same.
+    std::hint::black_box(turned).map(|byte| !byte)
+}
+
 /// Whether the bytes are anywhere in these.
 pub(crate) fn contains(bytes: &[u8], wanted: &[u8]) -> bool {
     aho_corasick::AhoCorasick::new([wanted]).is_ok_and(|search| search.is_match(bytes))

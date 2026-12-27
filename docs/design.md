@@ -428,6 +428,11 @@ so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
 
+This program has all of those marks in it, since it looks for them. It keeps them with each
+bit turned (`turned` in `lib.rs`), or it would find every algorithm in itself, and take
+itself for a packed program. `tests/itself.rs` scans the program for that. A new mark has
+to be kept in the same way.
+
 Rust source, also in a crate, is read by its words and signs and not compiled
 (`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and
 the other names for types of its file to the crate it is from: `Mac256::new` is
