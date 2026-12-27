@@ -1987,6 +1987,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 Some(LookedUp::Anything) => into.missed(self.file.path, LOOKED_UP),
                 None => {}
             }
+            self.field_queries(into, flow, call)?;
             let called = known.unwrap_or(call.name);
             if called == "getInstance" && gives_factory(call.kind) {
                 let class = into.java.program.number(&owner);
@@ -2742,6 +2743,60 @@ impl<'a, 'b> Reading<'a, 'b> {
             self.file.path,
             format!("uses {what}, and what that does is not told yet"),
         );
+    }
+
+    fn field_queries(&self, into: &mut Cryptography, flow: &Flow, call: &Call) -> Option<()> {
+        if !libraries::bytecode_field_query(call.owner, call.name) {
+            return Some(());
+        }
+        let budget = self.file.budget;
+        let mut waiting = vec![call.arguments.first()?];
+        let mut seen = BTreeSet::new();
+        while let Some(value) = waiting.pop() {
+            for source in value.sources() {
+                budget.spend(1)?;
+                if !seen.insert(source) {
+                    continue;
+                }
+                match source {
+                    Source::Class(class) => {
+                        budget.spend(class.len())?;
+                        self.unread_fields(into, class, call.name);
+                    }
+                    Source::Field(owner, member, kind) => {
+                        budget.spend(owner.len() + member.len() + kind.len())?;
+                        waiting.extend(flow.fields.get(&(owner, member, kind)));
+                    }
+                    Source::Made(at) => {
+                        let Some(made) = flow.calls.get(&at) else {
+                            continue;
+                        };
+                        if libraries::class_object_conversion(made.owner, made.name) {
+                            waiting.extend(made.arguments.first());
+                        } else if (made.owner, made.name) == ("java/lang/Class", "forName") {
+                            for source in
+                                made.arguments.first().into_iter().flat_map(Value::sources)
+                            {
+                                budget.spend(1)?;
+                                if let Source::Text(class) = source {
+                                    budget.spend(class.len())?;
+                                    self.unread_fields(into, &class.replace('.', "/"), call.name);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn unread_fields(&self, into: &mut Cryptography, class: &str, member: &str) {
+        let owner = self.original(class);
+        if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+            self.not_told(into, &libraries::symbol(&owner, member));
+        }
     }
 
     /// What is used of a known library without a call: a method that is handed on, as

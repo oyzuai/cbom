@@ -1183,6 +1183,71 @@ pub(super) fn has_constants(class: &str) -> bool {
     CONSTANTS.contains(&class) || class_info(class).is_some_and(|info| !info.constants.is_empty())
 }
 
+pub(super) fn java_field_query(member: &str) -> bool {
+    matches(
+        symbols!(
+            b"getField",
+            b"getDeclaredField",
+            b"getFields",
+            b"getDeclaredFields"
+        ),
+        member,
+    )
+}
+
+pub(super) fn kotlin_class_property(member: &str) -> bool {
+    matches(symbols!(b"members", b"fields", b"declaredFields"), member)
+}
+
+pub(super) fn kotlin_field_extension(package: &str, member: &str) -> bool {
+    matches(symbols!(b"kotlin/reflect/full"), package)
+        && matches(
+            symbols!(
+                b"declaredMembers",
+                b"memberProperties",
+                b"declaredMemberProperties",
+                b"staticProperties"
+            ),
+            member,
+        )
+}
+
+pub(super) fn bytecode_field_query(owner: &str, member: &str) -> bool {
+    if owner == "java/lang/Class" {
+        return java_field_query(member);
+    }
+    (matches(
+        symbols!(
+            b"kotlin/reflect/KClass",
+            b"kotlin/reflect/KDeclarationContainer"
+        ),
+        owner,
+    ) && matches(symbols!(b"getMembers"), member))
+        || (matches(symbols!(b"kotlin/reflect/full/KClasses"), owner)
+            && matches(
+                symbols!(
+                    b"getDeclaredMembers",
+                    b"getMemberProperties",
+                    b"getDeclaredMemberProperties",
+                    b"getStaticProperties"
+                ),
+                member,
+            ))
+}
+
+pub(super) fn class_object_conversion(owner: &str, member: &str) -> bool {
+    (matches(symbols!(b"kotlin/jvm/internal/Reflection"), owner)
+        && matches(
+            symbols!(b"getOrCreateKotlinClass", b"createKotlinClass"),
+            member,
+        ))
+        || (matches(symbols!(b"kotlin/jvm/JvmClassMappingKt"), owner)
+            && matches(
+                symbols!(b"getJavaClass", b"getJavaObjectType", b"getKotlinClass"),
+                member,
+            ))
+}
+
 pub(super) fn constant_is_left(class: &str, name: &str) -> bool {
     class_info(class).is_some_and(|info| {
         !info.constants.is_empty()

@@ -166,8 +166,9 @@ The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
 For parameter fields it checks the declaring type and field regardless of
 capitalization. It reads qualified references, including fully qualified names,
-and names brought in by single or wildcard member imports. This works whether
-the value is passed directly or saved in a variable. A field on a resolved type
+and names brought in by single or wildcard member imports. It also follows field
+access through values with a resolved type. This works whether the value is
+passed directly or saved in a variable. A field on a resolved type
 with an explicit field table is named as unread if the table omits it. A bare
 unlisted name needs a single wildcard member import that can supply the field.
 An explicit import belongs to the checkout when its type, alias or member is

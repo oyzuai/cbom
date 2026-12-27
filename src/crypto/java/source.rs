@@ -2453,6 +2453,14 @@ impl<'a> Follower<'a> {
         }
         for reference in &unit.references {
             let program = &mut into.java.program;
+            if unit.is_kotlin {
+                if let Node::Field(on, member) = unit.node(reference.id) {
+                    if let Some(member) = self.field_property(program, file, member) {
+                        self.field_query(into, file, on, member);
+                    }
+                }
+            }
+            let program = &mut into.java.program;
             let Some((class, name)) =
                 self.stands_for(program, file, reference.id, reference.is_qualifier)
             else {
@@ -3581,7 +3589,7 @@ impl<'a> Follower<'a> {
         }
         let (class, name) = match self.unit(file).node(id) {
             Node::Field(on, name) => match known.kinds[on as usize] {
-                Kind::Class(class) => (class, name),
+                Kind::Class(class) | Kind::Of(class, 0) => (class, name),
                 _ => return None,
             },
             // From `import static …SignatureAlgorithm.HS256`.
@@ -4004,6 +4012,12 @@ impl<'a> Follower<'a> {
         let about = &unit.calls[call as usize];
         let program = &into.java.program;
         let arguments = unit.list(about.arguments);
+        if libraries::java_field_query(program.name(about.name)) {
+            if let Some(on) = about.on {
+                self.field_query(into, file, on, about.name);
+            }
+            return;
+        }
         let (class, name) = match (program.name(about.name), arguments) {
             ("getMethod" | "getDeclaredMethod", [name, _, ..]) => (about.on, Some(name)),
             ("findStatic", [class, name, _]) => (Some(*class), Some(name)),
@@ -4013,6 +4027,104 @@ impl<'a> Follower<'a> {
         let name = name.map(|name| self.constant(program, (file, *name), MAX_CONSTANTS));
         let class = class.and_then(|class| self.class_named(program, file, class));
         self.looks_up(into, file, class, name);
+    }
+
+    fn field_property(&self, program: &mut Program, file: usize, member: Name) -> Option<Name> {
+        if libraries::kotlin_class_property(program.name(member)) {
+            return Some(member);
+        }
+        let imports = self.imports(program, file);
+        if !imports.named.contains_key(&member)
+            && !libraries::kotlin_field_extension("kotlin/reflect/full", program.name(member))
+        {
+            return None;
+        }
+        self.imported(program, file, member)
+            .into_iter()
+            .find_map(|(owner, member)| {
+                libraries::kotlin_field_extension(program.name(owner), program.name(member))
+                    .then_some(member)
+            })
+    }
+
+    fn field_query(&self, into: &mut Cryptography, file: usize, value: Id, member: Name) {
+        let mut waiting = vec![(file, value)];
+        let mut seen = BTreeSet::new();
+        while let Some((at, value)) = waiting.pop() {
+            if self.budget.spend(8).is_none() {
+                return;
+            }
+            if !seen.insert((at, value)) {
+                continue;
+            }
+            let unit = self.unit(at);
+            let known = &self.known[at];
+            if let Some(field) = known.fields[value as usize] {
+                let about = self.all.field(field);
+                if about.is_constant {
+                    waiting.extend(about.value.map(|value| (field.0, value)));
+                }
+                continue;
+            }
+            let class = match unit.node(value) {
+                Node::Class(on) => match known.kinds[on as usize] {
+                    Kind::Class(class) => Some(class),
+                    _ => None,
+                },
+                Node::Field(on, name)
+                    if unit.is_kotlin
+                        && matches!(into.java.program.name(name), "java" | "javaObjectType") =>
+                {
+                    waiting.push((at, on));
+                    None
+                }
+                Node::Local(local) => {
+                    let values = &unit.variables[local as usize].values;
+                    if self.budget.spend(values.len()).is_none() {
+                        return;
+                    }
+                    waiting.extend(values.iter().map(|&value| (at, value)));
+                    None
+                }
+                Node::Any(values) => {
+                    let values = unit.list(values);
+                    if self.budget.spend(values.len()).is_none() {
+                        return;
+                    }
+                    waiting.extend(values.iter().map(|&value| (at, value)));
+                    None
+                }
+                Node::Call(call) => {
+                    let about = &unit.calls[call as usize];
+                    let program = &mut into.java.program;
+                    let is_class = about.on.is_some_and(|on| {
+                        matches!(known.kinds[on as usize], Kind::Class(class)
+                            if program.name(class) == "java/lang/Class")
+                    });
+                    match (
+                        is_class,
+                        program.name(about.name),
+                        unit.list(about.arguments),
+                    ) {
+                        (true, "forName", [name, ..]) => {
+                            match self.constant(program, (at, *name), MAX_CONSTANTS) {
+                                Some(Constant::Text(class)) => Some(self.full(program, &class)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(class) = class {
+                if !self.all.classes.contains_key(&class)
+                    && libraries::has_constants(into.java.program.name(class))
+                {
+                    self.not_told(into, class, Some(member), file);
+                }
+            }
+        }
     }
 
     /// The class is `None` if nothing says that it is one.
