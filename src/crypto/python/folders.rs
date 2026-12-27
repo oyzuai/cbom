@@ -5,14 +5,17 @@
 use super::{Names, Sym};
 use std::collections::HashMap;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Folder {
     around: u32,
     depth: u32,
     name: Sym,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Folders {
     all: Vec<Folder>,
+    #[serde(with = "crate::wire::pairs")]
     inner: HashMap<(u32, Sym), u32>,
     /// The folders that the last path went through. The next one is mostly near.
     last: Vec<u32>,

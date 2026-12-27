@@ -17,7 +17,7 @@ pub(super) const MAX_DEEP: usize = 8;
 /// Longer lines aren't put together.
 const MAX_LENGTH: usize = 64 << 10;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum Part {
     Text(String),
     /// Any of these texts, or what is in any of these places, and whether it can be
@@ -27,6 +27,7 @@ pub(super) enum Part {
 
 pub(super) type Word = Vec<Part>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Command {
     pub words: Vec<Word>,
     /// It is written as one line, which Java splits.

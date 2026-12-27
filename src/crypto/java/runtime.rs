@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 /// `25.0.5`, by its numbers. Java 8 calls itself 1.8.0.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Version(Vec<u32>);
 
 impl Version {

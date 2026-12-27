@@ -453,6 +453,22 @@ a terminal: the name of an instruction, and of a command the program.
   checkout-level C# or Java source state and deferred Android reading can require
   the serial walk.
 
+  `scan --kept FOLDER` can replay a layer's detector, contents, links and image
+  state. The scanner hashes the packed bytes before checking the entry. The key also
+  includes the reader and detector versions, scan limits and context, entry format,
+  tool version and a digest of the writing program. The entry's digest covers the
+  whole key and the state. Stored locations are relative to the layer.
+
+  Share a cache only with people and jobs whose results you trust. The entry digest
+  detects damage, mix-ups and old entries. The cache assumes its writers are trusted.
+  On Unix the scanner checks ownership and write permissions on the folder and opens
+  plain entry files without following links. On Windows, keep the folder in your own
+  profile. A report that reuses layers gives their count and on Windows says that
+  ownership was unchecked. The scanner writes a temporary entry beside its final name
+  and renames it once complete. It touches entries on reuse. The caller cleans them up.
+  Use a separate folder for each customer, and keep untrusted build jobs from writing
+  to those folders.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`

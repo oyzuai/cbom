@@ -18,8 +18,9 @@ const MAX_KEPT: usize = 64 << 20;
 const MAX_AROUND: usize = 32;
 
 /// Every archive and program that was opened, by its path.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Contents {
+    #[serde(with = "crate::wire::path_keys")]
     known: HashMap<String, Content>,
     kept: usize,
     peak: usize,
@@ -27,6 +28,7 @@ pub struct Contents {
     pub inside: u64,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Content {
     /// `None` when it isn't certain, such as for two files with the same path.
     sha256: Option<String>,
@@ -186,7 +188,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes).as_slice())
 }
 
-fn hex(digest: &[u8]) -> String {
+pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
         out

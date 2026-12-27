@@ -133,12 +133,13 @@ const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
 
 /// Everything that has to wait until all classes are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     program: Program,
     /// Calls that take a name from somewhere else.
     asks: Vec<Ask>,
     /// The classes that these are in.
+    #[serde(with = "crate::wire::paths")]
     files: Vec<String>,
     /// Where names of algorithms are written.
     origins: Vec<Occurrence>,
@@ -146,30 +147,44 @@ pub(super) struct Later {
     last_call: Option<u32>,
     /// Names of algorithms that each archive's code has, for whatever is asked
     /// for a name that can't be told.
+    #[serde(with = "crate::wire::path_keys")]
     choices: BTreeMap<String, BTreeSet<(Algorithm, Name, u32)>>,
     /// Archives with code that asks for a name that can't be told.
+    #[serde(with = "crate::wire::paths")]
     open: BTreeSet<String>,
     mappings: mapping::Mappings,
     dexes: Vec<Dex>,
     /// The work that was left for the artifact when the last of these was seen.
     left: u64,
     /// Source, until all types are known.
+    #[serde(skip)]
     sources: source::Files,
     /// Classes that are asked for an algorithm by a method that others could
     /// have given them, with the file that does.
+    #[serde(with = "crate::wire::path_set_pairs")]
     inherited: BTreeSet<(Name, String)>,
     /// The libraries whose code was seen, and those that other code uses, with
     /// the file that does.
+    #[serde(deserialize_with = "crate::wire::labels")]
     present: BTreeSet<&'static str>,
+    #[serde(
+        serialize_with = "crate::wire::save_labeled_paths",
+        deserialize_with = "crate::wire::labeled_paths"
+    )]
     used: BTreeSet<(&'static str, String)>,
     /// Programs that it starts, until all that their words can be is known.
     commands: Vec<commands::Command>,
     /// The words in arrays that fields are set to, and `None` for those that are set
     /// to something else as well.
+    #[serde(with = "crate::wire::pairs")]
     lists: BTreeMap<Place, Option<commands::Command>>,
 }
 
 impl Later {
+    pub(super) fn cacheable(&self) -> bool {
+        self.sources.is_empty() && self.dexes.is_empty()
+    }
+
     pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
         let Self {
             program,
@@ -255,7 +270,9 @@ impl Later {
 }
 
 /// An Android file, until it is known which mapping is about it.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Dex {
+    #[serde(with = "crate::wire::path")]
     path: String,
     /// What is in it, if that can't be understood before.
     bytes: Option<Vec<u8>>,
@@ -263,11 +280,15 @@ struct Dex {
     ids: Vec<String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Ask {
     /// The last part of the class that is asked.
+    #[serde(deserialize_with = "crate::wire::label")]
     on: &'static str,
     from: Vec<Place>,
+    #[serde(deserialize_with = "crate::wire::labels")]
     parameters: BTreeSet<&'static str>,
+    #[serde(deserialize_with = "crate::wire::label")]
     symbol: &'static str,
     /// The number of the class's path.
     file: usize,

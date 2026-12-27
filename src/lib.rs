@@ -26,6 +26,7 @@ mod phar;
 pub mod sarif;
 mod unpack;
 pub mod walk;
+mod wire;
 
 use serde_json::Value;
 use std::{borrow::Cow, cell::Cell};

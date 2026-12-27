@@ -12,7 +12,9 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fmt, sync::LazyLock};
 
 /// `24.5.0`
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(in crate::crypto) struct Version([u32; 3]);
 
 impl Version {

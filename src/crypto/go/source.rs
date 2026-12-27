@@ -119,13 +119,15 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
 });
 
 /// What waits until every `go.mod` is known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
     /// The path of each module, by its folder.
+    #[serde(with = "crate::wire::path_values")]
     modules: HashMap<String, String>,
     uses: Vec<Pending>,
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
+    #[serde(with = "crate::wire::path_values")]
     unknown: BTreeMap<String, String>,
 }
 
@@ -153,8 +155,10 @@ impl Later {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Pending {
     algorithm: Algorithm,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
     checks: Checks,
     /// Its caller is still without its package.

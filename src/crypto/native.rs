@@ -58,10 +58,11 @@ const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Libraries that aren't known to be without cryptography, and the first
     /// program that needs each.
+    #[serde(with = "crate::wire::path_values")]
     needs: BTreeMap<String, String>,
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.

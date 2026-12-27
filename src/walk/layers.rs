@@ -1,4 +1,9 @@
-use crate::{contents::Contents, crypto::Cryptography, image::Images, links::Links};
+use crate::{
+    contents::Contents,
+    crypto::Cryptography,
+    image::Images,
+    links::{Links, Trace},
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -95,6 +100,72 @@ pub(super) struct Layer {
     pub(super) bytes: u64,
     pub(super) work: u64,
     pub(super) memory: u64,
+    pub(super) reused: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Saved<D, C, I, L> {
+    detector: D,
+    contents: C,
+    images: I,
+    links: L,
+    files: usize,
+    doubts: u64,
+    bytes: u64,
+    work: u64,
+    memory: u64,
+}
+
+pub(super) type Snapshot = Saved<Cryptography, Contents, Images, Trace>;
+
+impl Snapshot {
+    pub(super) fn open(self, linking: &Links) -> Option<Layer> {
+        let Self {
+            mut detector,
+            contents,
+            images,
+            links: trace,
+            files,
+            doubts,
+            bytes,
+            work,
+            memory,
+        } = self;
+        detector.restore_cache()?;
+        let mut links = linking.for_layer(false);
+        links.restore(trace)?;
+        Some(Layer {
+            detector,
+            contents,
+            images,
+            links,
+            files,
+            doubts,
+            bytes,
+            work,
+            memory,
+            reused: true,
+        })
+    }
+}
+
+impl Layer {
+    pub(super) fn snapshot(&self) -> Option<Saved<&Cryptography, &Contents, &Images, &Trace>> {
+        if !self.detector.cacheable() {
+            return None;
+        }
+        Some(Saved {
+            detector: &self.detector,
+            contents: &self.contents,
+            images: &self.images,
+            links: self.links.trace()?,
+            files: self.files,
+            doubts: self.doubts,
+            bytes: self.bytes,
+            work: self.work,
+            memory: self.memory,
+        })
+    }
 }
 
 #[derive(Default)]

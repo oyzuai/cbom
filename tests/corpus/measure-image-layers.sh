@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Run on a Linux x86-64 machine with four available cores, a Docker engine,
+# Python 3, GNU time, and util-linux taskset. Build both readers with
+# cargo +1.99.1 build --release --locked before calling this script.
+set -euo pipefail
+
+if [[ $# != 4 || ! $4 =~ ^[0-9]+,[0-9]+,[0-9]+,[0-9]+$ ]]; then
+    echo "Usage: $0 BEFORE_READER AFTER_READER NEW_OUTPUT_FOLDER CPU1,CPU2,CPU3,CPU4" >&2
+    exit 2
+fi
+
+before=$(realpath "$1")
+after=$(realpath "$2")
+output=$(realpath -m "$3")
+cores=$4
+mkdir -m 700 -- "$output"
+
+{
+    docker version
+    python3 --version
+    taskset --version
+    /usr/bin/time --version
+    "$before" --version
+    "$after" --version
+    printf 'Rust toolchain for both builds: 1.99.1\n'
+    printf 'Logical CPUs: %s\n' "$cores"
+} >"$output/tools.txt"
+
+tag="cbom-layer-measure-$$:top"
+trap 'docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
+printf 'case\tphase\tseconds\tpeak_kib\n' >"$output/measurements.tsv"
+
+scan() {
+    local case_name=$1 phase=$2 bin=$3 image=$4
+    shift 4
+    taskset -c "$cores" /usr/bin/time -a -o "$output/measurements.tsv" \
+        -f "${case_name}\t${phase}\t%e\t%M" \
+        "$bin" scan --output "$output/$case_name/$phase.json" "$@" "$image" \
+        2>"$output/$case_name/$phase.stderr"
+}
+
+compare() {
+    python3 - "$1" "$2" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+def report(path):
+    result = json.loads(Path(path).read_bytes())
+    for root in (result, result.get("metadata", {})):
+        if "properties" in root:
+            root["properties"] = [
+                prop for prop in root["properties"]
+                if prop["name"] not in {"oyzu-cbom:kept-layers", "oyzu-cbom:kept-ownership"}
+            ]
+            if not root["properties"]:
+                del root["properties"]
+    return result
+
+if report(sys.argv[1]) != report(sys.argv[2]):
+    sys.exit(f"Reports differ: {sys.argv[1]} and {sys.argv[2]}")
+PY
+}
+
+measure() {
+    local case_name=$1 ref=$2 folder="$output/$1"
+    mkdir -p -- "$folder/base" "$folder/top"
+    mkdir -m 700 -- "$folder/kept"
+    docker pull --platform linux/amd64 "$ref"
+    docker image inspect "$ref" >"$folder/image.json"
+    docker image save -o "$folder/base/image.tar" "$ref"
+    local image="$folder/base/image.tar"
+    scan "$case_name" before "$before" "$image"
+    scan "$case_name" no-folder "$after" "$image"
+    compare "$folder/before.json" "$folder/no-folder.json"
+    scan "$case_name" empty-folder "$after" "$image" --kept "$folder/kept"
+    scan "$case_name" full-folder "$after" "$image" --kept "$folder/kept"
+    compare "$folder/before.json" "$folder/empty-folder.json"
+    compare "$folder/before.json" "$folder/full-folder.json"
+
+    if [[ $case_name == aspnet ]]; then
+        mkdir -- "$folder/context"
+        printf 'A new file in the smallest layer.\n' >"$folder/context/marker.txt"
+        printf 'FROM %s\nCOPY marker.txt /cbom-benchmark-marker.txt\n' "$ref" \
+            >"$folder/context/Dockerfile"
+        docker build --platform linux/amd64 --network none --tag "$tag" "$folder/context"
+        docker image save -o "$folder/top/image.tar" "$tag"
+        scan "$case_name" before-top "$before" "$folder/top/image.tar"
+        scan "$case_name" kept-top "$after" "$folder/top/image.tar" --kept "$folder/kept"
+        compare "$folder/before-top.json" "$folder/kept-top.json"
+    fi
+}
+
+measure aspnet mcr.microsoft.com/dotnet/aspnet:8.0
+measure sdk mcr.microsoft.com/dotnet/sdk:8.0
+measure java eclipse-temurin:21-jre
+measure python python:3.13-slim
+measure alpine alpine:3.22

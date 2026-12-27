@@ -13,7 +13,7 @@ use std::{
 /// The place of a value among those of its file.
 pub(super) type At = u32;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Node {
     Text(Sym),
     Bytes(u32, Sym),
@@ -47,6 +47,7 @@ pub(super) enum Node {
     OfType(At),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Asks {
     pub function: At,
     pub args: Vec<(Pass, At)>,
@@ -55,6 +56,7 @@ pub(super) struct Asks {
     pub scope: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum ScopeKind {
     File,
     Class {
@@ -68,7 +70,7 @@ pub(super) enum ScopeKind {
 }
 
 /// How a function of a class is reached.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum How {
     Plain,
     Static,
@@ -78,6 +80,7 @@ pub(super) enum How {
     Property,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Scope {
     pub around: u32,
     pub name: Sym,
@@ -86,6 +89,7 @@ pub(super) struct Scope {
 }
 
 /// A value that is mentioned, and not only to call it.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Mention {
     pub value: At,
     pub line: u32,
@@ -95,6 +99,7 @@ pub(super) struct Mention {
 }
 
 /// `into[key] = …`, or a method that does the same.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Put {
     pub into: At,
     /// A list or dictionary with what is new in it.
@@ -103,6 +108,7 @@ pub(super) struct Put {
 }
 
 /// `object.name = value`
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Set {
     pub object: At,
     /// None if the name can't be told.
@@ -114,8 +120,10 @@ pub(super) struct Set {
     pub scope: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Module {
     /// Where the file is.
+    #[serde(with = "crate::wire::path")]
     pub path: String,
     /// Its folder and name, from the archive or folder it is in on.
     pub place: u32,
@@ -128,17 +136,30 @@ pub(super) struct Module {
     pub lists: Vec<At>,
     pub calls: Vec<Asks>,
     pub scopes: Vec<Scope>,
+    #[serde(with = "crate::wire::pairs")]
     pub defs: HashMap<(u32, Sym), Vec<At>>,
     /// `from x import *`
     pub stars: Vec<At>,
     pub imports: Vec<(At, u32)>,
     pub mentions: Vec<Mention>,
     /// Numbers and texts that are parts of an algorithm.
+    #[serde(deserialize_with = "constants")]
     pub constants: Vec<(&'static str, u32, u32)>,
     /// What is put into lists and dictionaries, wherever they come from.
     pub puts: Vec<Put>,
     /// What is set on objects of any class, and on files.
     pub sets: Vec<Set>,
+}
+
+fn constants<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(&'static str, u32, u32)>, D::Error> {
+    let values: Vec<(crate::wire::Label, u32, u32)> =
+        serde::Deserialize::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|(name, start, end)| (name.0, start, end))
+        .collect())
 }
 
 impl Module {

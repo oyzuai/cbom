@@ -2,13 +2,20 @@
 //! primitives are the words of CycloneDX 1.7.
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) struct Algorithm {
+    #[serde(deserialize_with = "crate::wire::label")]
     pub name: &'static str,
     /// `None` for a protocol.
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     pub primitive: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     pub family: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     pub parameter: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     pub mode: Option<&'static str>,
 }
 

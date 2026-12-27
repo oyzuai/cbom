@@ -5,6 +5,7 @@
 //! the same artifact always gives the same answer, and reaching one is reported
 //! as something that wasn't read.
 
+mod kept;
 mod layers;
 
 use crate::{
@@ -22,6 +23,7 @@ use crate::{
     },
     Budget, Detector, File, Remaining, State, SPENT,
 };
+use kept::Kept;
 use layers::{Held, Layer, Pending, Pool};
 use serde_json::{json, Value};
 use std::{
@@ -36,7 +38,7 @@ use std::{
 };
 
 /// How much of one artifact is read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// The largest single file. Archives other than tars count as one.
     pub file: u64,
@@ -109,12 +111,44 @@ pub fn artifact_layers(
     detector: &mut Cryptography,
     limits: Limits,
 ) -> Value {
+    artifact_kept(path, name, detector, limits, None).0
+}
+
+/// An optional layer store shared by the artifact walks of one command.
+pub struct LayerCache(Arc<Kept>);
+
+impl LayerCache {
+    pub fn open(folder: &Path) -> Option<Self> {
+        match Kept::open(folder) {
+            Ok(cache) => Some(Self(Arc::new(cache))),
+            Err(why) => {
+                eprintln!("oyzu-cbom: ignoring --kept: {why}");
+                None
+            }
+        }
+    }
+}
+
+/// Read an artifact with optional cache reuse and return the number of layer hits.
+pub fn artifact_kept(
+    path: &Path,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+    cache: Option<&LayerCache>,
+) -> (Value, usize) {
     let read = |walk: &mut Walk| {
         let root = path.canonicalize()?;
         walk.top(path, name, &root)
     };
-    run_mode(name, Readers::Layered(detector), limits, read)
-        .unwrap_or_else(|| artifact(path, name, &mut [detector], limits))
+    run_mode(
+        name,
+        Readers::Layered(detector),
+        limits,
+        cache.map(|cache| cache.0.clone()),
+        read,
+    )
+    .unwrap_or_else(|| (artifact(path, name, &mut [detector], limits), 0))
 }
 
 /// The same for an artifact in memory.
@@ -147,8 +181,10 @@ pub fn bytes_layers(
         });
         Ok(())
     };
-    run_mode(name, Readers::Layered(detector), limits, read)
-        .unwrap_or_else(|| self::bytes(bytes, name, &mut [detector], limits))
+    run_mode(name, Readers::Layered(detector), limits, None, read).map_or_else(
+        || self::bytes(bytes, name, &mut [detector], limits),
+        |(answer, _)| answer,
+    )
 }
 
 fn run(
@@ -157,7 +193,9 @@ fn run(
     limits: Limits,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Value {
-    run_mode(name, Readers::All(detectors), limits, read).expect("the serial walk has no retry")
+    run_mode(name, Readers::All(detectors), limits, None, read)
+        .expect("the serial walk has no retry")
+        .0
 }
 
 enum Readers<'a, 'b> {
@@ -180,8 +218,9 @@ fn run_mode(
     name: &str,
     detectors: Readers<'_, '_>,
     limits: Limits,
+    cache: Option<Arc<Kept>>,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
-) -> Option<Value> {
+) -> Option<(Value, usize)> {
     let retry = Arc::new(AtomicBool::new(false));
     let parallel = matches!(detectors, Readers::Layered(_));
     let initial = limits.work.min(FIRST_WORK);
@@ -211,6 +250,8 @@ fn run_mode(
         links: Links::default(),
         counts,
         threads,
+        cache,
+        reused: 0,
     };
     walk.detectors.each(|detector| detector.begin());
     walk.guarded(name, "could not be read", read);
@@ -218,7 +259,13 @@ fn run_mode(
         return None;
     }
     walk.follow();
-    Some(walk.answer(name))
+    let reused = walk.reused;
+    if reused == 0 {
+        return Some((walk.answer(name), 0));
+    }
+    catch_unwind(AssertUnwindSafe(|| walk.answer(name)))
+        .ok()
+        .map(|answer| (answer, reused))
 }
 
 struct Walk<'a, 'b> {
@@ -240,6 +287,8 @@ struct Walk<'a, 'b> {
     links: Links,
     counts: Option<Arc<Counts>>,
     threads: usize,
+    cache: Option<Arc<Kept>>,
+    reused: usize,
 }
 
 #[derive(Default)]
@@ -998,7 +1047,7 @@ impl Walk<'_, '_> {
         depth: usize,
     ) -> bool {
         if !matches!(self.detectors, Readers::Layered(_))
-            || self.threads < 2
+            || self.threads < 2 && self.cache.is_none()
             || size > self.room() / 2
         {
             return false;
@@ -1038,7 +1087,7 @@ impl Walk<'_, '_> {
         }
         let job = self.layer_job();
         let task = move || {
-            let layer = job.read(&path, &mut Cursor::new(&bytes), depth + 1, detector);
+            let layer = job.read_buffered(&path, &bytes, depth + 1, detector);
             drop(bytes);
             drop(reserved);
             layer
@@ -1052,12 +1101,10 @@ impl Walk<'_, '_> {
 
     fn join_layer(&mut self, pending: &mut Pending) {
         if let Some(joined) = pending.pop() {
-            if self.stopped()
-                || joined
-                    .ok()
-                    .and_then(|layer| self.absorb_layer(layer))
-                    .is_none()
-            {
+            let absorbed = catch_unwind(AssertUnwindSafe(|| {
+                joined.ok().and_then(|layer| self.absorb_layer(layer))
+            }));
+            if self.stopped() || absorbed.ok().flatten().is_none() {
                 self.stop();
             }
         }
@@ -1118,7 +1165,8 @@ impl Walk<'_, '_> {
             held: self.held.child(),
             budget: self.budget.fork(),
             counts: self.counts.clone(),
-            links: self.links.for_layer(),
+            links: self.links.for_layer(self.cache.is_some()),
+            cache: self.cache.clone(),
         }
     }
 
@@ -1133,6 +1181,7 @@ impl Walk<'_, '_> {
             bytes,
             work,
             memory,
+            reused,
         } = layer;
         if self.stopped()
             || self.files.checked_add(files)? > self.limits.files
@@ -1152,6 +1201,7 @@ impl Walk<'_, '_> {
         into.absorb(detector)?;
         self.files += files;
         self.doubts += doubts;
+        self.reused += usize::from(reused);
         Some(())
     }
 
@@ -1189,9 +1239,69 @@ struct LayerJob {
     budget: Budget,
     counts: Option<Arc<Counts>>,
     links: Links,
+    cache: Option<Arc<Kept>>,
 }
 
 impl LayerJob {
+    fn read_buffered(
+        mut self,
+        path: &str,
+        bytes: &[u8],
+        depth: usize,
+        mut detector: Cryptography,
+    ) -> Layer {
+        let Some(cache) = self.cache.take() else {
+            return self.read(path, &mut Cursor::new(bytes), depth, detector);
+        };
+        let key = cache.key(
+            bytes,
+            detector.version(),
+            self.limits,
+            depth,
+            path,
+            detector.context(),
+        );
+        let cached = cache
+            .read::<layers::Snapshot>(&key, path)
+            .and_then(|layer| {
+                catch_unwind(AssertUnwindSafe(|| layer.open(&self.links)))
+                    .ok()
+                    .flatten()
+            });
+        if let Some(layer) = cached {
+            self.charge(&layer);
+            return layer;
+        }
+        detector.prepare_cache();
+        let retry = self.retry.clone();
+        let layer = self.read(path, &mut Cursor::new(bytes), depth, detector);
+        if !retry.load(Ordering::Relaxed) && layer.images.is_layer(path) {
+            if let Some(snapshot) = layer.snapshot() {
+                let _ = cache.write(&key, path, &snapshot);
+            }
+        }
+        layer
+    }
+
+    fn charge(&self, layer: &Layer) {
+        let bytes = self.left.take(layer.bytes);
+        let work = self.budget.scan.take(layer.work);
+        let files = self.counts.as_ref().map_or(0, |counts| {
+            let previous = counts
+                .files
+                .fetch_add(layer.files as u64, Ordering::Relaxed);
+            counts.doubts.fetch_add(layer.doubts, Ordering::Relaxed);
+            previous.saturating_add(layer.files as u64)
+        });
+        if bytes.is_none()
+            || work.is_none()
+            || files > self.limits.files as u64
+            || layer.memory > self.limits.held
+        {
+            self.retry.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn read(
         self,
         path: &str,
@@ -1207,6 +1317,7 @@ impl LayerJob {
             budget,
             counts,
             links,
+            cache: _,
         } = self;
         let mut readers: [&mut dyn Detector; 1] = [&mut detector];
         let mut layer = Walk {
@@ -1224,6 +1335,8 @@ impl LayerJob {
             links,
             counts,
             threads: 1,
+            cache: None,
+            reused: 0,
         };
         layer.guarded(path, DAMAGED, |walk| walk.stream(path, input, depth));
         let Walk {
@@ -1246,6 +1359,7 @@ impl LayerJob {
             bytes: left.spent(),
             work: budget.scan.spent(),
             memory: held.peak,
+            reused: false,
         }
     }
 }

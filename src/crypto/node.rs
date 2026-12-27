@@ -56,21 +56,31 @@ fn is_known(module: &str) -> bool {
 }
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Packages with code that is given the name of an algorithm.
+    #[serde(with = "crate::wire::paths")]
     open: BTreeSet<String>,
     /// The names of algorithms in the code of each package.
+    #[serde(with = "crate::wire::path_keys")]
     choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
     /// What was found in scripts whose source map hasn't come yet, by its path.
+    #[serde(with = "crate::wire::path_keys")]
     waiting: BTreeMap<String, Vec<Waiting>>,
     /// Maps whose script hasn't come yet, and how much they take.
+    #[serde(with = "crate::wire::path_keys")]
     maps: HashMap<String, Vec<u8>>,
     size: usize,
     peak: usize,
     limited: bool,
     /// The paths of the maps that all scripts so far can have.
+    #[serde(skip)]
     expected: HashSet<u64>,
+    #[serde(with = "crate::wire::paths")]
+    expected_paths: BTreeSet<String>,
+    #[serde(skip)]
+    save_paths: bool,
+    expected_size: usize,
 }
 
 impl Later {
@@ -84,6 +94,9 @@ impl Later {
             peak,
             limited,
             expected,
+            expected_paths: _,
+            save_paths: _,
+            expected_size: _,
         } = other;
         if limited
             || self.limited
@@ -117,9 +130,26 @@ impl Later {
         self.expected.extend(expected);
         Some(())
     }
+
+    pub(super) fn save_paths(&mut self) {
+        self.save_paths = true;
+    }
+
+    pub(super) fn restore_paths(&mut self) -> Option<()> {
+        if self.expected_size > MAX_MAPS || self.limited {
+            return None;
+        }
+        self.expected = self
+            .expected_paths
+            .iter()
+            .map(|path| hash_of(path))
+            .collect();
+        Some(())
+    }
 }
 
 /// One find, with the places that its source map is asked for.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Waiting {
     found: Found,
     place: Occurrence,
@@ -870,6 +900,12 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
         Mapped::At(path) => path,
     };
     into.node.expected.insert(hash_of(&path));
+    if into.node.save_paths && !into.node.expected_paths.contains(&path) {
+        into.node.expected_size = into.node.expected_size.saturating_add(path.len() + 64);
+        if into.node.expected_size <= MAX_MAPS {
+            into.node.expected_paths.insert(path.clone());
+        }
+    }
     if let Some(map) = into.node.maps.remove(&path) {
         into.node.size -= map.len();
         return resolved(into, file, waiting, Some(&map));
@@ -898,10 +934,14 @@ impl Found {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Found {
     algorithm: Algorithm,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     padding: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     version: Option<&'static str>,
     symbol: String,
     token: u32,

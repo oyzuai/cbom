@@ -35,7 +35,9 @@ use std::{
 };
 use table::{Ask, Given, Row};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Language {
     Php,
     Ruby,
@@ -146,7 +148,9 @@ pub(super) fn compiled(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// What is asked for by a text.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 enum What {
     Digest,
     Mac,
@@ -158,17 +162,20 @@ enum What {
     Padding,
     Bare,
     /// A cipher in this mode.
-    In(&'static str),
+    In(#[serde(deserialize_with = "crate::wire::label")] &'static str),
     /// What the sessions of PHP took: a name, or a number for the two oldest.
     Session,
     /// The mode of this cipher, and its number of bits.
-    Mode(&'static str, Option<&'static str>),
+    Mode(
+        #[serde(deserialize_with = "crate::wire::label")] &'static str,
+        #[serde(deserialize_with = "crate::wire::maybe_label")] Option<&'static str>,
+    ),
     /// This with a digest.
-    With(&'static str),
+    With(#[serde(deserialize_with = "crate::wire::label")] &'static str),
     /// The same, where both are found by themselves.
-    And(&'static str),
+    And(#[serde(deserialize_with = "crate::wire::label")] &'static str),
     /// This with so many bits.
-    Bits(&'static str),
+    Bits(#[serde(deserialize_with = "crate::wire::label")] &'static str),
 }
 
 impl What {
@@ -231,13 +238,15 @@ fn one(name: &str) -> Algorithm {
 
 /// What waits until all files are known: the constants of each, and who asks for
 /// one of another file.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// By language and whole name, and whether it can be something else.
+    #[serde(with = "crate::wire::pairs")]
     constants: BTreeMap<(Language, String), (BTreeSet<String>, bool)>,
     waiting: Vec<Waiting>,
     /// What known libraries have and the tables don't, by language and library,
     /// and the first file that uses any of it.
+    #[serde(with = "strange_paths")]
     strange: BTreeMap<(Language, String), (BTreeSet<String>, String)>,
 }
 
@@ -264,12 +273,44 @@ impl Later {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Waiting {
     language: Language,
     what: What,
     name: String,
+    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
     place: Occurrence,
+}
+
+mod strange_paths {
+    use super::Language;
+    use crate::wire::{Path, Relative};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Strange = BTreeMap<(Language, String), (BTreeSet<String>, String)>;
+    type Entry = ((Language, String), (BTreeSet<String>, Path));
+
+    pub(super) fn serialize<S: Serializer>(
+        strange: &Strange,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            strange
+                .iter()
+                .map(|(kind, (symbols, path))| (kind, (symbols, Relative(path)))),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Strange, D::Error> {
+        Ok(Vec::<Entry>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(kind, (symbols, path))| (kind, (symbols, path.0)))
+            .collect())
+    }
 }
 
 pub(super) fn finish(into: &mut Cryptography) {

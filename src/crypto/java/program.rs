@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) type Name = u32;
 
 /// Something a text can be in.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) struct Place {
     pub class: Name,
     pub name: Name,
@@ -19,7 +21,9 @@ pub(super) struct Place {
     pub part: Part,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Part {
     Field,
     /// Counted from zero, with the object itself as the first if there is one.
@@ -75,6 +79,7 @@ impl Place {
 pub(super) type Written = (Name, u32);
 
 /// A text that is put together when the program runs: `cipher + "/" + mode`.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Join {
     to: Place,
     pieces: Vec<Piece>,
@@ -82,6 +87,7 @@ struct Join {
     otherwise: Vec<Written>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) enum Piece {
     Text(Box<str>),
     /// Any of these texts, or what is in any of these places.
@@ -120,16 +126,18 @@ const WITHOUT_TEXTS: &[&str] = &[
     "java/util/concurrent/Callable",
 ];
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Class {
     above: Vec<Name>,
     /// Its fields and methods by name and type, and whether a class below can
     /// have its own.
+    #[serde(with = "crate::wire::pairs")]
     declares: BTreeMap<(Name, Name), bool>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Program {
+    #[serde(with = "crate::wire::pairs")]
     numbers: HashMap<Box<str>, Name>,
     names: Vec<Box<str>>,
     // These are gone through, in the same order each time.
@@ -140,6 +148,7 @@ pub(super) struct Program {
     open: BTreeSet<Place>,
     /// Interfaces and their methods for which code is made when it runs.
     made_later: BTreeSet<(Name, Name)>,
+    #[serde(with = "crate::wire::pairs")]
     joins: BTreeMap<Place, Join>,
     kept: usize,
 }

@@ -31,8 +31,10 @@ struct Method {
 }
 
 /// The path and text of each mapping, by the folder or archive that it is in.
-#[derive(Default)]
-pub(super) struct Mappings(BTreeMap<String, (String, String)>);
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Mappings(
+    #[serde(with = "crate::wire::path_keys")] BTreeMap<String, (String, String)>,
+);
 
 impl Mappings {
     pub(super) fn absorb(&mut self, other: Self) -> Option<()> {

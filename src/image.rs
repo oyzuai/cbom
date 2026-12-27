@@ -66,11 +66,14 @@ fn half(hash: Sha256) -> Path {
 }
 
 /// The files of one layer.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Layer {
+    #[serde(serialize_with = "crate::wire::set")]
     has: HashSet<Path>,
+    #[serde(serialize_with = "crate::wire::set")]
     deletes: HashSet<Path>,
     /// Folders that start empty, whatever the layers below have in them.
+    #[serde(serialize_with = "crate::wire::set")]
     empties: HashSet<Path>,
 }
 
@@ -117,6 +120,7 @@ impl Place {
 
 /// The digest of a part of an image, and that of what is in it, which is another
 /// one if it is compressed.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Blob {
     itself: String,
     unpacked: String,
@@ -129,23 +133,31 @@ enum Of {
 }
 
 /// Everything about images that one artifact has shown.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Images {
+    #[serde(with = "crate::wire::path_keys")]
     documents: BTreeMap<String, Vec<u8>>,
     kept: usize,
     /// By the path of the archive that each is.
+    #[serde(with = "crate::wire::path_keys")]
     layers: BTreeMap<String, Layer>,
     paths: usize,
     /// Files that aren't archives, and could have been meant as layers.
+    #[serde(with = "crate::wire::paths")]
     others: BTreeSet<String>,
     /// The digests of parts that aren't archives, once they are unpacked.
+    #[serde(with = "crate::wire::path_keys")]
     whole: BTreeMap<String, String>,
     /// The parts that are there, and those that are there more than once.
+    #[serde(with = "crate::wire::paths")]
     parts: BTreeSet<String>,
+    #[serde(with = "crate::wire::paths")]
     twice: BTreeSet<String>,
     /// The digests of all parts, when everything was read.
+    #[serde(with = "crate::wire::path_keys")]
     blobs: BTreeMap<String, Blob>,
     /// Documents that are too large to be kept.
+    #[serde(with = "crate::wire::paths")]
     large: BTreeSet<String>,
     /// How much was parsed.
     parsed: usize,
@@ -195,6 +207,10 @@ pub(crate) fn is_blob(path: &str) -> bool {
 }
 
 impl Images {
+    pub(crate) fn is_layer(&self, path: &str) -> bool {
+        self.layers.contains_key(path)
+    }
+
     pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
         let Self {
             documents,

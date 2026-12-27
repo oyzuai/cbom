@@ -3,7 +3,53 @@
 use super::{
     Cryptography, Finding, Places, Reasons, MAX_CERTIFICATES, MAX_KEPT, MAX_REASONS, MAX_SEEN,
 };
+use crate::wire::{Label, Path, Relative};
+use serde::{Deserialize, Deserializer, Serializer};
 use std::collections::BTreeMap;
+
+type Keys = BTreeMap<(String, &'static str, bool), Places>;
+type Needed = BTreeMap<(String, &'static str), String>;
+type SavedKeys = Vec<((String, Label, bool), Places)>;
+type SavedNeeded = Vec<((String, Label), Path)>;
+type SavedReasons = Vec<(String, (usize, Path))>;
+
+pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
+    Ok(SavedKeys::deserialize(deserializer)?
+        .into_iter()
+        .map(|((name, kind, encrypted), places)| ((name, kind.0, encrypted), places))
+        .collect())
+}
+
+pub(super) fn needed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Needed, D::Error> {
+    Ok(SavedNeeded::deserialize(deserializer)?
+        .into_iter()
+        .map(|((name, reason), path)| ((name, reason.0), path.0))
+        .collect())
+}
+
+pub(super) mod path_reasons {
+    use super::*;
+
+    pub(in crate::crypto) fn serialize<S: Serializer>(
+        reasons: &Reasons,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            reasons
+                .iter()
+                .map(|(reason, (count, path))| (reason, (*count, Relative(path)))),
+        )
+    }
+
+    pub(in crate::crypto) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Reasons, D::Error> {
+        Ok(SavedReasons::deserialize(deserializer)?
+            .into_iter()
+            .map(|(reason, (count, path))| (reason, (count, path.0)))
+            .collect())
+    }
+}
 
 impl Cryptography {
     pub(crate) fn for_layer(&self) -> Option<Self> {
@@ -12,6 +58,23 @@ impl Cryptography {
             names_all: self.names_all,
             ..Self::default()
         })
+    }
+
+    pub(crate) fn prepare_cache(&mut self) {
+        self.node.save_paths();
+    }
+
+    pub(crate) fn restore_cache(&mut self) -> Option<()> {
+        if self.is_source || self.kept > MAX_KEPT {
+            return None;
+        }
+        self.node.restore_paths()?;
+        self.python.restore_folders()?;
+        Some(())
+    }
+
+    pub(crate) fn cacheable(&self) -> bool {
+        !self.is_source && self.dotnet.cacheable() && self.java.cacheable()
     }
 
     /// The caller discards the attempt if the artifact would need its serial walk.

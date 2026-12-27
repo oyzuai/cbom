@@ -49,6 +49,21 @@ pub struct Links {
     lost: BTreeMap<Arc<str>, usize>,
     text: usize,
     archive: Option<Arc<str>>,
+    trace: Option<Trace>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Trace {
+    entries: Vec<Tracing>,
+    size: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Tracing {
+    #[serde(with = "crate::wire::path")]
+    archive: String,
+    name: String,
+    to: Option<String>,
 }
 
 struct Link {
@@ -84,10 +99,46 @@ fn is_known(path: &str) -> bool {
 }
 
 impl Links {
-    pub(crate) fn for_layer(&self) -> Self {
+    pub(crate) fn for_layer(&self, trace: bool) -> Self {
         Self {
             keys: self.keys.clone(),
+            trace: trace.then(Trace::default),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn trace(&self) -> Option<&Trace> {
+        self.trace.as_ref()
+    }
+
+    pub(crate) fn restore(&mut self, trace: Trace) -> Option<()> {
+        if trace.size > MAX_TEXT || trace.entries.len() > MAX_PATHS {
+            return None;
+        }
+        self.trace = None;
+        for Tracing { archive, name, to } in trace.entries {
+            if let Some(to) = to {
+                self.link(&archive, &name, &to);
+            } else {
+                self.there(&archive, &name);
+            }
+        }
+        Some(())
+    }
+
+    fn remember(&mut self, archive: &str, name: &str, to: Option<&str>) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        trace.size += archive.len() + name.len() + to.map_or(0, str::len) + size_of::<Tracing>();
+        if trace.size > MAX_TEXT {
+            self.trace = None;
+        } else {
+            trace.entries.push(Tracing {
+                archive: archive.to_owned(),
+                name: name.to_owned(),
+                to: to.map(str::to_owned),
+            });
         }
     }
 
@@ -99,6 +150,7 @@ impl Links {
             lost,
             text,
             archive,
+            trace: _,
         } = other;
         if self.there.len() + there.len() > MAX_PATHS || self.text + text > MAX_TEXT {
             return None;
@@ -128,6 +180,7 @@ impl Links {
 
     /// A file or a folder is here, and so is every folder that it is in.
     pub fn there(&mut self, archive: &str, name: &str) {
+        self.remember(archive, name, None);
         if !is_kept(name) {
             return;
         }
@@ -146,6 +199,7 @@ impl Links {
     }
 
     pub fn link(&mut self, archive: &str, name: &str, to: &str) {
+        self.remember(archive, name, Some(to));
         let archive = match &self.archive {
             Some(known) if **known == *archive => known.clone(),
             _ => self.archive.insert(archive.into()).clone(),

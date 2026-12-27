@@ -262,6 +262,7 @@ fn public_key(mut key: Der) -> Option<Result<Algorithm, String>> {
     }))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Certificate {
     subject: String,
     issuer: String,

@@ -82,6 +82,13 @@ pub(in crate::crypto) struct Files {
 }
 
 impl Files {
+    pub(in crate::crypto) fn cacheable(&self) -> bool {
+        self.words.is_pristine()
+            && self.sources.is_empty()
+            && self.projects.is_empty()
+            && self.globals.is_empty()
+    }
+
     pub(in crate::crypto) fn absorb(&mut self, other: Self) -> Option<()> {
         let Self {
             words,

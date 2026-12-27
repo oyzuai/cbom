@@ -5,7 +5,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
     TOOL,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -17,6 +17,7 @@ use std::{
 struct Options {
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
+    kept: Option<PathBuf>,
     sarif: bool,
     output: Option<PathBuf>,
 }
@@ -25,7 +26,7 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -33,7 +34,12 @@ the checkout that the artifact was built from, and what is in the source and
 doesn't ship. Without an artifact, the source is read by itself. The answer goes
 to standard output, and what could not be read is listed in it and on standard
 error. Having read nothing is an answer too and not a failure, so the program
-ends with 0 then as well."
+ends with 0 then as well.
+
+--kept FOLDER reuses results from image layers. Share the folder only with
+people and jobs whose results you trust. The scanner treats damaged entries as
+misses and checks ownership and permissions on Unix. On Windows, use a folder
+in your own profile because ownership isn't checked. Clean up entries yourself."
     )
 }
 
@@ -42,6 +48,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
         paths: Vec::new(),
         source: None,
+        kept: None,
         sarif: false,
         output: None,
     };
@@ -77,6 +84,10 @@ fn options() -> Result<Option<Options>, String> {
             Some("--source") => {
                 let folder = arguments.next().ok_or("--source takes a folder")?;
                 options.source = Some(folder.into());
+            }
+            Some("--kept") => {
+                let folder = arguments.next().ok_or("--kept takes a folder name")?;
+                options.kept = Some(folder.into());
             }
             Some(unknown) if unknown.starts_with('-') => {
                 return Err(format!("{unknown} is not an option"));
@@ -114,6 +125,7 @@ struct Scanned {
     path: Option<String>,
     sha256: Option<String>,
     answer: Value,
+    reused: usize,
 }
 
 fn run(options: &Options) -> Result<(), String> {
@@ -132,12 +144,33 @@ fn run(options: &Options) -> Result<(), String> {
             is_source: scanned.is_source,
         })
         .collect();
-    let out = if options.sarif {
+    let mut out = if options.sarif {
         let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
         sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
     } else {
         cyclonedx::bill(&artifacts)
     };
+    let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
+    if reused != 0 {
+        eprintln!("{TOOL}: reused {reused} image layers from --kept");
+        if options.sarif {
+            out["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
+            #[cfg(windows)]
+            {
+                out["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
+            }
+        } else {
+            let properties =
+                vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+            #[cfg(windows)]
+            let properties = {
+                let mut properties = properties;
+                properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+                properties
+            };
+            out["properties"] = json!(properties);
+        }
+    }
     let mut text = serde_json::to_vec_pretty(&out).map_err(|error| error.to_string())?;
     text.push(b'\n');
     match &options.output {
@@ -152,6 +185,7 @@ fn run(options: &Options) -> Result<(), String> {
 
 fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
     let mut scanned: Vec<Scanned> = Vec::new();
+    let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
     for (path, is_source) in source.chain(paths) {
@@ -170,10 +204,19 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        let answer = if is_source {
-            walk::artifact(&path, &name, &mut [&mut detector], Limits::default())
+        let (answer, reused) = if is_source {
+            (
+                walk::artifact(&path, &name, &mut [&mut detector], Limits::default()),
+                0,
+            )
         } else {
-            walk::artifact_layers(&path, &name, &mut detector, Limits::default())
+            walk::artifact_kept(
+                &path,
+                &name,
+                &mut detector,
+                Limits::default(),
+                cache.as_ref(),
+            )
         };
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
@@ -186,6 +229,7 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
             name,
             sha256,
             answer,
+            reused,
         });
     }
     if let Some((source, built)) = scanned
