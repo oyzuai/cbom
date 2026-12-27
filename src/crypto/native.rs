@@ -461,8 +461,6 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
     is_library || of_system
 }
 
-/// Everything that the names tell, and the fixed tables of what has no name. Those
-/// in Rust programs were looked at before.
 #[derive(Default)]
 struct ImportNotes<'a> {
     total: usize,
@@ -484,6 +482,8 @@ impl<'a> ImportNotes<'a> {
     }
 }
 
+/// Everything that the names tell, and the fixed tables of what has no name. Those
+/// in Rust programs were looked at before.
 fn found(
     into: &mut Cryptography,
     file: &File,

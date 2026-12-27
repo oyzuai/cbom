@@ -79,7 +79,8 @@ fn unqualified_source_names_need_a_library_declaration() {
 fn a_project_declaration_explains_only_its_own_name() {
     let answer = scan(
         "work.c",
-        "#include <tomcrypt.h>\nvoid rng_seed(int);\n+         void f(void) { rng_seed(1); cfb_getiv(iv, &len, &state); }",
+        "#include <tomcrypt.h>\nvoid rng_seed(int);\n\
+         void f(void) { rng_seed(1); cfb_getiv(iv, &len, &state); }",
     );
     let parts = answer["detectors"][0]["parts"].to_string();
     assert!(parts.contains("cfb_getiv"), "{answer}");

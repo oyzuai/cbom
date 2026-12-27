@@ -265,20 +265,7 @@ impl Library {
                 has_prefix(word, &["ATOB_", "BTOA_", "PL_", "PR_", "PORT_"])
                     || has_prefix(
                         word,
-                        &[
-                            "CERT_Get",
-                            "CERT_Dup",
-                            "CERT_Destroy",
-                            "CERT_List",
-                            "CERT_NewCertList",
-                            "CERT_AddCert",
-                            "CERT_RemoveCertList",
-                            "CERT_AsciiToName",
-                            "CERT_NameToAscii",
-                            "CERT_CopyName",
-                            "CERT_CompareName",
-                            "CERT_FindCert",
-                        ],
+                        &["CERT_List", "CERT_AddCertToList", "CERT_FindCertBy"],
                     )
                     || matches!(
                         word.strip_suffix("_Util").unwrap_or(word),
@@ -298,6 +285,29 @@ impl Library {
                             | "PK11_FreeSymKey"
                             | "PK11_DestroyContext"
                             | "PK11_Authenticate"
+                            | "CERT_AsciiToName"
+                            | "CERT_NameToAscii"
+                            | "CERT_NameToAsciiInvertible"
+                            | "CERT_CopyName"
+                            | "CERT_CompareName"
+                            | "CERT_DestroyName"
+                            | "CERT_DupCertificate"
+                            | "CERT_DestroyCertificate"
+                            | "CERT_DestroyCertificateRequest"
+                            | "CERT_GetDefaultCertDB"
+                            | "CERT_GetCertChainFromCert"
+                            | "CERT_GetCertNicknames"
+                            | "CERT_GetCommonName"
+                            | "CERT_GetCountryName"
+                            | "CERT_GetLocalityName"
+                            | "CERT_GetStateName"
+                            | "CERT_GetOrgName"
+                            | "CERT_GetOrgUnitName"
+                            | "CERT_NewCertList"
+                            | "CERT_DupCertList"
+                            | "CERT_DestroyCertList"
+                            | "CERT_DestroyCertificateList"
+                            | "CERT_RemoveCertListNode"
                     )
             }
             Self::Xcrypt => matches!(word, "crypt_checksalt" | "crypt_preferred_method"),

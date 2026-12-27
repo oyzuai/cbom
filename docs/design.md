@@ -379,9 +379,8 @@ component, including in include directives that use a simple macro. Project
 function declarations and definitions apply throughout the artifact. Library
 headers provide context for names in their public API families. Without a header,
 the LibTomCrypt, libssh, and GSS-API checks use the names declared by their
-published headers. The include
-walk has file, depth and work limits. It reports a chain that hits a limit and
-does not resolve includes using the host filesystem.
+published headers. The include walk has file, depth and work limits. It reports
+a chain that hits a limit and resolves includes only within the artifact.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
