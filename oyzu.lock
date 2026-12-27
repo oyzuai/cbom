@@ -215,17 +215,17 @@ reference = "rust/app"
 profile = "app"
 package = "oyzu/rust"
 major = 0
-version = "0.1.0-preview.6"
-release = "sha256:80cafeb25ef309e9521d4403f9db59ac4a491330c574e3bd596f2d03e5c1e186"
+version = "0.1.3"
+release = "sha256:8edc749aede226fc2fe6223380036bf762be9286df2443ad4752d507ab1efc31"
 
 [[plugin.payloads]]
 os = "linux"
 arch = "amd64"
 abi = "musl"
-digest = "sha256:a0252527bc36ad0b7290e76611eedfabf0865882ffc318ad6d326284fe90f8c7"
+digest = "sha256:aaa61ffc44a91e4f13646e6ec66a36f30b16bf54e4b0a49788f844269e147f0e"
 
 [[plugin.payloads]]
 os = "windows"
 arch = "amd64"
 abi = "msvc"
-digest = "sha256:b79ec474f28adc944bf658874805808672016c0741c6e6f08905cc70784a3ac5"
+digest = "sha256:e315d38ed8b775f227eb4fffd735008d36dd70271cd382504f5f1d166e82bf8b"
