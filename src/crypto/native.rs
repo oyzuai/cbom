@@ -717,9 +717,16 @@ fn found(
         );
     }
     if is_windows {
-        windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
+        let (libraries, is_told) =
+            windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
+        if !is_told {
+            by_text(into, file, object, names, libraries);
+        } else if !libraries.is_empty() {
+            let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
+            into.missed(file.path, format!("can load {libraries} when it runs"));
+        }
     } else if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names);
+        by_text(into, file, object, names, BTreeSet::new());
     }
 }
 
@@ -746,6 +753,8 @@ const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
     ("LoadPackagedLibrary", 0, true),
 ];
 
+/// The functions that a program for Windows looks up by a name that its code shows,
+/// and the libraries it loads that way. False when it can look up others, too.
 fn windows_loads(
     into: &mut Cryptography,
     file: &File,
@@ -753,7 +762,7 @@ fn windows_loads(
     names: &Names,
     calls: &mut BTreeMap<usize, Vec<calls::Call>>,
     first: usize,
-) {
+) -> (BTreeSet<String>, bool) {
     let mut unknown = false;
     let mut libraries = BTreeSet::new();
     for (offset, &(name, argument, wide)) in WINDOWS_LOADS.iter().enumerate() {
@@ -782,22 +791,17 @@ fn windows_loads(
                 }
             } else {
                 let library = text.rsplit(['/', '\\']).next().unwrap_or(&text);
-                if is_known(library) && libraries.len() < MAX_NAMED {
+                let is_needed = || {
+                    let mut needs = names.needs.iter();
+                    needs.any(|name| name.eq_ignore_ascii_case(library))
+                };
+                if is_known(library) && libraries.len() < MAX_NAMED && !is_needed() {
                     libraries.insert(library.to_owned());
                 }
             }
         }
     }
-    if unknown {
-        into.missed(
-            file.path,
-            "looks up libraries or functions whose names could not be told",
-        );
-    }
-    if !libraries.is_empty() {
-        let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
-        into.missed(file.path, format!("can load {libraries} when it runs"));
-    }
+    (libraries, !unknown)
 }
 
 fn loaded_function(into: &mut Cryptography, file: &File, name: &str, meaning: &Meaning) -> bool {
@@ -825,9 +829,16 @@ fn loaded_function(into: &mut Cryptography, file: &File, name: &str, meaning: &M
 
 /// The libraries and functions with cryptography that a program can load, by the
 /// texts in it.
-fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
+fn by_text(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    mut libraries: BTreeSet<String>,
+) {
     // One that offers cryptography has such texts for many reasons.
-    if names.offers.iter().any(|name| function(name).is_some()) {
+    let offers = names.offers.iter().any(|name| function(name).is_some());
+    if offers && libraries.is_empty() {
         return;
     }
     let is_name = |text: &str| {
@@ -836,13 +847,12 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
             && spelled(text).is_empty()
     };
     let mut functions = BTreeMap::new();
-    let mut libraries = BTreeSet::new();
     texts(object, file, |text| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
         let known = listed(&names.calls) || listed(&names.offers) || names.has.contains_key(text);
-        if known || text.len() < 6 {
+        if offers || known || text.len() < 6 {
             return;
         }
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);

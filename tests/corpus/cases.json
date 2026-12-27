@@ -4371,7 +4371,6 @@
         "(script): its format is not known",
         "an algorithm is chosen when it runs",
         "has code of its own",
-        "looks up libraries or functions whose names could not be told",
         "is text that names cryptography, and what it sets is not read yet"
       ],
       "also": {
