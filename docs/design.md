@@ -128,6 +128,9 @@ it is, and has a reader for each:
   where it or a helper of it takes a hash (`crypto/python/derives.rs`).
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+- *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
+  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
+  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
@@ -454,6 +457,43 @@ spells it, with the name of the crate from `Cargo.toml`. All code counts, also w
 feature turns off. What another file hands on is not followed: the line that hands it
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
+
+### BEAM modules
+
+![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
+
+The reader walks `Code` through its final instruction. `Atom` and `AtU8` give
+names, `ImpT` identifies imported calls, and `FunT` identifies local closures.
+`LitT` can be zlib-compressed or plain. `Line` locates calls and `Type` supplies
+the indices on typed registers. The reader leaves string-pool bytes and type
+annotations out of value tracking. Code format 0 is read through the generic
+instruction table in OTP 28. An unknown opcode or table version, broken table,
+incomplete code stream, or exhausted limit leaves the module unread in part.
+
+The reader resolves direct external calls and their tail forms (`call_ext`,
+`call_ext_last`, `call_ext_only`), imported BIF calls, `apply` and `apply_last`,
+and the Erlang `apply/2` and `apply/3` functions. It follows `call_fun` and
+`call_fun2` through known local closures and external captures, including
+`erlang:make_fun/3` and literal exports. It also reads the local call and tail
+call instructions, and recognizes the MFA and fun forms of `spawn` and its
+variants and `hibernate`. The bodies of local calls and closures are read where
+they are defined. A module, function, argument list or fun that cannot be resolved
+at a dispatch site is reported. Passing a known cryptographic capture to another
+function or returning it also leaves its invocation open. Loading other modules
+at runtime and dispatch through unmodeled library callbacks cannot be followed.
+
+`move` and simple tuple and list construction carry atoms, closures and literal
+arguments within a block. Register facts do not travel from a caller into a
+callee or join across incoming branches. If a cryptography call takes an
+algorithm that is not known there, the reader says it is chosen at runtime.
+OTP cryptography calls and the Elixir and Erlang library calls in
+`crypto/beam/calls.rs` are matched by their module and function at the call.
+For `ssl:connect` and `ssl:listen`, a known `verify_none` turns the certificate
+check off. Literal versions and cipher suite names are recorded. Runtime options,
+custom verification functions and cipher structures without a known suite name
+are reported as open. A connection with an HTTP library needs an HTTPS address or
+scheme to give a TLS finding. Native files in the release go to the native
+reader. Release manifests, boot instructions and settings are reported as unread.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
