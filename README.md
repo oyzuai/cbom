@@ -85,9 +85,10 @@ oyzu-cbom scan --format sarif --output crypto.sarif ./server
 ```
 
 > [!NOTE]
-> The first release, with programs for Linux, macOS and Windows, is on its way. It will be
-> signed, and [you can verify what you download](release/README.md#verify-a-download). Until
-> then, oyzu-cbom is built from source as above.
+> Without Rust, take the program for Linux, macOS or Windows from the
+> [latest release](https://github.com/oyzuai/cbom/releases/latest). It is one file with
+> nothing to install, and
+> [you can verify what you download](https://github.com/oyzuai/cbom/blob/main/release/README.md#verify-a-download).
 
 ## What it reads
 

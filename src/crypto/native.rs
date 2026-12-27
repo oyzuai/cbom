@@ -21,7 +21,7 @@ use super::{
     algorithms::{curve, named, tls, Algorithm},
     dart, marks, rust, Cryptography, Evidence, File, Occurrence,
 };
-use crate::{contains, shortened};
+use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
 pub(super) use names::{function, By, Meaning, LATER};
 use names::{implementation, spelled, windows, Known};
@@ -38,6 +38,8 @@ use std::{
 };
 
 const BROKEN: &str = "is not a program that can be read";
+static UPX: [u8; 4] = turned(b"UPX!");
+static UPX_INFO: [u8; 26] = turned(b"$Info: This file is packed");
 const PACKED: &str = "is a packed program, whose code is not read";
 const WORK: &str = "has more in it than could be looked at";
 const TLS_VERSION: &str = "sets the versions of TLS when it runs";
@@ -84,7 +86,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return each_processor(file, |part| read(into, part));
     }
     // UPX, by far the most common of its kind, and it signs what it packs.
-    if contains(file.bytes, b"UPX!") && contains(file.bytes, b"$Info: This file is packed") {
+    if contains(file.bytes, &mark(&UPX)) && contains(file.bytes, &mark(&UPX_INFO)) {
         return Err(PACKED.into());
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
@@ -948,21 +950,15 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
 
 /// The version that a library writes into what it is linked into.
 fn built_in(bytes: &[u8]) -> Option<String> {
-    const MARKS: &[(&str, &str)] = &[
-        ("OpenSSL 1.", " "),
-        ("OpenSSL 3.", " "),
-        ("OpenSSL 4.", " "),
-        ("LibreSSL ", " "),
-        ("BoringSSL", ""),
-        ("AWS-LC ", " "),
-        ("mbed TLS ", " "),
-        ("Mbed TLS ", " "),
-        ("wolfSSL ", " "),
-        ("libgcrypt ", " "),
-    ];
-    let search = aho_corasick::AhoCorasick::new(MARKS.iter().map(|(mark, _)| mark)).ok()?;
+    static MARKS: [u8; 100] = turned(
+        b"OpenSSL 1.\nOpenSSL 3.\nOpenSSL 4.\nLibreSSL \nBoringSSL\nAWS-LC \nmbed TLS \nMbed TLS \nwolfSSL \nlibgcrypt ",
+    );
+    let marks = mark(&MARKS);
+    let marks = std::str::from_utf8(&marks).ok()?;
+    let marks: Vec<&str> = marks.split('\n').collect();
+    let search = aho_corasick::AhoCorasick::new(&marks).ok()?;
     let found = search.find(bytes)?;
-    let (mark, _) = MARKS[found.pattern().as_usize()];
+    let mark = marks[found.pattern().as_usize()];
     let name = mark
         .split([' '])
         .next()

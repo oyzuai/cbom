@@ -107,6 +107,11 @@ fn space(rest: &[u8]) -> usize {
     }
 }
 
+/// Four characters end a line, and with it a comment.
+fn ends_line(rest: &[u8]) -> bool {
+    matches!(rest, [b'\n' | b'\r', ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..])
+}
+
 fn is_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'#' | 0x80..)
 }
@@ -199,7 +204,8 @@ impl Scanner<'_> {
     }
 
     fn line(&mut self) {
-        let end = self.rest().iter().position(|byte| *byte == b'\n');
+        let rest = self.rest();
+        let end = (0..rest.len()).find(|at| ends_line(&rest[*at..]));
         self.at = end.map_or(self.bytes.len(), |end| self.at + end);
     }
 
@@ -261,7 +267,7 @@ impl Scanner<'_> {
                         Some(b'\\') if self.bytes[at..].starts_with(b"\\\r\n") => at += 3,
                         Some(b'\\') => at += 2,
                         Some(byte) if *byte == first => break,
-                        None | Some(b'\n') => return Ok(None),
+                        None | Some(b'\n' | b'\r') => return Ok(None),
                         Some(_) => at += 1,
                     }
                 }
@@ -381,9 +387,14 @@ impl Scanner<'_> {
 
     /// Whether only spaces are before this on its line.
     fn begins_line(&self) -> bool {
-        let before = self.bytes[..self.at].iter().rev();
-        let mut before = before.skip_while(|byte| matches!(byte, b' ' | b'\t' | b'\r'));
-        before.next().is_none_or(|byte| *byte == b'\n')
+        let mut before = &self.bytes[..self.at];
+        while let [rest @ .., b' ' | b'\t'] = before {
+            before = rest;
+        }
+        matches!(
+            before,
+            [] | [.., b'\n' | b'\r'] | [.., 0xe2, 0x80, 0xa8 | 0xa9]
+        )
     }
 
     fn regex(&mut self) -> Option<()> {
@@ -392,7 +403,7 @@ impl Scanner<'_> {
         let mut in_class = false;
         loop {
             match self.bytes.get(at)? {
-                b'\n' => return None,
+                b'\n' | b'\r' => return None,
                 b'\\' => at += 1,
                 b'[' => in_class = true,
                 b']' => in_class = false,

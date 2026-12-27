@@ -62,6 +62,7 @@ jobs:
       - run: python3 scoreboard/test_scoreboard.py
       - run: python3 .github/checks/test_contribution.py
       - run: python3 .github/checks/test_guard.py
+      - run: python3 .github/checks/test_ai_review.py Providers Pipeline PrivateTransport
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py

@@ -66,7 +66,7 @@ def main():
     if "apple" not in target:
         parts["libunwind.txt"] = zig / "libunwind/LICENSE.TXT"
     folder.mkdir()
-    (folder / "libraries.txt").write_text(crates(target), encoding="utf-8")
+    (folder / "THIRD-PARTY-LICENSES.txt").write_text(crates(target), encoding="utf-8")
     for name, file in parts.items():
         (folder / name).write_bytes(file.read_bytes())
 

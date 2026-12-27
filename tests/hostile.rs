@@ -1123,6 +1123,58 @@ fn a_name_does_not_make_a_file_harmless() {
     }
 }
 
+#[test]
+fn a_licence_is_told_by_what_it_says() {
+    let list = "sha2 0.11.3: MIT OR Apache-2.0\naes 0.8.4, sha1 0.10.6\n\
+        ===== Cargo aes 0.8.4 / LICENSE-MIT =====\nSee: https://example.org/cipher/index.html\n\
+        It works with an Apache+mod_ssl server to encrypt what it sends.\ncrypto-js@4.2.0\n\
+        This product includes software developed by the OpenSSL Project\n\
+        for use in the OpenSSL Toolkit. (http://www.openssl.org/)\nOpenSSL License\n\
+        This package is an SSL implementation written by Eric Young (eay@cryptsoft.com).\n\
+        The word(s) of the DES library are free for commercial and non-commercial use.\n\
+        import, possession, use, or re-export of encryption software; see\n\
+        use of the OpenSSL library & others; the import of cryptography\r\
+        from the OpenSSL Project; and\r\n";
+    let names = ["LICENSE", "license.txt", "NOTICE", "ThirdPartyNotices.txt"];
+    for name in names {
+        let answer = scan(name, list.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+    }
+    let key = "MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC";
+    for other in [
+        "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS\",\"d\":\"nWGxne_9WmC6hE\"}",
+        "\"crv\": \"Ed25519\",",
+        key,
+        "openssl enc -des-ede3-cbc -k secret -in a -out b",
+        "openssl dgst -md5 a",
+        "openssl passwd secret and some other words",
+        "md5sum a b c d e f",
+        "import hashlib\nprint(hashlib.md5(b\"a\").hexdigest())",
+        "class A { void f() throws Exception { java.security.MessageDigest.getInstance(\"MD5\"); } }",
+        "ssl_protocols TLSv1 TLSv1.1;\nssl_ciphers RC4-MD5;",
+        "tls-version-min 1.2\ncipher AES-256-CBC",
+        "tls:\n  minVersion: TLS1.0\n  cipherSuites: [TLS_RSA_WITH_RC4_128_MD5]",
+        "AES-256-GCM",
+        "cipher = AES",
+        "h = hashlib.md5()  # Licensed under the MIT License",
+        "import hashlib; m = hashlib.md5  # License",
+        "from Crypto.Cipher import AES  # License",
+        "from Crypto.Cipher import AES as cipher",
+        "use md5::Md5; // Licensed under the MIT License",
+        "return hashlib.md5 # Licensed under the MIT License",
+        "Licensed under the MIT License\rcipher BF-CBC\rtls-version-min 1.0",
+        "Licensed under the MIT License\ropenssl dgst -md5 a",
+    ] {
+        for name in names {
+            is_reported(name, format!("{list}{other}\n").as_bytes(), "names cryptography");
+            // Alone, a key without its first line says nothing of what it is.
+            if other != key {
+                is_reported(name, format!("{other}\r\n").as_bytes(), "names cryptography");
+            }
+        }
+    }
+}
+
 /// An empty folder of its own for one test.
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -6333,6 +6385,29 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
             "#define HASH MD5\nint f() { return HASH(d, 1, o); }".into(),
         ),
         ("a.c", "int f(hash *h) { return MD5 == h; }".into()),
+        // A line ends here too.
+        ("a.c", "int f() { // a\rg(EVP_md5()); }".into()),
+        ("a.cpp", "// a\r\r\nint f() { g(EVP_md5()); }".into()),
+        ("a.php", "<?php // a\rmd5('a');".into()),
+        ("a.php", "<?php # a\rmd5('a');\r".into()),
+        ("a.lua", "-- a\rngx.md5('a')".into()),
+        (
+            "a.ps1",
+            "# a\r[System.Security.Cryptography.MD5]::Create()\n".into(),
+        ),
+        ("a.js", "// a\rrequire('crypto').createHash('md5');".into()),
+        (
+            "a.ts",
+            "// a\u{2028}require('crypto').createHash('md5');".into(),
+        ),
+        (
+            "a.js",
+            "// a\u{2029}require('crypto').createHash('md5');".into(),
+        ),
+        (
+            "a.js",
+            "f()\r--> a\rrequire('crypto').createHash('md5');".into(),
+        ),
         // Compilers put lines together before they look at anything.
         ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
         ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
