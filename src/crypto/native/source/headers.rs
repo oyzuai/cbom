@@ -3,6 +3,7 @@
 use super::{system, Cryptography, File, Kind, Known, Occurrence, Token};
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use system::Library;
 
 const MAX_FILES: usize = 64;
 const MAX_DEPTH: usize = 16;
@@ -13,10 +14,36 @@ const LIMIT: &str = "has an include chain that could not all be read";
 const NO_TOMCRYPT: &str = "has a possible LibTomCrypt call whose header could not be identified";
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Direct {
-    pub tomcrypt: bool,
-    pub pkcs11: bool,
-    pub xcrypt: bool,
+pub(super) struct Direct(u16);
+
+impl Direct {
+    pub(super) fn has(self, library: Library) -> bool {
+        self.0 & (1 << (library as u8)) != 0
+    }
+}
+
+fn library_header(path: &str) -> Option<Library> {
+    let last = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    Some(match last {
+        "tomcrypt.h" | "tomcrypt_cipher.h" | "tomcrypt_hash.h" | "tomcrypt_mac.h"
+        | "tomcrypt_misc.h" | "tomcrypt_pk.h" | "tomcrypt_prng.h" => Library::TomCrypt,
+        "pkcs11.h" | "pkcs11t.h" | "pkcs11f.h" => Library::Softoken,
+        "crypt.h" => Library::Xcrypt,
+        "libssh.h" => Library::Ssh,
+        "gssapi.h" | "gssapi_ext.h" | "gssapi_krb5.h" => Library::Gss,
+        "secpkcs7.h" | "pk11sdr.h" | "pk11pub.h" | "secoid.h" | "secoidt.h" | "cryptohi.h"
+        | "keyhi.h" | "sechash.h" | "cert.h" | "secmod.h" | "sslproto.h" | "smime.h" => {
+            Library::Nss
+        }
+        _ if matches!(path, "ssl.h" | "sslt.h" | "sslerr.h" | "cms.h")
+            || path.split(['/', '\\']).any(|part| part == "nss") =>
+        {
+            Library::Nss
+        }
+        _ if path.split(['/', '\\']).any(|part| part == "botan") => Library::Botan,
+        _ if path.split(['/', '\\']).any(|part| part == "libssh") => Library::Ssh,
+        _ => return None,
+    })
 }
 
 #[derive(Default)]
@@ -30,6 +57,7 @@ struct Header {
 pub(in crate::crypto) struct Later {
     files: BTreeMap<String, Option<Header>>,
     pending: BTreeMap<String, Vec<Pending>>,
+    declared: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub(super) struct Pending {
@@ -37,6 +65,7 @@ pub(super) struct Pending {
     pub all: Vec<Known>,
     pub note: Option<&'static str>,
     pub library: system::Library,
+    pub without_header: bool,
 }
 
 impl Pending {
@@ -144,19 +173,9 @@ pub(super) fn collect(into: &mut Cryptography, file: &File, all: &[Token]) -> Op
             }
         };
         file.budget.spend(path.len() + 1)?;
-        let last = path.rsplit(['/', '\\']).next().unwrap_or(&path);
-        header.direct.tomcrypt |= matches!(
-            last,
-            "tomcrypt.h"
-                | "tomcrypt_cipher.h"
-                | "tomcrypt_hash.h"
-                | "tomcrypt_mac.h"
-                | "tomcrypt_misc.h"
-                | "tomcrypt_pk.h"
-                | "tomcrypt_prng.h"
-        );
-        header.direct.pkcs11 |= matches!(last, "pkcs11.h" | "pkcs11t.h" | "pkcs11f.h");
-        header.direct.xcrypt |= last == "crypt.h";
+        if let Some(library) = library_header(&path) {
+            header.direct.0 |= 1 << (library as u8);
+        }
         if quoted && word != "include_next" {
             if let Some(path) = local_path(file.path, Some(&path)) {
                 if header.quoted.len() < MAX_EDGES {
@@ -248,12 +267,14 @@ pub(super) fn offer(into: &mut Cryptography, file: &File, pending: Pending) -> O
         into.missed(file.path, LIMIT);
         return Some(());
     };
-    if header.quoted.is_empty() {
-        let limited = header.limited;
-        unresolved(into, file.path, pending.library, limited);
+    if header.quoted.is_empty()
+        && !header.limited
+        && !header.direct.has(pending.library)
+        && !pending.without_header
+    {
         return Some(());
     }
-    if !later.pending.contains_key(&path) {
+    if !header.quoted.is_empty() && !later.pending.contains_key(&path) {
         file.budget.spend(SEARCH)?;
     }
     let size = pending.place.location.len()
@@ -274,19 +295,47 @@ pub(super) fn offer(into: &mut Cryptography, file: &File, pending: Pending) -> O
     Some(())
 }
 
-fn unresolved(into: &mut Cryptography, path: &str, library: system::Library, limited: bool) {
-    let reason = match library {
-        system::Library::TomCrypt => NO_TOMCRYPT,
-        _ => library.unread(),
-    };
-    into.missed(path, reason);
-    if limited {
-        into.missed(path, LIMIT);
+fn project(path: &str) -> &str {
+    path.rsplit_once("!/").map_or_else(
+        || path.split('/').next().unwrap_or(path),
+        |(prefix, _)| prefix,
+    )
+}
+
+pub(super) fn declare(into: &mut Cryptography, file: &File, word: &str) -> Option<()> {
+    if library_header(file.path).is_some() {
+        return Some(());
     }
+    let root = project(file.path);
+    let size = root.len() + word.len() + 64;
+    file.budget.spend(size)?;
+    if !into
+        .native
+        .source
+        .declared
+        .get(root)
+        .is_some_and(|names| names.contains(word))
+    {
+        if into.keep(size) {
+            into.native
+                .source
+                .declared
+                .entry(root.to_owned())
+                .or_default()
+                .insert(super::super::super::name(word));
+        } else {
+            into.missed(file.path, LIMIT);
+        }
+    }
+    Some(())
 }
 
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
-    let Later { files, pending } = std::mem::take(&mut into.native.source);
+    let Later {
+        files,
+        pending,
+        declared,
+    } = std::mem::take(&mut into.native.source);
     for (root, calls) in pending {
         let (direct, limited) = through(&files, &root);
         if limited {
@@ -295,16 +344,22 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             }
         }
         for call in calls {
-            let knows = match call.library {
-                system::Library::TomCrypt => direct.tomcrypt,
-                system::Library::Softoken => direct.pkcs11,
-                system::Library::Xcrypt => direct.xcrypt,
-                _ => false,
-            };
-            if knows {
+            if call.library.project_names()
+                && declared
+                    .get(project(&call.place.location))
+                    .is_some_and(|names| names.contains(&call.place.symbol))
+            {
+                continue;
+            }
+            if direct.has(call.library) {
                 call.tell(into);
-            } else {
-                unresolved(into, &call.place.location, call.library, false);
+            } else if call.without_header {
+                let reason = if call.library == Library::TomCrypt {
+                    NO_TOMCRYPT
+                } else {
+                    call.library.unread()
+                };
+                into.missed(&call.place.location, reason);
             }
         }
     }
@@ -322,9 +377,7 @@ fn through(files: &BTreeMap<String, Option<Header>>, root: &str) -> (Direct, boo
             continue;
         };
         limited |= header.limited;
-        direct.tomcrypt |= header.direct.tomcrypt;
-        direct.pkcs11 |= header.direct.pkcs11;
-        direct.xcrypt |= header.direct.xcrypt;
+        direct.0 |= header.direct.0;
         for next in &header.quoted {
             if budget.spend(next.len() + 1).is_none() {
                 return (direct, true);

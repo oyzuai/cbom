@@ -15,6 +15,7 @@ const XCRYPT: &str = "uses libxcrypt, with functions that are not read";
 pub(super) const CRYPT_SETTING: &str =
     "hashes a password with crypt, and the start of its setting, which chooses how, is not read";
 const SSH: &str = "uses libssh, whose algorithms are not listed yet";
+const GSS: &str = "uses GSS-API, whose mechanisms are not read";
 const SSH2: &str = "uses libssh2, whose algorithms are not listed yet";
 const S2N: &str = "uses s2n, whose algorithms are not listed yet";
 const KERBEROS: &str = "uses Kerberos, whose algorithms are not listed yet";
@@ -29,6 +30,98 @@ pub(super) const DEFERRED: &[(&[&str], &str)] = &[
     ),
 ];
 
+const TOMCRYPT_STARTS: &[&str] = &[
+    "aes_",
+    "rijndael_",
+    "sha1_",
+    "sha224_",
+    "sha256_",
+    "sha384_",
+    "sha512_",
+    "sha3_",
+    "md2_",
+    "md4_",
+    "md5_",
+    "rmd128_",
+    "rmd160_",
+    "rmd256_",
+    "rmd320_",
+    "ecc_",
+    "rsa_",
+    "dsa_",
+    "chacha_",
+    "poly1305_",
+    "hmac_",
+    "ctr_",
+    "cbc_",
+    "ecb_",
+    "cfb_",
+    "ofb_",
+    "gcm_",
+    "ccm_",
+    "ltc_",
+    "register_",
+    "unregister_",
+    "find_hash",
+    "find_cipher",
+    "find_prng",
+    "hash_memory",
+    "blake2b_",
+    "blake2bmac_",
+    "blake2smac_",
+    "chacha20_prng_",
+    "chc_",
+    "blake2s_",
+    "chacha20poly1305_",
+    "salsa20_",
+    "xsalsa20_",
+    "sosemanuk_",
+    "rabbit_",
+    "rc4_",
+    "sober128_",
+    "eax_",
+    "ocb_",
+    "ocb3_",
+    "omac_",
+    "pmac_",
+    "xcbc_",
+    "f8_",
+    "f9_",
+    "pelican_",
+    "lrw_",
+    "xts_",
+    "dh_",
+    "ed25519_",
+    "x25519_",
+    "hkdf_",
+    "pkcs_1_",
+    "pkcs_5_",
+    "katja_",
+    "yarrow_",
+    "fortuna_",
+    "sprng_",
+    "rng_",
+    "anubis_",
+    "khazad_",
+    "kasumi_",
+    "noekeon_",
+    "skipjack_",
+    "xtea_",
+    "multi2_",
+    "rc5_",
+    "rc6_",
+    "safer_",
+    "saferp_",
+    "blowfish_",
+    "camellia_",
+    "des_",
+    "des3_",
+    "cast5_",
+    "kseed_",
+    "rc2_",
+    "twofish_",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Library {
     TomCrypt,
@@ -37,11 +130,13 @@ pub(super) enum Library {
     Nss,
     Softoken,
     Xcrypt,
+    Ssh,
+    Gss,
 }
 
 impl Library {
     pub(super) fn of(name: &str) -> Option<Self> {
-        use Library::{Botan, CryptoPP, Nss, Softoken, TomCrypt, Xcrypt};
+        use Library::{Botan, CryptoPP, Gss, Nss, Softoken, Ssh, TomCrypt, Xcrypt};
         let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
         [
             (TomCrypt, super::TOMCRYPT_LIBRARIES),
@@ -50,6 +145,8 @@ impl Library {
             (Nss, &["libnss3", "libnssutil3", "libssl3", "nss3"][..]),
             (Softoken, &["libsoftokn3", "softokn3"][..]),
             (Xcrypt, &["libcrypt", "libxcrypt"][..]),
+            (Ssh, &["libssh", "ssh"][..]),
+            (Gss, &["libgssapi_krb5", "libgssapi"][..]),
         ]
         .into_iter()
         .find_map(|(library, names)| super::is_one_of(name, names).then_some(library))
@@ -63,6 +160,59 @@ impl Library {
             Self::Nss => NSS,
             Self::Softoken => SOFTOKEN,
             Self::Xcrypt => XCRYPT,
+            Self::Ssh => SSH,
+            Self::Gss => GSS,
+        }
+    }
+
+    /// Public declaration names from the LibTomCrypt 1.18.2, libssh 0.10.6
+    /// and MIT Kerberos 1.21.3 GSS-API headers.
+    pub(super) fn exported(self, word: &str) -> bool {
+        use std::{collections::HashSet, sync::LazyLock};
+        if word.len() > 128 {
+            return false;
+        }
+        static EXPORTS: LazyLock<[HashSet<&str>; 3]> = LazyLock::new(|| {
+            let mut groups = include_str!("system-exports.txt").split("\n\n");
+            std::array::from_fn(|_| groups.next().unwrap_or_default().lines().collect())
+        });
+        let index = match self {
+            Self::TomCrypt => 0,
+            Self::Ssh => 1,
+            Self::Gss => 2,
+            _ => return false,
+        };
+        EXPORTS[index].contains(word)
+    }
+
+    pub(super) fn project_names(self) -> bool {
+        matches!(self, Self::TomCrypt | Self::Ssh | Self::Gss)
+    }
+
+    pub(super) fn resembles(self, word: &str) -> bool {
+        match self {
+            Self::TomCrypt => has_prefix(word, TOMCRYPT_STARTS) || self.exported(word),
+            Self::Nss => has_prefix(
+                word,
+                &[
+                    "NSS_", "PK11_", "PK11SDR_", "SECOID_", "SEC_", "SECITEM_", "SGN_", "VFY_",
+                    "SECKEY_", "PBE_", "HASH_", "SSL_", "DTLS_", "CERT_", "CRL_", "PKIX_", "PKCS",
+                    "PORT_", "ATOB_", "BTOA_", "PL_", "PR_",
+                ],
+            ),
+            Self::Botan => {
+                word.starts_with("botan_")
+                    || word.starts_with("_Z")
+                        && matches!(cpp_unread(word), Some(Meaning::Unread(BOTAN)))
+            }
+            Self::CryptoPP => {
+                word.starts_with("_Z")
+                    && matches!(cpp_unread(word), Some(Meaning::Unread(CRYPTOPP)))
+            }
+            Self::Softoken => has_prefix(word, &["C_", "FC_", "NSC_"]),
+            Self::Xcrypt => word.starts_with("crypt_") || self.harmless(word),
+            Self::Ssh => has_prefix(word, &["ssh_", "sftp_", "sftpx_"]),
+            Self::Gss => word.starts_with("gss_"),
         }
     }
 
@@ -111,29 +261,64 @@ impl Library {
                     | "botan_base64_encode"
                     | "botan_base64_decode"
             ),
-            Self::Nss => matches!(
-                word.strip_suffix("_Util").unwrap_or(word),
-                "NSS_Init"
-                    | "NSS_NoDB_Init"
-                    | "NSS_Initialize"
-                    | "NSS_Shutdown"
-                    | "NSS_InitContext"
-                    | "NSS_ShutdownContext"
-                    | "NSS_VersionCheck"
-                    | "NSS_GetVersion"
-                    | "SECITEM_AllocItem"
-                    | "SECITEM_FreeItem"
-                    | "SECITEM_ZfreeItem"
-                    | "SECITEM_DupItem"
-                    | "PORT_Alloc"
-                    | "PORT_Free"
-                    | "PORT_NewArena"
-                    | "PORT_FreeArena"
-                    | "PORT_GetError"
-                    | "PORT_SetError"
-            ),
+            Self::Nss => {
+                has_prefix(word, &["ATOB_", "BTOA_", "PL_", "PR_", "PORT_"])
+                    || has_prefix(
+                        word,
+                        &[
+                            "CERT_Get",
+                            "CERT_Dup",
+                            "CERT_Destroy",
+                            "CERT_List",
+                            "CERT_NewCertList",
+                            "CERT_AddCert",
+                            "CERT_RemoveCertList",
+                            "CERT_AsciiToName",
+                            "CERT_NameToAscii",
+                            "CERT_CopyName",
+                            "CERT_CompareName",
+                            "CERT_FindCert",
+                        ],
+                    )
+                    || matches!(
+                        word.strip_suffix("_Util").unwrap_or(word),
+                        "NSS_Init"
+                            | "NSS_NoDB_Init"
+                            | "NSS_Initialize"
+                            | "NSS_Shutdown"
+                            | "NSS_InitContext"
+                            | "NSS_ShutdownContext"
+                            | "NSS_VersionCheck"
+                            | "NSS_GetVersion"
+                            | "SECITEM_AllocItem"
+                            | "SECITEM_FreeItem"
+                            | "SECITEM_ZfreeItem"
+                            | "SECITEM_DupItem"
+                            | "PK11_FreeSlot"
+                            | "PK11_FreeSymKey"
+                            | "PK11_DestroyContext"
+                            | "PK11_Authenticate"
+                    )
+            }
             Self::Xcrypt => matches!(word, "crypt_checksalt" | "crypt_preferred_method"),
-            Self::CryptoPP | Self::Softoken => false,
+            Self::Softoken => matches!(
+                word.strip_prefix("NS")
+                    .or_else(|| word.strip_prefix('F'))
+                    .unwrap_or(word),
+                "C_Initialize"
+                    | "C_Finalize"
+                    | "C_GetInfo"
+                    | "C_GetSlotInfo"
+                    | "C_GetSlotList"
+                    | "C_GetTokenInfo"
+                    | "C_OpenSession"
+                    | "C_CloseSession"
+                    | "C_CloseAllSessions"
+                    | "C_GetSessionInfo"
+                    | "C_Login"
+                    | "C_Logout"
+            ),
+            Self::CryptoPP | Self::Ssh | Self::Gss => false,
         }
     }
 }
@@ -306,94 +491,7 @@ pub(super) fn tomcrypt(name: &str) -> Option<Meaning> {
                     }
                 }
             }
-            const STARTS: &[&str] = &[
-                "aes_",
-                "rijndael_",
-                "sha1_",
-                "sha224_",
-                "sha256_",
-                "sha384_",
-                "sha512_",
-                "sha3_",
-                "md2_",
-                "md4_",
-                "md5_",
-                "rmd128_",
-                "rmd160_",
-                "rmd256_",
-                "rmd320_",
-                "ecc_",
-                "rsa_",
-                "dsa_",
-                "chacha_",
-                "poly1305_",
-                "hmac_",
-                "ctr_",
-                "cbc_",
-                "ecb_",
-                "cfb_",
-                "ofb_",
-                "gcm_",
-                "ccm_",
-                "ltc_",
-                "register_",
-                "unregister_",
-                "find_hash",
-                "find_cipher",
-                "find_prng",
-                "hash_memory",
-                "blake2b_",
-                "blake2s_",
-                "chacha20poly1305_",
-                "salsa20_",
-                "xsalsa20_",
-                "sosemanuk_",
-                "rabbit_",
-                "rc4_",
-                "sober128_",
-                "eax_",
-                "ocb_",
-                "ocb3_",
-                "omac_",
-                "pmac_",
-                "xcbc_",
-                "f8_",
-                "f9_",
-                "pelican_",
-                "lrw_",
-                "xts_",
-                "dh_",
-                "ed25519_",
-                "x25519_",
-                "hkdf_",
-                "pkcs_1_",
-                "pkcs_5_",
-                "katja_",
-                "yarrow_",
-                "fortuna_",
-                "sprng_",
-                "rng_",
-                "anubis_",
-                "khazad_",
-                "kasumi_",
-                "noekeon_",
-                "skipjack_",
-                "xtea_",
-                "multi2_",
-                "rc5_",
-                "rc6_",
-                "safer_",
-                "saferp_",
-                "blowfish_",
-                "camellia_",
-                "des_",
-                "des3_",
-                "cast5_",
-                "kseed_",
-                "rc2_",
-                "twofish_",
-            ];
-            has_prefix(name, STARTS).then_some(Meaning::Unread(TOMCRYPT))
+            has_prefix(name, TOMCRYPT_STARTS).then_some(Meaning::Unread(TOMCRYPT))
         }
     }
 }
@@ -605,6 +703,7 @@ const OIDS: &[(i64, &str, &str)] = &[
     (2, "SEC_OID_MD4", "MD4"),
     (3, "SEC_OID_MD5", "MD5"),
     (4, "SEC_OID_SHA1", "SHA-1"),
+    (7, "SEC_OID_DES_EDE3_CBC", "3DES-CBC"),
     (16, "SEC_OID_PKCS1_RSA_ENCRYPTION", "RSA"),
     (183, "SEC_OID_AES_128_ECB", "AES-ECB-128"),
     (184, "SEC_OID_AES_128_CBC", "AES-CBC-128"),
@@ -644,6 +743,7 @@ fn nss(name: &str) -> Option<Meaning> {
     use Meaning::{Chooses, Later, Unread};
     use Nss::{Hash, Mechanism, Oid, Signature};
     Some(match name.strip_suffix("_Util").unwrap_or(name) {
+        "SEC_PKCS7CreateEnvelopedData" | "SEC_PKCS7CreateSignedData" => Chooses(3, By::Nss(Oid)),
         "SEC_SignData" => Chooses(4, By::Nss(Signature)),
         "SEC_DerSignData" => Chooses(5, By::Nss(Signature)),
         "SECKEY_CreateRSAPrivateKey" => Chooses(0, By::Bits("RSA")),
@@ -713,6 +813,9 @@ fn nss(name: &str) -> Option<Meaning> {
 }
 
 pub(super) fn softoken(name: &str) -> Option<Meaning> {
+    if Library::Softoken.harmless(name) {
+        return Some(Meaning::Uses(Vec::new()));
+    }
     if name.starts_with("NSC_") || name.starts_with("FC_") {
         return Some(Meaning::Unread(SOFTOKEN));
     }
@@ -791,7 +894,7 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         name if name.starts_with("libssh2_") => Unread(SSH2),
         name if name.starts_with("s2n_") => Unread(S2N),
         name if name.starts_with("krb5_") => Unread(KERBEROS),
-        name if name.starts_with("gss_") => Unread("uses GSS-API, whose mechanisms are not read"),
+        name if name.starts_with("gss_") => Unread(GSS),
         name if has_prefix(
             name,
             &["ssh_channel_", "ssh_userauth_", "ssh_pki_", "ssh_key_"],

@@ -463,6 +463,27 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
 
 /// Everything that the names tell, and the fixed tables of what has no name. Those
 /// in Rust programs were looked at before.
+#[derive(Default)]
+struct ImportNotes<'a> {
+    total: usize,
+    examples: Vec<(bool, &'a str, &'static str)>,
+}
+
+impl<'a> ImportNotes<'a> {
+    fn add(&mut self, name: &'a str, why: &'static str, limit: usize) {
+        self.total += 1;
+        let important = system::has_prefix(
+            name,
+            &[
+                "SEC_", "SGN_", "VFY_", "PK11", "SECKEY_", "HASH_", "SSL_", "DTLS_",
+            ],
+        );
+        self.examples.push((!important, name, why));
+        self.examples.sort_unstable();
+        self.examples.truncate(limit);
+    }
+}
+
 fn found(
     into: &mut Cryptography,
     file: &File,
@@ -515,71 +536,88 @@ fn found(
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
     let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
-    let tomcrypt = names
+    let libraries: Vec<_> = names
         .needs
         .iter()
-        .any(|name| system::Library::of(name) == Some(system::Library::TomCrypt));
-    let softoken = names
-        .needs
-        .iter()
-        .any(|name| system::Library::of(name) == Some(system::Library::Softoken));
-    let has_system = names
-        .needs
-        .iter()
-        .any(|name| system::Library::of(name).is_some());
-    let mut unnamed_imports = 0;
-    let mut imported = |name: &str| {
+        .filter_map(|name| system::Library::of(name))
+        .collect();
+    let mut unassigned = ImportNotes::default();
+    let mut owned = ImportNotes::default();
+    let imports = names.calls.iter().filter_map(|name| {
         use system::Library::{Softoken, TomCrypt, Xcrypt};
-        let owner = names.owners.get(name).copied().flatten();
-        if owner.is_some_and(|owner| owner.harmless(name)) {
-            return Some(Meaning::Uses(Vec::new()));
+        let name = name.as_str();
+        let named = names.owners.get(name).copied();
+        let owner = named.flatten();
+        let possible = if named.is_none() {
+            libraries
+                .iter()
+                .copied()
+                .find(|library| library.resembles(name))
+        } else {
+            None
+        };
+        let library = owner.or(possible);
+        if library.is_some_and(|library| library.harmless(name)) {
+            return Some((name, Meaning::Uses(Vec::new()), used));
         }
-        let known = function(name).or_else(|| match owner {
+        let known = function(name).or_else(|| match library {
             Some(TomCrypt) => system::tomcrypt(name),
             Some(Softoken) => system::softoken(name),
             Some(Xcrypt) if matches!(name, "setkey" | "setkey_r" | "encrypt" | "encrypt_r") => {
-                Some(Meaning::Uses(vec![(named("DES")?, None)]))
+                Some(Meaning::Uses(vec![(
+                    super::algorithms::named("DES")?,
+                    None,
+                )]))
             }
-            _ if names.owners.contains_key(name) => None,
-            _ if tomcrypt => system::tomcrypt(name),
-            _ if softoken => system::softoken(name),
             _ => None,
         });
-        let why = match (&known, owner) {
-            (Some(Meaning::Unread(why)), Some(_)) => Some(*why),
-            (Some(Meaning::Unread(why)), None) if *why == system::TOMCRYPT => Some(*why),
-            (None, Some(owner)) => Some(owner.unread()),
-            (None, None)
-                if has_system
-                    && !names.owners.contains_key(name)
-                    && !matches!(
-                        name,
-                        "__gmon_start__" | "__cxa_finalize" | "_Jv_RegisterClasses"
-                    )
-                    && !name.starts_with("_ITM_") =>
-            {
-                Some("has imports whose system library could not be identified")
+        if let Some(library) = library {
+            let reason = match &known {
+                Some(Meaning::Unread(why)) => Some(*why),
+                None => Some(library.unread()),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                if owner.is_some() {
+                    owned.add(name, reason, MAX_NAMED);
+                } else {
+                    unassigned.add(name, reason, 3);
+                }
+                return None;
             }
-            _ => None,
-        };
-        if let Some(why) = why {
-            if unnamed_imports < MAX_NAMED {
-                into.missed(file.path, format!("{why}: {}", shown(name)));
-            } else if unnamed_imports == MAX_NAMED {
-                into.missed(file.path, "has more imported names that are not read");
-            }
-            unnamed_imports += 1;
-            // There is no algorithm to recover from these calls.
+        }
+        if library.is_none()
+            && matches!(&known, Some(Meaning::Unread(why)) if [system::Library::Ssh, system::Library::Gss].iter().any(|one| *why == one.unread()))
+        {
             return None;
         }
-        known
-    };
-    let called: Vec<(&str, Meaning, Evidence)> = names
-        .calls
-        .iter()
-        .filter_map(|name| Some((&**name, imported(name)?, used)))
+        known.map(|meaning| (name, meaning, used))
+    });
+    let called: Vec<(&str, Meaning, Evidence)> = imports
         .chain(own_names.filter_map(|name| Some((&**name, function(name)?, Evidence::Linked))))
         .collect();
+    for &(_, symbol, why) in &owned.examples {
+        into.missed(file.path, format!("{why}: {}", shown(symbol)));
+    }
+    if owned.total > owned.examples.len() {
+        into.missed(file.path, "has more imported names that are not read");
+    }
+    if unassigned.total != 0 {
+        let examples = unassigned
+            .examples
+            .iter()
+            .map(|&(_, symbol, why)| format!("{} ({why})", shown(symbol)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let plural = if unassigned.total == 1 { "" } else { "s" };
+        into.missed(
+            file.path,
+            format!(
+                "has {} import{plural} without a named library: {examples}",
+                unassigned.total
+            ),
+        );
+    }
     if names.calls.iter().any(|name| apple::connects(name)) {
         reasons.insert(apple::CONNECTS);
     }

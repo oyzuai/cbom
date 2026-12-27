@@ -58,12 +58,12 @@ fn project_declarations_and_definitions_explain_calls_in_either_order() {
 
 #[test]
 fn unqualified_source_names_need_a_library_declaration() {
-    let clean = scan("work.c", "#include <mygame/rng.h>\nvoid f(void) { rng_seed(1); register_tempfile(1); ssh_key_local(); gss_game(1); }");
+    let clean = scan("work.c", "#include <mygame/rng.h>\nvoid f(void) { rng_seed(1); register_tempfile(1); des_free(1); ssh_key_local(); gss_game(1); }");
     assert_eq!(clean["detectors"][0]["state"], "covered", "{clean}");
     for name in [
         "find_hash",
         "register_hash",
-        "des_free",
+        "des_done",
         "ssh_new",
         "gss_init_sec_context",
     ] {
@@ -73,6 +73,17 @@ fn unqualified_source_names_need_a_library_declaration() {
             "{name}: {answer}"
         );
     }
+}
+
+#[test]
+fn a_project_declaration_explains_only_its_own_name() {
+    let answer = scan(
+        "work.c",
+        "#include <tomcrypt.h>\nvoid rng_seed(int);\n+         void f(void) { rng_seed(1); cfb_getiv(iv, &len, &state); }",
+    );
+    let parts = answer["detectors"][0]["parts"].to_string();
+    assert!(parts.contains("cfb_getiv"), "{answer}");
+    assert!(!parts.contains("rng_seed"), "{answer}");
 }
 
 #[test]

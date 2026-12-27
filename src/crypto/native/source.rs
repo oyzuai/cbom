@@ -412,7 +412,7 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
     file.budget.spend(all.len()).ok_or(crate::SPENT)?;
     let headers = headers::collect(into, file, &all).ok_or(crate::SPENT)?;
     let values = values(&all);
-    let (local, changed) = system_bindings(&all, &values, file.budget).ok_or(crate::SPENT)?;
+    let (local, changed) = system_bindings(&all, &values, into, file).ok_or(crate::SPENT)?;
     let mut reader = Reader {
         into,
         file,
@@ -549,7 +549,8 @@ fn is_declared(all: &[Token], at: usize) -> bool {
 fn system_bindings<'a>(
     all: &[Token<'a>],
     values: &Values<'a>,
-    budget: &Budget,
+    into: &mut Cryptography,
+    file: &File,
 ) -> Option<(HashSet<&'a str>, HashSet<&'a str>)> {
     let mut local = HashSet::new();
     let mut changed = HashSet::new();
@@ -566,20 +567,30 @@ fn system_bindings<'a>(
         if kind(at + 1) == Some(&Sign(b'('))
             && is_declared(all, at)
             && (matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
-                || system::tomcrypt(word).is_some())
+                || [
+                    system::Library::TomCrypt,
+                    system::Library::Ssh,
+                    system::Library::Gss,
+                ]
+                .into_iter()
+                .any(|library| library.resembles(word)))
         {
             let mut depth = 0;
             for (offset, token) in all.iter().enumerate().skip(at + 1).take(96) {
-                budget.spend(1)?;
+                file.budget.spend(1)?;
                 match token.kind {
                     Sign(b'(') => depth += 1,
                     Sign(b')') => {
                         depth -= 1;
                         if depth == 0 {
-                            if kind(offset + 1) == Some(&Sign(b'{'))
-                                || matches!(before(2), Some(Word("static")))
-                            {
+                            let is_static = matches!(before(2), Some(Word("static")));
+                            let definition = kind(offset + 1) == Some(&Sign(b'{'));
+                            let declaration = kind(offset + 1) == Some(&Sign(b';'));
+                            if definition || is_static && declaration {
                                 local.insert(word);
+                            }
+                            if !is_static && (definition || declaration) {
+                                headers::declare(into, file, word)?;
                             }
                             break;
                         }
@@ -1232,6 +1243,47 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         }
         let is_call = next == Some(&Sign(b'('));
+        let member = previous(1) == Some(&Sign(b'.'))
+            || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
+        let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        let open = if is_call {
+            Some(at + 1)
+        } else if member
+            && next == Some(&Sign(b')'))
+            && self
+                .all
+                .get(at + 2)
+                .is_some_and(|token| token.kind == Sign(b'('))
+        {
+            Some(at + 2)
+        } else {
+            None
+        };
+        use system::Library::{Gss, Nss, Softoken, Ssh, TomCrypt, Xcrypt};
+        if open.is_some() && Softoken.resembles(word) && (plain || member) {
+            let known = system::softoken(word);
+            let without_header = plain && known.is_some();
+            let meaning = known.unwrap_or(Meaning::Unread(Softoken.unread()));
+            return self.with_header(at, open, caller, meaning, Softoken, without_header);
+        }
+        if is_call {
+            if let Some(library) = [Ssh, Gss]
+                .into_iter()
+                .find(|library| library.resembles(word))
+            {
+                if !plain || self.local.contains(word) {
+                    return Some(());
+                }
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    Meaning::Unread(library.unread()),
+                    library,
+                    library.exported(word),
+                );
+            }
+        }
         let desc = word.ends_with("_desc")
             && (previous(1) == Some(&Sign(b'&')) || next == Some(&Sign(b'.')))
             && previous(1) != Some(&Sign(b'.'));
@@ -1240,7 +1292,7 @@ impl<'a> Reader<'a, '_> {
             && !matches!(previous(1), Some(Sign(b'.' | b':' | b'>')))
         {
             let nettle = self.nettle && function(&format!("nettle_{word}")).is_some();
-            let tomcrypt = (function(word).is_none() && (!nettle || self.headers.tomcrypt))
+            let tomcrypt = (function(word).is_none() && (!nettle || self.headers.has(TomCrypt)))
                 .then(|| {
                     if desc {
                         self.descriptor(word)
@@ -1249,40 +1301,35 @@ impl<'a> Reader<'a, '_> {
                                 system::tomcrypt(word).map(|_| Meaning::Unread(system::TOMCRYPT))
                             })
                     } else {
-                        system::tomcrypt(word)
+                        system::tomcrypt(word).or_else(|| {
+                            TomCrypt
+                                .exported(word)
+                                .then_some(Meaning::Unread(TomCrypt.unread()))
+                        })
                     }
                 })
                 .flatten();
-            if let Some(meaning) = tomcrypt.filter(|meaning| {
-                self.headers.tomcrypt || !matches!(meaning, Meaning::Uses(all) if all.is_empty())
-            }) {
+            if let Some(meaning) = tomcrypt {
                 return self.with_header(
                     at,
+                    open,
                     caller,
                     meaning,
-                    system::Library::TomCrypt,
-                    self.headers.tomcrypt,
+                    TomCrypt,
+                    TomCrypt.exported(word),
                 );
             }
-            if let Some(meaning) = system::softoken(word) {
-                return self.with_header(
-                    at,
-                    caller,
-                    meaning,
-                    system::Library::Softoken,
-                    self.headers.pkcs11,
-                );
-            }
-            if self.headers.xcrypt
+            if self.headers.has(Xcrypt)
                 && matches!(word, "setkey" | "setkey_r" | "encrypt" | "encrypt_r")
             {
                 let one = named("DES")?;
                 return self.with_header(
                     at,
+                    open,
                     caller,
                     Meaning::Uses(vec![(one, None)]),
-                    system::Library::Xcrypt,
-                    true,
+                    Xcrypt,
+                    false,
                 );
             }
         }
@@ -1348,6 +1395,23 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         }
         let known = function(word);
+        if is_call && matches!(known, Some(Meaning::Unread(why)) if why == Nss.unread()) {
+            return self.with_header(at, open, caller, Meaning::Unread(Nss.unread()), Nss, true);
+        }
+        if is_call && known.is_none() && plain {
+            for library in [Nss, Xcrypt] {
+                if library.resembles(word) && !library.harmless(word) {
+                    return self.with_header(
+                        at,
+                        open,
+                        caller,
+                        Meaning::Unread(library.unread()),
+                        library,
+                        false,
+                    );
+                }
+            }
+        }
         if matches!(known, Some(Meaning::Chooses(_, By::CryptSetting))) && self.local.contains(word)
         {
             return Some(());
@@ -1447,15 +1511,16 @@ impl<'a> Reader<'a, '_> {
     fn with_header(
         &mut self,
         at: usize,
+        open: Option<usize>,
         caller: Option<&str>,
         meaning: Meaning,
         library: system::Library,
-        has_header: bool,
+        without_header: bool,
     ) -> Option<()> {
         let (all, note) = match meaning {
             Meaning::Uses(all) => (all, None),
-            Meaning::Chooses(argument, by) => {
-                let written = self.written(at + 1, usize::from(argument))?;
+            Meaning::Chooses(argument, by) if open.is_some() => {
+                let written = self.written(open?, usize::from(argument))?;
                 let all = self.system_argument(written, by, 0)?;
                 let note = all.is_empty().then_some(system::selection_unread(by));
                 (all, note)
@@ -1481,8 +1546,9 @@ impl<'a> Reader<'a, '_> {
             all,
             note,
             library,
+            without_header,
         };
-        if has_header {
+        if self.headers.has(library) && !library.project_names() {
             pending.tell(self.into);
             Some(())
         } else {
