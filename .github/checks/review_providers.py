@@ -21,6 +21,8 @@ OIDC_SECONDS = 20
 AUTH_SECONDS = 15
 RETRY_DELAY_SECONDS = 2
 MAX_FINDINGS = 20
+MAX_FINDING_TEXT = 4096
+MAX_FINDING_LINE = 2**31 - 1
 KINDS = ("prompt", "build", "code", "dependency", "data")
 SEVERITIES = ("critical", "high", "medium", "low")
 FIELDS = {
@@ -229,9 +231,9 @@ def check_findings(value):
     for item in findings:
         if (not isinstance(item, dict) or set(item) != set(FIELDS)
                 or item["kind"] not in KINDS or item["severity"] not in SEVERITIES
-                or type(item["line"]) is not int or not 1 <= item["line"] <= 2**31 - 1
-                or not isinstance(item["file"], str) or not 1 <= len(item["file"]) <= 4096
-                or not isinstance(item["sentence"], str) or not 1 <= len(item["sentence"]) <= 4096):
+                or type(item["line"]) is not int or not 1 <= item["line"] <= MAX_FINDING_LINE
+                or not isinstance(item["file"], str) or not 1 <= len(item["file"]) <= MAX_FINDING_TEXT
+                or not isinstance(item["sentence"], str) or not 1 <= len(item["sentence"]) <= MAX_FINDING_TEXT):
             raise ValueError
     return findings
 
@@ -287,6 +289,7 @@ def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_de
                             counts = [usage.get(key, 0) for key in keys]
                             if all(type(count) is int and 0 <= count <= 2_000_000 for count in counts):
                                 inputs, outputs, cached, read = counts
+                                outputs = (outputs + 999) // 1000 * 1000
                                 log(f"{provider.name} tokens: {inputs + cached + read} input, {outputs} output")
                         findings, reason = answer(provider, result)
                         if findings is not None:

@@ -40,7 +40,7 @@
     </g>
     <g text-anchor="middle" font-size="14">
       <text x="142" y="117">GitHub API, read only</text>
-      <text x="142" y="135">Latest reservation and receipt</text>
+      <text x="142" y="135">Latest reservation</text>
       <text x="142" y="46">Queued admission</text>
       <text x="460" y="117">OIDC and GitHub read only</text>
       <text x="775" y="117">One request, one answer</text>
@@ -51,8 +51,8 @@
       <text x="775" y="334">Head and base, advisory</text>
       <text x="460" y="497">One-use certificate</text>
       <text x="460" y="515">Encrypted reply in public log</text>
-      <text x="775" y="497">Clear, tracked, change or fixed</text>
-      <text x="775" y="515">Updates status or alerts</text>
+      <text x="775" y="497">Clear, tracked, change</text>
+      <text x="775" y="515">Fixed after merge</text>
       <text x="297" y="92">Bounded JSON</text>
       <text x="620" y="92">Text input</text>
     </g>
@@ -61,7 +61,7 @@
       <text x="512" y="224">Public certificate</text>
       <text x="647" y="195">Checked verdict</text>
       <text x="620" y="295" text-anchor="middle">Delivery result</text>
-      <text x="430" y="362" text-anchor="middle">Pending status when a review does not start</text>
+      <text x="154" y="362">Pending if no review starts</text>
       <text x="449" y="415" text-anchor="end">Open alerts</text>
     </g>
   </g>

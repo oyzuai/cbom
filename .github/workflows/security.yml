@@ -52,7 +52,6 @@ jobs:
         run: |
           actionlint
           zizmor .
-          zizmor --offline .
 
   code:
     if: github.event.repository.private != true

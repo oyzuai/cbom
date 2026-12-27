@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 from guard import Problem, checked_id, checked_sha
+from review_format import PULL_NUMBER
 from review_transport import ALERT_BYTES, ALERT_FRAME_BYTES, BEGIN_ALERTS, END_ALERTS, recipient, unseal_bytes
 
 
@@ -34,10 +35,11 @@ def open_log(log, key, pull, head):
     if len(data) != ALERT_BYTES:
         raise Problem("The reply did not have the expected size.")
     value = json.loads(data)
-    if (not isinstance(value, dict) or set(value) != {"version", "pull", "head", "alerts"}
+    if (not isinstance(value, dict) or set(value) != {"version", "pull", "head", "alerts", "other"}
             or type(value["version"]) is not int or value["version"] != 1
             or type(value["pull"]) is not int or value["pull"] != pull or value["head"] != head
-            or not isinstance(value["alerts"], list) or not all(isinstance(text, str) for text in value["alerts"])):
+            or any(not isinstance(value[key], list) or not all(isinstance(text, str) for text in value[key])
+                   for key in ("alerts", "other"))):
         raise Problem("The reply did not match the request.")
     return value
 
@@ -92,7 +94,7 @@ def main(argv=None):
     parser.add_argument("--head", required=True)
     args = parser.parse_args(argv)
     try:
-        if not re.fullmatch(r"[1-9][0-9]{0,9}", args.pull):
+        if not PULL_NUMBER.fullmatch(args.pull):
             raise Problem("A pull request number is required.")
         head = checked_sha(args.head.lower())
         print(json.dumps(fetch_alerts(int(args.pull), head), ensure_ascii=True))

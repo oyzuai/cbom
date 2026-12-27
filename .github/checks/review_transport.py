@@ -14,15 +14,14 @@ from urllib.request import Request
 from zipfile import ZipFile
 
 from guard import API, Problem
+from review_format import ALERT_BYTES, REVIEW_BYTES, json_bytes, reply_value
 
 
 ARTIFACT_LIMIT = 1_000_000
 BEGIN_ALERTS = "-----BEGIN CBOM AI REVIEW ALERTS-----"
 END_ALERTS = "-----END CBOM AI REVIEW ALERTS-----"
-# Allow 20 pairs of 4096 characters, including JSON's 12-byte escapes
-# for non-BMP characters, plus wrapping and alert headers.
-ALERT_BYTES = 2 * 1024 * 1024
-ALERT_FRAME_BYTES = ALERT_BYTES + 8192
+CMS_OVERHEAD = 8192
+ALERT_FRAME_BYTES = ALERT_BYTES + CMS_OVERHEAD
 OAEP = ("-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256")
 
 
@@ -125,7 +124,7 @@ def alert_certificate(value):
     data = data.replace(b"\r\n", b"\n")
     if not re.fullmatch(rb"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----\n?", data):
         raise Problem("The review recipient was invalid.")
-    public_key = openssl(["x509", "-noout", "-pubkey"], data)
+    public_key = openssl(["x509", "-noout", "-pubkey"], data.rstrip(b"\n") + b"\n")
     info = openssl(["rsa", "-pubin", "-noout", "-text"], public_key)
     if not re.match(rb"(?:RSA )?Public-Key: \(3072 bit\)\r?\n", info):
         raise Problem("The review recipient was invalid.")
@@ -142,7 +141,7 @@ def unseal_bytes(data, key):
     info = openssl(["cms", "-cmsout", "-inform", "DER", "-noout", "-print", "-nameopt", "RFC2253"], data)
     if (not re.search(rb"(?m)^ +contentType: id-smime-ct-authEnvelopedData ", info)
             or re.findall(rb"(?m)^ +algorithm: (\S+)", info) != [b"rsaesOaep", b"aes-256-gcm"]
-            or not re.search(rb"(?m)^.*\bOBJECT\s+:sha256$", info)):
+            or not re.search(rb"(?m)^.*\bOBJECT\s+:sha256\r?$", info)):
         raise Problem("The review envelope was invalid.")
     args = ["cms", "-decrypt", "-binary", "-inform", "DER", "-inkey"]
     if isinstance(key, Path):
@@ -153,7 +152,10 @@ def unseal_bytes(data, key):
 def seal(details, certificate):
     if not isinstance(certificate, str) or not certificate.startswith("-----BEGIN CERTIFICATE-----\n"):
         raise Problem("The review recipient was invalid.")
-    sealed = seal_bytes(json.dumps(details).encode(), certificate.encode("ascii"))
+    data = json_bytes(details)
+    if len(data) > REVIEW_BYTES:
+        raise Problem("The review answer was too large.")
+    sealed = seal_bytes(data.ljust(REVIEW_BYTES), certificate.encode("ascii"))
     return base64.b64encode(sealed).decode("ascii")
 
 
@@ -161,9 +163,8 @@ def unseal(sealed, key):
     return json.loads(unseal_bytes(base64.b64decode(sealed, validate=True), key))
 
 
-def alert_log(pull, head, alerts, certificate):
-    value = {"version": 1, "pull": pull, "head": head, "alerts": alerts}
-    data = json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+def alert_log(pull, head, alerts, certificate, *, other=()):
+    data = json_bytes(reply_value(pull, head, alerts, other))
     if len(data) > ALERT_BYTES:
         raise Problem("The review answer was too large.")
     locked = seal_bytes(data.ljust(ALERT_BYTES), certificate)

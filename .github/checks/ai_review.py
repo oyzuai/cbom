@@ -10,17 +10,22 @@ import os
 from pathlib import Path
 import re
 import sys
-from textwrap import TextWrapper
 from time import sleep
 from zipfile import BadZipFile
 
 from guard import Problem, checked_id, checked_sha, escaped, find_pull, get_changes, patch_lines
+from review_format import PULL_NUMBER, REVIEW_BYTES, alert_text, alert_version, file_name, other_alert_text, plain
+from review_providers import MAX_FINDINGS, MAX_FINDING_TEXT
 from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
 from review_providers import time_limit
-from review_transport import GitHub, alert_certificate, alert_log, recipient, seal, unseal
+from review_transport import CMS_OVERHEAD, GitHub, alert_certificate, alert_log, recipient, seal, unseal
 
 
 MAX_INPUT = 300_000
+# Public rows can repeat a file name. UTF-8 JSON uses at most six bytes
+# per filename character, and the omitted entries fit inside MAX_INPUT.
+REPORT_BYTES = (MAX_INPUT + MAX_FINDINGS * (6 * MAX_FINDING_TEXT + 90)
+                + 4 * ((REVIEW_BYTES + CMS_OVERHEAD + 2) // 3) + 1024)
 MONTHLY_BUDGET = 25_000_000  # Microdollars, separately for each provider.
 PREPARE_SECONDS = 120
 DELIVERY_SECONDS = 25
@@ -31,8 +36,6 @@ RECEIPT = "cbom-ai-review-reservation"
 HISTORY_DAYS = 45
 WORKFLOW = ".github/workflows/ai-review.yml"
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-SAFE_TEXT = re.compile(r"[^a-zA-Z0-9 .,!?'()-]")
-LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|\bwww\.\S+|\b\S+@\S+)", re.IGNORECASE)
 PRIVATE = "A maintainer has something to look at privately"
 REVIEW_TOOL = "cbom AI review"
 CHECKED = "A maintainer checked this version"
@@ -54,9 +57,14 @@ def load(path):
     return json.loads(path.read_bytes())
 
 
-def save(path, value):
+def save(path, value, *, size=None):
+    data = json.dumps(value, ensure_ascii=size is None, separators=(",", ":")).encode("utf-8", "backslashreplace")
+    if size is not None:
+        if len(data) > size:
+            raise Problem("The review report was too large.")
+        data = data.ljust(size)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json_text(value), encoding="ascii")
+    temp.write_bytes(data)
     temp.replace(path)
 
 
@@ -87,7 +95,7 @@ def resolve(api):
     event = load(Path(os.environ["GITHUB_EVENT_PATH"]))
     if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
         raw = os.environ["REQUESTED_PULL"]
-        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
+        if not PULL_NUMBER.fullmatch(raw):
             raise Problem("A pull request number is required.")
         pull = api.get(f"pulls/{int(raw)}")
         if pull["state"] != "open" or pull["head"]["repo"] is None:
@@ -184,11 +192,6 @@ def diff_locations(patch):
     return locations
 
 
-def plain(text):
-    text = LINK.sub(" ", text)
-    return " ".join(SAFE_TEXT.sub(" ", text).split())[:300].rstrip()
-
-
 def empty_report(description, state="pending"):
     return {"state": state, "description": description, "findings": [],
             "private": False, "dropped": 0, "omitted": [], "omitted_count": 0}
@@ -196,6 +199,11 @@ def empty_report(description, state="pending"):
 
 def not_reviewed(reason):
     return empty_report(f"Not reviewed: {reason}"[:140])
+
+
+def finding_fingerprint(item, sentence):
+    value = json_text([item["file"], item["line"], item["kind"], sentence])
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
 def classify(payload, findings):
@@ -218,8 +226,9 @@ def classify(payload, findings):
             dropped += 1
             continue
         item = {"kind": row["kind"], "severity": row["severity"], "file": name, "line": line}
-        private_rows.append(item | {"file": name[:400],
-                                   "sentence": plain(row["sentence"]) or PUBLIC_DESCRIPTION[row["kind"]]})
+        private_rows.append(item | {"file": file_name(name),
+                                   "sentence": plain(row["sentence"]) or PUBLIC_DESCRIPTION[row["kind"]],
+                                   "fingerprint": finding_fingerprint(item, row["sentence"])})
         if line in new:
             public_rows.append(item)
         else:
@@ -504,29 +513,21 @@ def ask_model(api, folder):
         else:
             public, details = classify(source["payload"], answer.findings)
         boxed = seal({"target": target, "findings": details}, key["certificate"]) if answer.findings is not None else None
-        save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
+        save(folder / "report.json", {"target": target, "public": public, "sealed": boxed}, size=REPORT_BYTES)
 
 
 def category(pull):
     return f"cbom-ai-review/{pull}/"
 
 
-def alert_head(head):
-    return f"Head {head[:32]}\n{head[32:]}\n"
-
-
 def sarif(findings, target):
     rules = [{"id": kind, "shortDescription": {"text": description}}
              for kind, description in PUBLIC_DESCRIPTION.items()]
     results = []
-    wrapper = TextWrapper(width=38, expand_tabs=False, replace_whitespace=False,
-                          drop_whitespace=False, break_on_hyphens=False)
     for item in findings:
-        location = f"{item['file']} line {item['line']}."
-        lines = [line for paragraph in (location, item["sentence"]) for part in paragraph.split("\n")
-                 for line in (wrapper.wrap(part) or [""])]
-        text = f"{item['severity'].title()}. PR {target['pull']}\n{alert_head(target['head'])}" + "\n".join(lines)
-        fingerprint = json_text([target["head"], item["file"], item["line"], item["kind"]])
+        text = alert_text(item, target["pull"], target["head"])
+        signature = item.get("fingerprint") or finding_fingerprint(item, item["sentence"])
+        fingerprint = json_text([target["head"], signature])
         results.append({
             "ruleId": item["kind"], "level": {"critical": "error", "high": "error",
                                              "medium": "warning", "low": "note"}[item["severity"]],
@@ -554,7 +555,15 @@ def deliver_private(api, folder):
     data = unseal(boxed["sealed"], private) if boxed["sealed"] else {"target": target, "findings": []}
     if data["target"] != target or matched_target(api) != target:
         raise Problem("The pull request changed.")
-    upload_review(api, target, check_findings({"findings": data["findings"]}))
+    rows = data["findings"]
+    findings = check_findings({"findings": [{key: value for key, value in row.items() if key != "fingerprint"}
+                                          for row in rows]})
+    for item, raw in zip(findings, rows, strict=True):
+        if "fingerprint" in raw:
+            if not re.fullmatch(r"[a-f0-9]{64}", raw["fingerprint"]):
+                raise Problem("The review fingerprint was invalid.")
+            item["fingerprint"] = raw["fingerprint"]
+    upload_review(api, target, findings)
 
 
 def upload_review(api, target, findings):
@@ -580,7 +589,7 @@ def upload_review(api, target, findings):
 def requested_target():
     raw_pull = os.environ["REQUESTED_PULL"]
     if (os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or os.environ["GITHUB_REF"] != "refs/heads/main"
-            or os.environ["GITHUB_REPOSITORY"] != "oyzuai/cbom" or not re.fullmatch(r"[1-9][0-9]{0,9}", raw_pull)):
+            or os.environ["GITHUB_REPOSITORY"] != "oyzuai/cbom" or not PULL_NUMBER.fullmatch(raw_pull)):
         raise Problem("The review request was invalid.")
     return int(raw_pull), checked_sha(os.environ["REQUESTED_HEAD"].lower())
 
@@ -592,22 +601,23 @@ def pull_version(api, pull_number):
     return pull
 
 
-def matches_alert(instance, pull, head):
+def in_alert_category(instance, pull):
     # The API can return the SARIF category without its trailing delimiter.
-    if (instance.get("category") not in (category(pull), category(pull)[:-1])
-            or instance.get("ref") != "refs/heads/main" or instance.get("state") != "open"):
-        return False
-    text = (instance.get("message") or {}).get("text", "")
-    return any(text.startswith(f"{severity.title()}. PR {pull}\n{alert_head(head)}") for severity in SEVERITIES)
+    return (instance.get("category") in (category(pull), category(pull)[:-1])
+            and instance.get("ref") == "refs/heads/main" and instance.get("state") == "open")
 
 
-def matching_alerts(api, pull, head):
+def alert_message(instance):
+    return (instance.get("message") or {}).get("text") or ""
+
+
+def category_alerts(api, pull):
     for page in api.pages("code-scanning/alerts", state="open", tool_name=REVIEW_TOOL, ref="refs/heads/main"):
         for alert in page:
             instance = alert.get("most_recent_instance") or {}
             if (alert.get("state") == "open" and (alert.get("tool") or {}).get("name") == REVIEW_TOOL
-                    and matches_alert(instance, pull, head)):
-                yield alert
+                    and in_alert_category(instance, pull)):
+                yield checked_id(alert["number"]), alert_message(instance)
 
 
 def show_alerts(api):
@@ -619,9 +629,14 @@ def show_alerts(api):
                                                    for page in api.pages(f"pulls/{pull}/commits") for commit in page):
         raise Problem("The pull request did not contain that version.")
     certificate = alert_certificate(os.environ["REQUESTED_CERTIFICATE"])
-    texts = {checked_id(alert["number"]): alert["most_recent_instance"]["message"]["text"]
-             for alert in matching_alerts(api, pull, head)}
-    sys.stdout.write(alert_log(pull, head, list(texts.values()), certificate))
+    alerts, other = [], []
+    for text in dict(category_alerts(api, pull)).values():
+        version = alert_version(text, pull)
+        if version == head:
+            alerts.append(text)
+        else:
+            other.append(other_alert_text(text, version))
+    sys.stdout.write(alert_log(pull, head, alerts, certificate, other=other))
 
 
 def settlement_target(api, pull, head, *, fixed):
@@ -658,15 +673,20 @@ def settle_review(api):
     if status is None or not reviewed(status) or not trusted_review_status(status, scope):
         raise Problem("The review was not finished.")
     if answer == "clear":
-        numbers = set()
-        for alert in matching_alerts(api, pull, head):
-            number = checked_id(alert["number"])
+        alerts = dict(category_alerts(api, pull))
+        if any(alert_version(text, pull) != head for text in alerts.values()):
+            raise Problem("The review has alerts of another version.")
+        numbers = []
+        for number in sorted(alerts):
             # Dismissal applies to the whole alert across all of its configurations.
             instances = [item for page in api.pages(f"code-scanning/alerts/{number}/instances")
                          for item in page if item.get("state") == "open"]
-            if instances and all(matches_alert(item, pull, head) for item in instances):
-                numbers.add(number)
-        for number in sorted(numbers):
+            matching = [item for item in instances if in_alert_category(item, pull)]
+            if any(alert_version(alert_message(item), pull) != head for item in matching):
+                raise Problem("The review has alerts of another version.")
+            if matching and len(matching) == len(instances):
+                numbers.append(number)
+        for number in numbers:
             recheck()
             api.patch(f"code-scanning/alerts/{number}", {
                 "state": "dismissed", "dismissed_reason": "false positive",
@@ -750,7 +770,8 @@ def publish(api, folder):
     head = target["head"] if target is not None else checked_sha(os.environ["EXPECTED_HEAD"])
     scope = review_scope(target) if target is not None else os.environ["EXPECTED_SCOPE"]
     existing = next(scoped_statuses(api, head, scope), None)
-    if existing is not None and settled(existing, scope):
+    has_settlement = existing is not None and settled(existing, scope)
+    if has_settlement and (result["state"] == "success" or not reviewed(result)):
         return
     if reason == EARLIER_TRY and target is not None:
         history = reservation_history(api, datetime.now(timezone.utc))
@@ -760,7 +781,7 @@ def publish(api, folder):
     if not reserved and target is not None and next(ai_statuses(api, target), None) is not None:
         return
     if os.environ.get("EXPECTED_HEAD") and (target is None or status_target(api, reserved) != target):
-        if not reserved:
+        if not reserved or has_settlement:
             return
         current = api.get(f"pulls/{int(os.environ['EXPECTED_PULL'])}")
         if (current["state"] == "open" and current["head"]["sha"] == head
