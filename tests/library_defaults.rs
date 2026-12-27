@@ -128,6 +128,31 @@ fn a_verified_earlier_go_patch_has_its_own_defaults() {
     assert_eq!(finding["groups"].as_array().unwrap().len(), 7);
 }
 
+#[test]
+fn a_partial_java_release_file_keeps_its_first_version() {
+    let folder = std::env::temp_dir().join(format!("cbom-jdk-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("Client.class"),
+        include_bytes!("made/Client.class"),
+    )
+    .unwrap();
+    for padding in [0, 65_536] {
+        let mut release = b"JAVA_VERSION=\"11.0.8\"\nJAVA_VERSION=\"25.0.5\"\n".to_vec();
+        release.resize(release.len() + padding, b' ');
+        std::fs::write(folder.join("release"), release).unwrap();
+        let mut detector = Cryptography::new([]);
+        let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        let offer = &tls(&answer)["key_exchange_defaults"][0];
+        assert_eq!(offer["version"], "11.0.8", "{answer}");
+        assert_eq!(offer["x25519mlkem768"], false);
+        assert!(answer
+            .to_string()
+            .contains("does not give one complete JDK release version"));
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 fn go_program() -> Vec<u8> {
     use std::io::Read as _;
     let built = include_bytes!("corpus/built/go-tls.zst");

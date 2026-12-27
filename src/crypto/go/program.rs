@@ -778,9 +778,7 @@ impl<'a> Program<'a> {
         let mut empty = false;
         let mut fields = [[None; 3]; 32];
         let mut write = |at: usize, base: usize, displacement: u32, is_zero: bool| {
-            let Some(part) = displacement.checked_sub(offset) else {
-                return None;
-            };
+            let part = displacement.checked_sub(offset)?;
             if !matches!(part, 0 | 8 | 16) {
                 return None;
             }

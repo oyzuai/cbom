@@ -159,7 +159,7 @@ impl Library<'_> {
             let row = self.provider.map_or(row, |provider| &row[provider]);
             row["groups"].is_array().then_some(row)
         });
-        let status = status.unwrap_or_else(|| match (row, self.name, self.version) {
+        let status = status.unwrap_or(match (row, self.name, self.version) {
             (None, _, _) => UNKNOWN,
             (Some(_), "crypto/tls", "") => UNVERSIONED_GO,
             (Some(_), _, _) => DEFAULT,

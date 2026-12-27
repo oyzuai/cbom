@@ -38,10 +38,12 @@ tar -xzf "$work/go.tgz" -C "$work"
 (
   cd "$here/src/go"
   export GOTOOLCHAIN=local GOPROXY=off GOCACHE="$work/go-cache" CGO_ENABLED=0
-  for fixture in tls-debug tls-custom; do
-    "$work/go/bin/go" build -trimpath -buildvcs=false -ldflags="-s -w" \
+  for fixture in tls-debug tls-custom tls-nil tls-minimum tls-argument; do
+    GOOS=linux GOARCH=amd64 "$work/go/bin/go" build -trimpath -buildvcs=false -ldflags="-s -w" \
       -o "$work/go-$fixture" "./$fixture"
   done
+  GOOS=linux GOARCH=arm64 "$work/go/bin/go" build -trimpath -buildvcs=false -ldflags="-s -w" \
+    -o "$work/go-tls-argument-arm64" ./tls-argument
 )
 "$work/go/bin/go" version -m "$work/go-tls-debug" | sed -n '/go1\.27\.5\|DefaultGODEBUG/p'
 "$scanner" scan "$work/go-tls-debug" > "$work/go-debug.json"
@@ -61,18 +63,45 @@ PY
 then
   failed=1
 fi
-"$scanner" scan "$work/go-tls-custom" > "$work/go-custom.json"
-if ! python3 - "$work/go-custom.json" <<'PY'
+for fixture in custom nil minimum argument argument-arm64; do
+  "$scanner" scan "$work/go-tls-$fixture" > "$work/go-$fixture.json"
+done
+if ! python3 - "$work" <<'PY'
+import json, sys
+from pathlib import Path
+work = Path(sys.argv[1])
+for fixture, setter in [("custom", "main.main"), ("nil", "main.transport"), ("minimum", None),
+                        ("argument", "main.choose"), ("argument-arm64", "main.choose")]:
+    bill = json.loads((work / f"go-{fixture}.json").read_text())
+    offers = [json.loads(prop["value"]) for component in bill["components"]
+              for prop in component.get("properties", [])
+              if prop["name"] == "oyzu-cbom:offers-by-default"]
+    offer, = [entry for entry in offers if entry["library"] == "crypto/tls"]
+    print("Compiler-built group choice:", fixture, offer)
+    if len(offer["groups"]) != 7 or (setter and setter not in offer.get("program-choices", [])):
+        raise SystemExit(f"unexpected default with {fixture}: {offer}")
+    if setter is None and (offer.get("program-choices") or offer["status"] != "offers by default"):
+        raise SystemExit(f"a minimum protocol version is not a group choice: {offer}")
+PY
+then
+  failed=1
+fi
+
+zstd -d -c "$here/built/rust-tls.zst" > "$work/rust-tls"
+objcopy --strip-all "$work/rust-tls" "$work/rust-tls-stripped"
+"$scanner" scan "$work/rust-tls-stripped" > "$work/rust-tls-stripped.json"
+if ! python3 - "$work/rust-tls-stripped.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as file:
     bill = json.load(file)
-choices = [json.loads(prop["value"]) for component in bill["components"]
-           for prop in component.get("properties", [])
-           if prop["name"] == "oyzu-cbom:key-exchange-default"]
-choice, = [entry for entry in choices if entry["library"] == "crypto/tls"]
-print("Compiler-built group choice:", choice)
-if choice["status"] != "set by the program, not followed" or "groups" in choice:
-    raise SystemExit("unexpected default for a compiler-built CurvePreferences assignment")
+offers = [json.loads(prop["value"]) for component in bill["components"]
+          for prop in component.get("properties", [])
+          if prop["name"] == "oyzu-cbom:offers-by-default"]
+offer, = [entry for entry in offers if entry["library"] == "rustls"]
+print("Stripped ring program:", offer)
+if (offer["groups"] != ["P-384", "X25519", "P-256"] or offer["provider"] != "ring"
+        or "couldn't be ruled out" not in offer["status"]):
+    raise SystemExit(f"unexpected stripped ring default: {offer}")
 PY
 then
   failed=1
