@@ -18,6 +18,15 @@ impl<'de> Deserialize<'de> for Label {
     }
 }
 
+/// Serde takes a field that is written as `Option<&str>` for one that borrows.
+pub(crate) type Static = &'static str;
+
+pub(crate) fn label<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Static>, D::Error> {
+    Ok(Option::<Label>::deserialize(deserializer)?.map(|label| label.0))
+}
+
 pub(crate) fn labels<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<&'static str>, D::Error> {

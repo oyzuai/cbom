@@ -16,6 +16,7 @@ mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
 mod android;
+mod beam;
 mod checks;
 mod dart;
 mod derivations;
@@ -39,6 +40,7 @@ use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
+pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -361,6 +363,7 @@ enum Kind {
     Plist,
     /// Dart that is only compiled in part.
     Dart,
+    Beam,
     Go,
     GoSource,
     Java,
@@ -677,6 +680,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "erlang",
             "native",
             "webassembly",
             "rust",
@@ -813,6 +817,7 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Dart => dart::unfinished(self, file)?,
+            Kind::Beam => beam::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -898,8 +903,22 @@ impl Detector for Cryptography {
             .iter()
             .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
+        let issuers = chrome_p256::issuers(
+            self.certificates
+                .values()
+                .filter_map(|(cert, _)| cert.chrome.as_ref()),
+        );
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
+            if let Some(chrome) = &certificate.chrome {
+                let roles = chrome.roles(&issuers);
+                if roles.contains(&chrome_p256::AUTHORITY) {
+                    out["chrome_p256_ca_key"] = json!(chrome.public_key());
+                }
+                if !roles.is_empty() {
+                    out["chrome_p256_plan"] = json!(roles);
+                }
+            }
             places.render(&mut out, named);
             findings.push(out);
         }
@@ -1151,6 +1170,27 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension == "beam" || beam::is_beam(bytes) {
+        return Kind::Beam;
+    }
+    if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
+        return Kind::Other("Elixir or Erlang source code is not read yet");
+    }
+    if matches!(extension, "app" | "rel")
+        && beam::release_manifest(extension, bytes)
+        && settings::is_text(bytes)
+    {
+        return Kind::Inert;
+    }
+    if extension == "appup"
+        || extension == "boot" && beam::release_boot(bytes)
+        || matches!(name, "sys.config" | "vm.args")
+    {
+        return Kind::Other("Erlang release metadata or settings are not read yet");
+    }
+    if extension == "ez" {
+        return Kind::Other("is not an OTP application archive that can be read");
+    }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }
