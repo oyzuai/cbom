@@ -58,6 +58,39 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn secret_generator_in_a_literal_subscript_is_reported() {
+    let bytes = br#"const resetToken = Math["ran" + "dom"]();"#;
+    let answer = scan("ticket.js", bytes, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let found = findings
+        .iter()
+        .find(|one| one["name"] == "Math.random")
+        .unwrap();
+    assert!(found.get("primitive").is_none(), "{found}");
+    assert_eq!(found["generator_for_secrets"], false);
+
+    let answer = scan(
+        "ticket.js",
+        br#"const resetToken = Math[choose()]();"#,
+        Limits::default(),
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().all(|one| one["name"] != "Math.random"));
+    assert_eq!(state(&answer), "partial");
+}
+
+#[test]
+fn repeated_secret_generator_calls_respect_the_file_budget() {
+    let bytes = b"const resetToken = Math.random();\n".repeat(75_000);
+    let limits = Limits {
+        work: 20_000,
+        ..Limits::default()
+    };
+    let answer = scan("many-tickets.js", &bytes, limits);
+    assert_eq!(state(&answer), "partial");
+}
+
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut artifact = b"Cr24\x03\0\0\0".to_vec();
     artifact.extend((header.len() as u32).to_le_bytes());
