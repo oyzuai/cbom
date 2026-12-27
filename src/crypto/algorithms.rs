@@ -55,9 +55,7 @@ impl Algorithm {
         if let Some(own) = named(&format!("{}-{}", self.name, mode.to_ascii_uppercase())) {
             return own.with(self.parameter);
         }
-        let mode = MODES
-            .iter()
-            .find(|(_, known)| known.eq_ignore_ascii_case(mode));
+        let mode = MODES.iter().find(|(_, known)| *known == mode);
         Self {
             mode: mode.map(|(_, known)| *known).or(self.mode),
             ..self

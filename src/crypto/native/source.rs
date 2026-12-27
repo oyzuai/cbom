@@ -1241,7 +1241,17 @@ impl<'a> Reader<'a, '_> {
         {
             let nettle = self.nettle && function(&format!("nettle_{word}")).is_some();
             let tomcrypt = (function(word).is_none() && (!nettle || self.headers.tomcrypt))
-                .then(|| system::tomcrypt(word))
+                .then(|| {
+                    if desc {
+                        self.descriptor(word)
+                            .and_then(system::tomcrypt)
+                            .or_else(|| {
+                                system::tomcrypt(word).map(|_| Meaning::Unread(system::TOMCRYPT))
+                            })
+                    } else {
+                        system::tomcrypt(word)
+                    }
+                })
                 .flatten();
             if let Some(meaning) = tomcrypt.filter(|meaning| {
                 self.headers.tomcrypt || !matches!(meaning, Meaning::Uses(all) if all.is_empty())
@@ -1427,7 +1437,7 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Some(Meaning::Chooses(_, by)) => {
-                drop(self.reasons.insert(system::selection_unread(by)))
+                self.reasons.insert(system::selection_unread(by));
             }
             Some(Meaning::Control) | None => {}
         }
@@ -1572,29 +1582,11 @@ impl<'a> Reader<'a, '_> {
                     kind: Word(name), ..
                 }],
                 Descriptor(registry),
-            ) => {
-                if self.local.contains(name) {
-                    return Some(Vec::new());
-                }
-                let mut name = *name;
-                for _ in 0..MAX_DEPTH {
-                    let Some(given) = self.values.get(name) else {
-                        return Some(registry.descriptor(name));
-                    };
-                    let [given] = given.as_slice() else { break };
-                    let [Token {
-                        kind: Word(alias), ..
-                    }] = *given
-                    else {
-                        break;
-                    };
-                    if self.local.contains(alias) {
-                        break;
-                    }
-                    name = alias;
-                }
-                Some(Vec::new())
-            }
+            ) => Some(
+                self.descriptor(name)
+                    .map(|name| registry.descriptor(name))
+                    .unwrap_or_default(),
+            ),
             (
                 Word(chooser),
                 [Token {
@@ -1623,6 +1615,28 @@ impl<'a> Reader<'a, '_> {
             (Word(word), [], _) => Some(chosen(&Value::Name(word), by)),
             _ => Some(Vec::new()),
         }
+    }
+
+    fn descriptor(&self, mut name: &'a str) -> Option<&'a str> {
+        for _ in 0..MAX_DEPTH {
+            if self.local.contains(name) {
+                return None;
+            }
+            let Some(given) = self.values.get(name) else {
+                return Some(name);
+            };
+            let [given] = given.as_slice() else {
+                return None;
+            };
+            let [Token {
+                kind: Word(alias), ..
+            }] = *given
+            else {
+                return None;
+            };
+            name = alias;
+        }
+        None
     }
 
     /// What libcurl is told, which brings TLS by itself.

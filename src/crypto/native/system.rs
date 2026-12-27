@@ -217,7 +217,7 @@ pub(super) fn index_mode(all: Vec<Known>, mode: Option<&str>) -> Vec<Known> {
         .filter_map(|(algorithm, action)| {
             let algorithm = match mode {
                 Some("HMAC") => hmac(algorithm.name)?,
-                Some(mode) => algorithm.in_mode(mode),
+                Some(mode) => algorithm.in_mode(&mode.to_ascii_lowercase()),
                 None => algorithm,
             };
             Some((algorithm, action))
@@ -393,8 +393,7 @@ pub(super) fn tomcrypt(name: &str) -> Option<Meaning> {
                 "rc2_",
                 "twofish_",
             ];
-            (name.ends_with("_desc") || has_prefix(name, STARTS))
-                .then_some(Meaning::Unread(TOMCRYPT))
+            has_prefix(name, STARTS).then_some(Meaning::Unread(TOMCRYPT))
         }
     }
 }
@@ -448,7 +447,11 @@ fn nss_value(table: Nss, matches: impl Fn(&(i64, &str, &str)) -> bool) -> Vec<Kn
         .table()
         .iter()
         .find(|row| matches(row))
-        .and_then(|row| sized(row.2))
+        .and_then(|row| match row.2 {
+            "3DES-CBC" => Some(sized("3DES")?.in_mode("cbc")),
+            "3DES-ECB" => Some(sized("3DES")?.in_mode("ecb")),
+            name => sized(name),
+        })
         .map(|one| (one, None))
         .into_iter()
         .collect()

@@ -72,6 +72,36 @@ fn triple_des_retains_its_mode() {
     }
 }
 
+#[test]
+fn botan_sodium_uses_the_sodium_names() {
+    let answer = scan(
+        "box.cpp",
+        "void f() { Botan::Sodium::crypto_box_curve25519xsalsa20poly1305_keypair(pk, sk); }",
+    );
+    assert!(
+        has(&answer, "X25519") && has(&answer, "XSalsa20-Poly1305"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn registry_settings_follow_aliases_and_report_runtime_changes() {
+    let answer = scan(
+        "digest.c",
+        "#include <tomcrypt.h>\n#define sha256_desc md5_desc\n\
+         void f() { int i = register_hash(&sha256_desc); hash_memory(i, in, len, out, size); }",
+    );
+    assert!(has(&answer, "MD5") && !has(&answer, "SHA-256"), "{answer}");
+    for change in ["i++;", "pick(&i);"] {
+        let text = format!(
+            "#include <tomcrypt.h>\nvoid f() {{ int i = register_hash(&sha256_desc); \
+             {change} hash_memory(i, in, len, out, size); }}"
+        );
+        let answer = scan("digest.c", &text);
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    }
+}
+
 fn scan(path: &str, source: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     walk::bytes(
