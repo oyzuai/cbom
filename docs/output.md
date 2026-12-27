@@ -55,8 +55,9 @@ still has its own `bom-ref` and certificate fingerprint.
 Keys without a readable public half have a `bom-ref` scoped to their artifact
 and place. For private keys the `oyzu-cbom:public-half` property says `not in
 the file`. An artifact with a private key and its matching certificate has an
-`oyzu-cbom:key-and-certificate` property with the public digest. File hashes on
-artifacts describe containers and programs.
+`oyzu-cbom:key-and-certificate` property with the public digest. An artifact that
+is one file has its SHA-256, unless it holds a private or symmetric key, or may
+hold one that could not be read.
 
 SARIF records the public digest as `fingerprints.spkiSha256` and uses it in the
 key's `primaryLocationLineHash`, so moving the key keeps its identity. A

@@ -472,8 +472,10 @@ fn private_key(file: &File, der: &[u8]) -> Option<KeyInfo> {
             } else if matches!(id, RSA | identity::RSA_PSS) {
                 let mut numbers = Der(content).sequence()?;
                 numbers.of(INTEGER)?;
-                let subject = identity::rsa(numbers.of(INTEGER)?, numbers.of(INTEGER)?)?;
-                identity::public(id, parameters, &subject)
+                let public = identity::rsa(numbers.of(INTEGER)?, numbers.of(INTEGER)?)
+                    .and_then(|public| identity::public(id, parameters, &public));
+                unread = public.is_none();
+                public
             } else if id == EC {
                 let mut sec1 = Der(content).sequence()?;
                 if sec1.of(INTEGER)? != [1] {
@@ -1091,7 +1093,11 @@ pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> M
         let Some(start) = begun.take() else {
             continue;
         };
-        if found.start() - start > MAX_BLOCK || file.budget.spend(found.start() - start).is_none() {
+        if found.start() - start > MAX_BLOCK {
+            into.missed(file.path, "has a block that is too large to be a key");
+            continue;
+        }
+        if file.budget.spend(found.start() - start).is_none() {
             into.missed(file.path, crate::SPENT);
             break;
         }
@@ -1149,11 +1155,16 @@ fn block(
     };
     let position = Position { offset, entry: 0 };
     let read = match label {
-        "CERTIFICATE" | "X509 CERTIFICATE" => certificate(into, file, &der),
-        // A certificate with what it is trusted for behind it.
-        "TRUSTED CERTIFICATE" => {
-            let item = Der(&der).item();
-            item.is_some_and(|item| certificate(into, file, item.whole))
+        // OpenSSL passes over what is behind a certificate, and puts there what
+        // a trusted one is trusted for.
+        "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" => {
+            let mut rest = Der(&der);
+            let item = rest.item();
+            let read = item.is_some_and(|item| certificate(into, file, item.whole));
+            if read && label != "TRUSTED CERTIFICATE" && !rest.0.is_empty() {
+                into.missed(file.path, "has bytes behind a certificate");
+            }
+            read
         }
         "PUBLIC KEY" => match Der(&der).sequence().and_then(public_key) {
             Some(info) => {

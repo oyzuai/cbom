@@ -5,8 +5,10 @@ use oyzu_cbom::{
     walk::{self, Limits},
     TOOL,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
+    fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -166,7 +168,10 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        let mut answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        if answer["artifact_sha256"].is_null() && !path.is_dir() && !holds_a_key(&answer) {
+            answer["artifact_sha256"] = json!(digest(&path).map_err(failed)?);
+        }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
@@ -198,6 +203,38 @@ fn from_here(path: &Path) -> Option<String> {
     let inner = path.strip_prefix(here).ok()?;
     let parts: Option<Vec<_>> = inner.iter().map(|part| part.to_str()).collect();
     Some(parts?.join("/"))
+}
+
+/// Whether a file has a key that must stay secret, or could have one.
+fn holds_a_key(answer: &Value) -> bool {
+    let record = &answer["detectors"][0];
+    let findings = answer["findings"]["cryptography"].as_array();
+    let parts = record["parts"].as_array();
+    !matches!(record["state"].as_str(), Some("covered" | "partial"))
+        || findings
+            .into_iter()
+            .flatten()
+            .any(|one| one["kind"] == "key" && one["type"] != "public-key")
+        || parts
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|part| part.to_ascii_lowercase().contains("key"))
+}
+
+fn digest(path: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let count = io::Read::read(&mut file, &mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn summary(name: &str, answer: &Value) {

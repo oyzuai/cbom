@@ -210,6 +210,51 @@ fn key_fingerprints_survive_a_move() {
         .any(|one| one["kind"] == "key"));
 }
 
+/// OpenSSL reads a certificate in PEM and passes over what is behind it.
+#[test]
+fn a_certificate_with_more_behind_it_is_read_and_the_rest_is_reported() {
+    // One more byte, where the last group of its base64 has none.
+    let text = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let text = text.replace("=\r\n-----END", "A\r\n-----END");
+    let answer = scan("a.pem", text.as_bytes(), Limits::default());
+    assert!(answer.to_string().contains(r#""kind":"certificate""#));
+    assert!(unread(&answer).contains("behind a certificate"), "{answer}");
+}
+
+/// What only looks like the start of a huge key doesn't hide the one behind it.
+#[test]
+fn a_key_behind_a_block_that_is_too_large_is_found() {
+    let mut bytes = b"-----BEGIN PRIVATE KEY-----\n".to_vec();
+    bytes.resize(17 << 20, b'A');
+    bytes.extend(b"\n-----END PRIVATE KEY-----\n");
+    bytes.extend(identity_fixture("a.key"));
+    let answer = scan("a.pem", &bytes, Limits::default());
+    assert!(answer.to_string().contains("RSA-2048 private key"));
+    assert!(unread(&answer).contains("too large"), "{answer}");
+}
+
+#[test]
+fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
+    let folder = folder("digest-of-a-file");
+    let mut cut = identity_fixture("a.key");
+    cut.truncate(200);
+    cut.extend(b"\n-----END RSA PRIVATE KEY-----\n");
+    for (name, bytes, is_given) in [
+        ("a.py", b"import hashlib\nhashlib.md5(b'')\n".to_vec(), true),
+        ("a.pub", identity_fixture("a.pub"), true),
+        ("a.key", identity_fixture("a.key"), false),
+        ("a.key.gz", gzip(&identity_fixture("a.key")), false),
+        ("cut.key", cut, false),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, &bytes).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        let ran = command.arg("scan").arg(&path).output().unwrap();
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
+    }
+}
+
 #[test]
 fn published_key_files_have_the_public_spki_openssl_reports() {
     let answer = scan(
