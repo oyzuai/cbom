@@ -910,7 +910,6 @@ impl<'a> Follower<'a> {
         }
     }
 
-    /// The name of a type as an assembly has it.
     /// Key derivations that a type does itself, with a hash of .NET.
     fn derives(&self, into: &mut Cryptography, file: usize) {
         let mut methods: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
@@ -951,6 +950,7 @@ impl<'a> Follower<'a> {
         }
     }
 
+    /// The name of a type as an assembly has it.
     fn symbol(&self, file: usize, kind: u32) -> String {
         let kind = &self.unit(file).kinds[kind as usize];
         let mut out = String::new();
@@ -974,7 +974,6 @@ impl<'a> Follower<'a> {
         implements(self.words.text(*kind.path.last()?)).filter(|_| is_made)
     }
 
-    /// What the methods of a file use.
     /// What the addresses are that something connects to.
     fn connections(&mut self, into: &mut Cryptography) {
         self.budget.begin(self.words.kept);
@@ -1002,7 +1001,7 @@ impl<'a> Follower<'a> {
                 is_fed: false,
                 settings: &[],
             };
-            settings::started(into, &budget, &place, Some(start));
+            settings::started(into, &budget, &place, Some((*start).clone()));
         }
         let openings = self.openings.take();
         let has_base = openings
@@ -1102,6 +1101,7 @@ impl<'a> Follower<'a> {
         Some(*field)
     }
 
+    /// What the methods of a file use.
     fn uses(&mut self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
         let path = &self.files[file].path;

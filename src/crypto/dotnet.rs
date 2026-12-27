@@ -963,7 +963,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             settings: &[],
         };
         match start {
-            Some(start) => settings::started(into, &budget, &place, Some(start)),
+            Some(start) => settings::started(into, &budget, &place, Some((*start).clone())),
             None => into.missed(file.path, RUNS),
         }
     }

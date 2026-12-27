@@ -335,6 +335,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
 }
 
 /// A program that code starts, as far as that is known.
+#[derive(Clone)]
 pub(super) enum Start {
     /// As it is written for a shell.
     Line(String),
