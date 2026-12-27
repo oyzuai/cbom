@@ -5,6 +5,7 @@ use super::{
     Cryptography, Evidence, File, Names, Occurrence,
 };
 use crate::{
+    contains,
     crypto::algorithms::{hash, hmac, named, Algorithm},
     mark, turned, Look, SPENT,
 };
@@ -80,6 +81,12 @@ pub(super) fn identify(
         return Ok(Some(Runtime::Graal));
     }
     // Older images can still name their heap even if they lack these properties.
+    // Look for the spelling before following the section-name table.
+    static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
+    file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+    if !contains(file.bytes, &mark(&HEAP_NAME)) {
+        return Ok(None);
+    }
     Ok(section(object, file, is_heap)?.map(|_| Runtime::Graal))
 }
 
