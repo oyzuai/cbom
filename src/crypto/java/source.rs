@@ -22,7 +22,7 @@ use crate::{
     crypto::{
         algorithms::tls,
         checks::{Checks, MAYBE},
-        derivations, ended,
+        derivations,
         rust::algorithm,
         Cryptography, Evidence, Occurrence, MORE_PLACES,
     },
@@ -77,8 +77,7 @@ struct Source {
 pub(super) struct Files(Vec<Source>);
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
-    let bytes = ended(file.bytes);
-    let text = std::str::from_utf8(&bytes);
+    let text = std::str::from_utf8(file.bytes);
     let text = text.map_err(|_| "is not text that can be read")?;
     if into.java.program.is_full() {
         return Err(MORE_PLACES);
