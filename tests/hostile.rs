@@ -46,6 +46,114 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
+#[test]
+fn chrome_p256_rejects_bad_extension_shapes() {
+    for (file, extension, inner_tag) in [
+        ("root.der", 19, 0x30),      // basicConstraints
+        ("root.der", 14, 0x04),      // subjectKeyIdentifier
+        ("alternate.der", 35, 0x30), // authorityKeyIdentifier
+        ("site.der", 37, 0x30),      // extendedKeyUsage
+    ] {
+        let original = built(&format!("chrome-p256/{file}"));
+        let oid = [0x06, 3, 0x55, 0x1d, extension];
+        let mut octets = original
+            .windows(oid.len())
+            .position(|at| at == oid)
+            .unwrap()
+            + oid.len();
+        if original[octets] == 0x01 {
+            octets += 3;
+        }
+        assert_eq!(original[octets], 0x04);
+        assert_eq!(original[octets + 2], inner_tag);
+        let mut changes = vec![
+            (octets, 0x30),
+            (octets + 1, 0x7f),
+            (octets + 2, inner_tag ^ 0x20),
+            (octets + 3, 0x7f),
+        ];
+        if inner_tag == 0x30 {
+            changes.push((octets + 4, 0x30));
+        }
+        if extension == 35 {
+            let key_id = octets + 4;
+            assert_eq!(original[key_id], 0x80);
+            let names = key_id + 2 + usize::from(original[key_id + 1]);
+            assert_eq!(original[names], 0xa1);
+            assert_eq!(original[names + 2], 0xa4);
+            assert_eq!(original[names + 4], 0x30);
+            let serial = names + 2 + usize::from(original[names + 1]);
+            assert_eq!(original[serial], 0x82);
+            changes.extend([
+                (names + 1, 0x7f),
+                (names + 3, 0x7f),
+                (names + 5, 0x7f),
+                (names + 7, 0x7f),
+                (serial + 1, 0x7f),
+            ]);
+        }
+        for (offset, byte) in changes {
+            let mut bytes = original.clone();
+            bytes[offset] = byte;
+            let answer = scan("a.der", &bytes, Limits::default());
+            assert_ne!(state(&answer), "covered", "{file} {offset}: {answer}");
+            assert!(
+                !answer.to_string().contains("\"chrome_p256_plan\""),
+                "{answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chrome_p256_rejects_bad_signature_shapes() {
+    let original = built("chrome-p256/site.der");
+    let oid = [0x06, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
+    let bits = original
+        .windows(oid.len())
+        .rposition(|at| at == oid)
+        .unwrap()
+        + oid.len();
+    assert_eq!(original[bits], 0x03);
+    assert_eq!(original[bits + 3], 0x30);
+    for (offset, byte) in [
+        (bits + 1, 0x7f),
+        (bits + 2, 1),
+        (bits + 3, 0x31),
+        (bits + 4, 0x7f),
+        (bits + 5, 0x04),
+        (bits + 6, 0x7f),
+    ] {
+        let mut bytes = original.clone();
+        bytes[offset] = byte;
+        let answer = scan("a.der", &bytes, Limits::default());
+        assert_ne!(state(&answer), "covered", "{offset}: {answer}");
+        assert!(
+            !answer.to_string().contains("\"chrome_p256_plan\""),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn chrome_p256_reads_repeated_certificates_once_per_place() {
+    let one = built("chrome-p256/root.der");
+    let bytes = one.repeat(2_000);
+    let start = Instant::now();
+    let answer = scan("bundle.der", &bytes, Limits::default());
+    assert!(start.elapsed() < limit::seconds(20));
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let certificates: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "certificate")
+        .collect();
+    assert_eq!(certificates.len(), 1);
+    assert_eq!(certificates[0]["seen"], 1);
+    assert_eq!(certificates[0]["chrome_p256_plan"], json!(["authority"]));
+}
+
 fn built(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     let bytes = fs::read(folder.join(name)).unwrap();

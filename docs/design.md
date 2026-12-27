@@ -144,6 +144,18 @@ it is, and has a reader for each:
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
+  For the Chrome plan, the X.509 reader takes the CA flag from basic constraints,
+  the key identifiers from SKI and AKI, and the allowed purposes from EKU. It
+  checks the lengths of the signature and those extensions. Unread fields are
+  reported where the certificate can have a Chrome-plan role. Other extensions
+  are read as opaque values.
+  P-256 is recognised by its name or its explicit curve parameters.
+  Once all files in the artifact have been read, the issuer's encoded name and
+  key identifier are matched to a CA's encoded subject name and key identifier.
+  The issuer's curve and the signature width determine the issuer role.
+  This compares the certificate fields without verifying a signature or building
+  a trust chain. CycloneDX keeps each certificate, and SARIF counts CA keys once
+  per file. [Certificate flow](chrome-p256.svg).
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,

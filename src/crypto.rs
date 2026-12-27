@@ -38,6 +38,7 @@ use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
+pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -870,8 +871,22 @@ impl Detector for Cryptography {
             .iter()
             .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
+        let issuers = chrome_p256::issuers(
+            self.certificates
+                .values()
+                .filter_map(|(cert, _)| cert.chrome.as_ref()),
+        );
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
+            if let Some(chrome) = &certificate.chrome {
+                let roles = chrome.roles(&issuers);
+                if roles.contains(&chrome_p256::AUTHORITY) {
+                    out["chrome_p256_ca_key"] = json!(chrome.public_key());
+                }
+                if !roles.is_empty() {
+                    out["chrome_p256_plan"] = json!(roles);
+                }
+            }
             places.render(&mut out, named);
             findings.push(out);
         }
