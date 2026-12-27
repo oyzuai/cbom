@@ -384,6 +384,9 @@ class Workflows(unittest.TestCase):
         self.assertIn("  pull_request_review:\n    types: [submitted, dismissed]", text)
         self.assertIn("    if: github.event_name == 'pull_request' && github.event.repository.private != true", text)
 
+    def test_guard_queues_by_pull_request_and_head(self):
+        self.assertIn("\n      group: guard-pr-${{ needs.route.outputs.number }}-${{ needs.route.outputs.head }}\n", self.files["guard.yml"])
+
 
 @unittest.skipIf(os.getuid() == 0, "the box is only made by an ordinary user")
 class Box(unittest.TestCase):
