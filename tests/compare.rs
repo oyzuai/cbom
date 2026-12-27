@@ -53,7 +53,7 @@ fn compares_rebuilt_artifacts_by_identity_and_place() {
     let result = run(&args);
     assert_eq!(result, run(&args));
     let report = json_of(&result);
-    assert_eq!(report["comparable"], false);
+    assert_eq!(report["comparable"], true);
     assert_eq!(
         states(&report),
         [
@@ -61,12 +61,108 @@ fn compares_rebuilt_artifacts_by_identity_and_place() {
             ("SHA-256", "new-place"),
             ("SHA-256", "stayed"),
             ("SHA-384", "new"),
-            ("SHA-512", "not-read"),
+            ("SHA-512", "gone"),
         ]
     );
     let markdown = String::from_utf8(run(&["diff", &old, &new, "--format", "markdown"])).unwrap();
     assert!(markdown.starts_with("## Scan comparison\n\n"));
-    assert!(markdown.find("Not read this time").unwrap() < markdown.find("New place").unwrap());
+    assert!(markdown.contains("Gone, or its file is"));
+}
+
+fn compare_fixtures(name: &str, old: &[&str], new: &[&str]) -> Value {
+    let scans = [old, new].map(|names| {
+        let paths: Vec<_> = names
+            .iter()
+            .map(|name| fixture(&format!("compare/{name}")))
+            .collect();
+        let mut args = vec!["scan"];
+        args.extend(paths.iter().map(String::as_str));
+        run(&args)
+    });
+    let old = write(&format!("{name}-old"), &scans[0]);
+    let new = write(&format!("{name}-new"), &scans[1]);
+    json_of(&run(&["diff", &old, &new, "--format", "json"]))
+}
+
+#[test]
+fn pairs_renamed_single_artifacts_and_versioned_debian_roots() {
+    let phantom = "sample_1.0-1_all.deb";
+    let renamed = "sample_2.0-1_all.deb";
+    let single = compare_fixtures("single", &[phantom], &[renamed]);
+    assert_eq!(states(&single), [("SHA-256", "stayed")], "{single}");
+    let multi = compare_fixtures(
+        "multi",
+        &[phantom, "partial-1.0.zip"],
+        &[renamed, "partial-1.0.zip"],
+    );
+    assert!(states(&multi).contains(&("SHA-256", "stayed")), "{multi}");
+}
+
+#[test]
+fn matches_image_layer_changes_and_explains_duplicate_paths() {
+    for kind in ["docker", "oci"] {
+        let old = format!("{kind}-1.tar");
+        let new = format!("{kind}-2.tar");
+        let report = compare_fixtures(kind, &[&old], &[&new]);
+        let result = states(&report);
+        assert!(result.contains(&("SHA-256", "stayed")), "{report}");
+        assert!(result.contains(&("SHA-384", "uncertain")), "{report}");
+        assert!(!result.contains(&("SHA-384", "stayed")), "{report}");
+    }
+}
+
+#[test]
+fn wheel_metadata_directories_do_not_change_call_identity() {
+    let report = compare_fixtures(
+        "wheel",
+        &["sample-1.0-py3-none-any.whl"],
+        &["sample-2.0-py3-none-any.whl"],
+    );
+    assert_eq!(
+        states(&report),
+        [("SHA-256", "stayed"), ("SHA-384", "stayed")],
+        "{report}"
+    );
+    assert_eq!(report["comparable"], true, "{report}");
+}
+
+#[test]
+fn explains_a_changed_finding_in_a_file_read_in_part_both_times() {
+    let report = compare_fixtures("partial", &["partial-1.0.zip"], &["partial-2.0.zip"]);
+    assert_eq!(
+        states(&report),
+        [("SHA-1", "read-in-part"), ("SHA-512", "read-in-part")],
+        "{report}"
+    );
+    assert!(
+        report.to_string().contains("read in part both times"),
+        "{report}"
+    );
+}
+
+#[test]
+fn chrome_plan_summary_says_why_it_has_no_baseline_state() {
+    let artifact = fixture("chrome-p256/site.der");
+    let old = write("chrome", &run(&["scan", &artifact]));
+    let log = json_of(&run(&[
+        "scan",
+        &artifact,
+        "--baseline",
+        &old,
+        "--format",
+        "sarif",
+    ]));
+    let summary = log["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert!(summary["baselineState"].is_null());
+    assert!(summary["properties"]["comparisonReason"]
+        .as_str()
+        .unwrap()
+        .contains("per-file summary"));
 }
 
 #[test]
