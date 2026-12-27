@@ -4,7 +4,7 @@
 # Everyone can read this log, see which job failed and get what a run leaves behind. So
 # nothing of that depends on what a target found: that goes to code scanning, where only
 # those who may write here see it. The last job says that something is open, not where.
-# Don't run a job again with debug logging: then the upload says how many finds there are.
+# With debug logging the upload would put the finds into an artifact, so then nothing runs.
 name: Fuzzing
 
 on:
@@ -70,6 +70,10 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
     steps:
+      - if: runner.debug == '1'
+        run: |
+          echo "Not with debug logging: that shows everyone what was found." >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
