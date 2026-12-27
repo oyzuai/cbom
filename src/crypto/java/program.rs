@@ -234,6 +234,16 @@ impl Program {
         self.joins.insert(to, join);
     }
 
+    /// Whether Kotlin made the method, to call another one with the values that a
+    /// call leaves out. Whoever is not seen to call it would call that other one.
+    fn is_made(&self, place: &Place) -> bool {
+        const MARKER: &str = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V";
+        let name = self.name(place.name);
+        matches!(place.part, Part::Parameter(_))
+            && (name.ends_with("$default")
+                || name == "<init>" && self.name(place.kind).ends_with(MARKER))
+    }
+
     /// Follow everything to where it can get, once all classes are known.
     pub(super) fn follow(&self) -> Followed<'_> {
         let mut followed = Followed {
@@ -448,7 +458,7 @@ impl Followed<'_> {
         // nobody is known to put something into stays as it is.
         let mut is_filled = vec![false; self.texts.len()];
         for (place, node) in &self.nodes {
-            is_filled[*node] = place.part.is_put();
+            is_filled[*node] = place.part.is_put() || program.is_made(place);
         }
         for to in leads.iter().flatten() {
             is_filled[*to] = true;
