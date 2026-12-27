@@ -353,8 +353,9 @@ loads it reads. Where a program still has what a debugger needs,
 
 **.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
 is a native executable. The assembly and class readers cannot follow its
-application calls. The native reader reports cryptography retained in the image
-as `linked` and always names the calls it could not read.
+application calls. The reader keeps every ordinary finding and adds what the
+compiled runtime shows as `linked` evidence. It names the application calls it
+cannot read.
 
 These are observations from published x86-64 binaries, read as data. The counts
 refer to the named evidence in the table, rather than to application calls.
@@ -369,7 +370,11 @@ refer to the named evidence in the table, rather than to application calls.
 
 - .NET Native AOT is identified by its runtime module header and section table.
   Known OpenSSL shims say which algorithm they provide in their function symbols
-  or length-prefixed metadata names. On Windows, a CNG import can name an algorithm
+  or length-prefixed metadata names. These include digest and cipher selectors,
+  RSA, DSA, EC, ECDSA, ECDH, HMAC and TLS. Other shims are reported as unread
+  unless they only handle data, diagnostics or resource lifetime.
+  The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
+  On Windows, a CNG import can name an algorithm
   when the native reader recovers the argument, or when the image also retains
   a matching name in its frozen object region. Names in that region are candidates
   for the imported provider API. They do not say which call received them.

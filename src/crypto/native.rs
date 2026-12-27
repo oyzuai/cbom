@@ -95,28 +95,23 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
-    let aot = aot::identify(&object, file)?;
-    if let Some(runtime) = &aot {
-        into.missed(file.path, runtime.gap());
-    }
     let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
-    match Names::read(&object, file) {
+    let names = match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
             into.needs_libraries(&object, file, &names);
-            if let Some(runtime) = &aot {
-                if let Err(why) = aot::read(runtime, into, file, &object, &names) {
-                    into.missed(file.path, why);
-                }
-            }
-            found(into, file, &object, &names, rust.as_ref(), aot.is_some());
+            found(into, file, &object, &names, rust.as_ref());
+            Some(names)
         }
         // What is Rust was read.
-        Err(why) if rust.is_some() => into.missed(file.path, why),
+        Err(why) if rust.is_some() => {
+            into.missed(file.path, why);
+            None
+        }
         Err(why) => return Err(why),
-    }
+    };
     apple::signed(into, file);
     if is_dart {
         // Texts behind the program are none of its own.
@@ -132,6 +127,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
+    }
+    if let Some(names) = names {
+        if let Err(why) = aot::read(into, file, &object, &names) {
+            into.missed(file.path, why);
+        }
     }
     Ok(())
 }
@@ -405,24 +405,17 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
-    aot: bool,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
-    let used = match (aot, is_dependency(file.path, is_library(object, file))) {
-        (true, _) => Evidence::Linked,
-        (false, true) => Evidence::DependencyCall,
-        (false, false) => Evidence::OwnCall,
+    let used = match is_dependency(file.path, is_library(object, file)) {
+        true => Evidence::DependencyCall,
+        false => Evidence::OwnCall,
     };
     // Who asks, and where that is in the source.
     type Site = (Option<String>, Option<String>);
     let nobody: Site = (None, None);
     let shown = |name: &str| crate::printable(&super::name(name));
     let place = |evidence, symbol: &str, (caller, source): &Site| {
-        let evidence = if aot && evidence == Evidence::LibraryName {
-            Evidence::Linked
-        } else {
-            evidence
-        };
         let swift = caller.as_deref().and_then(|name| {
             let name = name.strip_prefix('_').unwrap_or(name);
             name.starts_with("$s").then(|| swift::plain(name))
@@ -460,7 +453,6 @@ fn found(
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
         .iter()
-        .filter(|name| !aot || name.as_str() != aot::CNG_OPEN || names.bcrypt_open)
         .map(|name| (name, used))
         .chain(own_names.map(|name| (name, Evidence::Linked)))
         .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
@@ -488,20 +480,13 @@ fn found(
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
-    let at: Vec<_> = if aot {
-        Vec::new()
-    } else {
-        by_name.values().flatten().map(|call| call.at).collect()
-    };
+    let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
-            if aot {
-                return nobody.clone();
-            }
             let function = code.as_ref().and_then(|code| code.function(call.at));
             (function.map(str::to_owned), lines.get(&call.at).cloned())
         };
@@ -668,7 +653,7 @@ fn found(
     }
 
     // Where a name decides, those in the file are what it can be.
-    if chooses && !aot {
+    if chooses {
         for (text, all) in candidates(object, file) {
             for (algorithm, _) in all {
                 into.found(
@@ -708,7 +693,7 @@ fn found(
             format!("calls functions of {library} by their numbers, which are not told"),
         );
     }
-    if !aot && names.calls.iter().any(|name| LOADS.contains(&&**name)) {
+    if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
         by_text(into, file, object, names);
     }
 }

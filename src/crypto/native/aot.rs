@@ -33,13 +33,13 @@ static JAVA: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new([&mark(&SUN)[..], &mark(&JCE)[..]]).expect("fixed provider prefixes")
 });
 
-pub(super) enum Runtime {
+enum Runtime {
     Dotnet { frozen: Option<Range<u64>> },
     Graal,
 }
 
 impl Runtime {
-    pub(super) fn gap(&self) -> &'static str {
+    fn gap(&self) -> &'static str {
         match self {
             Self::Dotnet { .. } => "has .NET Native AOT code, whose application calls are not read",
             Self::Graal => "has GraalVM Native Image code, whose application calls are not read",
@@ -48,10 +48,7 @@ impl Runtime {
 }
 
 /// Read the module table from loadable bytes, even in an ELF without sections.
-pub(super) fn identify(
-    object: &object::File,
-    file: &File,
-) -> Result<Option<Runtime>, &'static str> {
+fn identify(object: &object::File, file: &File) -> Result<Option<Runtime>, &'static str> {
     if !matches!(object.format(), BinaryFormat::Elf | BinaryFormat::Pe)
         || !object.is_little_endian()
     {
@@ -183,17 +180,20 @@ fn data_at<'a>(
 }
 
 pub(super) fn read(
-    runtime: &Runtime,
     into: &mut Cryptography,
     file: &File,
     object: &object::File,
     names: &Names,
 ) -> Look {
+    let Some(runtime) = identify(object, file)? else {
+        return Ok(());
+    };
+    into.missed(file.path, runtime.gap());
     let mut found = BTreeSet::new();
-    let read = match runtime {
+    let read = match &runtime {
         Runtime::Dotnet { frozen } => {
             if object.format() == BinaryFormat::Elf {
-                shims(object, file, names, &mut found)
+                shims(into, object, file, names, &mut found)
             } else if names.bcrypt_open {
                 let mut bytes = None;
                 if let Some(region) = frozen {
@@ -238,6 +238,7 @@ pub(super) fn read(
 }
 
 fn shims(
+    into: &mut Cryptography,
     object: &object::File,
     file: &File,
     names: &Names,
@@ -246,10 +247,18 @@ fn shims(
     let prefix = mark(&SHIM);
     let prefix = std::str::from_utf8(&prefix).expect("ASCII prefix");
     let mut seen = BTreeSet::new();
+    let mut unread = false;
     let mut add = |name: &str| {
         if let Some(suffix) = name.strip_prefix(prefix) {
             if !seen.contains(name) {
                 let Some(algorithm) = shim(suffix) else {
+                    if !unread && !support_shim(suffix) {
+                        unread = true;
+                        into.missed(
+                            file.path,
+                            "has .NET Native AOT cryptography shims whose algorithms are not told",
+                        );
+                    }
                     return;
                 };
                 let name = super::super::name(name);
@@ -296,15 +305,86 @@ fn shims(
 }
 
 fn shim(suffix: &str) -> Option<Algorithm> {
+    // System.Security.Cryptography.Native entrypoints in .NET 10.0.1.
     match suffix {
         "Hkdf" => return named("HKDF"),
         "Pbkdf2" => return named("PBKDF2"),
-        "SslCtxCreate" => return named("TLS"),
+        "EvpPKeyCreateRsa" | "RsaDecrypt" | "RsaEncrypt" | "RsaGenerateKey" | "RsaSignHash"
+        | "RsaVerifyHash" => return named("RSA"),
+        "DsaGenerateKey"
+        | "DsaKeyCreateByExplicitParameters"
+        | "DsaSign"
+        | "DsaVerify"
+        | "EvpPkeyGetDsa"
+        | "EvpPkeySetDsa" => return named("DSA"),
+        "EcKeyCreateByExplicitParameters"
+        | "EcKeyCreateByKeyParameters"
+        | "EcKeyCreateByOid"
+        | "EcKeyGenerateKey"
+        | "EvpPkeyGetEcKey"
+        | "EvpPkeySetEcKey" => return named("EC"),
+        "EcDsaSignHash" | "EcDsaVerifyHash" => return named("ECDSA"),
+        "EvpPKeyDeriveSecretAgreement" => return named("ECDH"),
+        "HmacCreate" | "HmacCurrent" | "HmacFinal" | "HmacOneShot" | "HmacReset" | "HmacUpdate" => {
+            return named("HMAC")
+        }
+        "SslAddClientCAs"
+        | "SslAddExtraChainCert"
+        | "SslCreate"
+        | "SslCtxAddExtraChainCert"
+        | "SslCtxCheckPrivateKey"
+        | "SslCtxCreate"
+        | "SslCtxSetAlpnSelectCb"
+        | "SslCtxSetCaching"
+        | "SslCtxSetCiphers"
+        | "SslCtxSetDefaultOcspCallback"
+        | "SslCtxSetEncryptionPolicy"
+        | "SslCtxSetKeylogCallback"
+        | "SslCtxSetProtocolOptions"
+        | "SslCtxSetQuietShutdown"
+        | "SslCtxUseCertificate"
+        | "SslCtxUsePrivateKey"
+        | "SslDoHandshake"
+        | "SslGet0AlpnSelected"
+        | "SslGetCertificate"
+        | "SslGetClientCAList"
+        | "SslGetCurrentCipherId"
+        | "SslGetFinished"
+        | "SslGetPeerCertChain"
+        | "SslGetPeerCertificate"
+        | "SslGetPeerFinished"
+        | "SslGetServerName"
+        | "SslGetSession"
+        | "SslGetVersion"
+        | "SslRead"
+        | "SslRenegotiate"
+        | "SslSessionGetHostname"
+        | "SslSessionReused"
+        | "SslSessionSetHostname"
+        | "SslSetAcceptState"
+        | "SslSetAlpnProtos"
+        | "SslSetBio"
+        | "SslSetClientCertCallback"
+        | "SslSetClientSigalgs"
+        | "SslSetConnectState"
+        | "SslSetPostHandshakeAuth"
+        | "SslSetQuietShutdown"
+        | "SslSetSession"
+        | "SslSetSigalgs"
+        | "SslSetTlsExtHostName"
+        | "SslSetVerifyPeer"
+        | "SslShutdown"
+        | "SslStapleOcsp"
+        | "SslUseCertificate"
+        | "SslUsePrivateKey"
+        | "SslV2_3Method"
+        | "SslWrite" => return named("TLS"),
         _ => {}
     }
     let evp = suffix.strip_prefix("Evp")?;
     match evp {
-        "Md5" | "Sha1" | "Sha256" | "Sha384" | "Sha512" | "Shake128" | "Shake256" => hash(evp),
+        "Md5" | "Sha1" | "Sha256" | "Sha384" | "Sha512" | "Sha3_256" | "Sha3_384" | "Sha3_512"
+        | "Shake128" | "Shake256" => hash(evp),
         "Sha3" => named("SHA-3"),
         "ChaCha20Poly1305" => named("ChaCha20-Poly1305"),
         _ => {
@@ -332,6 +412,68 @@ fn shim(suffix: &str) -> Option<Algorithm> {
                 .map(|one| one.0)
         }
     }
+}
+
+/// Exports that handle data, diagnostics or resource lifetime.
+fn support_shim(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "Asn1ObjectFree"
+            | "Asn1OctetStringFree"
+            | "BigNumDestroy"
+            | "BigNumFromBinary"
+            | "BigNumToBinary"
+            | "BioCtrlPending"
+            | "BioDestroy"
+            | "BioGets"
+            | "BioNewFile"
+            | "BioRead"
+            | "BioSeek"
+            | "BioTell"
+            | "BioWrite"
+            | "CreateMemoryBio"
+            | "DsaDestroy"
+            | "DsaSizeP"
+            | "DsaSizeQ"
+            | "DsaSizeSignature"
+            | "DsaUpRef"
+            | "EcKeyDestroy"
+            | "EcKeyGetCurveName2"
+            | "EcKeyGetSize"
+            | "EcKeyUpRef"
+            | "EnsureOpenSslInitialized"
+            | "ErrClearError"
+            | "ErrErrorStringN"
+            | "ErrGetExceptionError"
+            | "ErrPeekError"
+            | "ErrPeekLastError"
+            | "ErrReasonErrorString"
+            | "EvpCipherDestroy"
+            | "EvpKdfFree"
+            | "EvpMacCtxDup"
+            | "EvpMacCtxFree"
+            | "EvpMacCtxNew"
+            | "EvpMacFree"
+            | "EvpMdCtxCopyEx"
+            | "EvpMdCtxDestroy"
+            | "EvpMdSize"
+            | "EvpPkeyDestroy"
+            | "HmacCopy"
+            | "HmacDestroy"
+            | "OpenSslAvailable"
+            | "OpenSslVersionNumber"
+            | "SslCtxDestroy"
+            | "SslCtxGetData"
+            | "SslCtxRemoveSession"
+            | "SslCtxSetData"
+            | "SslDestroy"
+            | "SslGetData"
+            | "SslGetError"
+            | "SslSessionFree"
+            | "SslSessionGetData"
+            | "SslSessionSetData"
+            | "SslSetData"
+    )
 }
 
 pub(super) const CNG_OPEN: &str = "BCryptOpenAlgorithmProvider";
@@ -397,6 +539,32 @@ fn runtime_exports_name_the_algorithms_they_provide() {
     }
     assert!(shim("ErrClearError").is_none());
     assert!(shim("EvpMacInit").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_exports_with_an_unknown_algorithm_are_reported() {
+    let file = File {
+        bytes: include_bytes!("../../../tests/corpus/built/aot-layout-dotnet-linux"),
+        path: "app",
+        budget: &crate::Budget::of(1 << 20),
+    };
+    let object = object::File::parse(file.bytes).unwrap();
+    let mut names = Names::read(&object, &file).unwrap();
+    let mut into = Cryptography::new([]);
+    names.calls.insert("CryptoNative_ErrClearError".to_owned());
+    read(&mut into, &file, &object, &names).unwrap();
+    assert!(!into
+        .unread
+        .keys()
+        .any(|reason| reason.contains("shims whose algorithms")));
+
+    names.calls.insert("CryptoNative_EvpMacInit".to_owned());
+    read(&mut into, &file, &object, &names).unwrap();
+    assert!(into
+        .unread
+        .keys()
+        .any(|reason| reason.contains("shims whose algorithms")));
 }
 
 fn cng(
