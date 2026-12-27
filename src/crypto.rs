@@ -15,6 +15,7 @@ mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
 mod android;
+mod beam;
 mod checks;
 mod dart;
 mod derivations;
@@ -38,6 +39,7 @@ use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
+pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -311,6 +313,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
+    short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
     /// The same for C#.
@@ -332,6 +335,7 @@ enum Kind {
     Plist,
     /// Dart that is only compiled in part.
     Dart,
+    Beam,
     Go,
     GoSource,
     Java,
@@ -407,6 +411,18 @@ impl Cryptography {
             names_all: true,
             ..self
         }
+    }
+
+    /// Save room for the reason when coverage is written as terminal text.
+    pub fn shortening_coverage_paths(self) -> Self {
+        Self {
+            short_coverage_paths: true,
+            ..self
+        }
+    }
+
+    pub fn coverage_notes(&self) -> Vec<String> {
+        lines(&self.notes, self.short_coverage_paths)
     }
 
     fn found(
@@ -589,10 +605,24 @@ fn add(reasons: &mut Reasons, path: &str, reason: &str) {
     entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
 }
 
-fn lines(reasons: &Reasons) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| match count {
-        1 => format!("{first}: {reason}"),
-        _ => format!("{count} times, such as in {first}: {reason}"),
+fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
+    let lines = reasons.iter().map(|(reason, (count, first))| {
+        let prefix = if *count == 1 {
+            String::new()
+        } else {
+            format!("{count} times, such as in ")
+        };
+        if short_paths {
+            let path = crate::text::coverage_path(first, &prefix, reason);
+            if path.is_empty() {
+                return match count {
+                    1 => reason.clone(),
+                    _ => format!("{count} times: {reason}"),
+                };
+            }
+            return format!("{prefix}{path}: {reason}");
+        }
+        format!("{prefix}{first}: {reason}")
     });
     lines.collect()
 }
@@ -622,6 +652,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "erlang",
             "native",
             "webassembly",
             "rust",
@@ -648,6 +679,7 @@ impl Detector for Cryptography {
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
+            short_coverage_paths: self.short_coverage_paths,
             ..Self::default()
         };
     }
@@ -757,6 +789,7 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Dart => dart::unfinished(self, file)?,
+            Kind::Beam => beam::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -819,7 +852,7 @@ impl Detector for Cryptography {
                 self.missed(&launcher, LAUNCHES);
             }
         }
-        let parts = lines(&self.unread);
+        let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
                 State::Covered,
@@ -829,8 +862,10 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
-        let notes = lines(&self.notes).join(". ");
-        let reason = reason.or((!notes.is_empty()).then_some(notes));
+        let reason = reason.or_else(|| {
+            (!self.short_coverage_paths && !self.notes.is_empty())
+                .then(|| self.coverage_notes().join(". "))
+        });
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,
@@ -840,8 +875,22 @@ impl Detector for Cryptography {
             .iter()
             .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
+        let issuers = chrome_p256::issuers(
+            self.certificates
+                .values()
+                .filter_map(|(cert, _)| cert.chrome.as_ref()),
+        );
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
+            if let Some(chrome) = &certificate.chrome {
+                let roles = chrome.roles(&issuers);
+                if roles.contains(&chrome_p256::AUTHORITY) {
+                    out["chrome_p256_ca_key"] = json!(chrome.public_key());
+                }
+                if !roles.is_empty() {
+                    out["chrome_p256_plan"] = json!(roles);
+                }
+            }
             places.render(&mut out, named);
             findings.push(out);
         }
@@ -1103,6 +1152,27 @@ fn kind(file: &File) -> Kind {
             Ok(false) => Kind::Inert,
             Err(reason) => Kind::Other(reason),
         };
+    }
+    if extension == "beam" || beam::is_beam(bytes) {
+        return Kind::Beam;
+    }
+    if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
+        return Kind::Other("Elixir or Erlang source code is not read yet");
+    }
+    if matches!(extension, "app" | "rel")
+        && beam::release_manifest(extension, bytes)
+        && settings::is_text(bytes)
+    {
+        return Kind::Inert;
+    }
+    if extension == "appup"
+        || extension == "boot" && beam::release_boot(bytes)
+        || matches!(name, "sys.config" | "vm.args")
+    {
+        return Kind::Other("Erlang release metadata or settings are not read yet");
+    }
+    if extension == "ez" {
+        return Kind::Other("is not an OTP application archive that can be read");
     }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
