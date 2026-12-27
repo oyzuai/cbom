@@ -302,6 +302,52 @@ fn image_layers_share_the_artifacts_file_limit() {
     );
 }
 
+/// Before the first layer, in one, and after them all.
+#[test]
+fn a_limit_gives_the_same_answer_wherever_it_falls() {
+    let script = b"#!/bin/sh\nopenssl dgst -md5 a\n".as_slice();
+    let layer = tar(&[("a.sh", b'0', script), ("b.sh", b'0', script)]);
+    let blob = "0/layer.tar";
+    let inner = image(
+        &[(blob, &layer), ("1/layer.tar", &layer)],
+        &[blob, "1/layer.tar"],
+    );
+    let whole = tar(&[
+        ("first.sh", b'0', script),
+        (
+            "second.zip",
+            b'0',
+            &zip(&[("c.sh", script), ("d.sh", script)]),
+        ),
+        ("image.tar", b'0', &inner),
+        ("last.sh", b'0', script),
+        ("other.tar", b'0', &inner),
+    ]);
+    let all = Limits::default();
+    let files = (1..40).map(|files| Limits { files, ..all });
+    let work = (1..60).map(|step| Limits {
+        work: step * 400,
+        ..all
+    });
+    let total = (1..60).map(|step| Limits {
+        total: step * 1_000,
+        ..all
+    });
+    let held = (1..40).map(|step| Limits {
+        held: step * 1_000,
+        ..all
+    });
+    let mut answers = BTreeSet::new();
+    for limits in files.chain(work).chain(total).chain(held) {
+        let old = scan("whole.tar", &whole, limits);
+        let mut detector = Cryptography::new([]);
+        let new = walk::bytes_layers(&whole, "whole.tar", &mut detector, limits);
+        assert_eq!(new, old, "{limits:?}");
+        answers.insert(old.to_string());
+    }
+    assert!(answers.len() > 20, "{}", answers.len());
+}
+
 #[test]
 fn a_nested_image_obeys_the_same_limit_on_retry() {
     let layer = tar(&[("openssl.cnf", b'0', b"[ssl_sect]\n")]);

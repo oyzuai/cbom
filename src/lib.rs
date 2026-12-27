@@ -72,17 +72,55 @@ pub(crate) struct Remaining {
 
 struct SharedRemaining {
     left: AtomicU64,
-    stop: Arc<AtomicBool>,
+    limits: Arc<Reached>,
+}
+
+/// What a limit does that all readers of an artifact share. Once a layer is read
+/// apart, where the limit falls depends on the others, so the artifact is read
+/// again from the start, one file after the other. Before that nothing was read out
+/// of order: the walk goes on from there, and no layer is read apart any more.
+#[derive(Default)]
+pub(crate) struct Reached {
+    is_split: AtomicBool,
+    is_serial: AtomicBool,
+    again: AtomicBool,
+}
+
+impl Reached {
+    pub(crate) fn hit(&self) {
+        if self.is_split.load(Ordering::Relaxed) {
+            self.start_again();
+        } else {
+            self.is_serial.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn start_again(&self) {
+        self.again.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        self.again.load(Ordering::Relaxed)
+    }
+
+    /// Whether a layer may be read apart, which the caller then does.
+    pub(crate) fn split(&self) -> bool {
+        let may = !self.is_serial.load(Ordering::Relaxed);
+        if may {
+            self.is_split.store(true, Ordering::Relaxed);
+        }
+        may
+    }
 }
 
 impl Remaining {
-    pub(crate) fn new(left: u64, stop: Option<Arc<AtomicBool>>) -> Self {
+    pub(crate) fn new(left: u64, limits: Option<Arc<Reached>>) -> Self {
         Self {
             local: Cell::new(left),
-            shared: stop.map(|stop| {
+            shared: limits.map(|limits| {
                 Arc::new(SharedRemaining {
                     left: AtomicU64::new(left),
-                    stop,
+                    limits,
                 })
             }),
             spent: Cell::new(0),
@@ -101,7 +139,7 @@ impl Remaining {
         self.shared.as_ref().map_or_else(
             || self.local.get(),
             |shared| {
-                if shared.stop.load(Ordering::Relaxed) {
+                if shared.limits.is_over() {
                     0
                 } else {
                     shared.left.load(Ordering::Relaxed)
@@ -120,7 +158,7 @@ impl Remaining {
 
     pub(crate) fn take(&self, amount: u64) -> Option<u64> {
         let before = if let Some(shared) = &self.shared {
-            if shared.stop.load(Ordering::Relaxed) {
+            if shared.limits.is_over() {
                 return None;
             }
             shared
@@ -138,7 +176,7 @@ impl Remaining {
             .set(self.spent.get().saturating_add(amount.min(before)));
         if before <= amount {
             if let Some(shared) = &self.shared {
-                shared.stop.store(true, Ordering::Relaxed);
+                shared.limits.hit();
             }
         }
         before.checked_sub(amount)
@@ -163,10 +201,10 @@ impl Budget {
         }
     }
 
-    fn parallel(scan: u64, stop: Arc<AtomicBool>) -> Self {
+    fn parallel(scan: u64, limits: Arc<Reached>) -> Self {
         Self {
             file: Cell::new(0),
-            scan: Remaining::new(scan, Some(stop)),
+            scan: Remaining::new(scan, Some(limits)),
         }
     }
 
@@ -206,7 +244,7 @@ impl Budget {
         let file = self.file.get();
         if scan < file {
             if let Some(shared) = &self.scan.shared {
-                shared.stop.store(true, Ordering::Relaxed);
+                shared.limits.hit();
             }
         }
         usize::try_from(file.min(scan)).unwrap_or(usize::MAX)

@@ -21,7 +21,7 @@ use crate::{
         disk::{Disk, OnDisk, Pieces},
         dmg, program, rpm, Meter,
     },
-    Budget, Detector, File, Remaining, State, SPENT,
+    Budget, Detector, File, Reached, Remaining, State, SPENT,
 };
 use kept::Kept;
 use layers::{Held, Layer, Pending, Pool};
@@ -32,7 +32,7 @@ use std::{
     path::Path,
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
 };
@@ -221,7 +221,7 @@ fn run_mode(
     cache: Option<Arc<Kept>>,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Option<(Value, usize)> {
-    let retry = Arc::new(AtomicBool::new(false));
+    let retry = Arc::new(Reached::default());
     let parallel = matches!(detectors, Readers::Layered(_));
     let initial = limits.work.min(FIRST_WORK);
     let left = Remaining::new(
@@ -259,7 +259,7 @@ fn run_mode(
     };
     walk.detectors.each(|detector| detector.begin());
     walk.guarded(name, "could not be read", read);
-    if retry.load(Ordering::Relaxed) {
+    if retry.is_over() {
         return None;
     }
     walk.follow();
@@ -277,7 +277,7 @@ struct Walk<'a, 'b> {
     limits: Limits,
     /// How many more bytes may be read.
     left: &'a Remaining,
-    retry: &'a Arc<AtomicBool>,
+    retry: &'a Arc<Reached>,
     held: Held,
     /// The bits of what nothing can check, in all of it.
     doubts: u64,
@@ -309,12 +309,12 @@ const MAX_DOUBTS: u64 = 32 * 8;
 struct Metered<'a, R> {
     input: R,
     left: &'a Remaining,
-    retry: &'a AtomicBool,
+    retry: &'a Reached,
 }
 
 impl<R: Read> Read for Metered<'_, R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.retry.load(Ordering::Relaxed) || self.left.get() == 0 && !into.is_empty() {
+        if self.retry.is_over() || self.left.get() == 0 && !into.is_empty() {
             return Err(io::Error::other(PAST_LIMIT));
         }
         let most = usize::try_from(self.left.get()).map_or(into.len(), |left| left.min(into.len()));
@@ -436,7 +436,7 @@ impl unpack::Out for Files<'_, '_, '_> {
         if let Some(counts) = &self.walk.counts {
             let before = counts.doubts.fetch_add(bits, Ordering::Relaxed);
             if before.saturating_add(bits) > MAX_DOUBTS {
-                self.walk.stop();
+                self.walk.retry.hit();
                 return false;
             }
         }
@@ -446,11 +446,11 @@ impl unpack::Out for Files<'_, '_, '_> {
 
 impl Walk<'_, '_> {
     fn stop(&self) {
-        self.retry.store(true, Ordering::Relaxed);
+        self.retry.start_again();
     }
 
     fn stopped(&self) -> bool {
-        self.retry.load(Ordering::Relaxed)
+        self.retry.is_over()
     }
 
     fn files_left(&self) -> usize {
@@ -459,7 +459,7 @@ impl Walk<'_, '_> {
         });
         let left = self.limits.files.saturating_sub(files);
         if left == 0 && self.counts.is_some() {
-            self.stop();
+            self.retry.hit();
         }
         left
     }
@@ -468,7 +468,7 @@ impl Walk<'_, '_> {
         self.files += 1;
         if let Some(counts) = &self.counts {
             if counts.files.fetch_add(1, Ordering::Relaxed) >= self.limits.files as u64 {
-                self.stop();
+                self.retry.hit();
             }
         }
     }
@@ -946,7 +946,7 @@ impl Walk<'_, '_> {
         let listed = memchr_count(bytes, b"PK\x01\x02");
         if listed > self.files_left() {
             if self.counts.is_some() {
-                self.stop();
+                self.retry.hit();
             }
             self.unread(path, PAST_LIMIT);
             return 0;
@@ -1137,7 +1137,10 @@ impl Walk<'_, '_> {
 
     fn layer_detector(&self, path: &str) -> Option<Cryptography> {
         match &self.detectors {
-            Readers::Layered(detector) if image::is_blob(path) => detector.for_layer(),
+            Readers::Layered(detector) if image::is_blob(path) => {
+                let apart = detector.for_layer()?;
+                self.retry.split().then_some(apart)
+            }
             _ => None,
         }
     }
@@ -1247,7 +1250,7 @@ impl Walk<'_, '_> {
 struct LayerJob {
     limits: Limits,
     left: Remaining,
-    retry: Arc<AtomicBool>,
+    retry: Arc<Reached>,
     held: Held,
     budget: Budget,
     counts: Option<Arc<Counts>>,
@@ -1284,7 +1287,7 @@ impl LayerJob {
             });
         if let Some((layer, file)) = cached {
             self.charge(&layer);
-            if !self.retry.load(Ordering::Relaxed) {
+            if !self.retry.is_over() {
                 kept::used(&file);
             }
             return layer;
@@ -1292,7 +1295,7 @@ impl LayerJob {
         detector.prepare_cache();
         let retry = self.retry.clone();
         let layer = self.read(path, &mut Cursor::new(bytes), depth, detector);
-        if !retry.load(Ordering::Relaxed) && layer.images.is_layer(path) {
+        if !retry.is_over() && layer.images.is_layer(path) {
             if let Some(snapshot) = layer.snapshot() {
                 let _ = cache.write(&key, path, &snapshot);
             }
@@ -1315,7 +1318,7 @@ impl LayerJob {
             || files > self.limits.files as u64
             || layer.memory > self.limits.held
         {
-            self.retry.store(true, Ordering::Relaxed);
+            self.retry.start_again();
         }
     }
 

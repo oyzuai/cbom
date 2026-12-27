@@ -13,7 +13,8 @@ use std::{
 };
 
 const FORMAT: u32 = 1;
-const MAX_ENTRY: u64 = 32 << 20;
+/// The Python base image's largest is 48 MB, for all the modules of Python itself.
+const MAX_ENTRY: u64 = 96 << 20;
 const DIGEST: usize = 32;
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -43,7 +44,7 @@ pub(super) struct Key {
 impl Kept {
     pub(super) fn open(folder: &Path) -> io::Result<Self> {
         #[cfg(unix)]
-        let owner = owner()?;
+        let owner = rustix::process::geteuid().as_raw();
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -147,8 +148,10 @@ impl Kept {
         open.read(true);
         #[cfg(unix)]
         {
+            use rustix::fs::OFlags;
             use std::os::unix::fs::OpenOptionsExt;
-            open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+            open.custom_flags(flags.bits() as i32);
         }
         let mut file = open.open(path).ok()?;
         let meta = file.metadata().ok()?;
@@ -273,22 +276,4 @@ fn program_digest(mut file: File) -> io::Result<String> {
 fn private(meta: &fs::Metadata, owner: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.uid() == owner && meta.mode() & 0o022 == 0
-}
-
-#[cfg(unix)]
-fn owner() -> io::Result<u32> {
-    // std exposes file ownership, but has no safe effective-user-ID API.
-    use std::process::Command;
-    for program in ["/usr/bin/id", "/bin/id"] {
-        if let Ok(output) = Command::new(program).arg("-u").output() {
-            if output.status.success() {
-                if let Ok(owner) = String::from_utf8_lossy(&output.stdout).trim().parse() {
-                    return Ok(owner);
-                }
-            }
-        }
-    }
-    Err(io::Error::other(
-        "could not check the scanner's effective user ID",
-    ))
 }

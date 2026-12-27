@@ -477,6 +477,7 @@ a terminal: the name of an instruction, and of a command the program.
   profile. A report that reuses layers gives their count and on Windows says that
   ownership was unchecked. The scanner writes a temporary entry beside its final name
   and renames it once complete. It touches entries on reuse. The caller cleans them up.
+  An entry of more than 96 MB isn't written, so such a layer is read every time.
   Use a separate folder for each customer, and keep untrusted build jobs from writing
   to those folders.
 
