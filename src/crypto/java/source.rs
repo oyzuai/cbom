@@ -76,6 +76,12 @@ struct Source {
 #[derive(Default)]
 pub(super) struct Files(Vec<Source>);
 
+impl Files {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let text = std::str::from_utf8(file.bytes);
     let text = text.map_err(|_| "is not text that can be read")?;

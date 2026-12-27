@@ -480,6 +480,48 @@ processors can share a layer, so where a find is told for each of them, if they 
 Text of an image goes into a report only as far as it can't carry a secret or act on
 a terminal: the name of an instruction, and of a command the program.
 
+  ![Layer members are read separately and combined in archive order. A scan that reaches a shared limit restarts with the serial walker.](image-layers.svg)
+
+  Each layer has a fresh detector. Tar layers can be read on workers, as many as there
+  are cores and at most four, because each holds what its layer told. The walk absorbs
+  the results in archive-member order, which preserves the first location of each
+  diagnostic. Only after that does it follow links, finish the detector and use manifest
+  order to resolve whiteouts and replacements. Archives inside workers use the serial
+  reader.
+
+  | Scope | How the layer walk applies the limit |
+  | --- | --- |
+  | Unpacked bytes, file count, work, and unread material checked by chance | The workers and the enclosing walk spend the same artifact counters. |
+  | Memory held by the walker | Buffers and decoders reserve space from one pool for the artifact. A packed layer waits for room before a worker starts. Layers too large to queue are streamed. |
+  | One file's size, work and nesting depth | Each layer uses the original per-file limits and starts at its actual depth. Path and link length limits also stay in the reader. |
+  | Detector occurrences, certificates, notes, reasons and retained text | The absorber checks the combined state, including the reader's own Java, JavaScript, Python and runtime limits. |
+  | Contents, links and image paths and documents | The absorber checks their combined limits. Archive identities and link names are kept until the artifact can be resolved. |
+  | Images, platforms, layer descriptions, whiteout lookups and links followed | The original limits apply when the walk resolves the whole artifact. |
+
+  If a shared limit is exhausted, or a reader's state cannot be absorbed exactly,
+  the walker discards the first attempt and joins its workers before starting one
+  serial read. That read stays serial in nested images too. Java and Python names
+  are renumbered when their states are combined. Cross-layer JavaScript source maps,
+  checkout-level C# or Java source state and deferred Android reading can require
+  the serial walk.
+
+  `scan --kept FOLDER` can replay a layer's detector, contents, links and image
+  state. The scanner hashes the packed bytes before checking the entry. The key also
+  includes the reader and detector versions, scan limits and context, entry format,
+  tool version and a digest of the writing program. The entry's digest covers the
+  whole key and the state. Stored locations are relative to the layer.
+
+  Share a cache only with people and jobs whose results you trust. The entry digest
+  detects damage, mix-ups and old entries. The cache assumes its writers are trusted.
+  On Unix the scanner checks ownership and write permissions on the folder and opens
+  plain entry files without following links. On Windows, keep the folder in your own
+  profile. A report that reuses layers gives their count and on Windows says that
+  ownership was unchecked. The scanner writes a temporary entry beside its final name
+  and renames it once complete. It touches entries on reuse. The caller cleans them up.
+  An entry of more than 96 MB isn't written, so such a layer is read every time.
+  Use a separate folder for each customer, and keep untrusted build jobs from writing
+  to those folders.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`

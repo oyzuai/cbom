@@ -30,19 +30,21 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use unicode_normalization::UnicodeNormalization;
 
 /// A text of a program by its number.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 struct Sym(u32);
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Names {
-    numbers: HashMap<Rc<str>, Sym>,
-    texts: Vec<Rc<str>>,
+    #[serde(with = "crate::wire::pairs")]
+    numbers: HashMap<Arc<str>, Sym>,
+    texts: Vec<Arc<str>>,
     size: usize,
 }
 
@@ -52,7 +54,7 @@ impl Names {
             return *known;
         }
         let number = Sym(self.texts.len() as u32);
-        let text: Rc<str> = text.into();
+        let text: Arc<str> = text.into();
         self.size += text.len() + 64;
         self.texts.push(text.clone());
         self.numbers.insert(text, number);
@@ -65,24 +67,99 @@ impl Names {
 }
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     names: Names,
     modules: Vec<Module>,
+    #[serde(skip)]
     folders: Option<Folders>,
     /// There was no memory left for the last file.
     is_full: bool,
     /// Every name in the files that are only read for what others take from
     /// them: what they call isn't known.
+    #[serde(serialize_with = "crate::wire::set")]
     loose: HashSet<Sym>,
     /// The sources, to tell whether a compiled file is of one.
+    #[serde(with = "crate::wire::path_keys")]
     sources: HashMap<String, Source>,
     /// Compiled files with the source that they say they are made from.
+    #[serde(with = "compiled_paths")]
     compiled: Vec<(String, String, MadeFrom)>,
     /// Libraries for cryptography that a package needs, with who says so.
+    #[serde(
+        serialize_with = "crate::wire::save_labeled_paths",
+        deserialize_with = "crate::wire::labeled_paths"
+    )]
     needs: BTreeSet<(&'static str, String)>,
 }
 
+impl Later {
+    pub(super) fn restore_folders(&mut self) -> Option<()> {
+        if self.is_full || self.names.texts.len() != self.names.numbers.len() {
+            return None;
+        }
+        if self
+            .names
+            .texts
+            .iter()
+            .enumerate()
+            .any(|(at, name)| self.names.numbers.get(name) != Some(&Sym(at as u32)))
+        {
+            return None;
+        }
+        for module in &mut self.modules {
+            let folders = self
+                .folders
+                .get_or_insert_with(|| Folders::new(&mut self.names));
+            let (folder, last) = module.path.rsplit_once('/').unwrap_or(("", &module.path));
+            let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+            let parts = folder.split('/').filter(|_| !folder.is_empty());
+            let parts = parts.chain((!module.is_package).then_some(stem));
+            module.place = folders.add(parts, &mut self.names).0;
+        }
+        Some(())
+    }
+
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            names,
+            modules,
+            folders,
+            is_full,
+            loose,
+            sources,
+            compiled,
+            needs,
+        } = other;
+        if is_full || self.is_full {
+            return None;
+        }
+        let names = names
+            .texts
+            .iter()
+            .map(|name| self.names.of(name))
+            .collect::<Vec<_>>();
+        let symbol = |one: Sym| names[one.0 as usize];
+        if let Some(folders) = folders {
+            let ours = self
+                .folders
+                .get_or_insert_with(|| Folders::new(&mut self.names));
+            let locations = ours.absorb(folders, symbol);
+            self.modules.extend(modules.into_iter().map(|mut module| {
+                module.place = locations[module.place as usize];
+                module.remap(symbol);
+                module
+            }));
+        }
+        self.loose.extend(loose.into_iter().map(symbol));
+        self.sources.extend(sources);
+        self.compiled.extend(compiled);
+        self.needs.extend(needs);
+        Some(())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Source {
     length: usize,
     /// Its digest as each version of Python writes it into a compiled file.
@@ -90,9 +167,37 @@ struct Source {
 }
 
 /// What a compiled file says about its source.
+#[derive(serde::Serialize, serde::Deserialize)]
 enum MadeFrom {
     Length(usize),
     Digest { version: usize, digest: u64 },
+}
+
+mod compiled_paths {
+    use super::MadeFrom;
+    use crate::wire::{Path, Relative};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        items: &[(String, String, MadeFrom)],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            items
+                .iter()
+                .map(|(path, source, made)| (Relative(path), Relative(source), made)),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<(String, String, MadeFrom)>, D::Error> {
+        let items = Vec::<(Path, Path, MadeFrom)>::deserialize(deserializer)?;
+        Ok(items
+            .into_iter()
+            .map(|(path, source, made)| (path.0, source.0, made))
+            .collect())
+    }
 }
 
 /// The versions of Python from 3.8 on by the number that starts their compiled

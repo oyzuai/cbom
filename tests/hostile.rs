@@ -475,6 +475,136 @@ fn damaged_images() {
 }
 
 #[test]
+fn image_layers_share_the_artifacts_file_limit() {
+    let entries: Vec<_> = (0..30).map(|index| format!("file-{index}.txt")).collect();
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|name| (name.as_str(), b'0', b"plain text\n".as_slice()))
+        .collect();
+    let layer = tar(&entries);
+    let names: Vec<_> = (0..16).map(|index| format!("{index}/layer.tar")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let layers: Vec<_> = names.iter().map(|name| (*name, layer.as_slice())).collect();
+    let bytes = image(&layers, &names);
+    let limits = Limits {
+        files: 40,
+        ..Limits::default()
+    };
+    let old = scan("image.tar", &bytes, limits);
+    assert!(unread(&old).contains("past the limit"));
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&bytes, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+/// Before the first layer, in one, and after them all.
+#[test]
+fn a_limit_gives_the_same_answer_wherever_it_falls() {
+    let script = b"#!/bin/sh\nopenssl dgst -md5 a\n".as_slice();
+    let layer = tar(&[("a.sh", b'0', script), ("b.sh", b'0', script)]);
+    let blob = "0/layer.tar";
+    let inner = image(
+        &[(blob, &layer), ("1/layer.tar", &layer)],
+        &[blob, "1/layer.tar"],
+    );
+    let whole = tar(&[
+        ("first.sh", b'0', script),
+        (
+            "second.zip",
+            b'0',
+            &zip(&[("c.sh", script), ("d.sh", script)]),
+        ),
+        ("image.tar", b'0', &inner),
+        ("last.sh", b'0', script),
+        ("other.tar", b'0', &inner),
+    ]);
+    let all = Limits::default();
+    let files = (1..40).map(|files| Limits { files, ..all });
+    let work = (1..60).map(|step| Limits {
+        work: step * 400,
+        ..all
+    });
+    let total = (1..60).map(|step| Limits {
+        total: step * 1_000,
+        ..all
+    });
+    let held = (1..40).map(|step| Limits {
+        held: step * 1_000,
+        ..all
+    });
+    let mut answers = BTreeSet::new();
+    for limits in files.chain(work).chain(total).chain(held) {
+        let old = scan("whole.tar", &whole, limits);
+        let mut detector = Cryptography::new([]);
+        let new = walk::bytes_layers(&whole, "whole.tar", &mut detector, limits);
+        assert_eq!(new, old, "{limits:?}");
+        answers.insert(old.to_string());
+    }
+    assert!(answers.len() > 20, "{}", answers.len());
+}
+
+#[test]
+fn a_nested_image_obeys_the_same_limit_on_retry() {
+    let layer = tar(&[("openssl.cnf", b'0', b"[ssl_sect]\n")]);
+    let inner = image(&[("a/layer.tar", &layer)], &["a/layer.tar"]);
+    let outer = image(
+        &[("b/layer.tar", &inner), ("c/layer.tar", &layer)],
+        &["b/layer.tar", "c/layer.tar"],
+    );
+    let limits = Limits {
+        files: 5,
+        ..Limits::default()
+    };
+    let old = scan("image.tar", &outer, limits);
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&outer, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+#[test]
+fn code_can_use_a_script_and_a_java_runtime_from_another_layer() {
+    // watch/probes/java/Client.java, compiled for Java 17.
+    let app = tar(&[
+        (
+            "app/Client.class",
+            b'0',
+            include_bytes!("made/Client.class"),
+        ),
+        ("app/start.sh", b'0', b"#!/bin/sh\n. /etc/crypto.sh\n"),
+    ]);
+    let system = tar(&[
+        (
+            "etc/crypto.sh",
+            b'0',
+            b"#!/bin/sh\nopenssl dgst -md5 /app/value\n",
+        ),
+        ("java/release", b'0', b"JAVA_VERSION=\"25.0.5.1\"\n"),
+    ]);
+    let bytes = image(
+        &[("a/layer.tar", &app), ("b/layer.tar", &system)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let limits = Limits::default();
+    let old = scan("image.tar", &bytes, limits);
+    let tls = old["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == "TLS")
+        .unwrap();
+    assert!(tls["groups"].to_string().contains("X25519MLKEM768"));
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&bytes, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+#[test]
 fn damaged_python() {
     survives("planted-1.0.0-py3-none-any.whl", 200);
     survives("notebook.ipynb", 200);
