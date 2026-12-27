@@ -41,6 +41,12 @@ product uses, or to find the dependency that still calls MD5.
 - **It tells you what it couldn't read.** Parts it couldn't open or make sense of are listed
   next to the finds, and [COVERAGE.md](COVERAGE.md) names the gaps we know of.
 
+## Why we care
+
+We live in an unprecedented time, and security is everything. We all share the
+responsibility to make our software safer, and the first step is knowing what cryptography
+your app actually supports.
+
 ## Quick start
 
 On Linux or macOS, download it and put it on your path:
