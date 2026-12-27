@@ -1506,8 +1506,9 @@ fn planned(out: &mut String) {
         "\n## What is still to come\n\n\
          Everything that this tool is meant to read. *Started* means that a row in the\n\
          table at the top shows some of it, and for source, that a program was planted\n\
-         both as written and as built. What isn't there yet is reported as not\n\
-         read. How source is joined to what ships is in [docs/source.md](docs/source.md).\n",
+         both as written and as built. Python, Perl and Lua ship as they are written, so\n\
+         one planted program shows both. What isn't there yet is reported as not read. How\n\
+         source is joined to what ships is in [docs/source.md](docs/source.md).\n",
     );
     let mut started = BTreeSet::new();
     for (group, all) in &*PLANNED {
@@ -1653,7 +1654,39 @@ the lists under the table say what is known to go wrong.
     );
     planned(&mut out);
     out.push_str(
-        "\n## Known limits\n\n\
+        "\n\
+         ## Where an answer can look cleaner than it is\n\
+         \n\
+         An answer says what wasn't read. These are the places that are known where it doesn't,\n\
+         so a file is said to be read completely and has cryptography that isn't listed.\n\
+         Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).\n\
+         \n\
+         - C and C++ that connect with libcurl, and Rust source that connects with `reqwest`,\n\
+         \x20 `ureq` and others that bring TLS themselves, aren't listed as using TLS (#40).\n\
+         - That the check of certificates is off isn't told in C, C++ and Rust, and not in the\n\
+         \x20 files of nginx, Apache, npm and Git (#46). In Java source it isn't told if the code\n\
+         \x20 of the check is in a variable or in another method (#111).\n\
+         - nginx that hands requests on to an `https` address, with nothing else of TLS in the\n\
+         \x20 file, isn't listed as using TLS (#40).\n\
+         - In C and PHP source, a comment can hide the code behind it if its line ends with a\n\
+         \x20 carriage return alone (#108).\n\
+         - In C and C++ source, a call can be taken for a declaration if the braces of its\n\
+         \x20 function come from another file or a macro (#83).\n\
+         - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
+         \x20 told (#95). For other programs the answer always says that they were read in part.\n\
+         - What a gzip file has in its header besides the file, such as a comment, isn't told\n\
+         \x20 (#89).\n\
+         - Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets\n\
+         \x20 and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,\n\
+         \x20 #114). So can the times, numbers and marks that a file system keeps of each file\n\
+         \x20 (#115).\n\
+         - Extended attributes that a tar has of its files aren't told (#49), nor the sums that\n\
+         \x20 packages keep of their files (#32).\n\
+         - On Windows, a file that someone else changes while it is read, and then gives its\n\
+         \x20 old time, can have the digest of other contents than those that were read (#67).\n\
+         \n\
+         ## Known limits\n\
+         \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
@@ -1668,11 +1701,10 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
-         - That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,\n\
-         \x20 Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like\n\
-         \x20 have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and\n\
-         \x20 Git, it isn't told yet. A library that leaves the check out by itself isn't\n\
-         \x20 told either, nor what a Python function hands on with `**options`.\n\
+         - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
+         \x20 PHP, Ruby, Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the\n\
+         \x20 like have. A library that leaves the check out by itself isn't told, nor what a\n\
+         \x20 Python function hands on with `**options`.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
@@ -1697,7 +1729,6 @@ the lists under the table say what is known to go wrong.
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
          \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
          \x20 looked for yet, and nothing is said.\n\
-         - .NET's `HttpClient` with an `https` address is not listed as using TLS.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\
@@ -1740,7 +1771,22 @@ the lists under the table say what is known to go wrong.
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
          - Frames that LZ4 and Zstandard tell every reader to skip are skipped without\n\
-         \x20 saying so.\n",
+         \x20 saying so.\n\
+         - A name of a function, or a path that wasn't read, can have letters in the CycloneDX\n\
+         \x20 document that nobody sees or that turn the direction of a text (#59, #112). On the\n\
+         \x20 terminal and in SARIF they are written as numbers.\n\
+         - A project's own Rust crate with the name of a well-known one, such as `digest`, is\n\
+         \x20 taken for that one, so its calls are said to be a library's (#23).\n\
+         - A program with very many long names takes 32 bytes of memory for each byte of its\n\
+         \x20 own (#60).\n\
+         - Archives are opened down to 8 levels, and a program with an archive behind it counts\n\
+         \x20 as two of them (#79). What is further down is named as not read.\n\
+         - Not opened, and named as not read: files packed with lzip (#33), a large 7z inside\n\
+         \x20 of another archive, as in Chrome's installer for Windows (#103), and what comes\n\
+         \x20 behind a damaged folder of a 7z (#90).\n\
+         - Dart programs for macOS that an older Dart made are read without the library behind\n\
+         \x20 them (#94).\n\
+         - An extended attribute of ext4 that Linux would refuse is read all the same (#68).\n",
     );
     out
 }
