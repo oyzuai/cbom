@@ -263,10 +263,10 @@ def log_usage(provider, usage, log):
         read = usage.get("cache_read_input_tokens", 0) if provider.name == "Claude" else 0
         if all(type(count) is int and 0 <= count <= 2_000_000 for count in (inputs, outputs, cached, read)):
             inputs += cached + read
+            outputs = (outputs + 999) // 1000 * 1000
             cost = inputs * provider.input_rate + outputs * provider.output_rate
             cents = (cost + 9_999) // 10_000
-            rounded = (outputs + 999) // 1000 * 1000
-            log(f"{provider.name} tokens: {inputs} input, {rounded} output, cost {cents}c")
+            log(f"{provider.name} tokens: {inputs} input, {outputs} output, cost {cents}c")
             return
     log(f"{provider.name} tokens: use unknown")
 

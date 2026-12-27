@@ -99,7 +99,7 @@ class Providers(unittest.TestCase):
         self.assertNotIn("internal", self.log[0])
 
     def test_output_usage_is_rounded_to_thousands(self):
-        for count, rounded, cents in ((0, 0, 1), (1, 1000, 1), (1000, 1000, 3), (1001, 2000, 3)):
+        for count, rounded, cents in ((0, 0, 1), (1, 1000, 3), (1000, 1000, 3), (1001, 2000, 5)):
             with self.subTest(count=count):
                 self.log.clear()
                 self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
@@ -112,7 +112,7 @@ class Providers(unittest.TestCase):
                  "cache_creation_input_tokens": 300, "cache_read_input_tokens": 300}
         self.request([(200, claude(stop="max_tokens") | {"usage": usage}), (200, claude())])
         self.assertEqual(self.log, ["Claude tokens: 2600 input, 0 output, cost 2c",
-                                    "Claude tokens: 22 input, 1000 output, cost 1c"])
+                                    "Claude tokens: 22 input, 1000 output, cost 3c"])
 
     def test_usage_is_unknown_when_unreadable(self):
         for usage in (None, {}, {"input_tokens": True, "output_tokens": 1},

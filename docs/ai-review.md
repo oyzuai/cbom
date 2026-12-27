@@ -25,7 +25,7 @@ request allows up to 16,000 output tokens, including reasoning, and can run for
 allows 26 minutes for preparation, attempts at both providers and delivery of
 the report artifact. Each try logs its input tokens, output tokens rounded up
 to a multiple of 1,000, and estimated cost at standard prices rounded up to a
-whole cent. The estimate uses the reported token counts and prices cached
+whole cent. The estimate uses the rounded output count and prices cached
 tokens at the full input rate. If usage is unavailable, the log says
 `use unknown`.
 
