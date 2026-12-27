@@ -90,14 +90,20 @@ impl<'a> Calls<'a> {
             match outcome {
                 Some(Outcome::Call(call)) => {
                     room.take(
-                        size_of::<Resolved>() + call.owner.len() + call.name.len() + call.kind.len()
+                        size_of::<Resolved>()
+                            + call.owner.len()
+                            + call.name.len()
+                            + call.kind.len()
                             + size_of_val(call.arguments.as_slice()),
                     )?;
                     calls.0.insert(at, call);
                 }
                 Some(Outcome::Open) => chosen(into, file.path),
                 Some(Outcome::Other) => {}
-                None => into.missed(file.path, "has a dynamic call whose target could not be read"),
+                None => into.missed(
+                    file.path,
+                    "has a dynamic call whose target could not be read",
+                ),
             }
         }
         (!budget.is_spent()).then_some(calls)
@@ -173,14 +179,19 @@ impl<'a> Method<'a, '_> {
         let extension_receiver = !is_static
             && matches!(
                 receiver_kind,
-                TEXT | CHARACTERS | "Ljava/lang/StringBuilder;" | "Ljava/lang/StringBuffer;" | BYTES
+                TEXT | CHARACTERS
+                    | "Ljava/lang/StringBuilder;"
+                    | "Ljava/lang/StringBuffer;"
+                    | BYTES
             );
         if flags & 16 != 0 {
-            return Some(if extension_receiver && matches!(target, "md5" | "sha256" | "digest") {
-                Outcome::Open
-            } else {
-                unresolved(owner, target)
-            });
+            return Some(
+                if extension_receiver && matches!(target, "md5" | "sha256" | "digest") {
+                    Outcome::Open
+                } else {
+                    unresolved(owner, target)
+                },
+            );
         }
         if extension_receiver
             && matches!(
@@ -188,7 +199,11 @@ impl<'a> Method<'a, '_> {
                 ("md5" | "sha256", 0) | ("digest", 1)
             )
         {
-            let kind = if receiver_kind == BYTES { BYTES } else { CHARACTERS };
+            let kind = if receiver_kind == BYTES {
+                BYTES
+            } else {
+                CHARACTERS
+            };
             let mut types = vec![kind];
             if let [argument] = arguments {
                 let kind = self.kind(calls, argument, kinds.first()?);
@@ -283,14 +298,16 @@ impl<'a> Method<'a, '_> {
             None => None,
         };
         let Some(target) = target else {
-            return Some(if owner.as_deref().is_none_or(|owner| {
-                CRYPTOGRAPHY.iter().any(|prefix| owner.starts_with(prefix))
-                    || libraries::has_methods(owner)
-            }) {
-                Outcome::Open
-            } else {
-                Outcome::Other
-            });
+            return Some(
+                if owner.as_deref().is_none_or(|owner| {
+                    CRYPTOGRAPHY.iter().any(|prefix| owner.starts_with(prefix))
+                        || libraries::has_methods(owner)
+                }) {
+                    Outcome::Open
+                } else {
+                    Outcome::Other
+                },
+            );
         };
         let Some(owner) = owner else {
             return Some(unresolved(None, target));
@@ -387,7 +404,8 @@ impl<'a> Method<'a, '_> {
         arguments: Vec<Value<'a>>,
     ) -> Option<Outcome<'a>> {
         let length = 2 + back.len() + kinds.iter().map(|kind| kind.len()).sum::<usize>();
-        self.budget.spend(1 + length + target.len() + arguments.len())?;
+        self.budget
+            .spend(1 + length + target.len() + arguments.len())?;
         if length > usize::from(u16::MAX) {
             return None;
         }
@@ -419,8 +437,10 @@ fn unresolved<'a>(owner: Option<&str>, method: &str) -> Outcome<'a> {
                 || (owner, method) == (GROOVY_ENCODING, "digest")
         }
         None => {
-            matches!(method, "getInstance" | "digest" | "getDefault" | "exec" | "uri")
-                || libraries::has_call_name(method)
+            matches!(
+                method,
+                "getInstance" | "digest" | "getDefault" | "exec" | "uri"
+            ) || libraries::has_call_name(method)
                 || OTHERS.iter().any(|(_, name, ..)| *name == method)
                 || KEYS.iter().any(|(name, ..)| *name == method)
                 || OPEN.iter().any(|(_, names, _)| {

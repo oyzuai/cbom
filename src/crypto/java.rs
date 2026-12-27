@@ -219,7 +219,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
-                let calls = dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
+                let calls =
+                    dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
                 reader.method = method.name;
@@ -628,12 +629,15 @@ const KEYS: &[(&str, &str, &str)] = &[
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
     if (owner, name) == (GROOVY_ENCODING, "digest") {
         let (types, _) = types(kind)?;
-        return matches!(types.as_slice(), ["[B" | "Ljava/lang/CharSequence;" | TEXT, TEXT])
-            .then_some(Asked {
-                on: "MessageDigest",
-                argument: 1,
-                symbol: "EncodingGroovyMethods.digest",
-            });
+        return matches!(
+            types.as_slice(),
+            ["[B" | "Ljava/lang/CharSequence;" | TEXT, TEXT]
+        )
+        .then_some(Asked {
+            on: "MessageDigest",
+            argument: 1,
+            symbol: "EncodingGroovyMethods.digest",
+        });
     }
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
