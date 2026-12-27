@@ -3,6 +3,7 @@
 use super::{add, known, parent, Cryptography, File, Kind, Origin};
 use crate::unpack::xml::{self, Part, Xml};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const MAX_MANIFEST: usize = 2 << 20;
 const UNREAD: &str = "has package metadata that could not be read";
@@ -119,8 +120,17 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
             true
         }
         "Cargo.toml" => {
-            let mut declares =
-                |package: &str, version: &str| record(package, version, parent, Origin::Declared);
+            let mut declares = |package: &str, version: &str, key: &str| {
+                super::add_named(
+                    into,
+                    file,
+                    kind,
+                    (package, key),
+                    version.trim(),
+                    parent,
+                    Origin::Declared,
+                );
+            };
             let okay = toml(text, &mut declares, false);
             if let Some((archive, _)) = path.rsplit_once(".crate!/") {
                 let mut in_package = false;
@@ -145,7 +155,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     .and_then(|tail| tail.strip_prefix('-'))
                     == Some(version)
                 {
-                    record(name, version, parent, Origin::Package);
+                    add(into, file, kind, name, version, parent, Origin::Package);
                 }
             }
             okay
@@ -189,7 +199,11 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     true
                 }
                 "go.mod" => go(text, &mut declares),
-                "pyproject.toml" => toml(text, &mut declares, true),
+                "pyproject.toml" => toml(
+                    text,
+                    &mut |package, version, _| declares(package, version),
+                    true,
+                ),
                 "Gemfile" => ruby(text, &mut declares),
                 "pubspec.yaml" => pubspec(text, &mut declares),
                 "build.gradle" | "build.gradle.kts" => gradle(text, &mut declares),
@@ -253,7 +267,13 @@ fn json_metadata(
         };
         for (name, version) in entries {
             match version.as_str() {
-                Some(version) => out(name, version, scope, Origin::Declared),
+                Some(version) => {
+                    let origin = match *field {
+                        "devDependencies" | "require-dev" => Origin::Development,
+                        _ => Origin::Declared,
+                    };
+                    out(name, version, scope, origin);
+                }
                 None if known(kind, name) => okay = false,
                 _ => {}
             }
@@ -293,33 +313,66 @@ fn requirement(line: &str, out: &mut impl FnMut(&str, &str)) {
 }
 
 fn go(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
-    let mut requires = false;
+    let mut block = "";
     let mut okay = true;
+    let mut requires = Vec::new();
+    let mut replaces = BTreeMap::new();
     for line in text.lines() {
         let line = line.split("//").next().unwrap_or_default().trim();
-        let spec = match line.split_whitespace().next() {
-            Some("require") => line["require".len()..].trim(),
-            Some(")") if requires => {
-                requires = false;
-                continue;
-            }
-            Some(_) if requires => line,
-            _ => continue,
-        };
-        if spec == "(" {
-            requires = true;
+        if line == ")" {
+            block = "";
             continue;
         }
-        let mut parts = spec.split_whitespace();
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(package), Some(version), None) => out(unquote(package), unquote(version)),
-            _ => okay = false,
+        let (directive, spec) = if block.is_empty() {
+            let mut words = line.splitn(2, char::is_whitespace);
+            let directive = words.next().unwrap_or_default();
+            (directive, words.next().unwrap_or_default().trim())
+        } else {
+            (block, line)
+        };
+        if !matches!(directive, "require" | "replace") || spec.is_empty() {
+            continue;
+        }
+        if spec == "(" {
+            block = directive;
+            continue;
+        }
+        if directive == "require" {
+            let mut parts = spec.split_whitespace();
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(package), Some(version), None) => {
+                    requires.push((unquote(package), unquote(version)))
+                }
+                _ => okay = false,
+            }
+        } else if let Some((left, right)) = spec.split_once("=>") {
+            let mut left = left.split_whitespace().map(unquote);
+            let mut right = right.split_whitespace().map(unquote);
+            if let (Some(package), Some(replacement)) = (left.next(), right.next()) {
+                let from = left.next().unwrap_or_default();
+                let version = right.next().unwrap_or_default();
+                replaces.insert((package, from), (replacement, version));
+            } else {
+                okay = false;
+            }
+        } else {
+            okay = false;
         }
     }
-    okay && !requires
+    for (package, version) in requires {
+        let replacement = replaces
+            .get(&(package, version))
+            .or_else(|| replaces.get(&(package, "")));
+        match replacement {
+            Some(&(name, new)) if package == name => out(package, new),
+            Some(_) => out(package, ""),
+            None => out(package, version),
+        }
+    }
+    okay && block.is_empty()
 }
 
-fn toml(text: &str, out: &mut impl FnMut(&str, &str), python: bool) -> bool {
+fn toml(text: &str, out: &mut impl FnMut(&str, &str, &str), python: bool) -> bool {
     let mut section = "";
     let mut array = false;
     let mut okay = true;
@@ -346,7 +399,7 @@ fn toml(text: &str, out: &mut impl FnMut(&str, &str), python: bool) -> bool {
             };
             let (values, closed) = quoted_values(value);
             for value in values {
-                requirement(value, out);
+                requirement(value, &mut |package, version| out(package, version, ""));
             }
             array = !closed;
             continue;
@@ -382,11 +435,11 @@ fn toml(text: &str, out: &mut impl FnMut(&str, &str), python: bool) -> bool {
                 } else {
                     get("version").unwrap_or_default()
                 };
-            out(package, version);
+            out(package, version, if package == key { "" } else { key });
         } else if value.starts_with(['"', '\'']) {
-            out(key, unquote(value));
+            out(key, unquote(value), "");
         } else {
-            out(key, "");
+            out(key, "", "");
             okay = false;
         }
     }

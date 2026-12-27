@@ -121,7 +121,8 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
         assert_eq!(found.len(), 1, "{file}: {output}");
         let library = found[0];
         assert_eq!(library["name"], name, "{file}");
-        assert_eq!(library["version"], version, "{file}");
+        let property = library["properties"].as_array().unwrap().iter().find(|one| one["name"] == "oyzu-cbom:declared-as").unwrap();
+        assert_eq!(property["value"], version, "{file}");
         assert!(library["properties"].as_array().unwrap().iter().any(|one| one["name"] == "oyzu-cbom:usage" && one["value"] == "declared-no-use-seen"), "{file}");
         assert!(dependency(&output, &library["bom-ref"])["provides"].is_null(), "{file}");
         assert!(!output["components"].as_array().unwrap().iter().any(|one| one["type"] == "cryptographic-asset"), "{file}");

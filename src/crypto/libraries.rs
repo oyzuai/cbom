@@ -3,7 +3,7 @@
 mod manifests;
 
 use super::{shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, MAX_NAME};
-use crate::{mark, turned, Budget, SPENT};
+use crate::{mark, Budget, SPENT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +25,7 @@ pub(super) enum Kind {
 pub(super) enum Origin {
     Observed,
     Declared,
+    Development,
     Package,
     Manifest,
     GoBuild,
@@ -33,10 +34,17 @@ pub(super) enum Origin {
     Banner,
 }
 
+impl Origin {
+    fn declared(self) -> bool {
+        matches!(self, Self::Declared | Self::Development)
+    }
+}
+
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Claim {
     kind: Kind,
     package: String,
+    module: String,
     version: String,
     path: String,
     origin: Origin,
@@ -49,17 +57,23 @@ impl Claim {
             _ => ("", self.package.as_str()),
         };
         let mut properties = vec![];
-        if !self.version.is_empty() {
+        let exact = concrete(&self.version, self.kind);
+        if self.origin == Origin::Assembly {
+            properties.push(json!({"name": "oyzu-cbom:assembly-version", "value": self.version}));
+        } else if self.origin.declared() && !self.version.is_empty() {
+            properties.push(json!({"name": "oyzu-cbom:declared-as", "value": self.version}));
+        }
+        if !self.version.is_empty() && (exact || !self.origin.declared()) {
             properties.push(json!({"name": "oyzu-cbom:version-from", "value": self.path}));
         }
-        if self.origin == Origin::Declared && !observed {
+        if self.origin.declared() && !observed {
             properties.push(json!({"name": "oyzu-cbom:usage", "value": "declared-no-use-seen"}));
         }
         let mut component = json!({"type": "library", "name": name, "properties": properties});
         if !group.is_empty() {
             component["group"] = json!(group);
         }
-        if !self.version.is_empty() {
+        if exact && self.origin != Origin::Assembly {
             component["version"] = json!(self.version);
         }
         if let Some(purl) = self.purl() {
@@ -100,16 +114,18 @@ impl Claim {
     }
 
     fn called(&self, place: &Occurrence) -> bool {
+        if self.origin == Origin::Development || self.version.starts_with("npm:") {
+            return false;
+        }
         let symbol = place.symbol.as_str();
         match self.kind {
             Kind::Npm => npm_symbol(place) == Some(self.package.as_str()),
-            Kind::Maven => maven_namespace(&self.package).is_some_and(|namespace| {
-                below(symbol, namespace, ".")
-                    || place
-                        .location
-                        .rsplit_once("!/")
-                        .is_some_and(|(_, path)| below(&path.replace('/', "."), namespace, "."))
-            }),
+            Kind::Maven => {
+                maven_class(&self.package, symbol)
+                    || place.location.rsplit_once("!/").is_some_and(|(_, path)| {
+                        maven_class(&self.package, &path.replace('/', "."))
+                    })
+            }
             Kind::Python => super::python::distribution(&self.package)
                 .is_some_and(|module| below(symbol, module, ".")),
             Kind::Go => {
@@ -118,7 +134,7 @@ impl Claim {
                 is_module(symbol) || place.caller.as_deref().is_some_and(is_module)
             }
             Kind::Cargo => {
-                let module = self.package.replace('-', "_");
+                let module = self.crate_module();
                 let names_crate = |name: &str| {
                     below(name.trim_start_matches('<'), &module, "::")
                         || below(name, &self.package, "-") && name.contains("/src/")
@@ -142,8 +158,16 @@ impl Claim {
         }
     }
 
+    fn crate_module(&self) -> std::borrow::Cow<'_, str> {
+        if self.module.is_empty() {
+            cargo_module(&self.package)
+        } else {
+            self.module.replace('-', "_").into()
+        }
+    }
+
     fn owns(&self, scope: &str, place: &Occurrence) -> bool {
-        if self.origin == Origin::Declared {
+        if self.origin.declared() {
             return false;
         }
         match self.kind {
@@ -226,19 +250,90 @@ fn maven_namespace(package: &str) -> Option<&'static str> {
     let (group, name) = package.split_once('/')?;
     Some(match (group, name) {
         ("org.bouncycastle", name) if name.starts_with("bcprov-") => "org.bouncycastle",
+        ("org.bouncycastle", name) if name.starts_with("bcpkix-") => "org.bouncycastle",
+        ("org.bouncycastle", name) if name.starts_with("bcpg-") => "org.bouncycastle",
+        ("org.bouncycastle", name) if name.starts_with("bctls-") => "org.bouncycastle",
         ("org.conscrypt", name) if name.starts_with("conscrypt-") => "org.conscrypt",
         ("com.google.crypto.tink", "tink" | "tink-android") => "com.google.crypto.tink",
         ("org.mindrot", "jbcrypt") => "org.mindrot.jbcrypt",
         ("de.mkammerer", "argon2-jvm" | "argon2-jvm-nolibs") => "de.mkammerer.argon2",
         ("com.password4j", "password4j") => "com.password4j",
-        ("org.jasypt", "jasypt") => "org.jasypt",
+        ("org.jasypt", "jasypt" | "jasypt-spring31" | "jasypt-hibernate4") => "org.jasypt",
         ("org.jose4j", "jose4j") | ("org.bitbucket.b_c", "jose4j") => "org.jose4j",
-        ("io.jsonwebtoken", "jjwt" | "jjwt-api") => "io.jsonwebtoken",
+        ("io.jsonwebtoken", "jjwt" | "jjwt-api" | "jjwt-impl") => "io.jsonwebtoken",
         ("com.nimbusds", "nimbus-jose-jwt") => "com.nimbusds.jose",
         ("com.auth0", "java-jwt") => "com.auth0.jwt",
         ("at.favre.lib", "bcrypt") => "at.favre.lib.crypto.bcrypt",
         _ => return None,
     })
+}
+
+fn maven_class(package: &str, class: &str) -> bool {
+    let Some(namespace) = maven_namespace(package) else {
+        return false;
+    };
+    let Some(rest) = class
+        .strip_prefix(namespace)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let (group, artifact) = package.split_once('/').unwrap_or_default();
+    let family = rest.split('.').next().unwrap_or_default();
+    match (group, artifact) {
+        // These package families come from the published JAR entries.
+        ("org.bouncycastle", name) if name.starts_with("bcprov-") => {
+            matches!(
+                family,
+                "crypto" | "jcajce" | "jce" | "math" | "pqc" | "x509"
+            )
+        }
+        ("org.bouncycastle", name) if name.starts_with("bcpkix-") => matches!(
+            family,
+            "cert"
+                | "cmc"
+                | "cms"
+                | "dvcs"
+                | "eac"
+                | "est"
+                | "its"
+                | "mime"
+                | "mozilla"
+                | "openssl"
+                | "operator"
+                | "pkcs"
+                | "pkix"
+                | "tsp"
+                | "voms"
+        ),
+        ("org.bouncycastle", name) if name.starts_with("bcpg-") => {
+            matches!(family, "bcpg" | "gpg" | "openpgp")
+        }
+        ("org.bouncycastle", name) if name.starts_with("bctls-") => {
+            matches!(family, "jsse" | "tls")
+        }
+        ("io.jsonwebtoken", "jjwt-impl") => family == "impl",
+        ("io.jsonwebtoken", _) => !matches!(
+            family,
+            "impl" | "jackson" | "gson" | "orgjson" | "integration"
+        ),
+        ("org.jasypt", "jasypt") => {
+            !family.starts_with("spring") && !family.starts_with("hibernate")
+        }
+        ("org.jasypt", "jasypt-spring31") => family == "spring31",
+        ("org.jasypt", "jasypt-hibernate4") => family == "hibernate4",
+        ("com.google.crypto.tink", _) => family != "integration",
+        _ => true,
+    }
+}
+
+fn cargo_module(package: &str) -> std::borrow::Cow<'_, str> {
+    match package {
+        "md-5" => "md5".into(),
+        "rust-argon2" => "argon2".into(),
+        name if name.contains('-') => name.replace('-', "_").into(),
+        name => name.into(),
+    }
 }
 
 fn known(kind: Kind, package: &str) -> bool {
@@ -250,7 +345,7 @@ fn known(kind: Kind, package: &str) -> bool {
             package,
             "golang.org/x/crypto" | "github.com/cloudflare/circl" | "filippo.io/edwards25519"
         ),
-        Kind::Cargo => super::rust::is_crypto_crate(&package.replace('-', "_")),
+        Kind::Cargo => super::rust::is_crypto_crate(&cargo_module(package)),
         Kind::Nuget => [
             "BouncyCastle.Cryptography",
             "Portable.BouncyCastle",
@@ -265,7 +360,7 @@ fn known(kind: Kind, package: &str) -> bool {
         .any(|known| package.eq_ignore_ascii_case(known)),
         Kind::Composer | Kind::Gem => super::scripts::is_crypto_package(package),
         Kind::Pub => super::dart::is_crypto_package(package),
-        Kind::Native => package == "OpenSSL",
+        Kind::Native => matches!(package, "OpenSSL" | "LibreSSL" | "BoringSSL" | "AWS-LC"),
     }
 }
 
@@ -273,6 +368,12 @@ fn known(kind: Kind, package: &str) -> bool {
 pub(super) struct Inventory {
     by_scope: BTreeMap<String, BTreeSet<Claim>>,
     npm_uses: BTreeMap<String, BTreeSet<String>>,
+}
+
+enum Attribution<'a> {
+    Package(&'a Claim),
+    NoMetadata,
+    Uncertain,
 }
 
 pub(super) fn npm_use(into: &mut Cryptography, file: &File, package: &str) {
@@ -304,6 +405,18 @@ pub(super) fn add(
     scope: &str,
     origin: Origin,
 ) {
+    add_named(into, file, kind, (package, ""), version, scope, origin);
+}
+
+fn add_named(
+    into: &mut Cryptography,
+    file: &File,
+    kind: Kind,
+    (package, module): (&str, &str),
+    version: &str,
+    scope: &str,
+    origin: Origin,
+) {
     if package.is_empty()
         || !package
             .bytes()
@@ -316,13 +429,16 @@ pub(super) fn add(
         return;
     }
     if package.len() > MAX_NAME
+        || module.len() > MAX_NAME
         || scope.len() > MAX_NAME
         || version.len() > MAX_NAME
         || file
             .budget
-            .spend(scope.len() + package.len() + version.len() + 1)
+            .spend(scope.len() + package.len() + module.len() + version.len() + 1)
             .is_none()
-        || !into.keep(scope.len() + package.len() + version.len() + file.path.len() + 256)
+        || !into.keep(
+            scope.len() + package.len() + module.len() + version.len() + file.path.len() + 256,
+        )
     {
         into.missed(file.path, "has more library metadata than could be kept");
         return;
@@ -338,6 +454,7 @@ pub(super) fn add(
     let claim = Claim {
         kind,
         package: shown(package),
+        module: shown(module),
         version: shown(version),
         path: shown(&format!("{}{suffix}", file.path)),
         origin,
@@ -373,7 +490,7 @@ impl Inventory {
                                 unread = Some(path.clone());
                                 break 'uses;
                             }
-                            if claim.origin == Origin::Declared
+                            if claim.origin.declared()
                                 && claim.kind == Kind::Npm
                                 && claim.package == *package
                             {
@@ -403,24 +520,24 @@ impl Inventory {
                         break 'findings;
                     };
                     match claims {
-                        Some(claim) => {
+                        Attribution::Package(claim) => {
                             used.entry(claim).or_default().insert(reference.clone());
                         }
-                        None => {
+                        Attribution::NoMetadata => {
                             if let Some(claim) = observed(place) {
                                 inferred.entry(claim).or_default().insert(reference.clone());
                             }
                         }
+                        Attribution::Uncertain => {}
                     }
                 }
             }
         }
-        for claim in self
-            .by_scope
-            .values()
-            .flatten()
-            .filter(|claim| claim.origin == Origin::Declared && !called.contains(*claim))
-        {
+        for claim in self.by_scope.values().flatten().filter(|claim| {
+            claim.origin.declared()
+                && !claim.version.starts_with("npm:")
+                && !called.contains(*claim)
+        }) {
             used.entry(claim).or_default();
         }
         let report = used
@@ -437,7 +554,7 @@ impl Inventory {
         (report, unread)
     }
 
-    fn at(&self, place: &Occurrence, work: &Budget) -> Option<Option<&Claim>> {
+    fn at(&self, place: &Occurrence, work: &Budget) -> Option<Attribution<'_>> {
         let npm = npm_symbol(place);
         let mut scope = place.location.as_str();
         loop {
@@ -445,13 +562,22 @@ impl Inventory {
             if let Some(npm) = npm {
                 let installed = format!("{scope}/node_modules/{npm}");
                 if let Some(package) = self.installed(&installed, Kind::Npm, npm, work)? {
-                    return Some(Some(package));
+                    return Some(Attribution::Package(package));
                 }
             }
             let mut calls = Vec::new();
             let mut owners = Vec::new();
             for claim in self.by_scope.get(scope).into_iter().flatten() {
                 work.spend(place.symbol.len() + place.location.len() + 1)?;
+                if claim.kind == Kind::Npm
+                    && npm == Some(claim.package.as_str())
+                    && claim.version.starts_with("npm:")
+                {
+                    return Some(Attribution::Uncertain);
+                }
+                if claim.kind == Kind::Maven && !claim.origin.declared() && !scope.ends_with('!') {
+                    continue;
+                }
                 if claim.called(place) {
                     calls.push(claim);
                 }
@@ -460,8 +586,8 @@ impl Inventory {
                 }
             }
             // Within one scope, a concrete package takes precedence over a declaration.
-            if calls.iter().any(|claim| claim.origin != Origin::Declared) {
-                calls.retain(|claim| claim.origin != Origin::Declared);
+            if calls.iter().any(|claim| !claim.origin.declared()) {
+                calls.retain(|claim| !claim.origin.declared());
             }
             if calls.iter().any(|claim| claim.origin == Origin::Package) {
                 calls.retain(|claim| claim.origin != Origin::Manifest);
@@ -471,7 +597,7 @@ impl Inventory {
                 // An occurrence that names only a namespace cannot choose between
                 // packages or versions that use it in the same scope.
                 let Some(claim) = matches.first().filter(|_| matches.len() == 1).copied() else {
-                    return Some(None);
+                    return Some(Attribution::Uncertain);
                 };
                 if claim.origin == Origin::Assembly {
                     if let Some((archive, _)) = scope.rsplit_once(".nupkg!/") {
@@ -479,15 +605,15 @@ impl Inventory {
                         if let Some(package) =
                             self.installed(package_scope, Kind::Nuget, &claim.package, work)?
                         {
-                            return Some(Some(package));
+                            return Some(Attribution::Package(package));
                         }
                     }
                 }
-                return Some(Some(claim));
+                return Some(Attribution::Package(claim));
             }
             match scope.rsplit_once('/') {
                 Some((parent, _)) => scope = parent,
-                None => return Some(None),
+                None => return Some(Attribution::NoMetadata),
             }
         }
     }
@@ -542,12 +668,6 @@ fn observed(place: &Occurrence) -> Option<Claim> {
         .and_then(|path| path.split_once('/'))
     {
         (name(Kind::Pub, package)?, package)
-    } else if let Some((package, _)) = symbol
-        .trim_start_matches('<')
-        .split_once("::")
-        .filter(|(package, _)| known(Kind::Cargo, package))
-    {
-        (Kind::Cargo, package)
     } else {
         let package = [
             "golang.org/x/crypto",
@@ -561,6 +681,7 @@ fn observed(place: &Occurrence) -> Option<Claim> {
     Some(Claim {
         kind,
         package: shown(package),
+        module: String::new(),
         version: String::new(),
         path: String::new(),
         origin: Origin::Observed,
@@ -614,30 +735,40 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
     {
         return;
     }
-    static OPENSSL: [u8; 8] = turned(b"OpenSSL ");
-    let search =
-        aho_corasick::AhoCorasick::new([mark(&OPENSSL)]).expect("one fixed version prefix");
+    let marks = mark(&super::native::LIBRARY_MARKS);
+    let marks = std::str::from_utf8(&marks).expect("fixed ASCII marks");
+    let marks: Vec<_> = marks.split('\n').take(6).collect();
+    let search = aho_corasick::AhoCorasick::new(&marks).expect("fixed version prefixes");
+    let mut names = BTreeSet::new();
     let mut versions = BTreeSet::new();
     for found in search.find_iter(file.bytes) {
-        let bytes = &file.bytes[found.end()..];
         if file.budget.spend(48).is_none() {
             into.missed(file.path, SPENT);
             return;
         }
+        let mark = marks[found.pattern().as_usize()];
+        let (name, _) = mark.split_once(' ').unwrap_or((mark, ""));
+        let bytes = &file.bytes[found.start() + name.len()..];
         let bytes = &bytes[..bytes.len().min(48)];
-        let end = bytes
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || *b == 0);
-        let version = end.and_then(|end| std::str::from_utf8(&bytes[..end]).ok());
-        if let Some(version) = version.filter(|version| {
+        let text = std::str::from_utf8(bytes.split(|b| *b == 0).next().unwrap_or_default())
+            .unwrap_or_default();
+        let version = text.split_whitespace().next().filter(|version| {
             concrete(version, Kind::Native) && version.bytes().filter(|b| *b == b'.').count() >= 2
-        }) {
+        });
+        if name == "OpenSSL" && version.is_none() {
+            continue;
+        }
+        names.insert(name);
+        if let Some(version) = version {
             versions.insert(version);
         }
-        if versions.len() > 1 {
-            break;
+        if names.len() > 1 {
+            return;
         }
     }
+    let Some(package) = names.first().copied() else {
+        return;
+    };
     let version = if versions.len() == 1 {
         versions.first().copied().unwrap_or_default()
     } else {
@@ -647,7 +778,7 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
         into,
         file,
         Kind::Native,
-        "OpenSSL",
+        package,
         version,
         file.path,
         Origin::Banner,
@@ -662,6 +793,7 @@ mod tests {
         Claim {
             kind,
             package: package.to_owned(),
+            module: String::new(),
             version: version.to_owned(),
             path: "metadata".to_owned(),
             origin,

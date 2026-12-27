@@ -950,11 +950,12 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
 }
 
 /// The version that a library writes into what it is linked into.
+pub(super) static LIBRARY_MARKS: [u8; 100] = turned(
+    b"OpenSSL 1.\nOpenSSL 3.\nOpenSSL 4.\nLibreSSL \nBoringSSL\nAWS-LC \nmbed TLS \nMbed TLS \nwolfSSL \nlibgcrypt ",
+);
+
 fn built_in(bytes: &[u8]) -> Option<String> {
-    static MARKS: [u8; 100] = turned(
-        b"OpenSSL 1.\nOpenSSL 3.\nOpenSSL 4.\nLibreSSL \nBoringSSL\nAWS-LC \nmbed TLS \nMbed TLS \nwolfSSL \nlibgcrypt ",
-    );
-    let marks = mark(&MARKS);
+    let marks = mark(&LIBRARY_MARKS);
     let marks = std::str::from_utf8(&marks).ok()?;
     let marks: Vec<&str> = marks.split('\n').collect();
     let search = aho_corasick::AhoCorasick::new(&marks).ok()?;
