@@ -77,7 +77,49 @@ fn secret_generator_in_a_literal_subscript_is_reported() {
     );
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     assert!(findings.iter().all(|one| one["name"] != "Math.random"));
-    assert_eq!(state(&answer), "partial");
+    assert_eq!(state(&answer), "covered");
+}
+
+#[test]
+fn unresolved_generators_leave_coverage_alone() {
+    let cases = [
+        (
+            "ticket.js",
+            "const value = 0;",
+            "const token = Math[choose()](); Math.random.call(null); Math.random.apply(null, []); Math.random.bind(null);",
+            "covered",
+        ),
+        (
+            "ticket.py",
+            "import hashlib\ngetattr(hashlib, choose())()\n",
+            "import random\ntoken = getattr(random, choose())()\n",
+            "partial",
+        ),
+        (
+            "ticket.php",
+            "<?php function choose_cipher() { return getenv('CIPHER'); }\nopenssl_encrypt('text', choose_cipher(), 'example');",
+            "$token = call_user_func('mt_rand');",
+            "partial",
+        ),
+        (
+            "ticket.rb",
+            "value = 0",
+            "password = ::Kernel.send(choose); token = ::Random.send(choose)",
+            "covered",
+        ),
+    ];
+    for (path, before, extra, expected) in cases {
+        let plain = scan(path, before.as_bytes(), Limits::default());
+        let with = scan(
+            path,
+            format!("{before}\n{extra}\n").as_bytes(),
+            Limits::default(),
+        );
+        assert_eq!(state(&plain), expected, "{path}: {plain}");
+        assert_eq!(state(&with), state(&plain), "{path}: {with}");
+        assert_eq!(unread(&with), unread(&plain), "{path}: {with}");
+        assert_eq!(with["findings"], plain["findings"], "{path}: {with}");
+    }
 }
 
 #[test]
