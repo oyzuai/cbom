@@ -1,4 +1,7 @@
 import base64
+from contextlib import redirect_stdout, redirect_stderr
+import gzip
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -542,6 +545,257 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
                          ".github/review/instructions.md")
 
+    def test_sarif_wraps_each_part_of_the_alert(self):
+        name = "d" * 100 + ".rs"
+        sentence = "::notice:: " + "s" * 100 + "\nCheck the name."
+        item = FINDINGS["findings"][0] | {"file": name, "line": 123, "sentence": sentence}
+        [run] = review.sarif([item], review.identity(PULL))["runs"]
+        [result] = run["results"]
+        lines = result["message"]["text"].splitlines()
+        self.assertEqual(lines[:3], ["High. PR 7", f"Head {HEAD[:32]}", HEAD[32:]])
+        self.assertTrue(all(0 < len(line) <= 38 for line in lines))
+        self.assertEqual("".join(lines[3:]).replace(" ", ""),
+                         name + "line123." + sentence.replace(" ", "").replace("\n", ""))
+
+    def test_answer_without_private_findings_replaces_the_previous_alerts(self):
+        target = review.identity(PULL)
+        for answered in (True, False):
+            with self.subTest(answered=answered), TemporaryDirectory() as scratch:
+                api = Mock()
+                api.run_artifact.return_value = {
+                    "target": target, "sealed": None,
+                    "public": review.classify(self.payload(), [])[0] if answered else review.not_reviewed("unavailable"),
+                }
+                api.post.return_value = {"id": "a" * 36}
+                api.get.return_value = {"processing_status": "complete"}
+                env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": BASE}
+                with (patch.dict(os.environ, env, clear=True),
+                      patch.object(review, "matched_target", return_value=target),
+                      patch.object(review, "recipient", return_value=(b"test key", b"test certificate"))):
+                    review.deliver_private(api, Path(scratch))
+                if answered:
+                    api.post.assert_called_once()
+                    path, upload = api.post.call_args.args
+                    self.assertEqual(path, "code-scanning/sarifs")
+                    [run] = json.loads(gzip.decompress(base64.b64decode(upload["sarif"])))["runs"]
+                    self.assertEqual(run["automationDetails"]["id"], "cbom-ai-review/7/")
+                    self.assertEqual(run["results"], [])
+                else:
+                    api.post.assert_not_called()
+
+    def settlement_api(self):
+        api = Mock()
+        api.get.return_value = {key: PULL[key] for key in ("number", "state", "head", "base")} | {"merged": False}
+        scope = review.review_scope(review.identity(PULL))
+        finished = {
+            "state": "failure", "context": "AI review", "description": "A reviewed test version",
+            "creator": {"login": "github-actions[bot]"},
+            "target_url": f"https://github.com/oyzuai/cbom/actions/runs/1#ai-review-{scope}",
+        }
+        api.pages.side_effect = lambda path, **_: iter([[finished]] if path == f"commits/{HEAD}/statuses" else [])
+        return api, finished
+
+    def run_settlement(self, api, *, stage="settle", **changes):
+        env = {"GITHUB_API_URL": "https://api.github.com", "GITHUB_SERVER_URL": "https://github.com",
+               "GITHUB_REPOSITORY": "oyzuai/cbom", "GITHUB_TOKEN": "test token", "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "2", "GITHUB_SHA": BASE,
+               "REQUESTED_PULL": "7", "REQUESTED_HEAD": HEAD, "REQUESTED_ANSWER": "clear"}
+        log = StringIO()
+        with (TemporaryDirectory() as scratch,
+              patch.dict(os.environ, env | {"RUNNER_TEMP": scratch} | changes, clear=True),
+              patch.object(review, "GitHub", return_value=api),
+              redirect_stdout(log), redirect_stderr(log)):
+            result = review.main(stage)
+        return result, log.getvalue()
+
+    def test_settlement_sets_a_scoped_status_for_each_answer(self):
+        for answer in ("clear", "tracked", "change"):
+            with self.subTest(answer=answer):
+                api, finished = self.settlement_api()
+                self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER=answer), (0, ""))
+                api.post.assert_called_once_with(f"statuses/{HEAD}", {
+                    "state": "failure" if answer == "change" else "success", "context": "AI review",
+                    "description": "A maintainer asks for a change" if answer == "change"
+                    else "A maintainer checked this version",
+                    "target_url": finished["target_url"].replace("/runs/1#", "/runs/2#"),
+                })
+                api.patch.assert_not_called()
+                if answer != "clear":
+                    api.pages.assert_called_once_with(f"commits/{HEAD}/statuses")
+
+    def test_settlement_refuses_wrong_dispatch_or_invalid_input(self):
+        for changes in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_EVENT_NAME": "pull_request"},
+                        {"REQUESTED_PULL": "0"}, {"REQUESTED_PULL": "7/8"}, {"REQUESTED_HEAD": "1" * 39},
+                        {"REQUESTED_HEAD": "z" * 40}, {"REQUESTED_ANSWER": "unknown"}):
+            with self.subTest(changes=changes):
+                api, _ = self.settlement_api()
+                self.assertEqual(self.run_settlement(api, **changes), (1, "The AI review could not be settled.\n"))
+                self.assertEqual(api.mock_calls, [])
+
+    def test_settlement_requires_an_open_pull_and_a_finished_review_of_its_head_and_base(self):
+        for scenario in ("closed", "different head", "deleted fork", "missing", "unfinished", "older base", "other context",
+                         "other author", "other repository"):
+            with self.subTest(scenario=scenario):
+                api, finished = self.settlement_api()
+                pull = api.get.return_value
+                if scenario == "closed":
+                    pull["state"] = "closed"
+                elif scenario == "different head":
+                    pull["head"] = pull["head"] | {"sha": BASE}
+                elif scenario == "deleted fork":
+                    pull["head"] = pull["head"] | {"repo": None}
+                elif scenario == "missing":
+                    api.pages.side_effect = None
+                    api.pages.return_value = iter([])
+                elif scenario == "unfinished":
+                    finished["description"] = "Not reviewed: the review did not finish"
+                elif scenario == "older base":
+                    pull["base"] = pull["base"] | {"sha": HEAD}
+                elif scenario == "other context":
+                    finished["context"] = "Other check"
+                elif scenario == "other author":
+                    finished["creator"] = {"login": "test-user"}
+                elif scenario == "other repository":
+                    finished["target_url"] = finished["target_url"].replace("oyzuai/cbom", "another/repo")
+                self.assertEqual(self.run_settlement(api), (1, "The AI review could not be settled.\n"))
+                api.post.assert_not_called()
+                api.patch.assert_not_called()
+
+    def alert(self, number, category="cbom-ai-review/7", tool="cbom AI review", state="open", head=HEAD,
+              text="A synthetic alert."):
+        instance = {"category": category, "state": state, "ref": "refs/heads/main",
+                    "message": {"text": f"High. PR 7\nHead {head[:32]}\n{head[32:]}\n{text}"}}
+        return {"number": number, "tool": {"name": tool}, "state": state, "most_recent_instance": instance}
+
+    def test_clear_dismisses_only_open_alerts_for_this_pull_from_all_pages(self):
+        api, finished = self.settlement_api()
+        first = [self.alert(1), self.alert(2, "cbom-ai-review/70"), self.alert(3, tool="another tool")]
+        second = [self.alert(4, "cbom-ai-review/7/"), self.alert(5, state="dismissed"), self.alert(6),
+                  self.alert(7, head=BASE)]
+        mixed = self.alert(6, "cbom-ai-review/8")["most_recent_instance"]
+        pages = {f"commits/{HEAD}/statuses": [[finished]], "code-scanning/alerts": [first, second]}
+        for alert in (first[0], second[0], second[2]):
+            pages[f"code-scanning/alerts/{alert['number']}/instances"] = [[alert["most_recent_instance"]]]
+        pages["code-scanning/alerts/6/instances"].append([mixed])
+        api.pages.side_effect = lambda path, **_: iter(pages[path])
+        self.assertEqual(self.run_settlement(api), (0, ""))
+        dismiss = {"state": "dismissed", "dismissed_reason": "false positive",
+                   "dismissed_comment": "A maintainer checked this version."}
+        self.assertEqual([call.args for call in api.patch.call_args_list], [
+            ("code-scanning/alerts/1", dismiss), ("code-scanning/alerts/4", dismiss),
+        ])
+        self.assertEqual(api.mock_calls[-1].args[0], f"statuses/{HEAD}")
+
+    def test_fixed_replaces_the_merged_pulls_whole_alert_category_without_a_status(self):
+        api, _ = self.settlement_api()
+        merged = api.get.return_value | {"state": "closed", "merged": True}
+        api.get.side_effect = [merged, merged, {"processing_status": "complete"}]
+        api.post.return_value = {"id": "a" * 36}
+        self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER="fixed"), (0, ""))
+        api.post.assert_called_once()
+        path, upload = api.post.call_args.args
+        self.assertEqual((path, upload["commit_sha"], upload["ref"]), ("code-scanning/sarifs", BASE, "refs/heads/main"))
+        [run] = json.loads(gzip.decompress(base64.b64decode(upload["sarif"])))["runs"]
+        self.assertEqual(run["tool"]["driver"]["name"], "cbom AI review")
+        self.assertEqual(run["automationDetails"]["id"], "cbom-ai-review/7/")
+        self.assertEqual(run["results"], [])
+        api.pages.assert_not_called()
+        api.patch.assert_not_called()
+
+    def test_fixed_refuses_unmerged_or_different_heads(self):
+        for state, merged, head in (("open", False, HEAD), ("closed", False, HEAD), ("closed", True, BASE)):
+            with self.subTest(state=state, merged=merged, head=head):
+                api, _ = self.settlement_api()
+                pull = api.get.return_value
+                api.get.return_value = pull | {"state": state, "merged": merged, "head": pull["head"] | {"sha": head}}
+                self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER="fixed"),
+                                 (1, "The AI review could not be settled.\n"))
+                api.post.assert_not_called()
+                api.patch.assert_not_called()
+
+    def test_settlement_rechecks_the_pull_before_any_write(self):
+        for change in ({"head": PULL["head"] | {"sha": BASE}}, {"base": PULL["base"] | {"sha": HEAD}},
+                       {"state": "closed"}):
+            with self.subTest(change=change):
+                api, finished = self.settlement_api()
+                original = api.get.return_value
+                api.get.side_effect = [original, original | change]
+                alert = self.alert(1)
+                pages = {f"commits/{HEAD}/statuses": [[finished]], "code-scanning/alerts": [[alert]],
+                         "code-scanning/alerts/1/instances": [[alert["most_recent_instance"]]]}
+                api.pages.side_effect = lambda path, **_: iter(pages[path])
+                self.assertEqual(self.run_settlement(api), (1, "The AI review could not be settled.\n"))
+                api.post.assert_not_called()
+                api.patch.assert_not_called()
+
+    def test_settled_status_stops_new_reviews_and_late_status_writes(self):
+        api, finished = self.settlement_api()
+        api.post.side_effect = lambda _, status: finished.update(status)
+        self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER="tracked"), (0, ""))
+        api.post.reset_mock()
+        target = review.identity(PULL)
+        env = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "oyzuai/cbom",
+               "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "EXPECTED_HEAD": HEAD,
+               "EXPECTED_PULL": "7", "EXPECTED_SCOPE": review.review_scope(target), "RESERVED": "true"}
+        for event in ("workflow_run", "workflow_dispatch"):
+            with (patch.dict(os.environ, env | {"GITHUB_EVENT_NAME": event}, clear=True),
+                  patch.object(review, "resolve", return_value=PULL), patch.object(review, "output") as output,
+                  patch.object(review, "reservation_history") as history):
+                review.prepare(api, None)
+                self.assertEqual(output.call_args.kwargs, {"duplicate": "true"})
+                history.assert_not_called()
+        api.run_artifact.return_value = None
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            summary = folder / "summary.md"
+            for current in (target, None):
+                with (patch.dict(os.environ, env | {"GITHUB_STEP_SUMMARY": str(summary)}, clear=True),
+                      patch.object(review, "matched_target", return_value=current)):
+                    review.publish(api, folder)
+                api.post.assert_not_called()
+                self.assertFalse(summary.exists())
+
+    def test_settle_and_say_use_the_same_status_queue(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        settle = workflows / "ai-review-settle.yml"
+        self.assertTrue(settle.is_file(), "The settlement workflow is missing.")
+        settle_job = settle.read_text(encoding="utf-8").split("\n  settle:\n")[1]
+        say_job = (workflows / "ai-review.yml").read_text(encoding="utf-8").split("\n  say:\n")[1]
+        for job in (settle_job, say_job):
+            self.assertIn("\n    concurrency:\n      group: fork-ai-review-status\n      queue: max\n", job)
+
+    def test_answered_reviews_use_the_same_public_delivery_steps(self):
+        target = review.identity(PULL)
+        env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": BASE}
+        calls = []
+        for count in (0, 1):
+            api = Mock()
+            rows = FINDINGS["findings"][:count]
+            api.run_artifact.return_value = {"target": target, "public": review.classify(self.payload(), rows)[0],
+                                             "sealed": "sealed" if count else None}
+            api.post.return_value = {"id": "a" * 36}
+            api.get.return_value = {"processing_status": "complete"}
+            log = StringIO()
+            with (TemporaryDirectory() as scratch, patch.dict(os.environ, env, clear=True),
+                  patch.object(review, "matched_target", return_value=target),
+                  patch.object(review, "recipient", return_value=(b"test key", b"test certificate")),
+                  patch.object(review, "unseal", return_value={"target": target, "findings": rows}),
+                  redirect_stdout(log), redirect_stderr(log)):
+                review.deliver_private(api, Path(scratch))
+            self.assertEqual(log.getvalue(), "")
+            calls.append([(call[0], call.args[0]) for call in api.mock_calls])
+        self.assertEqual(calls[0], calls[1])
+
+    def test_show_refuses_a_head_outside_the_pull_before_reading_alerts(self):
+        api, _ = self.settlement_api()
+        api.pages.side_effect = lambda path: iter([[{"sha": "3" * 40}]]) if path == "pulls/7/commits" else self.fail(path)
+        self.assertEqual(self.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
+                                            REQUESTED_HEAD=BASE, REQUESTED_CERTIFICATE="unused"),
+                         (1, "The AI review alerts could not be shown.\n"))
+        api.pages.assert_called_once_with("pulls/7/commits")
+        api.post.assert_not_called()
+        api.patch.assert_not_called()
+
 
 class PrivateTransport(unittest.TestCase):
     def test_one_use_envelope_on_the_runner(self):
@@ -549,10 +803,142 @@ class PrivateTransport(unittest.TestCase):
         details = {"private": "One private finding."}
         sealed = transport.seal(details, certificate.decode("ascii"))
         self.assertNotIn(b"One private finding.", base64.b64decode(sealed))
+        algorithms = transport.openssl(["cms", "-cmsout", "-print", "-inform", "DER"], base64.b64decode(sealed))
+        self.assertIn(b"rsaesOaep", algorithms)
+        self.assertIn(b"sha256", algorithms)
+        self.assertIn(b"aes-256-gcm", algorithms)
         self.assertEqual(transport.unseal(sealed, key), details)
         other_key, _ = transport.recipient()
         with self.assertRaises(subprocess.CalledProcessError):
             transport.unseal(sealed, other_key)
+
+    def test_shown_alerts_use_fixed_length_and_only_return_matching_text(self):
+        import read_alerts
+
+        with TemporaryDirectory() as scratch:
+            key, certificate = transport.recipient(Path(scratch))
+            name, sentence = "n" * 4096, "𝄞" * 4095 + "\n"
+            lengths = []
+            for count in (0, 1, 20):
+                with self.subTest(count=count):
+                    tests = Pipeline()
+                    api, _ = tests.settlement_api()
+                    api.get.return_value = api.get.return_value | {"state": "closed"}
+                    titles = [f"Alert {i} ::notice::\n{name}\n{sentence}" for i in range(count)]
+                    matching = [tests.alert(i + 1, head=BASE, text=content) for i, content in enumerate(titles)]
+                    other = [tests.alert(31), tests.alert(32, "cbom-ai-review/70", head=BASE),
+                             tests.alert(33, tool="another tool", head=BASE), tests.alert(34, state="fixed", head=BASE)]
+                    pages = {"pulls/7/commits": [[{"sha": HEAD}], [{"sha": BASE}]],
+                             "code-scanning/alerts": [other + matching[:1], matching[1:]]}
+                    api.pages.side_effect = lambda path, **_: iter(pages[path])
+                    encoded = certificate.decode("ascii") if count == 1 else base64.b64encode(certificate).decode("ascii")
+                    status, log = tests.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
+                                                       REQUESTED_HEAD=BASE, REQUESTED_CERTIFICATE=encoded)
+                    self.assertEqual(status, 0)
+                    self.assertNotIn("::notice::", log)
+                    lines = log.splitlines()
+                    self.assertTrue(all(len(line) == 76 for line in lines[1:-2]))
+                    lengths.append(len(log.encode("ascii")))
+                    timed = "".join("2026-12-27T15:00:00.0000000Z " + line + "\n" for line in lines)
+                    result = read_alerts.open_log(timed, key, 7, BASE)
+                    self.assertEqual(result, {"version": 1, "pull": 7, "head": BASE,
+                                              "alerts": [alert["most_recent_instance"]["message"]["text"]
+                                                         for alert in matching]})
+                    api.post.assert_not_called()
+                    api.patch.assert_not_called()
+            self.assertEqual(lengths, [lengths[0]] * 3)
+
+    def test_show_refuses_invalid_certificates_and_oversize_answers_without_logging_details(self):
+        tests = Pipeline()
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            wrong_key = folder / "wrong.key"
+            wrong_cert = folder / "wrong.pem"
+            transport.openssl(["req", "-new", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
+                               "-subj", "/CN=test", "-keyout", str(wrong_key), "-out", str(wrong_cert)])
+            for cert in ("bad certificate", base64.b64encode(b"x" * 4097).decode("ascii"),
+                         wrong_cert.read_text(encoding="ascii"), "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                         "-----END CERTIFICATE-----\n"):
+                with self.subTest(length=len(cert)):
+                    api, _ = tests.settlement_api()
+                    self.assertEqual(tests.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
+                                                          REQUESTED_CERTIFICATE=cert),
+                                     (1, "The AI review alerts could not be shown.\n"))
+                    api.pages.assert_not_called()
+            _, certificate = transport.recipient(folder)
+            api, _ = tests.settlement_api()
+            api.pages.side_effect = lambda path, **_: iter([[tests.alert(1, text="𝄞" * 200_000)]])
+            for failure in (None, RuntimeError("::notice:: private API error")):
+                with self.subTest(api_failure=failure is not None):
+                    if failure:
+                        api.pages.side_effect = failure
+                    self.assertEqual(tests.run_settlement(api, stage="show", REQUESTED_ANSWER="show",
+                                                          REQUESTED_CERTIFICATE=certificate.decode("ascii")),
+                                     (1, "The AI review alerts could not be shown.\n"))
+
+    def test_reader_rejects_tampering_duplicates_and_a_different_target(self):
+        import read_alerts
+
+        with TemporaryDirectory() as scratch:
+            key, certificate = transport.recipient(Path(scratch))
+            text = "One private synthetic alert."
+            log = transport.alert_log(7, HEAD, [text], certificate)
+            lines = log.splitlines()
+            row = len(lines) // 2
+            lines[row] = ("B" if lines[row].startswith("A") else "A") + lines[row][1:]
+            for invalid, pull, head in (("\n".join(lines), 7, HEAD), (log + log, 7, HEAD), ("", 7, HEAD),
+                                        (log, 7, BASE), (log, 8, HEAD)):
+                with self.assertRaises((ValueError, guard.Problem, subprocess.CalledProcessError)):
+                    read_alerts.open_log(invalid, key, pull, head)
+            with patch.object(read_alerts, "unseal_bytes", return_value=b'{"version":2,"pull":7,"head":"x","alerts":[]}'):
+                with self.assertRaises((ValueError, guard.Problem)):
+                    read_alerts.open_log(log, key, 7, HEAD)
+
+    def test_reader_uses_the_dispatched_run_and_removes_keys_even_on_failure(self):
+        import read_alerts
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                keys = []
+                dispatched = []
+
+                def make_pair(folder):
+                    key, certificate = transport.recipient(folder)
+                    self.assertTrue(key.is_file())
+                    keys.append(key)
+                    return key, certificate
+
+                def github(path, data=None):
+                    if path == "actions/workflows/ai-review-settle.yml/dispatches":
+                        self.assertEqual(data["ref"], "main")
+                        self.assertIs(data["return_run_details"], True)
+                        self.assertEqual(set(data["inputs"]), {"pull", "head", "answer", "certificate"})
+                        self.assertEqual((data["inputs"]["pull"], data["inputs"]["head"], data["inputs"]["answer"]),
+                                         ("7", HEAD, "show"))
+                        dispatched.append(base64.b64decode(data["inputs"]["certificate"]))
+                        return b'{"workflow_run_id":42}'
+                    if path == "actions/runs/42":
+                        return b'{"id":42,"status":"completed","conclusion":"success"}'
+                    if path == "actions/runs/42/attempts/1/jobs?per_page=100":
+                        return b'{"jobs":[{"id":65,"run_id":42,"name":"Show AI review alerts","conclusion":"success"}]}'
+                    if path == "actions/jobs/65/logs":
+                        if fail:
+                            raise guard.Problem("Private error.")
+                        return transport.alert_log(7, HEAD, ["::notice::\n\x1b"], dispatched[0]).encode("ascii")
+                    self.fail(path)
+
+                with patch.object(read_alerts, "gh_api", side_effect=github), patch.object(read_alerts, "recipient", make_pair):
+                    output = StringIO()
+                    with redirect_stdout(output), redirect_stderr(output):
+                        result = read_alerts.main(["--pull", "7", "--head", HEAD])
+                if fail:
+                    self.assertEqual((result, output.getvalue()), (1, "Could not read the AI review alerts.\n"))
+                else:
+                    self.assertEqual(result, 0)
+                    self.assertEqual(json.loads(output.getvalue())["alerts"], ["::notice::\n\x1b"])
+                    self.assertNotIn("\x1b", output.getvalue())
+                [key] = keys
+                self.assertFalse(key.parent.exists())
 
 
 if __name__ == "__main__":
