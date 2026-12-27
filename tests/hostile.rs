@@ -159,6 +159,163 @@ OpenSSL::HMAC.hexdigest('SHA256', ::Kernel.rand(1..10).to_s, 'data')
     }
 }
 
+fn generator_examples(path: &str, setup: &str, cases: &[(&str, bool)]) {
+    for &(code, expected) in cases {
+        let source = format!("{setup}\n{code}\n");
+        let answer = scan(path, source.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["generator_for_secrets"] == false);
+        assert_eq!(found, expected, "{path}: {code}: {answer}");
+        assert_eq!(state(&answer), "covered", "{path}: {code}: {answer}");
+    }
+}
+
+#[test]
+fn python_follows_generator_values_through_formatting_and_join() {
+    let setup = "import random as draws\nimport secrets\nfrom random import SystemRandom as Random\nletters = 'abcdef'\nn = 6\nengine = draws.Random()\nstrong = Random()";
+    let expressions = [
+        "draws.random()",
+        "draws.randrange(100, 999)",
+        "engine.getrandbits(32)",
+        "draws.randbytes(12)",
+        "engine.choice(letters)",
+        "draws.choices(letters, k=n)",
+        "engine.sample(letters, n)",
+        "''.join(draws.choice(letters) for _ in range(n))",
+        "''.join(draws.choices(letters, k=n))",
+        "str(draws.randint(0, 9))",
+        "f'{draws.randrange(100, 999)}'",
+        "'P%s' % engine.choice(letters)",
+        "'P{}'.format(engine.choice(letters))",
+    ];
+    for expression in expressions {
+        let planted = format!("temporary_password = {expression}");
+        let clean = format!("page_token = {expression}");
+        generator_examples("ticket.py", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples(
+        "ticket.py",
+        setup,
+        &[
+            ("api_key = strong.getrandbits(32)", false),
+            ("new_password = draws.SystemRandom().choice(letters)", false),
+            (
+                "csrf_token = f'{draws.randrange(100, 999)}{secrets.token_hex(8)}'",
+                false,
+            ),
+            (
+                "otp_code = '{}{}'.format(draws.randrange(100, 999), strong.getrandbits(24))",
+                false,
+            ),
+            (
+                "token = parser.next_word()\nretry_delay = draws.random()",
+                false,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn javascript_follows_generator_values_through_text_and_numeric_operations() {
+    let setup = "const letters = 'abcdef';";
+    let expressions = [
+        "Math.random().toString(36).slice(2)",
+        "Math.random().toString(36).substring(2)",
+        "Math.random().toString(36).substr(2)",
+        "Math.random().toString(36).padStart(12, '0')",
+        "Math.random().toString(36).padEnd(12, '0')",
+        "Math.random().toString(36).toUpperCase()",
+        "Math.random().toString(36).toLowerCase()",
+        "Math.random().toString(36).replace(/^0\\./, '')",
+        "String(Math.random())",
+        "Number(Math.random())",
+        "parseInt(Math.random().toString(36).slice(2), 36)",
+        "`P${Math.random()}`",
+        "'P' + Math.random()",
+        "Math.floor(100000 + Math.random() * 900000)",
+        "Math.trunc(100000 + Math.random() * 900000)",
+        "letters[Math.floor(Math.random() * letters.length)]",
+        "letters.charAt(Math.floor(Math.random() * letters.length))",
+    ];
+    for expression in expressions {
+        let planted = format!("const verificationToken = {expression};");
+        let clean = format!("const cacheToken = {expression};");
+        generator_examples("ticket.ts", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples("ticket.js", setup, &[
+        ("let inviteToken = ''; for (let i = 0; i < 12; i++) { inviteToken += letters[Math.floor(Math.random() * letters.length)]; }", true),
+        ("let cancelToken = ''; for (let i = 0; i < 12; i++) { cancelToken += letters.charAt(Math.floor(Math.random() * letters.length)); }", false),
+        ("const csrftoken = `${Math.random()}${crypto.getRandomValues(new Uint32Array(1))[0]}`;", false),
+        ("let apiToken = ''; apiToken += Math.random(); apiToken += crypto.randomUUID();", false),
+        ("const colour = Math.random().toString(16).slice(2); const requestId = String(Math.random()); const nextToken = parser.next();", false),
+    ]);
+}
+
+#[test]
+fn php_follows_generator_values_through_text_operations() {
+    let setup = "<?php $letters = 'abcdef'; $n = 5;";
+    let expressions = [
+        "md5((string) mt_rand())",
+        "sha1((string) mt_rand())",
+        "hash('sha256', (string) rand())",
+        "substr((string) rand(), 2)",
+        "str_pad((string) mt_rand(), 12, '0')",
+        "strval(mt_rand())",
+        "dechex(mt_rand())",
+        "base64_encode((string) mt_rand())",
+        "uniqid((string) rand())",
+        "'p' . mt_rand()",
+    ];
+    for expression in expressions {
+        let planted = format!("$temporaryPassword = {expression};");
+        let clean = format!("$requestId = {expression};");
+        generator_examples("ticket.php", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples("ticket.php", setup, &[
+        ("$inviteToken = ''; for ($i = 0; $i < 12; $i++) { $inviteToken .= $letters[mt_rand(0, $n)]; }", true),
+        ("$nextToken = ''; for ($i = 0; $i < 12; $i++) { $nextToken .= $letters[mt_rand(0, $n)]; }", false),
+        ("$api_key = base64_encode(mt_rand() . random_bytes(16));", false),
+        ("$jwtSecret = ''; $jwtSecret .= rand(); $jwtSecret .= random_bytes(16);", false),
+    ]);
+}
+
+#[test]
+fn ruby_follows_generator_values_through_text_operations() {
+    let setup = "require 'securerandom'\nletters = ['a', 'b', 'c']";
+    for expression in [
+        "rand(1000).to_s",
+        "rand(1000).to_s(36)",
+        "rand(1000).to_s(36).rjust(10, '0')",
+        "\"P#{rand(1000)}\"",
+    ] {
+        let planted = format!("temp_password = {expression}");
+        let clean = format!("cache_token = {expression}");
+        generator_examples("ticket.rb", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples(
+        "ticket.rb",
+        setup,
+        &[
+            ("api_token = letters.sample(random: SecureRandom)", false),
+            (
+                "new_password = letters.shuffle(random: SecureRandom).join",
+                false,
+            ),
+            (
+                "password_salt = \"#{rand(1000)}#{SecureRandom.hex(4)}\"",
+                false,
+            ),
+            (
+                "rows = letters.sample\ndeck = letters.shuffle\ntoken = parser.next_word",
+                false,
+            ),
+        ],
+    );
+}
+
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut artifact = b"Cr24\x03\0\0\0".to_vec();
     artifact.extend((header.len() as u32).to_le_bytes());
