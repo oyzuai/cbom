@@ -988,10 +988,60 @@ fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
         .iter()
         .flat_map(|finding| finding["occurrences"].as_array().unwrap())
         .map(|place| place["caller"].as_str().unwrap())
+        .filter(|caller| caller.starts_with("Planted.Own"))
         .collect();
     let of = ["", "+Digest", "+Md5", "+Password", "+Sha512", "+Zip"];
     let of = of.map(|name| format!("Planted.Own{name}"));
     assert_eq!(callers, of.iter().map(String::as_str).collect());
+}
+
+#[test]
+fn csharp_code_that_derives_a_key_is_known_by_its_name() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(text.as_bytes(), "Derives.cs", all, Limits::default())
+    };
+    let source = include_str!("corpus/src/dotnet/own/Derives.cs");
+    let line = |text| source.lines().position(|line| line.contains(text)).unwrap() as u64 + 1;
+    let (mac, digest) = (line("new HMACSHA256"), line("SHA256.Create"));
+    let expected = [
+        (mac, "HKDF"),
+        (mac, "HMAC-SHA-256"),
+        (digest, "ConcatKDF"),
+        (digest, "SHA-256"),
+    ];
+    let expected = expected.map(|(line, name)| (line, name.to_owned())).into();
+    assert_eq!(found_by_line(&read(source)), expected);
+    let names = |answer: &Value| -> BTreeSet<String> {
+        let all = findings(answer).iter();
+        let derives = all.filter(|of| of.to_string().contains("the code of"));
+        derives.map(|of| text(&of["name"]).to_owned()).collect()
+    };
+    assert_eq!(
+        names(&scan("own.dll", false)),
+        ["ConcatKDF", "HKDF"].map(str::to_owned).into()
+    );
+    for (body, derives) in [
+        ("class Hkdf { byte[] A(HMAC h, byte[] k) { return h.ComputeHash(k); } }", "HKDF"),
+        ("class Hkdf { class Step { byte[] A(byte[] k) => SHA256.HashData(k); } }", "HKDF"),
+        ("class A { byte[] B(byte[] k) { byte[] HkdfExpand(byte[] i) { return \
+          HMACSHA256.HashData(k, i); } return HkdfExpand(k); } }", "HKDF"),
+        ("class A { byte[] Extract(byte[] k) => HMACSHA256.HashData(k, k); byte[] Expand(byte[] k)\
+          => HMACSHA256.HashData(k, k); }", "HKDF"),
+        // .NET does these.
+        ("class Hkdf { byte[] A(byte[] k) => HKDF.DeriveKey(HashAlgorithmName.SHA256,\
+          SHA256.HashData(k), 32); }", ""),
+        ("class A { byte[] GetHkdfInfo(byte[] k) => SHA256.HashData(k); }", ""),
+        ("class A { byte[] Extract(byte[] k) => SHA256.HashData(k); void Expand() {} }", ""),
+        ("class Hkdf { bool A(byte[] k) => CryptographicOperations.FixedTimeEquals(k, k); }", ""),
+        ("class Hkdf { int a; } class B { byte[] A(byte[] k) => SHA256.HashData(k); }", ""),
+        ("namespace Hkdf { class Tool { byte[] A(byte[] k) => SHA256.HashData(k); } }", ""),
+    ] {
+        let answer = read(&format!("using System.Security.Cryptography; {body}"));
+        let expected = derives.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(names(&answer), expected, "{body}");
+    }
 }
 
 const RUNS: &str = "runs a command that is only known when it runs";

@@ -1482,7 +1482,8 @@ impl<'p> Program<'p> {
 
     fn of_class(&mut self, module: u32, class: u32, name: Sym, made: bool) -> Vec<Term> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        // In order, since not all of it may fit.
+        let mut seen = BTreeSet::new();
         let mut open = false;
         let mut next = vec![(module, class, true)];
         while let Some((module, class, up)) = next.pop() {

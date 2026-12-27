@@ -436,6 +436,27 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
 }
 
 #[test]
+fn python_functions_that_all_call_each_other_are_cheap() {
+    // Each is named after a key derivation, and calls helpers that call all others.
+    let calls: String = (0..700).map(|n| format!(" a{n}()\n")).collect();
+    let mut program = String::from("import hashlib\n");
+    for number in 0..700 {
+        program += &format!("def a{number}():\n hashlib.md5()\n{calls}");
+        program += &format!("def hkdf{number}():\n{calls}");
+    }
+    is_cheap("calls.py", program.as_bytes());
+    // One within the other, by turns.
+    let names = ["hkdf", "pbkdf2", "x"];
+    let mut nested = String::from("import hashlib\n");
+    for (depth, name) in names.iter().cycle().take(90).enumerate() {
+        nested += &format!("{}class {name}{depth}:\n", " ".repeat(depth));
+    }
+    let end = " ".repeat(90);
+    nested += &format!("{end}hashlib.md5()\n").repeat(100_000);
+    is_cheap("nested.py", nested.as_bytes());
+}
+
+#[test]
 fn python_files_in_deep_folders_are_cheap() {
     let deep = |number: usize| format!("{}m{number}.py", "a/".repeat(2_000));
     let files: Vec<_> = (0..4_000)
@@ -3124,6 +3145,13 @@ fn csharp_source_is_read_as_csharp_reads_it() {
     for (text, names) in [
         ("MD5.Create();", &["MD5"][..]),
         ("var h = MD5.HashData(d);", &["MD5"]),
+        // Each of these ends a line, and the comment with it.
+        ("// a\rMD5.Create();\r", &["MD5"]),
+        ("// a\u{85}MD5.Create();\n", &["MD5"]),
+        ("// a\u{2028}MD5.Create();\n", &["MD5"]),
+        ("// a\u{2029}MD5.Create();\n", &["MD5"]),
+        ("// a\u{b}MD5.Create();\n", &[]),
+        ("\r#if true\rMD5.Create();\r#endif\r", &["MD5"]),
         ("System.Security.Cryptography.MD5.HashData(d);", &["MD5"]),
         ("global::System.Security.Cryptography.MD5 . HashData ( d ) ;", &["MD5"]),
         ("// MD5.Create();\n/* MD5.Create(); */ var a = \"MD5.Create()\";", &[]),
@@ -3641,6 +3669,9 @@ fn csharp_source_is_read_in_other_encodings() {
     for bytes in [text.as_bytes(), marked.as_bytes(), &latin, &little, &big] {
         assert_eq!(used(&read(bytes)), ["MD5"], "{:?}", &bytes[..8]);
     }
+    // `é…`, which is one line in the encoding of Windows.
+    let windows = b"using System.Security.Cryptography; class A { // \xe9\x85 MD5.Create();\n }";
+    assert_eq!(used(&read(windows)), [""; 0]);
 }
 
 #[test]
@@ -3710,6 +3741,25 @@ fn csharp_syntax_that_never_ends_does() {
         (
             "query.cs",
             value(&("from a in b ".repeat(200_000) + "select a")),
+        ),
+        // Ways to derive a key within each other, and very many of them.
+        (
+            "within.cs",
+            format!(
+                "{using} {}",
+                (0..100).map(|at| format!("class Hkdf{at} {{ ")).collect::<String>()
+            ) + &(0..50_000)
+                .map(|at| format!("byte[] Hkdf{at}(byte[] a) => SHA256.HashData(a); "))
+                .collect::<String>()
+                + &"}".repeat(100),
+        ),
+        (
+            "local.cs",
+            body(
+                &(0..50_000)
+                    .map(|at| format!("byte[] Hkdf{at}() => SHA256.HashData(d); "))
+                    .collect::<String>(),
+            ),
         ),
         // Commands that are made of each other, or are started very often.
         (

@@ -16,20 +16,21 @@ const NAMES: &[(&str, &str)] = &[
     ("sp800108", "SP800-108"),
     ("x963kdf", "ANSI X9.63 KDF"),
 ];
-/// `getHkdfInfo` and `isPbkdf2` only tell something about it, or ask for it.
+/// `getHkdfInfo`, `IsPbkdf2` and `test_hkdf` only tell something about it, or ask for it.
 const ASKS: &[&str] = &[
     "check", "create", "get", "has", "is", "new", "set", "supports", "test", "with",
 ];
 /// These only hand it out or try it.
-const BESIDE: &[&str] = &["Factory", "Provider", "Test", "Tests"];
+const BESIDE: &[&str] = &["Factory", "Provider", "Test", "Tests", "_test"];
 /// Longer names are not looked at.
 const MAX_NAME: usize = 128;
 
 /// Those that a class or function is named after.
 pub(super) fn named(name: &str) -> impl Iterator<Item = &'static str> {
     let asks = ASKS.iter().any(|word| {
-        let rest = name.strip_prefix(word);
-        rest.is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_uppercase()))
+        let (start, rest) = name.split_at_checked(word.len()).unwrap_or_default();
+        let is_word = start.eq_ignore_ascii_case(word) && start[1..] == word[1..];
+        is_word && rest.starts_with(|first: char| first.is_ascii_uppercase() || first == '_')
     });
     let is_beside = BESIDE.iter().any(|word| name.ends_with(word));
     let name = match asks || is_beside || name.len() > MAX_NAME {
@@ -61,8 +62,8 @@ fn is_scrypt(name: &str) -> bool {
 pub(super) fn of_steps<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'static str> {
     let (mut extracts, mut expands) = (false, false);
     for name in names {
-        extracts |= name == "extract";
-        expands |= name == "expand";
+        extracts |= matches!(name, "extract" | "Extract");
+        expands |= matches!(name, "expand" | "Expand");
     }
     (extracts && expands).then_some("HKDF")
 }
@@ -93,6 +94,10 @@ fn a_name_says_which_key_derivation_it_is() {
         ("descrypt", ""),
         ("getHkdfInfo", ""),
         ("isPBKDF2", ""),
+        ("IsPBKDF2", ""),
+        ("test_hkdf", ""),
+        ("hkdf_test", ""),
+        ("", ""),
         ("supportsHkdf", ""),
         ("HkdfProvider", ""),
         ("issuer", ""),
