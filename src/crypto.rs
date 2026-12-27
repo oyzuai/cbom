@@ -691,7 +691,17 @@ impl Detector for Cryptography {
         if is_text {
             self.text(file.path);
         }
+        let extension = material::extension::format(file)
+            .map(|signature| material::extension::read(self, file, signature));
+        if extension.is_some() {
+            file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+        }
         let marks = material::embedded(self, file, is_text);
+        if let Some(read) = extension {
+            read?;
+            self.read += 1;
+            return Ok(());
+        }
         match kind {
             Kind::Go => {
                 if let Err(why) = go::read(self, file) {
