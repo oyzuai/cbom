@@ -40,6 +40,75 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Algorithm strength and identifiers
+
+CycloneDX puts published strengths in `algorithmProperties` and a matching object
+identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
+`properties`. Results still have level `note`.
+
+`classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
+For AES it describes key search against the underlying cipher. The field is absent
+when the needed size or a published value is unavailable. For example, a DSA or
+finite-field DH modulus alone does not specify the subgroup size used in NIST's table.
+An explicitly configured FFDHE group identifies the full parameter set. Its level
+uses the upper end of NIST's supported range. RSA uses NIST's estimates for the
+identified modulus. [NIST SP 800-56A Rev. 3, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3)
+and [NIST SP 800-56B Rev. 2, Table 2](https://doi.org/10.6028/NIST.SP.800-56Br2).
+
+DES has a 56-bit key. Triple DES has no classical level with either keying option.
+Both options are below the first NIST quantum category.
+[FIPS 46-3, §3 and p. 16](https://csrc.nist.gov/CSRC/media/Publications/fips/46/3/archive/1999-10-25/documents/fips46-3.pdf) and
+[NIST SP 800-57 Part 1, Tables 2 and 3](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
+
+`nistQuantumSecurityLevel` is the published NIST category or reference level. RSA,
+DSA, finite-field DH and elliptic-curve algorithms get `0` even if the size is
+unknown. A published bound below the AES-128 key-search benchmark also gets `0`.
+SHA-1, for example, has a quantum level of `0` and its classical level is absent
+because NIST gives an upper bound for collisions. A post-quantum family name alone
+leaves the category open when the standard assigns it by parameter set.
+[NIST call for proposals, §4.A.5](https://csrc.nist.gov/CSRC/media/Projects/Post-Quantum-Cryptography/documents/call-for-proposals-final-dec-2016.pdf)
+and [FIPS 202, Table 4](https://doi.org/10.6028/NIST.FIPS.202).
+
+Some findings have no published value at the precision shown.
+
+| Finding | Why a level is absent |
+| --- | --- |
+| 3DES | It encrypts blocks of 64 bits. The published strength holds only for a limited number of blocks under one key, which the finding lacks. The quantum level is `0`. [NIST SP 800-67 Rev. 2, §3.3](https://doi.org/10.6028/NIST.SP.800-67r2). |
+| RC2 | The finding lacks the effective key length. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 2268, §2](https://www.rfc-editor.org/rfc/rfc2268.html#section-2) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
+| RC4 | The generic finding gives no comparable strength in bits. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 7465, §1](https://www.rfc-editor.org/rfc/rfc7465.html#section-1) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
+| SHAKE128 or SHAKE256 | Collision strength depends on the requested output length, which the finding lacks. [FIPS 202, Table 4](https://doi.org/10.6028/NIST.FIPS.202). |
+| BLAKE2b or BLAKE2s without a digest size | The registered variants have different strengths. A finding of BLAKE2b-256, for example, has a classical level of 128 and its own OID. [RFC 7693, §4](https://www.rfc-editor.org/rfc/rfc7693.html#section-4). |
+| ChaCha20 | The RFC gives a classical strength of 256 bits. It assigns no NIST quantum category. [RFC 8439, §4](https://www.rfc-editor.org/rfc/rfc8439.html#section-4). |
+
+An OID is written when the finding selects the registered variant. AES-GCM without
+a key size and AES-CFB with an unspecified feedback width have no OID.
+A named EC domain parameter can have a curve OID. For an
+ECDSA finding, the curve alone does not identify a signature scheme with its hash.
+These fields record published facts about the finding. They leave the choice of
+algorithms to the reader.
+[NIST algorithm registry](https://csrc.nist.gov/projects/computer-security-objects-register/algorithm-registration),
+[SEC 2, §A.2](https://www.secg.org/sec2-v2.pdf), [RFC 5480, §2](https://www.rfc-editor.org/rfc/rfc5480.html#section-2).
+
+For example, these are the `cryptoProperties` of an AES-128-GCM finding.
+
+```json
+{
+  "assetType": "algorithm",
+  "algorithmProperties": {
+    "algorithmFamily": "AES",
+    "primitive": "ae",
+    "parameterSetIdentifier": "128",
+    "mode": "gcm",
+    "classicalSecurityLevel": 128,
+    "nistQuantumSecurityLevel": 1
+  },
+  "oid": "2.16.840.1.101.3.4.1.6"
+}
+```
+
+The CycloneDX serial number includes the published levels and OIDs. A different
+value changes the serial number used by BOM-Link.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what
