@@ -493,7 +493,9 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             "option" => {
-                if parts.get(1).is_some_and(|part| part.is("infer"))
+                if parts
+                    .get(1)
+                    .is_some_and(|part| part.is("infer") || part.is("explicit"))
                     && parts.get(2).is_some_and(|part| part.is("off"))
                 {
                     self.gap.get_or_insert(OTHER);

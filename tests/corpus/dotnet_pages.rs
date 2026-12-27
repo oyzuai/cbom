@@ -72,6 +72,12 @@ fn dotnet_source_names_the_parts_it_cannot_read() {
             "partial",
         ),
         (
+            "default-member.vb",
+            "Option Strict Off\nModule M\nSub F(x As Object)\nCall x()\nEnd Sub\nEnd Module",
+            "late-bound",
+            "partial",
+        ),
+        (
             "later.fs",
             "module Later\nlet value = 1",
             "F#",

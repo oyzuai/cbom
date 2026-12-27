@@ -377,10 +377,10 @@ fn read_basic_project(
                         root.push_str(text.trim());
                     }
                 }
-                if elements
-                    .last()
-                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("OptionInfer"))
-                    && text.trim().eq_ignore_ascii_case("off")
+                if elements.last().is_some_and(|(name, _)| {
+                    name.eq_ignore_ascii_case("OptionInfer")
+                        || name.eq_ignore_ascii_case("OptionExplicit")
+                }) && text.trim().eq_ignore_ascii_case("off")
                 {
                     incomplete = true;
                 }
@@ -3196,6 +3196,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if let Some(local) = self.locals.get(&name).cloned() {
             // `Func<HashAlgorithm> make`
+            self.basic_late(&local.of, "Invoke");
             self.arguments(&[]);
             return Value::of(self.invoked(&local.of));
         }
