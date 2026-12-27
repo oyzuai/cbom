@@ -1,7 +1,10 @@
 //! XML, as far as settings need it: elements, what they have, and text. Nothing
 //! that a document defines for itself is put in, since that can be made endless.
 
-use super::meaning::OPEN;
+use super::{
+    super::algorithms::hash,
+    meaning::{is_open, Reader, BROKEN, CHOSEN, OPEN, TOO_MUCH, UNKNOWN},
+};
 
 pub(super) enum Event<'a> {
     Open {
@@ -17,6 +20,83 @@ pub(super) struct Attribute<'a> {
     pub name: &'a str,
     pub value: String,
     pub line: u32,
+}
+
+/// The Android source resource names the digest of the TLS public key.
+pub(super) fn android_pins(reader: &mut Reader, text: &str) {
+    const MAX_TEXT: usize = 1 << 20;
+    const MAX_DEPTH: usize = 64;
+    static ROOT: [u8; 23] = crate::turned(b"network-security-config");
+    static PIN_SET: [u8; 7] = crate::turned(b"pin-set");
+    static PIN: [u8; 3] = crate::turned(b"pin");
+    static DIGEST: [u8; 6] = crate::turned(b"digest");
+    let (root, pin_set, pin, digest) = (
+        crate::mark(&ROOT),
+        crate::mark(&PIN_SET),
+        crate::mark(&PIN),
+        crate::mark(&DIGEST),
+    );
+    if text.len() > MAX_TEXT || reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let mut xml = Xml::new(text);
+    let mut parents: Vec<&str> = Vec::new();
+    let mut seen_root = false;
+    while let Some(event) = xml.next() {
+        match event {
+            Ok(Event::Open {
+                name,
+                attributes,
+                line,
+            }) => {
+                if parents.is_empty() {
+                    if seen_root || name.as_bytes() != root {
+                        return reader.missed("", line, BROKEN);
+                    }
+                    seen_root = true;
+                }
+                if parents.len() == MAX_DEPTH {
+                    return reader.missed("", line, TOO_MUCH);
+                }
+                if name.as_bytes() == pin {
+                    let mut attributes = attributes
+                        .iter()
+                        .filter(|attr| attr.name.as_bytes() == digest);
+                    match attributes.next().filter(|_| attributes.next().is_none()) {
+                        Some(attr)
+                            if parents
+                                .last()
+                                .is_some_and(|parent| parent.as_bytes() == pin_set)
+                                && attr.value == "SHA-256" =>
+                        {
+                            reader.tls("pin.digest", attr.line);
+                            reader.set(
+                                &[hash("SHA-256").expect("known digest")],
+                                "pin.digest",
+                                attr.line,
+                            );
+                        }
+                        Some(attr) if is_open(&attr.value) || attr.value.starts_with('@') => {
+                            reader.missed("pin.digest", attr.line, CHOSEN);
+                        }
+                        _ => reader.missed("pin.digest", line, UNKNOWN),
+                    }
+                }
+                parents.push(name);
+            }
+            Ok(Event::Close) => {
+                parents.pop();
+            }
+            Ok(Event::Text(_, line)) if parents.is_empty() => {
+                return reader.missed("", line, BROKEN)
+            }
+            Ok(Event::Text(..)) => {}
+            Err(()) => return reader.missed("", xml.line(), BROKEN),
+        }
+    }
+    if !seen_root {
+        reader.missed("", 1, BROKEN);
+    }
 }
 
 /// It ends at the end of the text, or with an error where it isn't XML.

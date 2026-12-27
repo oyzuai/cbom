@@ -23,6 +23,7 @@ mod powershell;
 mod puppet;
 mod recipe;
 mod shell;
+mod signature_names;
 mod sql;
 mod suites;
 mod template;
@@ -74,6 +75,7 @@ pub(super) enum Format {
     Vault,
     /// `name=value` in lines, as Java has them.
     Properties,
+    AndroidPins,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -110,6 +112,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
+    static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
+    if name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG) {
+        return Some(Format::AndroidPins);
+    }
     if bytes.starts_with(VAULT) {
         return Some(Format::Vault);
     }
@@ -545,6 +551,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
+        Format::AndroidPins => xml::android_pins(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),

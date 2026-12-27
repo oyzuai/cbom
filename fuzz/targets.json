@@ -221,6 +221,7 @@
     "names": ["nginx/nginx.conf", "httpd.conf", "haproxy.cfg", "sshd_config", "openssl.cnf",
       ".env", "a.yaml", "a.json", "a.tf", "a.bicep", "a.sh", "Dockerfile", "a.ps1", "a.bat",
       "a.reg", "a.sql", "a.properties", "java.security", "server.xml", "standalone.xml",
+      "network_security_config.xml",
       "jetty.ini", "a.cli", "app.config", "applicationHost.config", "a.pp", "recipes/default.rb",
       "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "templates/a.yaml", ".htpasswd", "my.cnf", "a.txt",
       "envoy.yaml", ".htaccess", "crypto-policies/java.config", "LICENSE"],
@@ -228,6 +229,7 @@
       "tests/corpus/built/*.cnf", "tests/corpus/built/*.cfg", "tests/corpus/built/*.sql",
       "tests/corpus/built/*.sh", "tests/corpus/built/*.json", "tests/corpus/built/*.config",
       "tests/corpus/built/Dockerfile", "tests/corpus/built/sshd_config",
+      "tests/corpus/built/network_security_config.xml", "tests/corpus/built/signature-settings.properties",
       "tests/corpus/built/*-settings.tar.gz", "tests/corpus/built/java-servers.tar.gz",
       "tests/corpus/built/ansible.tar.gz", "tests/corpus/built/azure.tar.gz",
       "tests/corpus/built/chart.tgz", "tests/corpus/built/machines.tar.gz",
@@ -238,7 +240,8 @@
       "openssl enc -aes-256-cbc", "curl -k ", "<?xml version=\"1.0\"?>", "<!ENTITY ",
       "<![CDATA[", "]]>", "&#x41;", "Windows Registry Editor Version 5.00", "CREATE ",
       "PASSWORD(", "pgp_sym_encrypt(", "jdk.tls.disabledAlgorithms=", "HIGH:!aNULL:!MD5",
-      "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe"]
+      "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe",
+      "<network-security-config>", "<pin-set>", "<pin digest=", "SLH-DSA-SHAKE-128s", "LMS_SHA256_M32_H10"]
   },
   {
     "name": "toml",

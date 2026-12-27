@@ -381,7 +381,9 @@ impl Reader<'_, '_> {
                         | "curves"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
+        let signature = !list && super::signature_names::mentions(value);
         if !purpose
+            && !signature
             && (list
                 || !specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
@@ -413,7 +415,9 @@ impl Reader<'_, '_> {
         if !specific_name(value) {
             return;
         }
-        if let Some(algorithms) = names::algorithms(value) {
+        if let Some(Ok(algorithm)) = super::signature_names::lookup(value, shown) {
+            self.set(&[algorithm], shown, line);
+        } else if let Some(algorithms) = names::algorithms(value) {
             self.set(&algorithms, shown, line);
         }
     }
@@ -442,7 +446,11 @@ impl Reader<'_, '_> {
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            if generic || names_any(setting.name) || names_any(value) {
+            if generic
+                || super::signature_names::mentions(value)
+                || names_any(setting.name)
+                || names_any(value)
+            {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
             return;
@@ -483,6 +491,15 @@ impl Reader<'_, '_> {
             tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
             of: setting,
         };
+        if !ignored(setting.name, &low) && !is_name(&low) {
+            if let Some(found) = super::signature_names::lookup(value, setting.shown) {
+                let shown = super::super::name(setting.shown);
+                return match found {
+                    Ok(algorithm) => self.set(&[algorithm], &shown, setting.line),
+                    Err(()) => self.missed(&shown, setting.line, reason(value)),
+                };
+            }
+        }
         if self.by_name(&one) {
             return;
         }

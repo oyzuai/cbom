@@ -19,6 +19,7 @@ and the folder beside it.
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
 | Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
+| Android network settings | Text `network_security_config.xml` |
 | Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
@@ -86,6 +87,25 @@ A list of cipher suites is taken apart: each finding of TLS has the suites, and 
 algorithms in them are findings of their own at the same place. Such a finding has the
 evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
 is the script's `own-call`.
+
+## Signature names and Android pins
+
+YAML, JSON and Java properties share the signature names in
+`settings/signature_names.rs`. SLH-DSA has the twelve FIPS 205 parameter sets,
+with case, hyphens and underscores normalized. The reader recognizes named
+prehash forms and the older SPHINCS+ simple and robust variants as separate
+choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
+Bare `LMS`, `HSS` and `Falcon` need a signature or key setting. An identifiable
+family with an unsupported parameter gives a reason at the setting without
+quoting its value.
+
+An Android text `network_security_config.xml` with a `pin` inside its `pin-set`
+reports SHA-256 over the public key and a TLS finding at the attribute. Reports
+omit the pin value. Cleartext and trust-anchor policy produce no crypto findings.
+An unknown pin digest, a resource reference or malformed XML gives a reason.
+The text reader allows 1 MiB and 64 levels. Compiled Android XML still gives an
+unread reason for the network security resource. The binary reader reads its
+string pool and root but does not resolve element attributes.
 
 ## What isn't known
 
