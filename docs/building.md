@@ -8,11 +8,10 @@ cargo test
 ```
 
 [oyzu](https://oyzu.ai) builds it too, and brings its own Rust. It runs on
-x86-64 only, so on ARM use cargo. Its plugin for Rust is a preview, which it wants to be
-told once:
+x86-64 only, so on ARM use cargo. `oyzu.lock` needs an oyzu newer than 0.4.0, so use
+cargo until that is released.
 
 ```sh
-oyzu config set --global plugins.preview true
 oyzu build         # the program, under dist/
 oyzu build --full  # with the format, lint and tests
 ```
