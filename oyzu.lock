@@ -1,0 +1,231 @@
+format = 1
+environment = []
+tool = []
+
+[[resolved_environment]]
+required_capabilities = ["oyzu:rust:cargo", "oyzu:rust:clippy", "oyzu:rust:llvm-tools-preview", "oyzu:rust:rustc", "oyzu:rust:rustfmt"]
+request_digest = "sha256:efe1e16d9ba464f1419cde3c9f1290f269b627ab9883a2db48d520f2b7d274be"
+roots = ["sha256:2faff7ee8b09854e9916bde231cfae576673f35df9d26030082b0ba18232fdc6", "sha256:3da54397537b70cfca75adf9d4c2ffc7b451a7e96e20a10d4b4ed9d00239ce2e", "sha256:482fb0eea7feae5f659d9225d5149620c17477a1a9f7ce788920d0edddf6a16e", "sha256:4839d149a640c71ef514627e863718e0b4653933a0f9374c7f1bd6a885aeed89", "sha256:6447c7af6e4fd8cc73458618dc5b59da8a0636ef9d58df9e8a8df4e10467c915", "sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112", "sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110", "sha256:a694df30037708db8b136026b4c4aaa5bee40936f00530f687f932b919ac6314", "sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1"]
+
+[resolved_environment.requests]
+"cargo:cargo-llvm-cov" = "0.9.1"
+"cargo:cargo-nextest" = "0.9.146"
+"oyzu:rust" = "1.99.1"
+
+[resolved_environment.native_constraints]
+"oyzu:rust" = ["cargo-msrv:1.99", "rustup-channel:1.99.1"]
+
+[resolution."sha256:2faff7ee8b09854e9916bde231cfae576673f35df9d26030082b0ba18232fdc6"]
+tool = "cargo:cargo-nextest"
+version = "0.9.146"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "windows/amd64/msvc"
+components = []
+
+[resolution."sha256:2faff7ee8b09854e9916bde231cfae576673f35df9d26030082b0ba18232fdc6".inputs.archive]
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-x86_64-pc-windows-msvc.tar.gz"
+digest = "sha256:809b01f2c94d031ab6cf5f4d4a4f477c8f51b69c96ab3cb2fe4db7ecb222d0d3"
+
+[resolution."sha256:3da54397537b70cfca75adf9d4c2ffc7b451a7e96e20a10d4b4ed9d00239ce2e"]
+tool = "cargo:cargo-llvm-cov"
+version = "0.9.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "darwin/amd64/native"
+components = []
+
+[resolution."sha256:3da54397537b70cfca75adf9d4c2ffc7b451a7e96e20a10d4b4ed9d00239ce2e".inputs.archive]
+url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-apple-darwin.tar.gz"
+digest = "sha256:ddf949b82a63017441ea76aa068bdd7e2dde8055f47cd3ef736fdbbd633bc33e"
+
+[resolution."sha256:482fb0eea7feae5f659d9225d5149620c17477a1a9f7ce788920d0edddf6a16e"]
+tool = "cargo:cargo-nextest"
+version = "0.9.146"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "linux/amd64/gnu"
+components = []
+
+[resolution."sha256:482fb0eea7feae5f659d9225d5149620c17477a1a9f7ce788920d0edddf6a16e".inputs.archive]
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-x86_64-unknown-linux-gnu.tar.gz"
+digest = "sha256:682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428"
+
+[resolution."sha256:4839d149a640c71ef514627e863718e0b4653933a0f9374c7f1bd6a885aeed89"]
+tool = "cargo:cargo-llvm-cov"
+version = "0.9.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "windows/amd64/msvc"
+components = []
+
+[resolution."sha256:4839d149a640c71ef514627e863718e0b4653933a0f9374c7f1bd6a885aeed89".inputs.archive]
+url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-pc-windows-msvc.tar.gz"
+digest = "sha256:15eefd5b90fcdd4006b727c6e710d70a61aff509fcd7bb37f9c2a35c4f024948"
+
+[resolution."sha256:6447c7af6e4fd8cc73458618dc5b59da8a0636ef9d58df9e8a8df4e10467c915"]
+tool = "cargo:cargo-llvm-cov"
+version = "0.9.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "linux/amd64/gnu"
+components = []
+
+[resolution."sha256:6447c7af6e4fd8cc73458618dc5b59da8a0636ef9d58df9e8a8df4e10467c915".inputs.archive]
+url = "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz"
+digest = "sha256:b3f68e625481fed9b16444174f3fa5ebcdbde4a1878803a35eabe2dcefcdc41a"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112"]
+tool = "oyzu:rust"
+version = "1.99.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "darwin/amd64/native"
+components = ["cargo", "clippy", "llvm-tools-preview", "rust-std@x86_64-apple-darwin", "rustc", "rustfmt"]
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.cargo]
+url = "https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:6636dabcec164909d1c6eb9e2c596148787c84f7d3a02ff68a141569077f80b5"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.channel-manifest]
+url = "https://static.rust-lang.org/dist/channel-rust-1.99.1.toml"
+digest = "sha256:fb152be80975c194aa5fc684b2aec3a6e14e2b855efe2faa4e5f8ae6e590f463"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.clippy]
+url = "https://static.rust-lang.org/dist/2026-10-15/clippy-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:b5810174b696eaa05dd4ffd5b24c40a33c6d4bccc05fb72264006b7bfefb8c5d"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.llvm-tools-preview]
+url = "https://static.rust-lang.org/dist/2026-10-15/llvm-tools-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:3112e92b03b1cca4264a30ca602948d31976cd45db7de2bc7900efa25a39a045"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs."rust-std@x86_64-apple-darwin"]
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:484d5b88b424ddd29df196e1eb9420c8335bb5fac90a3c37140253345a8c65c4"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.rustc]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:203feef2c2165d7dda1f30ccf75590f72a6abc52ce259ed1c418de84a6887698"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.rustfmt]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustfmt-1.99.1-x86_64-apple-darwin.tar.xz"
+digest = "sha256:06491b425e02612479c30ad9a49f72f88bc8e033310ec8cc238a15eafecf91b7"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".inputs.rustup-init]
+url = "https://static.rust-lang.org/rustup/archive/1.29.2/x86_64-apple-darwin/rustup-init"
+digest = "sha256:b9610730ddeef52765723847866fd1e3540b2bf7d5ab0c324aa143a5edf25ba0"
+
+[resolution."sha256:88c8066f137a477f265d7caf011f104109df82970516789ba512bf66a7751112".evidence]
+strength = "digest-only"
+mechanism = "legacy-index-digest"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110"]
+tool = "oyzu:rust"
+version = "1.99.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "windows/amd64/msvc"
+components = ["cargo", "clippy", "llvm-tools-preview", "rust-std@x86_64-pc-windows-msvc", "rustc", "rustfmt"]
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.cargo]
+url = "https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:4adb46c3707dee790682f7769d86983841148111695f561c843c33daa2af0c9b"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.channel-manifest]
+url = "https://static.rust-lang.org/dist/channel-rust-1.99.1.toml"
+digest = "sha256:fb152be80975c194aa5fc684b2aec3a6e14e2b855efe2faa4e5f8ae6e590f463"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.clippy]
+url = "https://static.rust-lang.org/dist/2026-10-15/clippy-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:eb20d3f60731450acecd7c6b108bec2eb4abd18321b383e6663a3f072fe9c0b3"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.llvm-tools-preview]
+url = "https://static.rust-lang.org/dist/2026-10-15/llvm-tools-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:61b0ce740983240f48ceab73b6a1306a6c25bd7c92dc8135e47e8401b16d9b32"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs."rust-std@x86_64-pc-windows-msvc"]
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:4fe09430ded40b8b3092b49f0a651178eb1f8154ef4d1f1a73f2a3595b2d956f"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.rustc]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:7da83c2af1f209606b0160f25174d2867c7c7b73667c32c9e5fbcef4f5f45348"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.rustfmt]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustfmt-1.99.1-x86_64-pc-windows-msvc.tar.xz"
+digest = "sha256:1a4d309df5ecacbefe5798c092a03f9d00aa9e1cbc65673c4ace1367c7a25989"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".inputs.rustup-init]
+url = "https://static.rust-lang.org/rustup/archive/1.29.1/x86_64-pc-windows-msvc/rustup-init.exe"
+digest = "sha256:6f4bef66261261fcb43131be8720bab817d403a09edec7455c371974b90bdb7e"
+
+[resolution."sha256:a0b7fb792461ee7134cec4ae21ddefd8bdf5bc08fb847334cde0046e35765110".evidence]
+strength = "digest-only"
+mechanism = "legacy-index-digest"
+
+[resolution."sha256:a694df30037708db8b136026b4c4aaa5bee40936f00530f687f932b919ac6314"]
+tool = "cargo:cargo-nextest"
+version = "0.9.146"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "darwin/amd64/native"
+components = []
+
+[resolution."sha256:a694df30037708db8b136026b4c4aaa5bee40936f00530f687f932b919ac6314".inputs.archive]
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/cargo-nextest-0.9.146-universal-apple-darwin.tar.gz"
+digest = "sha256:39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1"]
+tool = "oyzu:rust"
+version = "1.99.1"
+backend_digest = "sha256:b03a56044afc327f709f699dc5d62874624ff05cc426afed981d2bf679b93705"
+execution_platform = "linux/amd64/gnu"
+components = ["cargo", "clippy", "llvm-tools-preview", "rust-std@x86_64-unknown-linux-gnu", "rustc", "rustfmt"]
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.cargo]
+url = "https://static.rust-lang.org/dist/2026-10-15/cargo-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.channel-manifest]
+url = "https://static.rust-lang.org/dist/channel-rust-1.99.1.toml"
+digest = "sha256:fb152be80975c194aa5fc684b2aec3a6e14e2b855efe2faa4e5f8ae6e590f463"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.clippy]
+url = "https://static.rust-lang.org/dist/2026-10-15/clippy-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:458339712a058e52cc4522ff9ef8b59cd1ea1340312216cd94194c464a3f6dc5"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.llvm-tools-preview]
+url = "https://static.rust-lang.org/dist/2026-10-15/llvm-tools-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:8429c5117debfb45c22cf2f97712ef00e0e94976c96cf92f661974a458ca7e84"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs."rust-std@x86_64-unknown-linux-gnu"]
+url = "https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.rustc]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustc-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.rustfmt]
+url = "https://static.rust-lang.org/dist/2026-10-15/rustfmt-1.99.1-x86_64-unknown-linux-gnu.tar.xz"
+digest = "sha256:e3b36c4c7ec3486c059d8067ff48787676612007123aad7a4e8ec12c48ee9ba2"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".inputs.rustup-init]
+url = "https://static.rust-lang.org/rustup/archive/1.29.1/x86_64-unknown-linux-gnu/rustup-init"
+digest = "sha256:dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71"
+
+[resolution."sha256:e64420c7c743c4f4bce105c2a45f664793c5d3ffbf52c064ed1e52c556d1e6f1".evidence]
+strength = "digest-only"
+mechanism = "legacy-index-digest"
+
+[[plugin]]
+reference = "rust/app"
+profile = "app"
+package = "oyzu/rust"
+major = 0
+version = "0.1.0-preview.6"
+release = "sha256:80cafeb25ef309e9521d4403f9db59ac4a491330c574e3bd596f2d03e5c1e186"
+
+[[plugin.payloads]]
+os = "linux"
+arch = "amd64"
+abi = "musl"
+digest = "sha256:a0252527bc36ad0b7290e76611eedfabf0865882ffc318ad6d326284fe90f8c7"
+
+[[plugin.payloads]]
+os = "windows"
+arch = "amd64"
+abi = "msvc"
+digest = "sha256:b79ec474f28adc944bf658874805808672016c0741c6e6f08905cc70784a3ac5"

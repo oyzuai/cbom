@@ -2,7 +2,10 @@
 //! like XML.
 
 use super::{
-    super::Evidence,
+    super::{
+        checks::{Checks, MAYBE},
+        Evidence,
+    },
     lines::{joined, variables},
     meaning::{
         alone, is_open, low, names_any, switch, CipherList, Reader, Setting, CHOSEN, KEYED, LEFT,
@@ -242,6 +245,17 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
                 _ => &value,
             };
             setting(name, list, true);
+        }
+        // Of a server behind this one. Only what is written is told, and not that Apache checks no certificate by itself.
+        // `optional_no_ca` takes one that nobody known has signed.
+        "sslproxyverify" if ["none", "optionalnoca"].contains(&&*low(first)) => {
+            reader.checked(Checks::Off, name, line, Evidence::Config);
+        }
+        "sslproxycheckpeername" if switch(first) == Some(false) => {
+            reader.checked(Checks::HostnameOff, name, line, Evidence::Config);
+        }
+        "sslproxyverify" | "sslproxycheckpeername" if is_open(first) => {
+            reader.missed(name, line, MAYBE);
         }
         "sslopensslconfcmd" => {
             if let Some((command, value)) = values.split_first() {

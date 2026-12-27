@@ -1664,12 +1664,15 @@ the lists under the table say what is known to go wrong.
          - C and C++ source that connects with a library that brings TLS itself is only listed\n\
          \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).\n\
-         - That the check of certificates is off is told in C and C++ for libcurl, and in Rust\n\
-         \x20 for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others.\n\
-         \x20 It isn't told in the files of Apache, npm and Git (#46), nor in Java source if the code of\n\
-         \x20 the check is in a variable or in another method (#111).\n\
-         - nginx doesn't check the certificate of a server behind it unless it is told to.\n\
-         \x20 That is only listed where `proxy_ssl_verify off` is written (#46).\n\
+         - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
+         \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
+         \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\
+         \x20 isn't told.\n\
+         - That the check is off isn't told in Java source if the code of the check is in a\n\
+         \x20 variable or in another method (#111).\n\
+         - nginx and Apache don't check the certificate of a server behind them unless they are\n\
+         \x20 told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with\n\
+         \x20 `none` or `optional_no_ca`, is written (#46).\n\
          - In C and C++ source, a call can be taken for a declaration if the braces of its\n\
          \x20 function come from another file or a macro (#83).\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
@@ -1700,8 +1703,8 @@ the lists under the table say what is known to go wrong.
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
          - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
-         \x20 PHP, Ruby, Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the\n\
-         \x20 like have. A library that leaves the check out by itself isn't told, nor what a\n\
+         \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
+         \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
          \x20 Python function hands on with `**options`.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
