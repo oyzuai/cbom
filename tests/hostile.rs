@@ -46,6 +46,233 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
+fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String]) -> Value {
+    let answer = scan(file, text.as_bytes(), Limits::default());
+    let actual: BTreeSet<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|finding| finding["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual, expected.iter().copied().collect(), "{file}");
+    let parts = answer["detectors"][0]["parts"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert_eq!(
+        parts,
+        reasons
+            .iter()
+            .map(|reason| json!(reason))
+            .collect::<Vec<_>>(),
+        "{file}"
+    );
+    answer
+}
+
+#[test]
+fn credential_settings_keep_algorithm_names_without_reporting_values() {
+    let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
+    for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {
+        setting_result(
+            file,
+            algorithms,
+            &["RSASSA-PKCS1", "SHA-256", "HMAC-SHA-256", "bcrypt"],
+            &[],
+        );
+        setting_result(
+            file,
+            "signing_key = \"ed25519\"\nhost_key = \"ssh-rsa\"\n",
+            &["Ed25519", "RSASSA-PKCS1", "SHA-1"],
+            &[],
+        );
+        let secret = format!(
+            "signing_key = \"hunter{}\"\npassword = \"aes-256-gcm-{}\"\ncipher = \"AES-128-GCM\"\n",
+            2, "is-great"
+        );
+        let answer = setting_result(file, &secret, &["AES-GCM-128"], &[]);
+        let artifacts = [Artifact {
+            name: file,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        for output in [
+            answer.to_string(),
+            cyclonedx::bill(&artifacts).to_string(),
+            sarif::log(&artifacts).to_string(),
+        ] {
+            assert!(!output.contains("hunter"));
+            assert!(!output.contains("is-great"));
+        }
+    }
+}
+
+#[test]
+fn plain_files_keep_assignments_and_only_report_unread_cryptography() {
+    let service = "workers 4\ncipher = AES-256-GCM\nmac = HMAC-SHA256\nkdf pbkdf2-sha512\ntls_min_version = 1.2\n[signing]\nsignature_algorithm = Ed25519\nhash: SHA-384\n";
+    let algorithms = &["AES-GCM-256", "HMAC-SHA-256", "TLS", "Ed25519", "SHA-384"];
+    let a = format!("# my service\nlisten = 0.0.0.0:8443\n{service}");
+    let a3 = format!("# my service\n{service}");
+    let b = "listen 0.0.0.0 8443 ssl\ncipher = AES-256-GCM\nallow 10.0.0.0/8 192.168.0.0/16\nhash = md5\n";
+    let reason = |file, line| format!("{file}:{line}: uses a settings format that is not read yet");
+    setting_result("a.conf", &a, algorithms, &[reason("a.conf", 6)]);
+    setting_result("a3.conf", &a3, algorithms, &[reason("a3.conf", 5)]);
+    setting_result("b.conf", b, &["AES-GCM-256", "MD5"], &[reason("b.conf", 1)]);
+    setting_result(
+        "q7.conf",
+        "enabled=yes\nregex=[a-z]{3}\nhash=sha1\n",
+        &["SHA-1"],
+        &[],
+    );
+    setting_result(
+        "q1.conf",
+        "listen = 0.0.0.0:8443\ncipher = AES-256-GCM\n",
+        &["AES-GCM-256"],
+        &[],
+    );
+    for file in ["q4.conf", "q4.cfg", "q6.ini"] {
+        setting_result(
+            file,
+            "port = 1\ncipher = AES-256-GCM\nlog a b\n",
+            &["AES-GCM-256"],
+            &[],
+        );
+        setting_result(
+            file,
+            "log a b\nmessage a b # AES\ninclude /etc/plain.conf\n",
+            &[],
+            &[],
+        );
+        setting_result(
+            file,
+            "log a b\ninclude /etc/tls.conf\n{ hash = 'md5'; }\ncipher = AES-256-GCM\n",
+            &["AES-GCM-256"],
+            &[reason(file, 2)],
+        );
+    }
+    setting_result(
+        "block.conf",
+        "a { hash = 'md5'; }\n",
+        &[],
+        &[reason("block.conf", 1)],
+    );
+    setting_result(
+        "block.conf",
+        "a {\n hash = 'md5';\n}\n",
+        &[],
+        &[reason("block.conf", 2)],
+    );
+    setting_result("block.conf", "a {\n port = 1;\n}\n", &[], &[]);
+}
+
+#[test]
+fn toml_lists_need_a_setting_that_selects_algorithms() {
+    let n1 = concat!(
+        "[package]\nname = \"md5\"\ndescription = \"SHA-256 for you\"\nkeywords = [\"aes\", \"sha1\", \"rsa\"]\n",
+        "[dependencies]\nsha2 = \"0.10\"\naes = \"0.8\"\nrsa = { version = \"0.9\", features = [\"sha2\"] }\n",
+        "[[file]]\npath = \"x\"\nsha256 = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
+        "hash = \"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
+        "[lint]\nignore = [\"DES\", \"MD5\"]\nselect = [\"RSA\"]\n",
+    );
+    setting_result("n1.toml", n1, &[], &[]);
+    setting_result("words.toml", concat!(
+        "features = [\"rsa\", \"sha2\"]\nkeywords = [\"AES-256-GCM\"]\nexample = \"AES-256-GCM\"\n",
+        "exclude = [\"AES-256-GCM\"]\nskip = [\"AES-256-GCM\"]\ndeny = [\"AES-256-GCM\"]\n",
+        "disallow = [\"AES-256-GCM\"]\nbanned_algorithms = [\"AES-256-GCM\"]\ndisabled_ciphers = [\"AES-256-GCM\"]\n",
+        "one = \"DES\"\ntwo = \"RSA\"\nthree = \"AES\"\nordinary = [\"HMAC-SHA256\"]\n",
+    ), &[], &[]);
+    setting_result(
+        "choices.toml",
+        "ciphers = [\"AES-256-GCM\"]\nvalue = \"HMAC-SHA256\"\n",
+        &["AES-GCM-256", "HMAC-SHA-256"],
+        &[],
+    );
+    let c = concat!(
+        "[server]\nport = 8443\n[server.tls]\nmin_version = \"1.2\"\n",
+        "cipher_suites = [\"TLS_AES_128_GCM_SHA256\", \"ECDHE-RSA-AES256-GCM-SHA384\"]\ncurves = [\"X25519\", \"P-256\"]\n",
+        "[crypto]\nencryption = { algorithm = \"aes-256-gcm\", key_size = 256 }\nsigning.algorithm = \"RS256\"\n",
+        "password_hash = \"argon2id\"\nkem = \"ML-KEM-768\"\n[[jwt]]\nalg = \"ES256\"\n",
+    );
+    setting_result(
+        "c.toml",
+        c,
+        &[
+            "TLS",
+            "AES-GCM-128",
+            "AES-GCM-256",
+            "ECDH",
+            "RSA",
+            "SHA-256",
+            "SHA-384",
+            "RSASSA-PKCS1",
+            "Argon2",
+            "ML-KEM-768",
+            "ECDSA-P-256",
+        ],
+        &[],
+    );
+    setting_result(
+        "dotted.toml",
+        "'odd.key' . \"ci\\u0070her\" = 'AES-128-GCM'\n",
+        &["AES-GCM-128"],
+        &[],
+    );
+}
+
+#[test]
+fn ini_occurrences_and_space_delimited_protocol_versions_are_preserved() {
+    let e = "[security]\nencryption=3des\ndigest=sha1\nkey_exchange=diffie-hellman-group14-sha256\npassword_encryption = scram-sha-256\n";
+    setting_result(
+        "e.ini",
+        e,
+        &[
+            "3DES",
+            "SHA-1",
+            "DH-2048",
+            "SHA-256",
+            "PBKDF2-SHA-256",
+            "HMAC-SHA-256",
+        ],
+        &[],
+    );
+    let answer = setting_result(
+        "pgbouncer.ini",
+        "[pgbouncer]\nauth_type = md5\n",
+        &["MD5"],
+        &[],
+    );
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["occurrences"][0]["symbol"],
+        "auth_type"
+    );
+    setting_result(
+        "checksum.toml",
+        "checksum = \"sha256\"\n",
+        &["SHA-256"],
+        &[],
+    );
+    let answer = setting_result(
+        "space.conf",
+        "workers 4\ntls_min_version 1.2\n",
+        &["TLS"],
+        &[],
+    );
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["versions"],
+        json!(["1.2"])
+    );
+    for (text, name) in [("aes = true\n", "aes"), ("sha256 = \"yes\"\n", "sha256")] {
+        setting_result(
+            "switch.toml",
+            text,
+            &[],
+            &[format!(
+                "switch.toml:1 ({name}): names cryptography in a way that is not known"
+            )],
+        );
+    }
+}
+
 #[test]
 fn dotenv_and_ini_keep_settings_found_by_the_original_line_reader() {
     let original = [
