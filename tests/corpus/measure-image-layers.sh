@@ -45,7 +45,7 @@ scan() {
 }
 
 compare() {
-    python3 - "$1" "$2" <<'PY'
+    python3 - "$1" "$2" "${3:-}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -63,6 +63,11 @@ def report(path):
                 del root["properties"]
     return result
 
+if sys.argv[3] == "hit":
+    reused = json.loads(Path(sys.argv[2]).read_bytes()).get("properties", [])
+    if not any(prop["name"] == "oyzu-cbom:kept-layers" and int(prop["value"]) > 0 for prop in reused):
+        sys.exit(f"No cached layers were reported: {sys.argv[2]}")
+
 if report(sys.argv[1]) != report(sys.argv[2]):
     sys.exit(f"Reports differ: {sys.argv[1]} and {sys.argv[2]}")
 PY
@@ -78,11 +83,11 @@ measure() {
     local image="$folder/base/image.tar"
     scan "$case_name" before "$before" "$image"
     scan "$case_name" no-folder "$after" "$image"
-    compare "$folder/before.json" "$folder/no-folder.json"
+    cmp "$folder/before.json" "$folder/no-folder.json"
     scan "$case_name" empty-folder "$after" "$image" --kept "$folder/kept"
     scan "$case_name" full-folder "$after" "$image" --kept "$folder/kept"
-    compare "$folder/before.json" "$folder/empty-folder.json"
-    compare "$folder/before.json" "$folder/full-folder.json"
+    cmp "$folder/before.json" "$folder/empty-folder.json"
+    compare "$folder/before.json" "$folder/full-folder.json" hit
 
     if [[ $case_name == aspnet ]]; then
         mkdir -- "$folder/context"
@@ -93,8 +98,20 @@ measure() {
         docker image save -o "$folder/top/image.tar" "$tag"
         scan "$case_name" before-top "$before" "$folder/top/image.tar"
         scan "$case_name" kept-top "$after" "$folder/top/image.tar" --kept "$folder/kept"
-        compare "$folder/before-top.json" "$folder/kept-top.json"
+        compare "$folder/before-top.json" "$folder/kept-top.json" hit
     fi
+
+    python3 - "$folder/kept" <<'PY'
+import sys
+from pathlib import Path
+
+entry = next(path for path in sorted(Path(sys.argv[1]).iterdir()) if path.is_file())
+data = bytearray(entry.read_bytes())
+data[-1] ^= 1
+entry.write_bytes(data)
+PY
+    scan "$case_name" damaged-folder "$after" "$image" --kept "$folder/kept"
+    compare "$folder/before.json" "$folder/damaged-folder.json"
 }
 
 measure aspnet mcr.microsoft.com/dotnet/aspnet:8.0

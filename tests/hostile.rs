@@ -188,6 +188,45 @@ fn a_nested_image_obeys_the_same_limit_on_retry() {
 }
 
 #[test]
+fn code_can_use_a_script_and_a_java_runtime_from_another_layer() {
+    // watch/probes/java/Client.java, compiled for Java 17.
+    let app = tar(&[
+        (
+            "app/Client.class",
+            b'0',
+            include_bytes!("made/Client.class"),
+        ),
+        ("app/start.sh", b'0', b"#!/bin/sh\n. /etc/crypto.sh\n"),
+    ]);
+    let system = tar(&[
+        (
+            "etc/crypto.sh",
+            b'0',
+            b"#!/bin/sh\nopenssl dgst -md5 /app/value\n",
+        ),
+        ("java/release", b'0', b"JAVA_VERSION=\"25.0.5.1\"\n"),
+    ]);
+    let bytes = image(
+        &[("a/layer.tar", &app), ("b/layer.tar", &system)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let limits = Limits::default();
+    let old = scan("image.tar", &bytes, limits);
+    let tls = old["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == "TLS")
+        .unwrap();
+    assert!(tls["groups"].to_string().contains("X25519MLKEM768"));
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&bytes, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+#[test]
 fn damaged_python() {
     survives("planted-1.0.0-py3-none-any.whl", 200);
     survives("notebook.ipynb", 200);

@@ -205,11 +205,9 @@ impl Kept {
             };
             wire::within(prefix, || serde_json::to_writer(&mut body, &(key, layer)))
                 .map_err(io::Error::other)?;
-            body.flush()?;
-            let Bounded { digest, stream, .. } = body;
-            drop(stream);
-            file.seek(SeekFrom::Start(0))?;
-            file.write_all(&digest.finalize())
+            body.stream.seek(SeekFrom::Start(0))?;
+            body.stream.write_all(&body.digest.finalize())?;
+            body.stream.flush()
         })();
         drop(file);
         let wrote = written.and_then(|()| fs::rename(&temp, path));

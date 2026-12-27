@@ -230,7 +230,11 @@ fn run_mode(
     );
     let pool = parallel.then(|| Arc::new(Pool::new(limits.held)));
     let counts = parallel.then(|| Arc::new(Counts::default()));
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = if parallel {
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+    } else {
+        1
+    };
     let mut walk = Walk {
         detectors,
         limits,
