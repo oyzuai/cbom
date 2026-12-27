@@ -4281,6 +4281,32 @@ fn rust_source_that_cannot_be_read_says_so() {
 }
 
 #[test]
+fn rust_library_tls_reports_dynamic_addresses_and_calls() {
+    for source in [
+        "async fn f(url: String) { tokio_tungstenite::connect_async(url).await; }",
+        "fn f() { let connect = redis::Client::open; }",
+        "fn f() { redis::Client::open::<String>(address()); }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+    is_reported(
+        "lib.rs",
+        b"use lettre::transport::smtp::client::TlsParameters; fn f(flag: bool) { TlsParameters::builder(String::new()).dangerous_accept_invalid_certs(flag); }",
+        "may turn the check of certificates off",
+    );
+}
+
+#[test]
+fn repeated_rust_library_tls_calls_are_bounded() {
+    let bytes = b"redis::Client::open::<String>(address());\n".repeat(300_000);
+    let said = is_cheap_source("lib.rs", &bytes);
+    assert!(
+        said.contains("only known when it runs") || said.contains("could not be"),
+        "{said}"
+    );
+}
+
+#[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();
     let said = is_cheap("same.gz", &gzip(&made::elf(&vec![0x1000; 60_000], &bytes)));

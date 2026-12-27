@@ -362,6 +362,36 @@ fn every_artifact_has_a_case() {
     }
 }
 
+#[test]
+fn rust_library_tls_at_its_calls() {
+    let answer = scan("rust-library-tls-planted.zip", true);
+    let places: BTreeSet<_> = findings(&answer)
+        .iter()
+        .filter(|finding| finding["name"] == "TLS")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| {
+            (
+                place["line"].as_u64().unwrap(),
+                place["certificate_check"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        BTreeSet::from([
+            (9, None),
+            (10, None),
+            (11, None),
+            (12, None),
+            (13, Some("off")),
+            (14, None),
+            (16, Some("hostname-off")),
+            (18, Some("off")),
+            (20, None),
+        ])
+    );
+}
+
 /// The answers for a checkout and what was built from it, joined.
 fn join(joined: &Joined) -> (Value, Value) {
     let read = |path: PathBuf, name: &str, detector: Cryptography| {
