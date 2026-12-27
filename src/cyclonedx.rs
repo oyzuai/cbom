@@ -6,7 +6,7 @@
 
 use crate::{
     contents::{around, sha256},
-    crypto::MAX_OCCURRENCES,
+    crypto::{security_levels, MAX_OCCURRENCES},
     image::Layers,
     TOOL,
 };
@@ -370,7 +370,13 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if !functions.is_empty() {
                 algorithm.insert("cryptoFunctions".to_owned(), json!(functions));
             }
-            json!({"assetType": "algorithm", "algorithmProperties": algorithm})
+            let mut crypto = json!({"assetType": "algorithm", "algorithmProperties": algorithm});
+            let details = security_levels::of(first);
+            if let Some(oid) = details.oid {
+                crypto["oid"] = json!(oid);
+            }
+            details.write_levels(&mut crypto["algorithmProperties"]);
+            crypto
         }
     };
     let mut occurrences = Vec::new();

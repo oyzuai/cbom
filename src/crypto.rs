@@ -13,6 +13,7 @@
 
 mod address;
 mod algorithms;
+pub(crate) use algorithms::security_levels;
 mod android;
 mod checks;
 mod dart;
