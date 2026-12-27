@@ -351,6 +351,25 @@ do without its list of sections, and then `native/loaded.rs` reads what the one 
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
 
+*Go source* (`crypto/go/source.rs`) uses the imports to name library calls. For
+HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash factory.
+
+![A Go library call leads through parameters and local aliases to each known digest or to a report that the digest is chosen at runtime](go-wrappers.svg)
+
+An imported hash constructor and the `New` method value of a known `crypto.Hash`
+constant identify a digest. A simple constant or local alias can name either value.
+An argument to a direct call of a function declared in the same file can supply any
+of these, even when several functions pass it on. Each possible digest is reported at
+the library call. The file's work budget pays for the walks through calls and names.
+
+Exports, calls through function values, calls through methods, fields, results of
+other calls, reassigned local variables, and expressions without a known value can
+leave an argument open. When the package has other files, the answer says that their
+calls aren't followed. If an argument is open, the answer keeps the known digests
+and says a digest is chosen at runtime.
+It says the same when the call chain loops or is too deep. Calls and names that do
+not lead to a recognised library argument are read as usual.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and

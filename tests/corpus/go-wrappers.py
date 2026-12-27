@@ -9,7 +9,7 @@ import tarfile
 HERE = Path(__file__).resolve().parent
 
 for source, artifact in (("planted", "go-wrappers"), ("clean", "go-wrappers-clean")):
-    data = (HERE / "src" / "go" / "wrappers" / f"{source}.go").read_bytes()
+    data = (HERE / "src" / "go-wrappers" / f"{source}.go").read_bytes()
     with tarfile.open(HERE / "built" / f"{artifact}.tar", "w", format=tarfile.USTAR_FORMAT) as out:
         entry = tarfile.TarInfo(f"{source}.go")
         entry.size = len(data)

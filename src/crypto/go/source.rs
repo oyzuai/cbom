@@ -3,12 +3,14 @@
 //! is. What takes knowing the type of a value is only read where the name of
 //! the method leaves no doubt.
 
+mod wrappers;
+
 use super::{
     may_bring_its_own, package,
     table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, SSH, TLS},
 };
 use crate::crypto::{
-    algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+    algorithms::{curve, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
     name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
@@ -19,6 +21,7 @@ use std::{
     rc::Rc,
     sync::LazyLock,
 };
+use wrappers::{digest_argument, Flow, CHOSEN};
 
 /// Each token takes many times what the text of a short one does. The largest
 /// files that people generate have a tenth of these.
@@ -127,6 +130,13 @@ pub(in crate::crypto) struct Later {
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
     unknown: BTreeMap<String, String>,
+    sources: BTreeMap<String, BTreeMap<String, PackageFiles>>,
+}
+
+#[derive(Default)]
+struct PackageFiles {
+    count: usize,
+    wrappers: Vec<String>,
 }
 
 struct Pending {
@@ -160,6 +170,16 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
 
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.go);
+    for package in later.sources.values().flat_map(BTreeMap::values) {
+        if package.count > 1 {
+            for path in &package.wrappers {
+                into.missed(
+                    path,
+                    "a digest is chosen when it runs; calls from other Go files aren't followed",
+                );
+            }
+        }
+    }
     let own: HashSet<&str> = later.modules.values().map(String::as_str).collect();
     for (path, file) in &later.unknown {
         let ends = path.match_indices('/').map(|(at, _)| at);
@@ -421,7 +441,11 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
         into.keep(size + found.symbol.len() + caller)
     };
-    let found = source.uses(file, &mut room)?;
+    let (found, chosen, forwarded) = source.uses(file, &mut room)?;
+    if chosen {
+        into.missed(file.path, CHOSEN);
+    }
+    remember_source(into, file, &source, forwarded)?;
     if found.iter().any(|found| found.is_open) {
         into.missed(file.path, MAYBE);
     }
@@ -444,6 +468,41 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             },
             is_main,
         });
+    }
+    Ok(())
+}
+
+fn remember_source(
+    into: &mut Cryptography,
+    file: &File,
+    source: &Source<'_>,
+    forwarded: bool,
+) -> Result<(), &'static str> {
+    let Some(What::Name(package)) = source.what(1) else {
+        return Ok(());
+    };
+    let package = short(package);
+    let folder = folder(file.path);
+    let known = into
+        .go
+        .sources
+        .get(folder)
+        .is_some_and(|group| group.contains_key(&package));
+    if !known && !into.keep(folder.len() + package.len() + size_of::<PackageFiles>())
+        || forwarded && !into.keep(file.path.len())
+    {
+        return Err(MORE_PLACES);
+    }
+    let files = into
+        .go
+        .sources
+        .entry(folder.to_owned())
+        .or_default()
+        .entry(package)
+        .or_default();
+    files.count += 1;
+    if forwarded {
+        files.wrappers.push(file.path.to_owned());
     }
     Ok(())
 }
@@ -752,8 +811,20 @@ impl<'a> Source<'a> {
         &self,
         file: &File,
         room: &mut dyn FnMut(&Found) -> bool,
-    ) -> Result<Vec<Found>, &'static str> {
+    ) -> Result<(Vec<Found>, bool, bool), &'static str> {
         let mut out = Vec::new();
+        let uses_factories = self.paths.iter().any(|path| {
+            matches!(
+                *path,
+                "crypto/hmac"
+                    | "crypto/hkdf"
+                    | "crypto/pbkdf2"
+                    | "golang.org/x/crypto/hkdf"
+                    | "golang.org/x/crypto/pbkdf2"
+            )
+        });
+        let mut flow = uses_factories.then(|| Flow::read(self, file)).transpose()?;
+        let (mut chosen, mut forwarded) = (false, false);
         // Ciphers by the variable they are in, and all of the same function.
         let mut ciphers: HashMap<&str, &'static str> = HashMap::new();
         let mut of_function: Vec<&'static str> = Vec::new();
@@ -844,6 +915,43 @@ impl<'a> Source<'a> {
                 }
                 Known::Package(..) => continue,
                 Known::Row(row) => {
+                    if let (Some(flow), Some(index), Some((name, function))) =
+                        (&mut flow, digest_argument(row.symbol), row.function)
+                    {
+                        if !flow.library(at, start).ok_or(SPENT)? {
+                            continue;
+                        }
+                        let digests = flow.digests(behind, start, index).ok_or(SPENT)?;
+                        let open = digests.open || digests.known.is_empty();
+                        chosen |= open;
+                        forwarded |= digests.forwarded;
+                        let base = named(name).expect("the table names known algorithms");
+                        let parameters = digests
+                            .known
+                            .into_iter()
+                            .map(Some)
+                            .chain(open.then_some(None));
+                        for parameter in parameters {
+                            let algorithm = parameter
+                                .filter(|_| name == "HMAC")
+                                .and_then(hmac)
+                                .unwrap_or_else(|| base.with(parameter));
+                            let found = Found {
+                                algorithm,
+                                function,
+                                checks: Checks::Unseen,
+                                is_open: false,
+                                symbol: row.symbol.into(),
+                                line: self.tokens[at].line,
+                                caller: caller.clone(),
+                            };
+                            if !room(&found) {
+                                return Err(MORE_PLACES);
+                            }
+                            out.push(found);
+                        }
+                        continue;
+                    }
                     if let Some(name) = row.cipher {
                         of_function.push(name);
                         if let Some(variable) = self.assigned(at) {
@@ -879,7 +987,7 @@ impl<'a> Source<'a> {
             out.push(found);
         }
         settle(&mut out, &mut waiting, &of_function);
-        Ok(out)
+        Ok((out, chosen, forwarded))
     }
 
     /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
@@ -1039,27 +1147,9 @@ impl<'a> Source<'a> {
                     Some(on) => self.within(*on, file, |row| row.curve)?,
                     None => None,
                 },
-                _ if matches!(name, "HMAC" | "HKDF" | "PBKDF2") => {
-                    let digest = |row: &'static Row| {
-                        let (name, _) = row.function?;
-                        hash(name).map(|_| name)
-                    };
-                    let mut found = None;
-                    for part in arguments {
-                        found = self.within(part, file, digest)?;
-                        if found.is_some() {
-                            break;
-                        }
-                    }
-                    found
-                }
                 _ => None,
             };
-            let own = parameter.filter(|_| name == "HMAC").and_then(hmac);
-            return Some(Some((
-                own.unwrap_or_else(|| algorithm.with(parameter)),
-                function,
-            )));
+            return Some(Some((algorithm.with(parameter), function)));
         }
         if let Some((mode, function)) = row.mode {
             let cipher = match self.arguments(behind, file)?.first() {
@@ -1173,6 +1263,7 @@ fn value(number: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::algorithms::hash;
 
     #[test]
     fn every_hash_is_a_known_one() {

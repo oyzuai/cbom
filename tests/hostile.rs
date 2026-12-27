@@ -4155,6 +4155,71 @@ func Seal(f Factory, key []byte) hash.Hash { return hmac.New(f.Hash, key) }
 }
 
 #[test]
+fn go_key_derivation_reads_only_the_hash_argument() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hkdf"; "crypto/sha256"; "crypto/sha512"; "hash"; "golang.org/x/crypto/pbkdf2")
+func archive(h func() hash.Hash, salt []byte) []byte {
+    return pbkdf2.Key([]byte("test"), salt, 1, 32, h)
+}
+func seal(h func() hash.Hash, salt []byte) ([]byte, error) {
+    return hkdf.Key[hash.Hash](h, []byte("test"), salt, "", 32)
+}
+func Derive() {
+    _ = archive(sha512.New384, nil)
+    _, _ = seal(sha256.New, nil)
+}
+"#,
+    );
+    assert_eq!(
+        names(&answer),
+        ["HKDF-SHA-256", "PBKDF2-SHA-384", "SHA-256", "SHA-384"]
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn a_go_wrapper_name_needs_its_library_binding() {
+    let clean = go_source(
+        r#"package p
+import (mac "crypto/hmac"; "hash")
+type builder struct{}
+func (builder) New(func() hash.Hash, []byte) string { return "label" }
+func label(mac builder, key []byte) string { return mac.New(nil, key) }
+var _ = mac.Equal
+"#,
+    );
+    assert!(names(&clean).is_empty(), "{clean}");
+    assert_eq!(state(&clean), "covered", "{clean}");
+}
+
+#[test]
+fn go_reports_callers_in_other_files_of_the_package() {
+    let first = br#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+func tag(h func() hash.Hash) hash.Hash { return hmac.New(h, nil) }
+func Stamp() hash.Hash { return tag(sha256.New) }
+"#;
+    let next = br#"package p
+import "crypto/sha512"
+var _ = tag(sha512.New384)
+"#;
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let answer = walk::bytes(
+        &zip(&[("stamp.go", first), ("archive.go", next)]),
+        "p.zip",
+        detectors,
+        Limits::default(),
+    );
+    assert!(names(&answer).iter().any(|name| name == "HMAC-SHA-256"));
+    assert!(
+        unread(&answer).contains("calls from other Go files"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn a_large_go_wrapper_graph_takes_bounded_work() {
     use std::fmt::Write as _;
     let mut source = String::from(
