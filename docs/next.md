@@ -16,7 +16,7 @@ only called supported once planted artifacts show it.
 | 6 | Swift, Objective-C and Dart source | Apps for iPhone and Mac, and Flutter. The apps are read already | Swift and Dart in review, #133 |
 | 7 | Browser and editor extensions, and functions for AWS Lambda and its like | Mostly zip files of what is read already, so little is missing but the proof | In review, #134 |
 | 8 | Scala, Groovy and Clojure | Their source is named as not read | Their jars in review, #135 |
-| 9 | F# source | Programs written in F#. Their assemblies are read | Open |
+| 9 | Visual Basic and F# source, and ASP.NET pages | Older programs in companies. What they build is read | Open |
 | 10 | .NET and Java compiled ahead (Native AOT, GraalVM) | New services and command line tools. The answer says that they are read in part | Open |
 | 11 | Elixir and Erlang | Named as not read | Open |
 | 12 | Files made to hide something: #80, #81, #83, #95, #111, #114, #115 | Those who look for bad intent, and not those who look over their own project | Open |

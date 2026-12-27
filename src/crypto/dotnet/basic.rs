@@ -10,6 +10,7 @@ use crate::{Budget, SPENT};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 const BROKEN: &str = "is not whole, so it could not be read as Visual Basic";
+const BLOCK: &str = "has a Visual Basic block that is not read";
 const OTHER: &str = "has a Visual Basic expression or declaration that is not read";
 const CONDITIONAL: &str = "has Visual Basic code under conditional compilation that is not read";
 pub(super) const PROJECT: &str = "has Visual Basic project settings or imports that are not read";
@@ -166,6 +167,7 @@ enum Kind {
     Number,
     Sign,
     Break,
+    Broken,
 }
 
 #[derive(Clone, Copy)]
@@ -185,7 +187,7 @@ impl Part<'_> {
     }
 }
 
-fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part<'a>>> {
+fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Part<'a>>, bool)> {
     let mut out = Vec::new();
     while !text.is_empty() {
         if out.len() == MAX_PARTS {
@@ -207,9 +209,10 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part
             quote @ ('"' | '\u{201c}' | '\u{201d}') => {
                 let mut at = quote.len_utf8();
                 loop {
-                    at += text[at..]
-                        .find(['"', '\u{201c}', '\u{201d}'])
-                        .ok_or(BROKEN)?;
+                    let Some(end) = text[at..].find(['"', '\u{201c}', '\u{201d}']) else {
+                        return Ok((out, true));
+                    };
+                    at += end;
                     at += text[at..].chars().next().ok_or(BROKEN)?.len_utf8();
                     let next = text[at..].chars().next();
                     if let Some(next @ ('"' | '\u{201c}' | '\u{201d}')) = next {
@@ -221,9 +224,14 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part
                 (Kind::Text, at)
             }
             '[' => {
-                let end = text.find([']', '\n']).ok_or(BROKEN)? + 1;
-                identifier(&text[..end]).ok_or(BROKEN)?;
-                (Kind::Escaped, end)
+                let end = text.find([']', '\n']).unwrap_or(text.len());
+                let len = end + usize::from(text.as_bytes().get(end) == Some(&b']'));
+                let kind = if identifier(&text[..len]).is_some() {
+                    Kind::Escaped
+                } else {
+                    Kind::Broken
+                };
+                (kind, len)
             }
             c if c.is_ascii_digit() => {
                 let mut end = word_end();
@@ -277,7 +285,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part
             part.text.bytes().filter(|&byte| byte == b'\n').count() as u32
         });
     }
-    Ok(out)
+    Ok((out, false))
 }
 
 fn number(text: &str) -> What {
@@ -300,7 +308,7 @@ fn number(text: &str) -> What {
 enum Block {
     Space,
     Type(Word),
-    Method,
+    Method(usize),
     Using,
     With(Word),
     Flow(&'static str),
@@ -315,6 +323,9 @@ pub(super) struct Lower<'a> {
     budget: &'a Budget,
     blocks: Vec<Block>,
     rendering: bool,
+    recovering: bool,
+    recovered: bool,
+    complete: usize,
 }
 
 impl<'a> Lower<'a> {
@@ -328,6 +339,9 @@ impl<'a> Lower<'a> {
             budget,
             blocks: Vec::new(),
             rendering: false,
+            recovering: false,
+            recovered: false,
+            complete: 0,
         }
     }
 
@@ -361,13 +375,13 @@ impl<'a> Lower<'a> {
     }
 
     fn close(&mut self, keyword: &str, line: u32) -> Result<()> {
-        let fits = match self.blocks.pop().ok_or(BROKEN)? {
+        let fits = match *self.blocks.last().ok_or(BROKEN)? {
             Block::Space => keyword == "namespace",
             Block::Type(_) => matches!(
                 keyword,
                 "class" | "module" | "structure" | "interface" | "enum"
             ),
-            Block::Method => matches!(keyword, "sub" | "function" | "get" | "set" | "operator"),
+            Block::Method(_) => matches!(keyword, "sub" | "function" | "get" | "set" | "operator"),
             Block::Using => keyword == "using",
             Block::With(_) => keyword == "with",
             Block::Flow(flow) => keyword == flow,
@@ -375,16 +389,56 @@ impl<'a> Lower<'a> {
         if !fits {
             return Err(BROKEN);
         }
+        if matches!(self.blocks.pop(), Some(Block::Method(_))) {
+            self.complete += 1;
+        }
         self.sign(b'}', line);
         Ok(())
     }
 
+    fn has_method(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, Block::Method(_)))
+    }
+
+    fn recover(&mut self) {
+        for (index, block) in self.blocks.iter().enumerate().rev() {
+            if let Block::Method(start) = block {
+                self.out.truncate(*start);
+                self.blocks.truncate(index);
+                break;
+            }
+        }
+        self.gap.get_or_insert(BLOCK);
+        self.recovering = true;
+        self.recovered = true;
+    }
+
+    fn read_statement(
+        &mut self,
+        parts: &[Part<'_>],
+        expression: bool,
+        can_recover: bool,
+    ) -> Result<()> {
+        let start = self.out.len();
+        match self.statement(parts, expression) {
+            Err(BROKEN) if can_recover => {
+                self.out.truncate(start);
+                self.recover();
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     pub fn fragment(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
-        let parts = lex(text.trim_start_matches('\u{feff}'), line, self.budget)?;
+        let (parts, opaque_end) = lex(text.trim_start_matches('\u{feff}'), line, self.budget)?;
         let mut statement = Vec::new();
-        let mut brackets = 0_u32;
+        let mut groups = Vec::new();
         let mut conditional = 0_u32;
-        for line in parts.split(|part| part.kind == Kind::Break) {
+        let can_recover = !self.rendering && !expression;
+        'lines: for line in parts.split(|part| part.kind == Kind::Break) {
             self.budget.spend(line.len() + 1).ok_or(SPENT)?;
             if line.first().is_some_and(|part| part.is("#")) {
                 let mut words = line.iter().skip(1);
@@ -413,22 +467,78 @@ impl<'a> Lower<'a> {
             if conditional > 0 {
                 continue;
             }
+            if can_recover {
+                self.budget.spend(self.blocks.len()).ok_or(SPENT)?;
+                let head = member_head(line);
+                let end = ending(line);
+                let closes_type = matches!(
+                    end,
+                    Some("namespace" | "class" | "module" | "structure" | "interface" | "enum")
+                );
+                if !statement.is_empty() && (head || end.is_some())
+                    || (head || closes_type) && self.has_method()
+                {
+                    statement.clear();
+                    groups.clear();
+                    self.recover();
+                }
+                if self.recovering {
+                    match end {
+                        Some(
+                            "namespace" | "class" | "module" | "structure" | "interface" | "enum",
+                        ) => {
+                            self.recovering = false;
+                        }
+                        Some("sub" | "function" | "property" | "operator" | "event") => {
+                            self.recovering = false;
+                            continue;
+                        }
+                        _ if head => self.recovering = false,
+                        _ => continue,
+                    }
+                }
+            }
             let mut line = line;
             let explicit = line.last().is_some_and(|part| part.is("_"));
             if explicit {
                 line = &line[..line.len() - 1];
             }
             for &part in line {
+                let malformed = match part.text {
+                    "(" => {
+                        groups.push(")");
+                        false
+                    }
+                    "{" => {
+                        groups.push("}");
+                        false
+                    }
+                    ")" | "}" => groups.pop() != Some(part.text),
+                    _ => part.kind == Kind::Broken,
+                };
+                if groups.len() > MAX_DEPTH {
+                    return Err(SPENT);
+                }
+                if malformed {
+                    if !can_recover {
+                        return Err(BROKEN);
+                    }
+                    statement.clear();
+                    groups.clear();
+                    self.recover();
+                    continue 'lines;
+                }
                 match part.text {
-                    "(" | "{" => brackets += 1,
-                    ")" | "}" => brackets = brackets.checked_sub(1).ok_or(BROKEN)?,
-                    ":" if brackets == 0
+                    ":" if groups.is_empty()
                         && !statement
                             .first()
                             .is_some_and(|head: &Part<'_>| head.is("imports")) =>
                     {
-                        self.statement(&statement, expression)?;
+                        self.read_statement(&statement, expression, can_recover)?;
                         statement.clear();
+                        if self.recovering {
+                            continue 'lines;
+                        }
                         continue;
                     }
                     _ => {}
@@ -445,19 +555,35 @@ impl<'a> Lower<'a> {
                 .iter()
                 .any(|word| part.is(word))
             });
-            if !explicit && brackets == 0 && !implicit {
-                self.statement(&statement, expression)?;
+            if !explicit && groups.is_empty() && !implicit {
+                self.read_statement(&statement, expression, can_recover)?;
                 statement.clear();
             }
         }
-        if conditional != 0 || brackets != 0 || !statement.is_empty() {
-            return Err(BROKEN);
+        if opaque_end || conditional != 0 || !groups.is_empty() || !statement.is_empty() {
+            if !can_recover {
+                return Err(BROKEN);
+            }
+            self.recover();
         }
         Ok(())
     }
 
-    pub fn whole(&self) -> Result<()> {
-        self.blocks.is_empty().then_some(()).ok_or(BROKEN)
+    pub fn whole(&mut self) -> Result<()> {
+        if !self.blocks.is_empty() {
+            if self.rendering || self.complete == 0 {
+                return Err(BROKEN);
+            }
+            self.recover();
+            while self.blocks.pop().is_some() {
+                let line = self.out.last().map_or(1, |token| token.line);
+                self.sign(b'}', line);
+            }
+        }
+        if self.recovered && self.complete == 0 {
+            return Err(BROKEN);
+        }
+        Ok(())
     }
 
     pub fn render(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
@@ -532,7 +658,7 @@ impl<'a> Lower<'a> {
                 .blocks
                 .iter()
                 .rev()
-                .any(|block| matches!(block, Block::Method));
+                .any(|block| matches!(block, Block::Method(_)));
         if !in_method {
             return self.declaration(parts);
         }
@@ -540,6 +666,7 @@ impl<'a> Lower<'a> {
     }
 
     fn declaration(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        let start = self.out.len();
         let line = parts[0].line;
         let mut rest = parts;
         let mut declaration_only = false;
@@ -591,7 +718,7 @@ impl<'a> Lower<'a> {
                 }
                 self.open(Block::Type(word), line)
             }
-            "sub" | "function" => self.method(rest, declaration_only),
+            "sub" | "function" => self.method(rest, declaration_only, start),
             "inherits" | "implements" | "declare" | "operator" | "event" | "delegate" | "<" => {
                 self.gap.get_or_insert(OTHER);
                 Ok(())
@@ -639,7 +766,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn method(&mut self, parts: &[Part<'_>], declaration_only: bool) -> Result<()> {
+    fn method(&mut self, parts: &[Part<'_>], declaration_only: bool, start: usize) -> Result<()> {
         let line = parts[0].line;
         let method = *parts.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
         let (parameters, mut after) = match parts.get(2).filter(|part| part.is("(")) {
@@ -738,7 +865,7 @@ impl<'a> Lower<'a> {
             self.sign(b';', line);
             Ok(())
         } else {
-            self.open(Block::Method, line)
+            self.open(Block::Method(start), line)
         }
     }
 
@@ -1156,6 +1283,7 @@ impl<'a> Lower<'a> {
                     self.sign(sign, line);
                 }
                 Kind::Break => {}
+                Kind::Broken => return Err(BROKEN),
             }
         }
         Ok(())
@@ -1164,6 +1292,68 @@ impl<'a> Lower<'a> {
 
 // Keep the name of the token distinct from the reason for incomplete syntax.
 const OTHER_SIGN: u8 = super::tokens::OTHER;
+
+fn member_head(parts: &[Part<'_>]) -> bool {
+    const MODIFIERS: &[&str] = &[
+        "public",
+        "private",
+        "protected",
+        "friend",
+        "shared",
+        "partial",
+        "overloads",
+        "overrides",
+        "overridable",
+        "mustoverride",
+        "async",
+        "iterator",
+        "default",
+        "readonly",
+        "writeonly",
+        "shadows",
+        "mustinherit",
+        "notinheritable",
+    ];
+    const HEADS: &[&str] = &[
+        "sub",
+        "function",
+        "property",
+        "operator",
+        "class",
+        "structure",
+        "interface",
+        "module",
+        "enum",
+    ];
+    let mut head = parts
+        .iter()
+        .skip_while(|part| MODIFIERS.iter().any(|modifier| part.is(modifier)));
+    head.next()
+        .is_some_and(|part| HEADS.iter().any(|word| part.is(word)))
+        && head.next().is_some_and(|part| part.named())
+}
+
+fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
+    let [end, what, ..] = parts else { return None };
+    if !end.is("end") {
+        return None;
+    }
+    [
+        "sub",
+        "function",
+        "property",
+        "class",
+        "structure",
+        "interface",
+        "module",
+        "enum",
+        "operator",
+        "event",
+        "namespace",
+    ]
+    .into_iter()
+    .find(|word| what.is(word))
+}
 
 fn builtin(part: Part<'_>) -> Option<Word> {
     if part.kind != Kind::Word {
