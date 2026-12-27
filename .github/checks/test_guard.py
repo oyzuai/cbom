@@ -1,6 +1,8 @@
 import base64
+from contextlib import redirect_stdout
 import copy
 import io
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.parse import quote
@@ -235,6 +237,31 @@ class Events(unittest.TestCase):
             with self.assertRaises(guard.Problem):
                 guard.run_check(self.api, target, self.url)
         self.assertEqual([item["state"] for item in self.api.statuses], ["pending"])
+
+    def test_what_github_does_not_have_yet_is_asked_for_again(self):
+        target = guard.Target(7, HEAD, 1)
+        late = guard.Problem("GitHub did not return all commit messages.")
+        good = guard.Result(True, "No findings.", [])
+        for answers, passed in [([late, late, good], True), ([late, late, late], False)]:
+            self.api.statuses.clear()
+            with patch.object(guard, "inspect", side_effect=answers), patch.object(guard, "sleep") as sleep:
+                result = guard.run_check(self.api, target, self.url)
+            self.assertEqual(result.passed, passed)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [10, 30])
+            self.assertEqual([item["state"] for item in self.api.statuses], ["success" if passed else "failure", "pending"])
+        self.assertEqual(result.message, str(late))
+
+    def test_the_log_says_why(self):
+        with TemporaryDirectory() as folder:
+            env = {"GITHUB_API_URL": "", "GITHUB_REPOSITORY": "", "GITHUB_TOKEN": "", "GITHUB_SERVER_URL": "",
+                   "GITHUB_RUN_ID": "1", "GUARD_NUMBER": "7", "GUARD_HEAD": HEAD, "GUARD_REPO": "1",
+                   "GITHUB_STEP_SUMMARY": f"{folder}/summary"}
+            for error, says in [(guard.Problem("GitHub API error (HTTP 502)."), "GitHub API error (HTTP 502).\n"),
+                                (ValueError("text of a stranger"), "The guard could not finish reading the pull request.\n")]:
+                with (patch.dict("os.environ", env), patch.object(guard, "run_check", side_effect=error),
+                      redirect_stdout(io.StringIO()) as log):
+                    self.assertEqual(guard.main("check"), 1)
+                self.assertEqual(log.getvalue(), says)
 
 
 class PullRequests(unittest.TestCase):

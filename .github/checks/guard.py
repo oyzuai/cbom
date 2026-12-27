@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+from time import sleep
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode
@@ -588,6 +589,10 @@ def set_status(api, target, url, state, description, *, expected=None):
     })
 
 
+# Seconds before each new try.
+WAITS = (10, 30)
+
+
 def run_check(api, target, url):
     pull = current_pull(api, target)
     expected = snapshot(pull)
@@ -608,11 +613,17 @@ def run_check(api, target, url):
             return Result(previous["state"] == "success", "Guard already checked these changes.", [])
 
     set_status(api, target, url, "pending", "Guard is checking this pull request", expected=expected)
-    try:
-        result = inspect(api, target.head, target.repo, reviews)
-    except Problem as error:
-        result = Result(False, str(error), [])
-        receipt = "Guard could not complete the check"
+    # Right after a push, GitHub doesn't have all of a pull request yet.
+    for wait in (*WAITS, None):
+        try:
+            result = inspect(api, target.head, target.repo, reviews)
+            break
+        except Problem as error:
+            if wait is None:
+                result = Result(False, str(error), [])
+                receipt = "Guard could not complete the check"
+            else:
+                sleep(wait)
     set_status(api, target, url, "success" if result.passed else "failure", receipt, expected=expected)
     return result
 
@@ -648,6 +659,8 @@ def main(stage):
         result = Result(False, "The guard could not finish reading the pull request.", [])
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         write_summary(output, result)
+    # One of the sentences above, so it holds nothing of the pull request.
+    print(result.message)
     return 0 if result.passed else 1
 
 
