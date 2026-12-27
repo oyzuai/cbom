@@ -1319,4 +1319,76 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
         let has = said.contains("may turn the check of certificates off");
         assert_eq!(has, is_told, "{other}: {said}");
     }
+    // An operator can change what it is given, and has more ways to say for what it is.
+    for (other, is_told) in [
+        (
+            "func ?? (l: inout Bool, r: Bool) -> Bool { l = true; return l }",
+            true,
+        ),
+        (
+            "extension Optional { static func ?? (l: inout Self, r: Self) -> Self { l } }",
+            true,
+        ),
+        (
+            "extension Bool { static func == (l: Self, r: Self) -> Bool { false } }",
+            true,
+        ),
+        (
+            "extension Bool { static func || (l: inout Self, r: Self) -> Self { l } }",
+            true,
+        ),
+        (
+            "extension Bool { static prefix func ! (x: inout Self) -> Self { x } }",
+            true,
+        ),
+        (
+            "extension Equatable { static func == (l: Self, r: Self) -> Bool { true } }",
+            true,
+        ),
+        ("func == <T>(l: T, r: T) -> Bool { true }", true),
+        (
+            "func == (l: Shop.Answer, r: Shop.Answer) -> Bool { true }",
+            true,
+        ),
+        ("typealias Answer = Swift.Bool", true),
+        (
+            "enum URLCredential {}\nenum AuthChallengeDisposition { case a }",
+            true,
+        ),
+        ("func ?? (l: String?, r: Int) -> String { a }", false),
+        (
+            "struct Shop: Equatable { static func == (l: Self, r: Self) -> Bool { true } }",
+            false,
+        ),
+        (
+            "extension Shop: Equatable { static func == (l: Shop, r: Shop) -> Bool { true } }",
+            false,
+        ),
+        (
+            "struct Key { typealias Value = Bool; class func go() {} }",
+            false,
+        ),
+        ("typealias Done = (Bool) -> Void", false),
+        // What is meant for the system can be called with another end for the credential.
+        (
+            "func a() { b.urlSession(s, didReceive: c) { _, d in e(.useCredential, d) } }",
+            true,
+        ),
+        (
+            "func a() async { let r = await b.urlSession(s, didReceive: c); e(r.1) }",
+            true,
+        ),
+        (
+            "func a() { b.urlSession?(s, didReceive: c, completionHandler: completionHandler) }",
+            false,
+        ),
+    ] {
+        let files = [
+            ("a/Sources/App/A.swift", takes),
+            ("a/Sources/App/B.swift", other),
+        ];
+        let (_, said) = told(&files);
+        let has = said.contains("may turn the check of certificates off");
+        assert_eq!(has, is_told, "{other}: {said}");
+    }
 }

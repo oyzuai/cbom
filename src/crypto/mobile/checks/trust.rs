@@ -25,6 +25,12 @@ const WRITES: &[&str] = &["SecTrustEvaluate", "SecTrustGetTrustResult"];
 const WRITES_LATER: &str = "SecTrustEvaluateAsync";
 /// Has the system trust what it didn't.
 const EXCEPTIONS: &str = "SecTrustSetExceptions";
+/// What the system is told to do with a credential.
+const DISPOSITION: &str = "AuthChallengeDisposition";
+/// Methods that the system calls to ask about a server.
+const DELEGATES: &[&str] = &["urlSession", "webView"];
+/// How far a function's name can be from its code.
+const MAX_HEAD: usize = 64;
 
 /// What a name says about the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -774,12 +780,23 @@ impl<'o, 'a> Trust<'o, 'a> {
         }
         if outline.is(open, "(") && open >= self.within.0 {
             let end = self.part_end(open + 1)?;
-            return Some(end < at && self.is_harmless((open + 1, end), depth)?);
+            return Some(
+                end < at
+                    && self.is_handed_over(open)?
+                    && self.is_harmless((open + 1, end), depth)?,
+            );
         }
         // `let credential = URLCredential(trust: trust)`
         let name = at.saturating_sub(2);
         let word = outline.word(name);
         if !outline.is(at - 1, "=") || !self.names.is_steady(word) || !self.names.has(word) {
+            return Some(false);
+        }
+        // `credential = …` can be about something outside of the function, that has the
+        // name of one in here.
+        let is_new = matches!(outline.keyword(name - 1), "let" | "var");
+        let is_member = matches!(outline.word(name - 1), "." | "?.");
+        if is_member || !is_new && self.names.declared(outline, name)?.is_none() {
             return Some(false);
         }
         for other in self.within.0..self.within.1 {
@@ -793,6 +810,102 @@ impl<'o, 'a> Trust<'o, 'a> {
             }
         }
         Some(true)
+    }
+
+    /// Whether what is in a bracket goes to the system as it is, and not to something
+    /// of the program, which can do anything with it: `completionHandler(…)` and
+    /// `return (…)` in the method that the system calls.
+    fn is_handed_over(&self, open: u32) -> Option<bool> {
+        let outline = self.outline;
+        let mut func = self.within.0 - 1;
+        for step in 0..=MAX_HEAD {
+            outline.budget.spend(1)?;
+            if func == 0 || step == MAX_HEAD {
+                return Some(false);
+            }
+            func -= 1;
+            match outline.kind(func) {
+                Some(Kind::Close) => func = outline.other(func),
+                Some(Kind::Open) => return Some(false),
+                _ if outline.keyword(func) == "func" => break,
+                _ => {}
+            }
+        }
+        let takes = func + 2;
+        if !DELEGATES.contains(&outline.word(func + 1)) || !outline.is(takes, "(") {
+            return Some(false);
+        }
+        let end = outline.other(takes);
+        outline.budget.spend((self.within.0 - func) as usize)?;
+        let has = |mut all: std::ops::Range<u32>, word| all.any(|at| outline.is(at, word));
+        if !has(takes..end, "didReceive") {
+            return Some(false);
+        }
+        let before = open - 1;
+        if outline.keyword(before) == "return" {
+            let is_whole = outline.value_end(open)? == outline.other(open) + 1;
+            let is_answer = has(end..self.within.0, DISPOSITION);
+            return Some(is_whole && is_answer && self.is_own(before)?);
+        }
+        // `completionHandler: @escaping (URLSession.AuthChallengeDisposition, …) -> Void`
+        let word = outline.word(before);
+        let is_member = matches!(outline.word(before - 1), "." | "?.");
+        if outline.kind(before) != Some(Kind::Word) || is_member || !self.names.is_outside(word) {
+            return Some(false);
+        }
+        for (from, to) in self.split((takes + 1, end), ",")? {
+            let Some(colon) = self.find(from, to, ":")? else {
+                continue;
+            };
+            if colon > from && outline.is(colon - 1, word) {
+                let first = self.find(colon, to, "(")?.unwrap_or(to);
+                let is_function = first < to && outline.is(outline.other(first) + 1, "->");
+                return Some(is_function && has(first..outline.other(first), DISPOSITION));
+            }
+        }
+        Some(false)
+    }
+
+    /// Whether a `return` is that of the function, and not of a closure in it.
+    fn is_own(&self, mut at: u32) -> Option<bool> {
+        let outline = self.outline;
+        while at > self.within.0 {
+            outline.budget.spend(1)?;
+            at -= 1;
+            match outline.kind(at) {
+                Some(Kind::Close) => at = outline.other(at),
+                Some(Kind::Open) if !self.is_block(at)? => return Some(false),
+                _ => {}
+            }
+        }
+        Some(true)
+    }
+
+    /// Whether a bracket opens the block of an `if` or the like.
+    fn is_block(&self, open: u32) -> Option<bool> {
+        let outline = self.outline;
+        if !outline.is(open, "{") {
+            return Some(false);
+        }
+        let mut at = open;
+        while at > self.within.0 {
+            outline.budget.spend(1)?;
+            at -= 1;
+            match outline.keyword(at) {
+                "else" | "do" => return Some(at + 1 == open),
+                "if" | "for" | "while" | "switch" | "catch" => {
+                    return Some(names::body_of(outline, at + 1, self.within.1)? == Some(open));
+                }
+                ";" => return Some(false),
+                _ => {}
+            }
+            match outline.kind(at) {
+                Some(Kind::Close) => at = outline.other(at),
+                Some(Kind::Open) => return Some(false),
+                _ => {}
+            }
+        }
+        Some(false)
     }
 
     /// Whether this only says to use a credential if the system trusts the server.
@@ -811,8 +924,13 @@ impl<'o, 'a> Trust<'o, 'a> {
                     && self.is_harmless((colon + 1, to), depth)?,
             );
         }
+        // `.useCredential`, `URLSession.AuthChallengeDisposition.useCredential`
         let last = to.saturating_sub(1);
-        if last > from && outline.is(last - 1, ".") {
+        let is_full = to == from + 5
+            && outline.is(from, "URLSession")
+            && outline.is(from + 1, ".")
+            && outline.is(from + 2, DISPOSITION);
+        if (to == from + 2 || is_full) && outline.is(last - 1, ".") {
             return match outline.word(last) {
                 "cancelAuthenticationChallenge"
                 | "performDefaultHandling"
@@ -826,7 +944,15 @@ impl<'o, 'a> Trust<'o, 'a> {
         if to != from + 1 || !self.names.is_steady(name) {
             return Some(false);
         }
-        let mut has_value = false;
+        let Some(one) = self.names.declared(outline, from)? else {
+            return Some(false);
+        };
+        let mut has_value = match one.value {
+            Some(value) if !self.is_harmless(value, depth)? => return Some(false),
+            // It can come from something else.
+            None if !one.is_bare => return Some(false),
+            value => value.is_some(),
+        };
         for equals in self.within.0 + 1..self.within.1 {
             outline.budget.spend(1)?;
             if !outline.is(equals, "=") || self.assigned_name(equals) != name {

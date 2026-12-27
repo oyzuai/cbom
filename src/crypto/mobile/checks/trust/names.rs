@@ -19,7 +19,7 @@ pub(super) struct Declared {
     /// A `let`, or what a closure takes.
     is_constant: bool,
     /// It has no value there: `var ok: Bool`.
-    is_bare: bool,
+    pub is_bare: bool,
 }
 
 /// A block that is open.
@@ -314,6 +314,11 @@ impl<'a> Names<'a> {
         self.all.contains_key(name)
     }
 
+    /// Whether a name surely is that of something outside of the function.
+    pub fn is_outside(&self, name: &str) -> bool {
+        !self.has_types && !self.has(name)
+    }
+
     /// Whether it is declared once, and only `name = …` changes it.
     pub fn is_steady(&self, name: &str) -> bool {
         let all = self.all.get(name).map_or(&[][..], Vec::as_slice);
@@ -541,35 +546,61 @@ const CONDITIONS: &[&str] = &[
 const READ_BEFORE: &[&str] = &["!", "!=", "&&", ",", ":", ";", "=", "==", "?", "??", "||"];
 const READ_AFTER: &[&str] = &["!=", "&&", "==", "?", "??", "||"];
 
+/// Types that an answer of the system has.
+const OURS: &[&str] = &["Bool", "CFError", "SecTrustResultType"];
+
 /// Whether a file has something of its own that is called like what asks the system.
 pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> {
+    let mut types = HashSet::new();
     for at in 1..outline.count() {
         outline.budget.spend(1)?;
-        let is_declared = matches!(
+        let is_type = matches!(
             outline.keyword(at - 1),
-            "func" | "let" | "var" | "class" | "struct" | "enum" | "actor" | "typealias"
+            "class" | "struct" | "enum" | "actor"
         );
-        if !is_declared {
-            continue;
+        if is_type && !is_brought(outline, at) {
+            types.insert(outline.word(at));
+        }
+    }
+    // The types that are open here, and where they end.
+    let mut open: Vec<(u32, &str)> = Vec::new();
+    for at in 1..outline.count() {
+        outline.budget.spend(1)?;
+        while open.last().is_some_and(|(end, _)| *end <= at) {
+            open.pop();
         }
         let word = outline.word(at);
-        // `func && (a: Bool, b: Bool) -> Bool`
-        if outline.kind(at) == Some(Kind::Sign) {
-            let mut open = at;
-            while open < at + 4 && !outline.is(open, "(") {
-                open += 1;
+        match outline.keyword(at - 1) {
+            "func" if outline.kind(at) == Some(Kind::Sign) => {
+                let within = open.last().map_or("", |(_, name)| name);
+                if is_own_operator(outline, at, &types, within)? {
+                    return Some(true);
+                }
             }
-            let end = match outline.is(open, "(") {
-                true => outline.other(open).min(open + 64),
-                false => open,
-            };
-            let mut all = open..end;
-            let is_ours =
-                |at| matches!(outline.word(at), "Bool" | "SecTrustResultType" | "CFError");
-            let is_sign = matches!(word, "&&" | "||" | "!" | "==" | "!=" | "~");
-            if is_sign && all.any(is_ours) {
-                return Some(true);
+            "class" if matches!(outline.keyword(at), "func" | "var" | "let") => {}
+            _ if is_brought(outline, at) => continue,
+            "class" | "struct" | "enum" | "actor" | "extension" => {
+                if let Some(start) = body_of(outline, at, outline.count())? {
+                    // `extension Shop.Kind`
+                    let mut last = at;
+                    while outline.is(last + 1, ".") && last < start {
+                        last += 2;
+                    }
+                    open.push((outline.other(start), outline.word(last)));
+                }
             }
+            // `typealias Answer = Bool`
+            "typealias" if open.is_empty() && is_ours(outline, at + 2) => return Some(true),
+            "func" | "let" | "var" | "typealias" => {}
+            _ => {
+                if is_turned_around(outline, at)? {
+                    return Some(true);
+                }
+                continue;
+            }
+        }
+        if outline.keyword(at - 1) == "extension" {
+            continue;
         }
         let mut open = at + 1;
         while open < at + 32 && !matches!(outline.word(open), "(" | "{" | "}" | "=") {
@@ -578,12 +609,119 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         let is_method = |(name, first): &(&str, &str)| {
             *name == word && (outline.is(open + 1, first) || name.starts_with("perform"))
         };
+        let is_type = !matches!(outline.keyword(at - 1), "func" | "let" | "var");
         if word.starts_with("SecTrust")
             || super::EVALUATORS.contains(&word)
             || super::VALIDATES.iter().any(is_method)
+            || is_type && (OURS.contains(&word) || word == super::DISPOSITION)
         {
             return Some(true);
         }
     }
     Some(false)
+}
+
+/// `import struct Shop.Kind` declares nothing.
+fn is_brought(outline: &Outline, at: u32) -> bool {
+    outline.keyword(at.saturating_sub(2)) == "import"
+}
+
+/// Whether a type is one of those that an answer has: `Bool`, `(Swift.Bool)`.
+fn is_ours(outline: &Outline, from: u32) -> bool {
+    let is_around = |at: u32| {
+        matches!(
+            outline.word(at),
+            "(" | ")" | "." | "<" | ">" | "?" | "!" | "Optional" | "Security" | "Swift"
+        )
+    };
+    let after = |from: u32| (from..from + 8).find(|at| !is_around(*at));
+    // `(Bool) -> Void` is a function.
+    after(from).is_some_and(|at| {
+        OURS.contains(&outline.word(at)) && after(at + 1).is_none_or(|next| !outline.is(next, "->"))
+    })
+}
+
+/// Whether an operator of the program can stand in for one that a condition has:
+/// `func && (a: Bool, b: Bool) -> Bool`. It surely can't if it is for a type of its own.
+fn is_own_operator(
+    outline: &Outline,
+    at: u32,
+    types: &HashSet<&str>,
+    within: &str,
+) -> Option<bool> {
+    let word = outline.word(at);
+    if !matches!(
+        word,
+        "&&" | "||" | "!" | "==" | "!=" | "~" | "~=" | "?" | "??"
+    ) {
+        return Some(false);
+    }
+    let mut open = at + 1;
+    while open < outline.count() && !matches!(outline.word(open), "(" | "{" | "}") {
+        outline.budget.spend(1)?;
+        open += 1;
+    }
+    if !outline.is(open, "(") {
+        return Some(true);
+    }
+    // `func == <T>(a: T, b: T)`
+    let is_open = open > at + 1;
+    let close = outline.other(open);
+    outline.budget.spend(close.saturating_sub(open) as usize)?;
+    if (open..close).any(|at| outline.is(at, "inout")) {
+        return Some(true);
+    }
+    // One that changes nothing is of no use for `??`: what it says isn't taken.
+    if word.starts_with('?') {
+        return Some(false);
+    }
+    for at in open..close {
+        if OURS.contains(&outline.word(at)) {
+            return Some(true);
+        }
+        if !outline.is(at, ":") {
+            continue;
+        }
+        let mut name = at + 1;
+        let is_simple = !is_open && !outline.is(name + 1, ".");
+        while outline.is(name + 1, ".") && name < close {
+            outline.budget.spend(1)?;
+            name += 2;
+        }
+        // `[Shop]` is a list. `Self` can be anything in what many types share. Another name
+        // for a type of the system is found where it is declared, if that isn't in a type.
+        let is_known = match outline.word(name) {
+            "[" => true,
+            "Self" => types.contains(within),
+            name => types.contains(name) || is_simple && outline.kind(at + 1) == Some(Kind::Word),
+        };
+        if !is_known || outline.is(name, "Optional") {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Whether the program calls what is meant for the system, and takes the answer itself:
+/// `urlSession(session, didReceive: challenge) { … }`. Handing its own handler on is fine.
+fn is_turned_around(outline: &Outline, at: u32) -> Option<bool> {
+    if !super::DELEGATES.contains(&outline.word(at)) || outline.keyword(at - 1) == "func" {
+        return Some(false);
+    }
+    // `delegate.urlSession?(…)`
+    let open = match outline.is(at + 1, "(") {
+        true => at + 1,
+        false => at + 2,
+    };
+    if !outline.is(open, "(") {
+        return Some(false);
+    }
+    let close = outline.other(open);
+    outline.budget.spend(close.saturating_sub(open) as usize)?;
+    let has = |word: &str| (open..close).any(|at| outline.is(at, word));
+    let is_handed_on = close > open + 3
+        && outline.is(close - 1, "completionHandler")
+        && outline.is(close - 2, ":")
+        && outline.is(close - 3, "completionHandler");
+    Some(has("didReceive") && !is_handed_on)
 }

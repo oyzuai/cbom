@@ -1377,6 +1377,22 @@ fn swift_that_asks_the_system() {
         format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c); return }}\ncompletionHandler(d, c)"),
         format!("let c = URLCredential(trust: t)\nlet d = URLSession.AuthChallengeDisposition(rawValue: 0)!\nif {asks} {{ log(.useCredential) }}\ncompletionHandler(d, c)"),
         format!("var d = URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge\nif {asks} {{ print(1) }}\nd = .useCredential\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet o: URLSession.AuthChallengeDisposition? = .useCredential\ncompletionHandler(o ?? .performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet d = o ?? .performDefaultHandling\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\ncompletionHandler(Shop.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nif a {{ let d = URLSession.AuthChallengeDisposition.performDefaultHandling; print(d) }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("_ = {asks}\nswitch a {{ case true: let d: URLSession.AuthChallengeDisposition = .performDefaultHandling; print(d)\ndefault: completionHandler(d, URLCredential(trust: t)) }}"),
+        format!("_ = {asks}\nvar d: URLSession.AuthChallengeDisposition! = .useCredential\nif a {{ d = .cancelAuthenticationChallenge }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        // Something of the program takes the credential.
+        format!("_ = {asks}\ncompletionHandler(.useCredential, pass(.performDefaultHandling, URLCredential(trust: t)))"),
+        format!("_ = {asks}\nfinish(.performDefaultHandling, URLCredential(trust: t), completionHandler)"),
+        format!("_ = {asks}\nlet c = URLCredential(trust: t)\nfinish(.cancelAuthenticationChallenge, c, completionHandler)"),
+        format!("_ = {asks}\nself.completionHandler(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet f = {{ _, c in completionHandler(.useCredential, c) }}\nf(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("_ = {asks}\nlet p = (.performDefaultHandling, URLCredential(trust: t))\ncompletionHandler(.useCredential, p.1)"),
+        format!("_ = {asks}\ncompletionHandler(.useCredential, (.performDefaultHandling, URLCredential(trust: t)).1)"),
+        format!("_ = {asks}\nif a {{ let c: URLCredential? = nil; print(c) }}\nc = URLCredential(trust: t)\ncompletionHandler(.useCredential, c)"),
+        format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c) }}\nself.c = c"),
         // It doesn't leave.
         format!("if !{asks} {{ fatalError(a) }}\n{take}"),
         format!("if !{asks} {{ let `return` = 1; print(`return`) }}\n{take}"),
@@ -1397,6 +1413,8 @@ fn swift_that_asks_the_system() {
         format!("guard {asks}, SecTrustEvaluateWithError(o, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: o))"),
     ];
     let not_asked = [
+        // The one that decides doesn't ask.
+        format!("_ = {asks}\nfunc go(_ completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {{ completionHandler(.performDefaultHandling, URLCredential(trust: t)) }}\ngo {{ _, c in completionHandler(.useCredential, c) }}"),
         format!("let SecTrustEvaluateNot = 1\n{take}"),
         format!("print(\"SecTrustEvaluateWithError(t, nil)\")\n{take}"),
     ];
@@ -1405,8 +1423,66 @@ fn swift_that_asks_the_system() {
     for (code, expected) in all.chain(not_asked.iter().map(|code| (code, "off"))) {
         let text = format!(
             "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C, \
-             completionHandler: D) {{\nlet t = challenge.protectionSpace.serverTrust!\n\
+             completionHandler: @escaping (URLSession.AuthChallengeDisposition, \
+             URLCredential?) -> Void) {{\nlet t = challenge.protectionSpace.serverTrust!\n\
              var e: CFError?\n{code}\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_that_gives_its_answer_back() {
+    let answer = "(URLSession.AuthChallengeDisposition, URLCredential?)";
+    let made = "URLCredential(trust: t)";
+    let ask = "_ = SecTrustEvaluateWithError(t, nil)";
+    let is_ok = "let ok = SecTrustEvaluateWithError(t, nil)";
+    let kept = format!("return (.performDefaultHandling, {made})");
+    let ternary =
+        format!("{is_ok}\nreturn (ok ? .useCredential : .performDefaultHandling, {made})");
+    for (code, name, expected) in [
+        (
+            format!("{is_ok}\nif ok {{ return (.useCredential, {made}) }}"),
+            "urlSession",
+            "none",
+        ),
+        (ternary.clone(), "urlSession", "none"),
+        (
+            format!("{ask}\nif a {{ print(1) }} else {{ {kept} }}"),
+            "urlSession",
+            "none",
+        ),
+        (
+            format!("{ask}\nreturn (.useCredential, {made})"),
+            "urlSession",
+            "maybe",
+        ),
+        (
+            format!("{ask}\nreturn (.useCredential, (.performDefaultHandling, {made}).1)"),
+            "urlSession",
+            "maybe",
+        ),
+        (
+            format!("{ask}\nlet f = {{ {kept} }}\nreturn (.useCredential, f().1)"),
+            "urlSession",
+            "maybe",
+        ),
+        (
+            format!("{ask}\nlet f = a.map {{ if $0 {{ {kept} }} }}\nreturn (.useCredential, f.1)"),
+            "urlSession",
+            "maybe",
+        ),
+        (
+            format!("{ask}\nfunc f() -> D {{ {kept} }}\nreturn (.useCredential, f().1)"),
+            "urlSession",
+            "off",
+        ),
+        // The program calls this one.
+        (ternary, "decide", "maybe"),
+    ] {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc {name}(_ s: B, didReceive challenge: C) async -> {answer} {{\n\
+             let t = challenge.protectionSpace.serverTrust!\n{code}\nreturn (.cancelAuthenticationChallenge, nil)\n}}\n}}\n"
         );
         check("a.swift", &[(&text, expected)]);
     }
