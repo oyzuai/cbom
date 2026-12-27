@@ -34,15 +34,22 @@ line in the file it was written in.
 
 ## Files of other programs
 
-The program-specific readers have first choice. An unclaimed `.conf`, `.cfg`, `.ini`
-or `.env` is read as plain settings if every non-comment line is a section or an
-assignment. Assignments may use `=` or `:`. Space alone works when every assignment
-in the file uses space and each value is one word or one quoted string. `[section]`
-and dotted assignment names supply context. `#`, `;` and `//` start a comment at the
-start of a line or after whitespace outside a quote. Quotes belong on one physical
-line. Blocks, continuations, include directives and other syntax outside these
-forms leave the file reported as not read yet. `.properties` uses the Java properties
-reader, including its escaping and continuation rules.
+The program-specific readers have first choice. An unclaimed `.conf` or `.cfg`
+is read as plain settings if every non-comment line is a section or an assignment.
+Assignments may use `=` or `:`. Space alone works when every assignment in the
+file uses space and each value is one word or one quoted string. A word such as
+`cipher=AES-256-GCM` or `tls:on` is an assignment in its own right. `[section]`
+and dotted assignment names supply context. `#`, `;` and `//` start a comment at
+the start of a line or after whitespace outside a quote. Blocks, continuations,
+include directives and other syntax outside these forms leave the file reported as
+not read yet.
+
+`.ini` and `.env` use the same assignment forms and join lines ending in a
+backslash. `.env` also accepts `export NAME=value`. Their signed assignments keep
+the earlier meanings for TLS addresses, Java options and password hashes. A line
+outside the accepted forms gives an unread reason and leaves well-formed signed
+assignments available. `.properties` uses the Java properties reader, including
+its escaping and continuation rules.
 
 TOML validates assignments, quoted and dotted keys, tables, arrays of tables, inline
 tables, arrays and single-line and multiline strings. It validates booleans, numbers,

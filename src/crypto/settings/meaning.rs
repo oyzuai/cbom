@@ -105,6 +105,15 @@ impl<'a> SettingPath<'a> {
             hidden: self.hidden || is_secret(&low(name)),
         }
     }
+
+    fn shown(self, name: &str) -> String {
+        let shown = self
+            .parents
+            .into_iter()
+            .chain([name])
+            .filter(|part| !part.is_empty());
+        super::super::name(&shown.map(super::tree::cut).collect::<Vec<_>>().join("."))
+    }
 }
 
 fn is_secret(low: &str) -> bool {
@@ -112,6 +121,13 @@ fn is_secret(low: &str) -> bool {
         || ["password", "passwd", "passphrase", "secret", "token", "key"]
             .iter()
             .any(|end| low.ends_with(end))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingMode {
+    Known,
+    Generic,
+    CompatibleLine,
 }
 
 /// Writes down what one text says.
@@ -216,7 +232,55 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        self.interpret(setting, false);
+        self.interpret(setting, SettingMode::Known);
+    }
+
+    pub(super) fn compatible_line(
+        &mut self,
+        path: SettingPath<'_>,
+        name: &str,
+        value: &str,
+        line: u32,
+        command: bool,
+        literal: bool,
+    ) {
+        let shown = path.shown(name);
+        let leaf = low(name);
+        // A password hash uses the same dollar signs as a variable reference.
+        if value.len() <= MAX_VALUE && self.kept_password(value.trim(), &shown, line) {
+            return;
+        }
+        if path.hidden || is_secret(&leaf) {
+            if value.contains("://")
+                || value
+                    .split_whitespace()
+                    .any(|word| java::option(word).is_some())
+            {
+                self.missed(&shown, line, UNKNOWN);
+            }
+            return;
+        }
+        let value = if !literal && value.contains('$') {
+            Cow::Owned(super::lines::variables(value))
+        } else {
+            Cow::Borrowed(value)
+        };
+        self.interpret(
+            &Setting {
+                name: match leaf.as_str() {
+                    "signature" | "kem" => "algorithm",
+                    _ => name,
+                },
+                shown: &shown,
+                value: &value,
+                line,
+                tls: path.tls || command,
+                named: path.named,
+                kind: "",
+                beside: &alone,
+            },
+            SettingMode::CompatibleLine,
+        );
     }
 
     /// A file of an unknown program has no program-specific defaults, and its
@@ -258,15 +322,12 @@ impl Reader<'_, '_> {
                     || value.len() <= 128 && names::suite(value).is_some())
         };
         if !purpose && !proven() {
+            if matches!(leaf.as_str(), "run" | "command") && names_any(value) {
+                self.missed(name, line, UNKNOWN);
+            }
             return;
         }
-        let shown = path
-            .parents
-            .into_iter()
-            .chain([name])
-            .filter(|name| !name.is_empty());
-        let shown = shown.map(super::tree::cut).collect::<Vec<_>>().join(".");
-        let shown = super::super::name(&shown);
+        let shown = path.shown(name);
         let name = match leaf.as_str() {
             "signature" | "kem" => "algorithm",
             _ => name,
@@ -282,16 +343,17 @@ impl Reader<'_, '_> {
                 kind: "",
                 beside: &alone,
             },
-            true,
+            SettingMode::Generic,
         );
     }
 
-    fn interpret(&mut self, setting: &Setting, generic: bool) {
+    fn interpret(&mut self, setting: &Setting, mode: SettingMode) {
+        let generic = mode == SettingMode::Generic;
         let value = setting.value.trim();
-        let value = if generic {
-            value
-        } else {
+        let value = if mode == SettingMode::Known {
             value.trim_matches(['"', '\'']).trim()
+        } else {
+            value
         };
         let low = low(setting.name);
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
@@ -359,23 +421,32 @@ impl Reader<'_, '_> {
             self.tls(setting.shown, setting.line).suites.insert(suite);
             return;
         }
-        if !generic {
-            if value.starts_with("$y$") {
-                return self.missed(setting.shown, setting.line, UNKNOWN);
-            }
-            // `name:$2y$...`, as Apache writes them.
-            let after = value.split_once(':').map_or("", |(_, after)| after);
-            if let Some(name) = kept(value).or_else(|| kept(after)) {
-                let algorithms = names::algorithms(name).unwrap_or_default();
-                return self.set(&algorithms, setting.shown, setting.line);
-            }
+        if !generic && self.kept_password(value, setting.shown, setting.line) {
+            return;
         }
         if !is_name(&low) && word(value.as_bytes()).is_some() {
             if let Some(algorithms) = names::algorithms(value) {
                 return self.keyed(&one, algorithms);
             }
         }
-        self.rest(&one);
+        if mode != SettingMode::CompatibleLine || !is_name(&low) || one.tls && is_certificate(&low)
+        {
+            self.rest(&one);
+        }
+    }
+
+    fn kept_password(&mut self, value: &str, shown: &str, line: u32) -> bool {
+        if value.starts_with("$y$") {
+            self.missed(shown, line, UNKNOWN);
+            return true;
+        }
+        // Also `name:$2y$...`, as Apache writes them.
+        let after = value.split_once(':').map_or("", |(_, after)| after);
+        let Some(name) = kept(value).or_else(|| kept(after)) else {
+            return false;
+        };
+        self.set(&names::algorithms(name).unwrap_or_default(), shown, line);
+        true
     }
 
     /// Reads what options for Java set in a value, as in `JAVA_OPTS`, and gives

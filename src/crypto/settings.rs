@@ -55,6 +55,8 @@ pub(super) enum Format {
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
+    Ini,
+    Env,
     Toml,
     Ssh,
     /// `name:hash` in lines.
@@ -170,6 +172,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if name.starts_with(".env") {
+        return Some(Format::Env);
+    }
     if dotnet::is_config(name, bytes) {
         return Some(Format::Dotnet);
     }
@@ -203,7 +208,8 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         }
         "ini" if jetty::is_start(path, name, bytes) => Some(Format::JettyStart),
         "cnf" => Some(Format::Lines),
-        "ini" | "env" => Some(Format::Plain),
+        "ini" => Some(Format::Ini),
+        "env" => Some(Format::Env),
         "toml" => Some(Format::Toml),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
@@ -229,7 +235,6 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 None
             }
         }
-        _ if name.starts_with(".env.") => Some(Format::Plain),
         _ => None,
     }
 }
@@ -317,8 +322,9 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
     let generic = matches!(format, Format::Plain | Format::Toml);
     if marks.ssh && !generic {
+        let show_comment = !matches!(format, Format::Ini | Format::Env);
         for line in file.bytes.split(|byte| *byte == b'\n') {
-            public_key(into, file, line);
+            public_key(into, file, line, show_comment);
         }
     }
     if file.bytes.len() > MAX_TEXT {
@@ -520,7 +526,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
-        Format::Plain => lines::plain(reader, &text),
+        Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
         Format::Toml => toml::read(reader, &text),
         Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
@@ -886,7 +892,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         if line.len() < 3 && !inside {
             continue;
         }
-        if marks.ssh && public_key(into, file, line) {
+        if marks.ssh && public_key(into, file, line, true) {
             continue;
         }
         if named.is_some() {
@@ -916,7 +922,7 @@ fn is_wireguard(bytes: &[u8]) -> bool {
 }
 
 /// A key for SSH, if this line is one.
-fn public_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
+fn public_key(into: &mut Cryptography, file: &File, line: &[u8], show_comment: bool) -> bool {
     let Some((algorithm, comment)) = material::ssh_key(line) else {
         return false;
     };
@@ -927,7 +933,11 @@ fn public_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
             evidence: Evidence::Certificate,
             location: file.path.to_owned(),
             line: None,
-            symbol: comment,
+            symbol: if show_comment {
+                comment
+            } else {
+                "public-key".into()
+            },
             caller: None,
             source: None,
         },

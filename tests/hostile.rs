@@ -1156,22 +1156,35 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         state(&scan("ls.1.gz", &manual, Limits::default())),
         "covered"
     );
-    for text in [
-        "algorithm: SHA-256\n",
-        "signature: HmacSHA1\n",
-        "kex: x25519\n",
-        "{\"alg\":\"ES256\"}",
-        "{\"enc\":\"A256GCM\"}",
-        "digest = sha224\n",
-        "kdf = argon2id\n",
-        "run: gpg --sign y\n",
-        "# -----BEGIN of it\nalgorithm: SHA-256\n",
-        "-----BEGIN KEY-----\nalgorithm: SHA-256\n",
-        "{\"ca\":\"-----BEGIN A-----\\nAAAA\\n-----END A-----\", \"cipher\":\"aes\"}",
+    for (text, algorithm) in [
+        ("algorithm: SHA-256\n", Some("SHA-256")),
+        ("signature: HmacSHA1\n", Some("HMAC-SHA-1")),
+        ("kex: x25519\n", Some("X25519")),
+        ("{\"alg\":\"ES256\"}", None),
+        ("{\"enc\":\"A256GCM\"}", None),
+        ("digest = sha224\n", Some("SHA-224")),
+        ("kdf = argon2id\n", Some("Argon2")),
+        ("# -----BEGIN of it\nalgorithm: SHA-256\n", Some("SHA-256")),
+        ("-----BEGIN KEY-----\nalgorithm: SHA-256\n", None),
+        (
+            "{\"ca\":\"-----BEGIN A-----\\nAAAA\\n-----END A-----\", \"cipher\":\"aes\"}",
+            None,
+        ),
     ] {
         is_reported("a.txt", text.as_bytes(), "names cryptography");
-        let blocked = format!("application {{\n{text}\n}}\n");
-        is_reported("a.conf", blocked.as_bytes(), "not read yet");
+        if let Some(algorithm) = algorithm {
+            let answer = scan("a.conf", text.as_bytes(), Limits::default());
+            let findings = answer["findings"]["cryptography"].as_array().unwrap();
+            assert!(
+                findings.iter().any(|finding| finding["name"] == algorithm),
+                "{text}: {answer}"
+            );
+        } else {
+            is_reported("a.conf", text.as_bytes(), "not read yet");
+        }
+    }
+    for name in ["a.txt", "a.conf"] {
+        is_reported(name, b"run: gpg --sign y\n", "names cryptography");
     }
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
