@@ -44,15 +44,20 @@ CARGO_ZIGBUILD_ZIG_PATH=$(command -v zig) && export CARGO_ZIGBUILD_ZIG_PATH
 # What strips a program for a Mac, and signs it again, looks for its library here.
 export LD_LIBRARY_PATH=$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 # Where things are on this machine is nobody's business.
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=crates"
-CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$here=oyzu-cbom"
-CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"--remap-path-prefix=$sysroot=rust"
+remap="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=crates"
+remap+=$'\x1f'"--remap-path-prefix=$here=oyzu-cbom"
+remap+=$'\x1f'"--remap-path-prefix=$sysroot=rust"
 target=${CARGO_TARGET_DIR:-$here/target}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 made=()
 
 for triple; do
+  flags=$remap
+  # Without what is there for a debugger, which names files of this machine. It is left
+  # out in the end anyway, but the linker makes the program's UUID from all it is given.
+  case $triple in *-apple-*) flags+=$'\x1f-Clink-arg=-Wl,-S' ;; esac
+  export CARGO_ENCODED_RUSTFLAGS=$flags
   # The oldest macOS that this Rust supports.
   case $triple in
     x86_64-apple-*) export MACOSX_DEPLOYMENT_TARGET=10.12 ;;
