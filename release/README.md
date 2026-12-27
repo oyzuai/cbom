@@ -21,12 +21,44 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
    This list is what the action checks its download against. It is the last change before
    the release, by itself in a pull request. It doesn't change what is built.
-4. Once that is merged, start Release again with *draft*. It builds everything anew, and
-   stops if a single byte differs from the list.
+4. Once that is merged, start Release again with *draft*. It builds everything anew, stops
+   if a single byte differs from the list, signs it, and checks its own signatures.
 5. An owner reads the [draft](https://github.com/oyzuai/cbom/releases) and publishes it,
    which makes the tag. The rules let nobody else make one or move it.
 6. Try what was published, from another repository: `uses: oyzuai/cbom@v…`, once with
    `code-scanning: true`.
+
+## What a release has
+
+- The six programs, and `SHA256SUMS` with their digests.
+- For each program `….sbom.cdx.json`, the libraries that it was built from, and
+  `….cbom.cdx.json`, the cryptography that it finds in itself. Both are CycloneDX 1.7.
+- `oyzu-cbom-VERSION.sigstore.json`, the signature on all of these files. It says from which
+  commit they were built, by which workflow and on whose machine (SLSA provenance v1).
+
+There is no key that could be stolen. Sigstore gives the workflow a certificate for a few
+minutes, which names the workflow, and each signature is in a public log. The job that
+signs runs nothing that was built.
+
+## Verify a download
+
+With the [GitHub CLI](https://cli.github.com), in the folder of the download:
+
+```
+gh attestation verify oyzu-cbom-0.1.0-x86_64-linux.tar.gz --repo oyzuai/cbom \
+  --signer-workflow oyzuai/cbom/.github/workflows/release.yml --source-ref refs/heads/main
+```
+
+It fails unless this workflow built exactly this file from `main`. With
+`--bundle oyzu-cbom-0.1.0.sigstore.json` it takes the signature from the release in place of
+asking GitHub for it. With `--predicate-type https://cyclonedx.org/bom --format json` it
+gives you the two lists of what is in the program.
+
+Without that tool, `sha256sum --check --ignore-missing SHA256SUMS` finds a damaged download,
+but not one that somebody replaced together with the list.
+
+To go further, build it yourself: `release/build.sh FOLDER` at the commit of the release
+gives the same files, byte for byte.
 
 ## Settings of the repository
 
