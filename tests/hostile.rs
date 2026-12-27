@@ -4124,6 +4124,59 @@ fn calls_in_calls_end_somewhere() {
 }
 
 #[test]
+fn go_wrapper_cycles_keep_the_known_digest_and_report_the_open_argument() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+func first(h func() hash.Hash, key []byte) hash.Hash {
+    if len(key) > 0 { return second(h, key[1:]) }
+    return hmac.New(h, key)
+}
+func second(h func() hash.Hash, key []byte) hash.Hash { return first(h, key) }
+func Seal(key []byte) hash.Hash { return second(sha256.New, key) }
+"#,
+    );
+    assert!(names(&answer).iter().any(|name| name == "HMAC-SHA-256"));
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
+fn go_open_digest_calls_report_incomplete_coverage() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "hash")
+type Factory interface { Hash() hash.Hash }
+func Seal(f Factory, key []byte) hash.Hash { return hmac.New(f.Hash, key) }
+"#,
+    );
+    assert_eq!(names(&answer), ["HMAC"]);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
+fn a_large_go_wrapper_graph_takes_bounded_work() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        "package p\nimport (\"crypto/hmac\"; \"crypto/sha256\"; \"hash\")\n\
+         func f0(h func() hash.Hash) { _ = hmac.New(h, nil) }\n",
+    );
+    for index in 1..=10_000 {
+        let before = index - 1;
+        writeln!(
+            source,
+            "func f{index}(h func() hash.Hash) {{ f{before}(h) }}"
+        )
+        .unwrap();
+    }
+    source.push_str("func Stamp() { f10000(sha256.New) }\n");
+    let start = Instant::now();
+    let answer = go_source(&source);
+    assert!(start.elapsed() < limit::seconds(20));
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
 fn an_import_that_is_not_followed_is_named() {
     let answer = |import: &str| go_source(&format!("\u{feff}package main\nimport {import}\n"));
     for import in [
