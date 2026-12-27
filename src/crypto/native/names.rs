@@ -1207,7 +1207,7 @@ mod tests {
             ("EVP_md5", &["MD5"][..]),
             ("EVP_sha3_256", &["SHA3-256"]),
             ("EVP_sha512_256", &["SHA-512/256"]),
-            ("EVP_blake2b512", &["BLAKE2b"]),
+            ("EVP_blake2b512", &["BLAKE2b-512"]),
             ("EVP_md5_sha1", &["MD5", "SHA-1"]),
             ("EVP_aes_256_gcm", &["AES-GCM-256"]),
             ("EVP_aes_128_cfb8", &["AES-CFB-128"]),
