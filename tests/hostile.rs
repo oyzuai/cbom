@@ -8209,6 +8209,51 @@ fn source_that_is_all_numbers_is_cheap() {
     }
 }
 
+#[test]
+fn csharp_library_calls_resolve_their_owners() {
+    let mut detector = Cryptography::of_source([]);
+    let name = "dotnet-library-calls.zip";
+    let answer = walk::bytes(&built(name), name, &mut [&mut detector], Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "bcrypt", "{answer}");
+    let places = found[0]["occurrences"].as_array().unwrap();
+    let lines: BTreeSet<_> = places.iter().map(|p| p["line"].as_u64().unwrap()).collect();
+    assert_eq!(lines, BTreeSet::from([8, 9, 10]), "{answer}");
+    let parts = unread(&answer);
+    assert!(
+        parts.contains("Example.Vendor.Cryptography.Tool"),
+        "{answer}"
+    );
+    assert!(parts.contains("Sodium.Utilities"), "{answer}");
+}
+
+#[test]
+fn assembly_library_calls_use_the_same_meanings() {
+    let one = Assembly {
+        uses: ("BCrypt.Net", "BCrypt"),
+        member: "HashPassword",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &one.build(), Limits::default());
+    assert!(finds(&answer, "bcrypt"), "{answer}");
+    let unknown = Assembly {
+        uses: ("Sodium", "Utilities"),
+        member: "BinaryToHex",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &unknown.build(), Limits::default());
+    assert!(unread(&answer).contains("Sodium.Utilities"), "{answer}");
+}
+
+#[test]
+fn repeated_external_csharp_names_take_bounded_work() {
+    let calls = "External.Cryptography.Tool.Run();\n".repeat(100_000);
+    let source = format!("class A {{ void Run() {{ {calls} }} }}");
+    let said = is_cheap_source("A.cs", source.as_bytes());
+    assert!(said.contains("External.Cryptography.Tool"), "{said}");
+}
+
 /// A program that Dart compiled, with these texts in it.
 fn dart(texts: &[u8]) -> Vec<u8> {
     dart_with(&[], texts)

@@ -1,5 +1,8 @@
 {
   "planted": {
+    "dotnet-library-calls": [
+      {"name": "bcrypt", "kind": "kdf"}
+    ],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "SHA-256", "kind": "digest"},
@@ -3617,6 +3620,26 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "dotnet-library-calls.zip",
+      "stack": "C#",
+      "shape": "Aliased, static-imported and qualified calls of external libraries",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "partial",
+      "source": true,
+      "unread": [
+        "uses an unknown cryptography library: Example.Vendor.Cryptography.Tool",
+        "uses Sodium.Utilities, whose cryptography is not known"
+      ]
+    },
+    {
+      "artifact": "dotnet-library-clean.zip",
+      "stack": "C#",
+      "shape": "A checkout calls its own type in a cryptography-named namespace",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "java-library-calls.zip",
