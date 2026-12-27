@@ -232,7 +232,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                     &args,
                     &terms,
                     0,
-                    false,
                 )?;
                 registers.after_call(instruction.opcode == 113, file)?;
                 if instruction.opcode == 112 {
@@ -421,7 +420,7 @@ fn invoke<'a>(
                 return Ok(Value::Unknown);
             };
             return if target.arity == 3 {
-                invoke_mfa(site, get(0), get(1), &values, terms, depth + 1, true)
+                invoke_mfa(site, get(0), get(1), &values, terms, depth + 1)
             } else {
                 let fun = get(0);
                 if !callable(fun, values.len()) {
@@ -440,7 +439,6 @@ fn invoke<'a>(
                         &values,
                         terms,
                         depth + 1,
-                        true,
                     )?;
                 } else {
                     site.missed(DYNAMIC);
@@ -474,7 +472,6 @@ fn invoke_mfa<'a>(
     args: &[Value<'a>],
     terms: &Terms<'a>,
     depth: usize,
-    explicit: bool,
 ) -> Result<Value<'a>, &'static str> {
     match (module.atom(), function.atom()) {
         (Some(module), Some(function)) => invoke(
@@ -488,7 +485,7 @@ fn invoke_mfa<'a>(
             terms,
             depth,
         ),
-        (None, Some(function)) if !explicit => {
+        (None, Some(function)) => {
             site.file.budget.spend(32).ok_or(SPENT)?;
             if calls::possible(function, args.len()) {
                 site.missed(DYNAMIC);
@@ -502,8 +499,10 @@ fn invoke_mfa<'a>(
     }
 }
 
+/// A fun that is handed in is told where it is made, so not knowing which one it is
+/// leaves no gap. One that doesn't take this many arguments isn't understood.
 fn callable(fun: Value<'_>, arity: usize) -> bool {
-    matches!(fun, Value::Local) || matches!(fun, Value::Remote(target) if target.arity == arity)
+    !matches!(fun, Value::Remote(target) if target.arity != arity)
 }
 
 fn invoke_fun<'a>(
@@ -558,7 +557,7 @@ mod tests {
             (Value::Unknown, &input[..1], true),
         ] {
             let into = scan(|site| {
-                invoke_mfa(site, Value::Unknown, function, args, &terms, 0, false).unwrap();
+                invoke_mfa(site, Value::Unknown, function, args, &terms, 0).unwrap();
                 invoke_fun(site, Value::Unknown, args, &terms, 0).unwrap();
             });
             assert_eq!(into.unread.contains_key(DYNAMIC), incomplete);
@@ -572,7 +571,6 @@ mod tests {
                 &input,
                 &terms,
                 0,
-                false,
             )
             .unwrap();
             invoke(
@@ -582,7 +580,7 @@ mod tests {
                     function: "apply",
                     arity: 3,
                 },
-                &[Value::Unknown, Value::Atom("handle_call"), Value::Nil],
+                &[Value::Unknown, Value::Unknown, Value::Nil],
                 &terms,
                 0,
             )
