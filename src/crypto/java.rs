@@ -220,6 +220,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         into.missed(file.path, dispatch::DYNAMIC);
     }
     let mut legacy = dispatch::Legacy::default();
+    let runtime_vars = dispatch::RuntimeVars::read(&class).ok_or(SPENT)?;
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
@@ -231,8 +232,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     }
                 }
                 legacy.see(&class, method, &flow).ok_or(SPENT)?;
-                let calls =
-                    dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
+                let calls = dispatch::Calls::read(into, file, &class, method, &flow, &runtime_vars)
+                    .ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
                 reader.recipes = recipes.as_deref().unwrap_or_default();
@@ -1889,7 +1890,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             && call.name == "makeConcatWithConstants"
             && matches!(
                 self.class.bootstrap(call.index),
-                Some(("java/lang/invoke/StringConcatFactory", "makeConcatWithConstants", _))
+                Some((
+                    "java/lang/invoke/StringConcatFactory",
+                    "makeConcatWithConstants",
+                    _
+                ))
             )
             && self.recipe(call).is_none()
     }
