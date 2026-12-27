@@ -5,6 +5,7 @@
 //! what it didn't do.
 
 use crate::{
+    crypto::security_levels,
     cyclonedx::{checking, findings, record, shipping, shown, Artifact},
     image::Layers,
     TOOL,
@@ -96,12 +97,14 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                     Some(text) => format!("Uses {name} to supply a secret. {text}"),
                     None => format!("Uses {name}. This is a list of what is there, and doesn't say that it is wrong."),
                 });
-                json!({"id": id, "name": name,
+                let mut rule = json!({"id": id, "name": name,
                     "shortDescription": {"text": cut(&short)},
                     "fullDescription": {"text": cut(&long)},
                     "help": {"text": cut(&long)},
                     "defaultConfiguration": {"level": "note"},
-                    "properties": {"tags": ["cryptography"]}})
+                    "properties": {"tags": ["cryptography"]}});
+                security_levels::of(finding).write_levels(&mut rule["properties"]);
+                rule
             });
         }
         let record = record(artifact.answer);
