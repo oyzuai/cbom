@@ -793,8 +793,10 @@ impl<'a> Reader<'a> {
             into.missed(self.file.path, MORE_PLACES);
         }
         let has = |name: &str| self.out.keys().any(|algorithm| algorithm.name == name);
+        let chacha = has("ChaCha")
+            || has(marks::STREAM) && self.out.keys().any(|one| marks::is_chacha(one.name));
         if let Some(aead) = marks::stream_with_poly1305(
-            has("ChaCha"),
+            chacha,
             has("Poly1305"),
             has("Salsa20") || has("XSalsa20-Poly1305"),
         )
