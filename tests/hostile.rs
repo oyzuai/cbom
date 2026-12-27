@@ -126,12 +126,19 @@ fn repeated_jvm_dispatch_respects_the_scan_budget() {
 
 #[test]
 fn a_named_groovy_method_with_no_known_receiver_is_reported() {
-    let answer = jvm_fixture("groovy4-unknown.jar", "partial", &["SHA-512"], "library-name");
+    let answer = jvm_fixture(
+        "groovy4-unknown.jar",
+        "partial",
+        &["SHA-512"],
+        "library-name",
+    );
     let places = answer["findings"]["cryptography"][0]["occurrences"]
         .as_array()
         .unwrap();
     assert!(
-        places.iter().all(|place| place["evidence"] == "library-name"),
+        places
+            .iter()
+            .all(|place| place["evidence"] == "library-name"),
         "{answer}"
     );
     assert!(
@@ -183,7 +190,12 @@ fn clojure_reflection_follows_a_class_name_through_class_for_name() {
         &["EC-P-384"],
         "own-call",
     );
-    jvm_fixture("clojure12-constructor-clean.jar", "covered", &[], "own-call");
+    jvm_fixture(
+        "clojure12-constructor-clean.jar",
+        "covered",
+        &[],
+        "own-call",
+    );
 }
 
 #[test]
