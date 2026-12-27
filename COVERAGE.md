@@ -11,6 +11,17 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – |
+| Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – |
+| Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | Firefox XPI, PKCS #7 and COSE in META-INF and minified Web Crypto | Yes | – | 4 of 4 | 5 of 5 | – | – | – | 2 of 2 | – |
+| Browser and editor extensions | Unsigned Firefox XPI without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | VS Code VSIX, .signature.p7s and minified Web Crypto | Yes | – | 3 of 3 | 2 of 2 | – | – | – | 1 of 1 | – |
+| Browser and editor extensions | Unsigned VS Code VSIX without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP with a Node.js handler | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP with a module under python/ | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -318,8 +329,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | **Started** | – |
-| Browser and editor extensions | crx, xpi, vsix | Not yet | – |
-| Serverless functions | zip, layers | Not yet | – |
+| Browser and editor extensions | CRX2, CRX3, XPI, VSIX | **Started** | – |
+| Serverless functions | AWS Lambda deployment and layer ZIPs | **Started** | – |
 | Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
@@ -434,6 +445,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
   macro is followed only within its own file. A call outside of any function

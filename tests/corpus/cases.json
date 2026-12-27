@@ -1,5 +1,44 @@
 {
   "planted": {
+    "extension-script": [
+      {"name": "SHA-256", "kind": "digest"}
+    ],
+    "extension-rsa-key": [
+      {"name": "RSA-2048", "kind": "signature", "evidence": "certificate"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "certificate"}
+    ],
+    "extension-ecdsa": [
+      {"name": "ECDSA-P-256", "kind": "signature", "evidence": "certificate"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "certificate"}
+    ],
+    "extension-cms": [
+      {"name": "CN=Extension fixture", "kind": "certificate"},
+      {"name": "RSA-2048", "kind": "signature", "evidence": "certificate"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "certificate"},
+      {"name": "SHA-1", "kind": "digest", "evidence": "certificate"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "certificate"}
+    ],
+    "extension-cose-certificate": [
+      {"name": "CN=Extension fixture", "kind": "certificate"},
+      {"name": "EC-P-256", "kind": "signature", "evidence": "certificate"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "certificate"}
+    ],
+    "extension-crx2-digest": [
+      {"name": "SHA-1", "kind": "digest", "evidence": "certificate"}
+    ],
+    "extension-crx3-digest": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "certificate"},
+      {"name": "EC-P-256", "kind": "signature", "evidence": "certificate"}
+    ],
+    "lambda-layer-digest": [
+      {"name": "SHA-512", "kind": "digest"}
+    ],
+    "package": [
+      {
+        "name": "CN=rsa.example",
+        "kind": "certificate"
+      }
+    ],
     "beam": [
       {"name": "AES-GCM-128", "kind": "cipher"},
       {"name": "SHA-256", "kind": "digest"},
@@ -23,12 +62,6 @@
       {"name": "SHA-1", "kind": "digest"},
       {"name": "SHA-384", "kind": "digest"},
       {"name": "TLS", "kind": "protocol"}
-    ],
-    "package": [
-      {
-        "name": "CN=rsa.example",
-        "kind": "certificate"
-      }
     ],
     "go": [
       {
@@ -585,7 +618,7 @@
         "kind": "digest"
       },
       {
-        "name": "BLAKE2b",
+        "name": "BLAKE2b-512",
         "kind": "digest"
       },
       {
@@ -3446,6 +3479,86 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "extension-v2.crx",
+      "stack": "Browser and editor extensions",
+      "shape": "CRX2, RSA/SHA-1 header and minified Web Crypto without a source map",
+      "planted": ["extension-rsa-key@(signature)", "extension-crx2-digest@(signature)", "extension-script@background.min.js"],
+      "also": {"RSA-2048 public key": "The RSA key from the header is listed as a key too."},
+      "coverage": "covered"
+    },
+    {
+      "artifact": "extension-v3.crx",
+      "stack": "Browser and editor extensions",
+      "shape": "CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto",
+      "planted": ["extension-rsa-key@(signature)", "extension-ecdsa@(signature)", "extension-crx3-digest@(signature)", "extension-script@background.min.js"],
+      "also": {"RSA-2048 public key": "The RSA key from the proof is listed as a key too.", "EC-P-256 public key": "The EC key from the proof is listed as a key too."},
+      "coverage": "covered"
+    },
+    {
+      "artifact": "extension-clean.crx",
+      "stack": "Browser and editor extensions",
+      "shape": "Unsigned CRX3 fixture with a clean payload",
+      "planted": [],
+      "coverage": "partial",
+      "unread": ["has a CRX3 header without signature proofs"]
+    },
+    {
+      "artifact": "extension.xpi",
+      "stack": "Browser and editor extensions",
+      "shape": "Firefox XPI, PKCS #7 and COSE in META-INF and minified Web Crypto",
+      "planted": ["extension-cms@mozilla.rsa", "extension-ecdsa@cose.sig", "extension-cose-certificate@cose.sig", "extension-script@background.min.js"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "extension-clean.xpi",
+      "stack": "Browser and editor extensions",
+      "shape": "Unsigned Firefox XPI without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "extension.vsix",
+      "stack": "Browser and editor extensions",
+      "shape": "VS Code VSIX, .signature.p7s and minified Web Crypto",
+      "planted": ["extension-cms@.signature.p7s", "extension-script@main.min.js"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "extension-clean.vsix",
+      "stack": "Browser and editor extensions",
+      "shape": "Unsigned VS Code VSIX without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "lambda-function.zip",
+      "stack": "Serverless functions",
+      "shape": "AWS Lambda deployment ZIP with a Node.js handler",
+      "planted": ["extension-script@index.js"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "lambda-function-clean.zip",
+      "stack": "Serverless functions",
+      "shape": "AWS Lambda deployment ZIP without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "lambda-layer.zip",
+      "stack": "Serverless functions",
+      "shape": "AWS Lambda layer ZIP with a module under python/",
+      "planted": ["lambda-layer-digest@planted.py"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "lambda-layer-clean.zip",
+      "stack": "Serverless functions",
+      "shape": "AWS Lambda layer ZIP without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "go-linux-amd64.zst",
       "stack": "Go",
