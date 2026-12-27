@@ -89,6 +89,13 @@ fn legacy(class: &Class, names: &Value) -> Option<LegacyNames> {
     Some(kind)
 }
 
+fn method_lookup(name: &str) -> bool {
+    matches!(
+        name,
+        "getMethod" | "getDeclaredMethod" | "getMethods" | "getDeclaredMethods"
+    )
+}
+
 fn code_selector(method: &str) -> bool {
     matches!(
         method,
@@ -98,6 +105,13 @@ fn code_selector(method: &str) -> bool {
 
 fn legacy_clue(class: &Class, method: &str) -> Option<LegacyNames> {
     if method_selector(method) {
+        return Some(LegacyNames::Calls);
+    }
+    if method_lookup(method)
+        && crypto_class_in(class, |owner| {
+            CRYPTOGRAPHY.iter().any(|group| owner.starts_with(group))
+        })?
+    {
         return Some(LegacyNames::Calls);
     }
     let (address, command, algorithm) = candidates(method);
@@ -604,12 +618,7 @@ impl<'a> Method<'a, '_> {
         if let Some(reason) = owner.and_then(|owner| runtime_code(owner, target)) {
             return Some(Outcome::Open(reason));
         }
-        if is_static
-            && matches!(
-                target,
-                "getMethod" | "getDeclaredMethod" | "getMethods" | "getDeclaredMethods"
-            )
-        {
+        if is_static && method_lookup(target) {
             self.budget.spend(self.class.methods.len())?;
             if owner != Some(self.class.name)
                 || !self
