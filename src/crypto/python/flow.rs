@@ -15,6 +15,7 @@ use super::{
     parser::{Pass, Take},
     Names, Sym,
 };
+use crate::turned;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
@@ -56,7 +57,7 @@ pub(super) enum Term {
 pub(super) type Terms = Rc<Vec<Term>>;
 
 pub(super) fn random_call(path: &str) -> bool {
-    use crate::{mark, turned};
+    use crate::mark;
     const MODULE: [u8; 7] = turned(b"random.");
     const INSTANCE: [u8; 16] = turned(b"random.Random().");
     const METHODS: &[&[u8]] = &[
@@ -78,6 +79,26 @@ pub(super) fn random_call(path: &str) -> bool {
             .iter()
             .any(|known| known.len() == name.len() && known.iter().zip(name).all(|(a, b)| *a == !b))
     })
+}
+
+/// Whether it takes something out of what it is given.
+pub(super) fn picks(path: &str) -> bool {
+    ends(
+        path,
+        &[&turned(b"choice"), &turned(b"choices"), &turned(b"sample")],
+    )
+}
+
+/// Whether it gives a number between two others.
+pub(super) fn takes_range(path: &str) -> bool {
+    ends(path, &[&turned(b"randint"), &turned(b"randrange")])
+}
+
+fn ends(path: &str, names: &[&[u8]]) -> bool {
+    let last = path.rsplit('.').next().unwrap_or(path).as_bytes();
+    std::hint::black_box(names)
+        .iter()
+        .any(|known| known.len() == last.len() && known.iter().zip(last).all(|(a, b)| *a == !b))
 }
 
 /// More than one name ever stands for in a real program.

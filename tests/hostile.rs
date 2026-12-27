@@ -181,9 +181,7 @@ fn python_follows_generator_values_through_formatting_and_join() {
         "draws.randrange(100, 999)",
         "engine.getrandbits(32)",
         "draws.randbytes(12)",
-        "engine.choice(letters)",
-        "draws.choices(letters, k=n)",
-        "engine.sample(letters, n)",
+        "''.join(engine.sample(letters, n))",
         "''.join(draws.choice(letters) for _ in range(n))",
         "''.join(draws.choices(letters, k=n))",
         "str(draws.randint(0, 9))",
@@ -219,6 +217,65 @@ fn python_follows_generator_values_through_formatting_and_join() {
 }
 
 #[test]
+fn python_generators_count_without_any_other_cryptography() {
+    generator_examples(
+        "ticket.py",
+        "import random",
+        &[
+            ("def make():\n    password = random.randbytes(12)", true),
+            (
+                "def make_pin():\n    return random.randint(1000, 9999)",
+                true,
+            ),
+            (
+                "def make(letters):\n    token = ''.join(random.choice(letters) for _ in range(9))",
+                true,
+            ),
+            ("def make():\n    password = make_it()", false),
+        ],
+    );
+}
+
+#[test]
+fn python_draws_out_of_few_are_not_secrets() {
+    generator_examples(
+        "game.py",
+        "import random\nWORDS = ['one', 'two']",
+        &[
+            ("def f(vocab):\n    token = random.choice(vocab)", false),
+            ("def f():\n    token = random.choice(WORDS)", false),
+            ("def f(words):\n    token = random.sample(words, 3)", false),
+            (
+                "def new_token(self):\n    return random.choice(self.tokens)",
+                false,
+            ),
+            (
+                "def draw(all):\n    return random.choice(all)\ntoken = draw(WORDS)",
+                false,
+            ),
+            ("def f():\n    pin = random.randint(1, 40)", false),
+            ("def f():\n    pin = random.randrange(40)", false),
+            ("def f():\n    secret = random.randint(1, 100)", false),
+            ("def f():\n    pin = random.randint(0, 999999)", true),
+            ("def f():\n    pin = random.randrange(10**6)", true),
+        ],
+    );
+}
+
+#[test]
+fn rounding_numbers_leaves_the_budget_to_the_rest() {
+    let depth = 3000;
+    let source = format!(
+        "x = {}1{};\nrequire('crypto').createHash('sha256').update(x).digest();",
+        "Math.floor(function () { return ".repeat(depth),
+        "})".repeat(depth)
+    );
+    let answer = scan("page.js", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(answer["findings"]["cryptography"][0]["name"], "SHA-256");
+}
+
+#[test]
 fn javascript_follows_generator_values_through_text_and_numeric_operations() {
     let setup = "const letters = 'abcdef';";
     let expressions = [
@@ -250,6 +307,10 @@ fn javascript_follows_generator_values_through_text_and_numeric_operations() {
         ("let cancelToken = ''; for (let i = 0; i < 12; i++) { cancelToken += letters.charAt(Math.floor(Math.random() * letters.length)); }", false),
         ("const csrftoken = `${Math.random()}${crypto.getRandomValues(new Uint32Array(1))[0]}`;", false),
         ("let apiToken = ''; apiToken += Math.random(); apiToken += crypto.randomUUID();", false),
+        ("const nonce = Math.floor(1e6 * Math.random());", true),
+        ("const round = Math.floor; const nonce = round(Math.random() * 1e6);", true),
+        ("const maths = Math; const nonce = maths.floor(maths.random() * 1e6);", true),
+        ("function generateSessionId() { return Math.random().toString().slice(2, 22); } const sessionId = Math.random();", false),
         ("const colour = Math.random().toString(16).slice(2); const requestId = String(Math.random()); const nextToken = parser.next();", false),
     ]);
 }

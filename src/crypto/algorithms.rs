@@ -140,7 +140,6 @@ pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
         &turned(b"authtoken"),
         &turned(b"accesstoken"),
         &turned(b"sessiontoken"),
-        &turned(b"sessionid"),
         &turned(b"verificationcode"),
         &turned(b"recoverycode"),
         &turned(b"encryptionkey"),

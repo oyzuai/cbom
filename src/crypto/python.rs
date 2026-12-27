@@ -21,7 +21,7 @@ mod libraries;
 mod module;
 mod parser;
 
-use super::{settings, Cryptography, File, Look};
+use super::{algorithms::names_secret, settings, Cryptography, File, Look};
 use aho_corasick::AhoCorasick;
 use flow::Program;
 use folders::Folders;
@@ -487,7 +487,15 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
             || is_command(word)
             || connections::is_word(word)
     };
-    let light = !names_cryptography(text) && !words().any(hides) && !connections::has_address(text);
+    // A generator only matters for what is named as a secret in the same file.
+    let draws_secrets = || {
+        words().any(|word| word == "random")
+            && words().any(|word| names_secret(word.as_bytes(), true))
+    };
+    let light = !names_cryptography(text)
+        && !words().any(hides)
+        && !connections::has_address(text)
+        && !draws_secrets();
     if light {
         let words = words().map(|word| names.of(&spelled(word)));
         into.python.loose.extend(words);

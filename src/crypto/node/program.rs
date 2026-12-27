@@ -266,6 +266,10 @@ pub(super) struct Program<'a> {
     /// What esbuild calls its own `require`, which can be any name.
     helper: Option<u32>,
     math_changed: bool,
+    /// Whether anything can give the generator of `Math`.
+    draws: bool,
+    /// The generator call that a function gives back, once it was looked for.
+    returned: RefCell<HashMap<u32, Option<u32>>>,
 }
 
 impl<'a> Program<'a> {
@@ -307,6 +311,8 @@ impl<'a> Program<'a> {
             hot: HashSet::new(),
             helper: None,
             math_changed: false,
+            draws: false,
+            returned: RefCell::new(HashMap::new()),
         };
         program.find_words()?;
         program.find_scopes()?;
@@ -331,7 +337,7 @@ impl<'a> Program<'a> {
     }
 
     pub fn has_random_source(&self) -> bool {
-        !self.math_changed && self.has_word(&mark(&MATH))
+        self.draws && !self.math_changed
     }
 
     pub fn generator_reaches(&self, value: Values, sink: u32) -> Option<u32> {
@@ -827,6 +833,7 @@ impl<'a> Program<'a> {
                 continue;
             }
             if self.text(index) == mark(&MATH) && self.is_reference(index) {
+                self.draws |= self.is_random_source(index);
                 let (end, _) = self.members(index)?;
                 if self.given_by(end).is_some() {
                     self.math_changed = true;
@@ -1389,8 +1396,8 @@ impl<'a> Program<'a> {
         (start..end).any(|at| match self.kind(at) {
             Some(Kind::Name) => {
                 (self.marks.is_member)(self.text(at))
-                    || (self.text(at) == b"crypto" || self.text(at) == mark(&MATH))
-                        && self.is_reference(at)
+                    || self.text(at) == b"crypto" && self.is_reference(at)
+                    || self.is_random_source(at)
             }
             Some(Kind::Text) if self.before(at) == b"(" => {
                 self.modules.contains_key(self.quoted(at)) || self.is_module(at)
@@ -1400,6 +1407,15 @@ impl<'a> Program<'a> {
             }
             _ => false,
         })
+    }
+
+    /// Whether `Math` can give its generator here. Large programs round numbers
+    /// everywhere, and following all of these would leave no time for the rest.
+    fn is_random_source(&self, at: u32) -> bool {
+        self.text(at) == mark(&MATH)
+            && self.is_reference(at)
+            && (!matches!(self.text(at + 1), b"." | b"?.")
+                || self.member_name(at + 2) == mark(&RANDOM))
     }
 
     fn is_module(&self, text: u32) -> bool {
@@ -1477,7 +1493,7 @@ impl<'a> Program<'a> {
         match self.resolve(start) {
             Some(name) if self.hot.contains(&name) => return true,
             Some(_) => {}
-            None if text == mark(&MATH) => return true,
+            None if self.is_random_source(start) => return true,
             None if matches!(
                 text,
                 b"crypto" | b"require" | b"import" | b"eval" | b"Function" | b"Object"
@@ -1891,6 +1907,12 @@ impl<'a> Program<'a> {
         let text = text.trim_end_matches('n').to_ascii_lowercase();
         match text.strip_prefix("0x") {
             Some(digits) => u64::from_str_radix(digits, 16).ok().map(|n| n as i64),
+            // Made smaller, `1000000` is `1e6`.
+            None if text.contains('e') => {
+                let number: f64 = text.parse().ok()?;
+                let is_whole = number.fract() == 0.0 && number.abs() < 1e15;
+                is_whole.then_some(number as i64)
+            }
             None => text.parse().ok(),
         }
     }
@@ -2247,6 +2269,17 @@ impl<'a> Program<'a> {
     }
 
     fn returned_generator(&self, function: u32, depth: usize) -> Option<u32> {
+        if let Some(known) = self.returned.borrow().get(&function) {
+            return *known;
+        }
+        // One that calls itself gives nothing new.
+        self.returned.borrow_mut().insert(function, None);
+        let found = self.find_returned(function, depth);
+        self.returned.borrow_mut().insert(function, found);
+        found
+    }
+
+    fn find_returned(&self, function: u32, depth: usize) -> Option<u32> {
         let (from, end) = self.functions.get(function as usize)?.body;
         let (start, end) = if self.is_open(from, b"{") {
             let start = from + 2;

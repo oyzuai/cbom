@@ -15,7 +15,7 @@ use super::{
     commands::{self, Settings, Takes},
     connections,
     derives::Derives,
-    flow::{is_table, random_call, Program, Term, Terms},
+    flow::{is_table, picks, random_call, takes_range, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node, ScopeKind},
     parser::Pass,
@@ -119,6 +119,9 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
 
 /// How many of the names that aren't known are shown for each library.
 const MAX_SHOWN: usize = 8;
+
+/// How far apart the ends of a range are when anybody could try all of it.
+const FEW: i64 = 100;
 
 impl Asker<'_, '_> {
     fn here(&self) -> &Module {
@@ -302,6 +305,9 @@ impl Asker<'_, '_> {
                 return;
             }
         }
+        if self.is_one_of_few(&symbol, value, *call) {
+            return;
+        }
         let called = self.program.terms(self.module, source.function);
         if !matches!(called.as_slice(), [Term::Library { path, .. }] if random_call(self.program.names.text(*path)))
         {
@@ -312,6 +318,55 @@ impl Asker<'_, '_> {
         let place = self.occurrence(&symbol, Evidence::OwnCall);
         self.into.found(MT19937, None, place);
         (self.line, self.scope) = previous;
+    }
+
+    /// Whether a value is only what one call gives back, and that is one of few:
+    /// a word from a list, the pin of a board, or a number to guess. A secret is
+    /// drawn from more, or put together from many draws.
+    fn is_one_of_few(&mut self, symbol: &str, mut value: At, call: u32) -> bool {
+        let module = &self.program.modules[self.module as usize];
+        let source = &module.calls[call as usize];
+        if !picks(symbol) {
+            let mut ends = [0, 0];
+            let [(Pass::Place, first), rest @ ..] = source.args.as_slice() else {
+                return false;
+            };
+            let (from, to) = match rest {
+                [] => (None, *first),
+                [(Pass::Place, second)] => (Some(*first), *second),
+                _ => return false,
+            };
+            for (end, at) in ends.iter_mut().zip([from, Some(to)]) {
+                let Some(at) = at else { continue };
+                match self.program.terms(self.module, at).as_slice() {
+                    [Term::Int(number)] => *end = *number,
+                    _ => return false,
+                }
+            }
+            if !takes_range(symbol) || ends[1].saturating_sub(ends[0]) > FEW {
+                return false;
+            }
+        }
+        for _ in 0..8 {
+            let one = match module.nodes[value as usize] {
+                Node::Call(at) if at == call => return true,
+                Node::Call(_) => match &module.scopes[source.scope as usize].kind {
+                    ScopeKind::Function { returns, .. } => returns.as_slice(),
+                    _ => return false,
+                },
+                Node::Var(from, name) => {
+                    let scope = self.program.scope_of(self.module, from, name);
+                    match scope.and_then(|scope| module.defs.get(&(scope, name))) {
+                        Some(values) => values.as_slice(),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            };
+            let [one] = one else { return false };
+            value = *one;
+        }
+        false
     }
 
     /// The key derivations that the program does itself.

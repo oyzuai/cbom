@@ -315,12 +315,16 @@ The readers use the same argument values they already follow for cryptography. A
 generator finding needs a known call and a result that reaches a selected destination.
 The destination can be an assignment such as `reset_token`, a return from a function
 such as `generateOtp`, or a password, key, salt or IV argument of a known cryptography
-call. Bare `key`, `code` and `session` names are too broad. A name beginning with
+call. Bare `key`, `code` and `session` names are too broad, and so is `sessionId`:
+browsers number calls and page histories with it. A name beginning with
 `test_` or `test` followed by a capital letter is treated as a test function.
 Secret names also include qualified forms such as `csrf_token`, `apiKey`,
 `temporaryPassword`, `otpCode` and `jwt_secret`. The reader allows fixed pieces
 around one generator result. An unresolved piece, including a result from a
 secure generator, prevents a finding for the combined value.
+In Python, one draw out of few is no secret: what `choice`, `choices` or `sample`
+give back as it is (a word from a list), and a number from a range of up to 100 (a pin
+of a board, a number to guess). Put together with `join`, the draws count.
 
 | Reader | Forms it follows |
 | --- | --- |
