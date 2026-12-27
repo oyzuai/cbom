@@ -280,18 +280,43 @@ struct Dex {
     ids: Vec<String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize)]
 struct Ask {
     /// The last part of the class that is asked.
-    #[serde(deserialize_with = "crate::wire::label")]
     on: &'static str,
     from: Vec<Place>,
-    #[serde(deserialize_with = "crate::wire::labels")]
     parameters: BTreeSet<&'static str>,
-    #[serde(deserialize_with = "crate::wire::label")]
     symbol: &'static str,
     /// The number of the class's path.
     file: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for Ask {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            on: Label,
+            from: Vec<Place>,
+            parameters: Vec<Label>,
+            symbol: Label,
+            file: usize,
+        }
+        let Saved {
+            on,
+            from,
+            parameters,
+            symbol,
+            file,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            on: on.0,
+            from,
+            parameters: parameters.into_iter().map(|one| one.0).collect(),
+            symbol: symbol.0,
+            file,
+        })
+    }
 }
 
 const MAX_CHOICES: usize = 10_000;

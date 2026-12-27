@@ -18,10 +18,6 @@ impl<'de> Deserialize<'de> for Label {
     }
 }
 
-pub(crate) fn label<'de, D: Deserializer<'de>>(deserializer: D) -> Result<&'static str, D::Error> {
-    Ok(Label::deserialize(deserializer)?.0)
-}
-
 pub(crate) fn maybe_label<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<&'static str>, D::Error> {

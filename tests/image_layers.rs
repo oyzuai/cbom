@@ -139,3 +139,21 @@ fn kept_layers_preserve_the_report_when_entries_are_damaged_or_misplaced() {
         compare(scan(&path, Some(&folder)));
     }
 }
+
+#[test]
+fn a_shared_layer_uses_the_current_images_locations() {
+    let scratch = Scratch::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/image.tar.zst");
+    let first = scratch.0.join("image-a.tar.zst");
+    let second = scratch.0.join("image-b.tar.zst");
+    fs::copy(&fixture, &first).unwrap();
+    fs::copy(&fixture, &second).unwrap();
+    let folder = scratch.0.join("kept");
+    scan(&first, Some(&folder));
+    let kept = scan(&second, Some(&folder));
+    assert!(String::from_utf8_lossy(&kept.stderr).contains("layers from --kept"));
+    assert_eq!(
+        serde_json::to_vec(&without_reuse(&kept.stdout)).unwrap(),
+        serde_json::to_vec(&without_reuse(&scan(&second, None).stdout)).unwrap()
+    );
+}

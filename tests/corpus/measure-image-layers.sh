@@ -13,6 +13,11 @@ before=$(realpath "$1")
 after=$(realpath "$2")
 output=$(realpath -m "$3")
 cores=$4
+IFS=, read -r -a pinned <<< "$cores"
+if [[ $(printf '%s\n' "${pinned[@]}" | sort -u | wc -l) != 4 ]]; then
+    echo "Select four distinct logical CPUs on four cores." >&2
+    exit 2
+fi
 mkdir -m 700 -- "$output"
 
 {
@@ -49,11 +54,12 @@ def report(path):
     result = json.loads(Path(path).read_bytes())
     for root in (result, result.get("metadata", {})):
         if "properties" in root:
+            previous = root["properties"]
             root["properties"] = [
-                prop for prop in root["properties"]
+                prop for prop in previous
                 if prop["name"] not in {"oyzu-cbom:kept-layers", "oyzu-cbom:kept-ownership"}
             ]
-            if not root["properties"]:
+            if previous and not root["properties"]:
                 del root["properties"]
     return result
 

@@ -148,9 +148,7 @@ pub(super) fn compiled(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// What is asked for by a text.
-#[derive(
-    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 enum What {
     Digest,
     Mac,
@@ -162,20 +160,59 @@ enum What {
     Padding,
     Bare,
     /// A cipher in this mode.
-    In(#[serde(deserialize_with = "crate::wire::label")] &'static str),
+    In(&'static str),
     /// What the sessions of PHP took: a name, or a number for the two oldest.
     Session,
     /// The mode of this cipher, and its number of bits.
-    Mode(
-        #[serde(deserialize_with = "crate::wire::label")] &'static str,
-        #[serde(deserialize_with = "crate::wire::maybe_label")] Option<&'static str>,
-    ),
+    Mode(&'static str, Option<&'static str>),
     /// This with a digest.
-    With(#[serde(deserialize_with = "crate::wire::label")] &'static str),
+    With(&'static str),
     /// The same, where both are found by themselves.
-    And(#[serde(deserialize_with = "crate::wire::label")] &'static str),
+    And(&'static str),
     /// This with so many bits.
-    Bits(#[serde(deserialize_with = "crate::wire::label")] &'static str),
+    Bits(&'static str),
+}
+
+impl<'de> serde::Deserialize<'de> for What {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        enum Saved {
+            Digest,
+            Mac,
+            Cipher,
+            Token,
+            Key,
+            Curve,
+            Password,
+            Padding,
+            Bare,
+            In(Label),
+            Session,
+            Mode(Label, Option<Label>),
+            With(Label),
+            And(Label),
+            Bits(Label),
+        }
+        let saved: Saved = serde::Deserialize::deserialize(deserializer)?;
+        Ok(match saved {
+            Saved::Digest => Self::Digest,
+            Saved::Mac => Self::Mac,
+            Saved::Cipher => Self::Cipher,
+            Saved::Token => Self::Token,
+            Saved::Key => Self::Key,
+            Saved::Curve => Self::Curve,
+            Saved::Password => Self::Password,
+            Saved::Padding => Self::Padding,
+            Saved::Bare => Self::Bare,
+            Saved::In(mode) => Self::In(mode.0),
+            Saved::Session => Self::Session,
+            Saved::Mode(mode, bits) => Self::Mode(mode.0, bits.map(|one| one.0)),
+            Saved::With(digest) => Self::With(digest.0),
+            Saved::And(digest) => Self::And(digest.0),
+            Saved::Bits(bits) => Self::Bits(bits.0),
+        })
+    }
 }
 
 impl What {
