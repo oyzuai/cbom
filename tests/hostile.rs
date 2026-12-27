@@ -70,6 +70,44 @@ fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String])
 }
 
 #[test]
+fn packages_that_a_project_needs_are_no_settings() {
+    let packages = [
+        (
+            "pyproject.toml",
+            "[project]\ndependencies = [\"bcrypt\", \"scrypt\", \"ed25519\"]\n[project.optional-dependencies]\nbcrypt = [\"bcrypt\"]\n[dependency-groups]\ndev = [\"blake3\"]\n[tool.poetry.dependencies]\nbcrypt = \"^4\"\n[tool.poetry.dependencies.ed25519]\nversion = \"1\"\n[tool.poetry.extras]\ncrypto = [\"bcrypt\"]\n",
+        ),
+        (
+            "setup.cfg",
+            "[options]\ninstall_requires =\n    bcrypt\n    ed25519\n[options.extras_require]\nbcrypt = bcrypt\nmore =\n    scrypt\n",
+        ),
+        (
+            "tox.ini",
+            "[testenv]\ndeps =\n    bcrypt\n    one,two: scrypt\n    django-wdeps: bcrypt\n",
+        ),
+        ("Pipfile", "[packages]\nbcrypt = \"*\"\n"),
+        (
+            "libs.versions.toml",
+            "[versions]\nbcrypt = \"0.4\"\n[bundles]\ncrypto = [\"bcrypt\", \"blake3\"]\n",
+        ),
+    ];
+    for (file, text) in packages {
+        setting_result(file, text, &[], &[]);
+    }
+    for (file, text) in [
+        ("pyproject.toml", "[tool.signer]\nhash = \"sha256\"\n"),
+        ("setup.cfg", "[signer]\nhash = sha256\n"),
+        (
+            "tox.ini",
+            "[testenv]\ndeps =\n    bcrypt\n[signer]\nhash = sha256\n",
+        ),
+        // The names mean nothing of the kind in other files.
+        ("app.toml", "[dependencies]\nhash = \"sha256\"\n"),
+    ] {
+        setting_result(file, text, &["SHA-256"], &[]);
+    }
+}
+
+#[test]
 fn credential_settings_keep_algorithm_names_without_reporting_values() {
     let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
     for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {

@@ -1,6 +1,6 @@
 //! TOML 1.0. Read a document to its end before using any assignment in it.
 
-use super::meaning::{Reader, SettingPath, BROKEN, OPEN, OPEN_NAMED, TOO_MUCH};
+use super::meaning::{lists_packages, Reader, SettingPath, BROKEN, OPEN, OPEN_NAMED, TOO_MUCH};
 use crate::Budget;
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -400,6 +400,9 @@ impl<'a> Toml<'a, '_> {
 
     fn report(&self, reader: &mut Reader, table: usize, path: SettingPath<'_>) {
         for (name, node) in &self.tables[table].entries {
+            if reader.is_project() && lists_packages(name) {
+                continue;
+            }
             match node {
                 Node::Table(table, _) => self.report(reader, *table, path.inside(name)),
                 Node::Tables(tables) => {

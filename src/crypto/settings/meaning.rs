@@ -114,6 +114,28 @@ impl<'a> SettingPath<'a> {
     }
 }
 
+/// Whether the settings of a Python project list packages under this name, which
+/// can be called like an algorithm.
+pub(super) fn lists_packages(name: &str) -> bool {
+    matches!(
+        low(name).replace(['-', '_'], "").as_str(),
+        "dependencies"
+            | "devdependencies"
+            | "optionaldependencies"
+            | "constraintdependencies"
+            | "overridedependencies"
+            | "builddependencies"
+            | "dependencygroups"
+            | "extras"
+            | "requires"
+            | "installrequires"
+            | "setuprequires"
+            | "testsrequire"
+            | "extrasrequire"
+            | "deps"
+    )
+}
+
 fn ignored(name: &str, low: &str) -> bool {
     const NEGATED: &[&str] = &[
         "ignore", "exclude", "skip", "deny", "disallow", "banned", "disabled",
@@ -198,6 +220,13 @@ pub(super) struct Reader<'a, 'f> {
 }
 
 impl Reader<'_, '_> {
+    /// Whether it is about a Python project, and the packages that it needs.
+    pub(super) fn is_project(&self) -> bool {
+        const FILES: [&str; 3] = ["pyproject.toml", "setup.cfg", "tox.ini"];
+        let name = self.file.name();
+        FILES.iter().any(|file| name.eq_ignore_ascii_case(file))
+    }
+
     /// Other settings are read here, from a file or all of a folder.
     pub(super) fn includes(&mut self, path: &str, line: u32) {
         let path = path.trim().trim_matches(['"', '\'']);
