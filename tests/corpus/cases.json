@@ -1,5 +1,13 @@
 {
   "planted": {
+    "linux-kernel": [
+      {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
+      {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
+      {"name": "AES-GCM", "kind": "cipher", "in": "aead.rs"},
+      {"name": "3DES-ECB", "kind": "cipher", "in": "cipher.go"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "aead.py"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "in": "aead.py"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3422,6 +3430,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "linux-kernel-source.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "C, C++, Rust, Go and Python sources using AF_ALG",
+      "planted": ["linux-kernel"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "linux-kernel-clean.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "Sources using ordinary socket addresses",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "go-linux-amd64.zst",
       "stack": "Go",

@@ -21,6 +21,8 @@ use std::{
     sync::LazyLock,
 };
 
+mod linux_kernel;
+
 /// No source that people write goes deeper into its `use` lines.
 const MAX_DEPTH: usize = 32;
 /// Parts of one path, what is looked at between two angle brackets or
@@ -36,6 +38,7 @@ const MAX_TOKENS: usize = 4 << 20;
 enum Kind<'a> {
     Word(&'a str),
     Number(u64),
+    Text(&'a str),
     /// Two colons.
     Path,
     Sign(u8),
@@ -57,12 +60,13 @@ struct Tokens<'a> {
     includes: bool,
 }
 
-/// The words, numbers and signs, without comments, texts and lifetimes. `None`
+/// The words, numbers, texts and signs, without comments and lifetimes. `None`
 /// if it is too much, a name is longer than any that people or tools write, or
 /// a comment or text has no end.
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
     budget.spend(source.len().checked_mul(8)?)?;
     let bytes = source.as_bytes();
+    let kernel_address = source.contains("sockaddr_alg");
     let (mut all, mut constants, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     let (mut at, mut line, mut includes) = (0, 1, false);
     if source.starts_with('\u{feff}') {
@@ -104,6 +108,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             let length = text.windows(end.len()).position(|part| part == end)?;
             constants.extend(&text[..length]);
             includes |= is_included(&all, &text[..length]);
+            if kernel_address {
+                let kind = Kind::Text(source.get(at + opens..at + opens + length)?);
+                all.push(Token { kind, line });
+            }
             at += opens + length + end.len();
         } else if byte == b'"' || matches!(rest, [b'b' | b'c', b'"', ..]) {
             at += 1 + usize::from(byte != b'"');
@@ -113,6 +121,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             }
             constants.extend(&bytes[text..at]);
             includes |= is_included(&all, &bytes[text..at]);
+            if kernel_address {
+                let kind = Kind::Text(source.get(text..at)?);
+                all.push(Token { kind, line });
+            }
             at += 1;
         } else if byte == b'\'' || rest.starts_with(b"b'") {
             at += 1 + usize::from(byte == b'b');
@@ -606,9 +618,9 @@ impl<'a> Source<'a> {
             };
             let arrow = index > 0 && self.kind(index - 1) == Some(Kind::Sign(b'-'));
             match (open, sign) {
-                (b'<', b'<') | (b'(', b'(') => depth += 1,
+                (b'<', b'<') | (b'(', b'(') | (b'[', b'[') | (b'{', b'{') => depth += 1,
                 (b'<', b'>') if !arrow => depth -= 1,
-                (b'(', b')') => depth -= 1,
+                (b'(', b')') | (b'[', b']') | (b'{', b'}') => depth -= 1,
                 (b'<', b'{' | b'}' | b';' | b'|') => return None,
                 _ => {}
             }
@@ -1187,6 +1199,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let text = std::str::from_utf8(file.bytes).map_err(|_| BROKEN)?;
     let tokens = tokens(text, file.budget).ok_or(BROKEN)?;
     let mut source = Source::new(tokens.all, file.budget);
+    linux_kernel::read(into, file, &source).ok_or(crate::SPENT)?;
     let mut found = uses(&mut source).ok_or(crate::SPENT)?;
     for import in source.imports.values().flatten() {
         let first = import.target.split("::").next().unwrap_or_default();

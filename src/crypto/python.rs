@@ -467,6 +467,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         return Err("is more Python in one file than is read".into());
     }
     let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
+    file.budget.spend(tokens.len()).ok_or(crate::SPENT)?;
     let words = || {
         let names = tokens
             .iter()
@@ -481,7 +482,15 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         !word.is_ascii() && spelled(word) != word
             || matches!(
                 word,
-                "exec" | "eval" | "globals" | "locals" | "vars" | "modules" | "builtins"
+                "exec"
+                    | "eval"
+                    | "globals"
+                    | "locals"
+                    | "vars"
+                    | "modules"
+                    | "builtins"
+                    | "socket"
+                    | "AF_ALG"
             )
             || word == "__builtins__"
             || is_command(word)

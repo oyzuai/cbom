@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – |
+| Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -282,6 +284,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | **Started** |
+| Linux kernel cryptography | ELF programs | Not yet | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |

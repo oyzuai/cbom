@@ -1,0 +1,166 @@
+//! Rust uses of the libc Linux socket address.
+
+use super::{Kind::*, Source};
+use crate::crypto::{linux_kernel as kernel, Cryptography, File};
+use std::collections::HashSet;
+
+pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Option<()> {
+    let kind = |at| source.kind(at);
+    let mut addresses = HashSet::new();
+    let (mut uses, mut read) = (false, false);
+    let mut import_end = 0;
+    file.budget.spend(source.tokens.len())?;
+    for (at, token) in source.tokens.iter().enumerate() {
+        let Word(word) = token.kind else { continue };
+        if at < import_end {
+            continue;
+        }
+        if word == "use" {
+            import_end = source.until(at, |kind| kind == Sign(b';'));
+            continue;
+        }
+        if word == "salg_name" && at >= 2 && kind(at - 1) == Some(Sign(b'.')) {
+            let Some(Word(address)) = kind(at - 2) else {
+                continue;
+            };
+            if addresses.contains(address) {
+                let name = value(source, at + 1).or_else(|| copy(source, at));
+                kernel::source(
+                    into,
+                    file,
+                    name,
+                    None,
+                    token.line,
+                    "libc::sockaddr_alg.salg_name",
+                )
+                .ok()?;
+                read = true;
+            }
+            continue;
+        }
+        if at > 0 && kind(at - 1) == Some(Path) {
+            continue;
+        }
+        let imports = source.imports.get(word);
+        file.budget.spend(4 + imports.map_or(0, Vec::len) * 64)?;
+        let relevant = word == "libc"
+            || imports.is_some_and(|imports| {
+                imports
+                    .iter()
+                    .any(|import| import.target.starts_with("libc"))
+            });
+        if !relevant {
+            continue;
+        }
+        file.budget.spend(64)?;
+        let Some(written) = source.written(at) else {
+            continue;
+        };
+        let paths = source.resolve(&written.parts, at);
+        for path in paths {
+            file.budget.spend(path.len())?;
+            if path == "libc::socket" && kind(written.end) == Some(Sign(b'(')) {
+                let family = written.end + 1;
+                let first = kind(family);
+                let bindings = match first {
+                    Some(Word(name)) => source.imports.get(name).map_or(0, Vec::len),
+                    _ => 0,
+                };
+                file.budget.spend(64 + 64 * bindings)?;
+                uses |= first == Some(Number(u64::from(kernel::FAMILY)))
+                    || source.written(family).is_some_and(|family_written| {
+                        source
+                            .resolve(&family_written.parts, family)
+                            .iter()
+                            .any(|path| matches!(path.as_str(), "libc::AF_ALG" | "libc::PF_ALG"))
+                    });
+            }
+            if path != "libc::sockaddr_alg" {
+                continue;
+            }
+            uses = true;
+            if kind(written.end) == Some(Sign(b'{')) {
+                let end = source.close(written.end).unwrap_or(written.end + 1);
+                let fields = written.end + 1..end;
+                file.budget.spend(fields.len() * 8)?;
+                for field in fields.filter(|at| {
+                    source.next(*at).0 == Some(Word("salg_name"))
+                        && kind(*at + 1) == Some(Sign(b':'))
+                }) {
+                    kernel::source(
+                        into,
+                        file,
+                        value(source, field + 1),
+                        None,
+                        source.tokens[field].line,
+                        "libc::sockaddr_alg.salg_name",
+                    )
+                    .ok()?;
+                    read = true;
+                }
+            } else {
+                let before = (0..at).rev().take(4).find(|at| {
+                    !matches!(kind(*at), Some(Sign(b'&' | b'*') | Word("mut" | "const")))
+                });
+                if let Some(colon) = before.filter(|at| kind(*at) == Some(Sign(b':'))) {
+                    if let Some(Word(address)) = colon.checked_sub(1).and_then(kind) {
+                        file.budget.spend(32 + address.len())?;
+                        addresses.insert(address);
+                    }
+                }
+            }
+        }
+    }
+    if uses && !read {
+        into.missed(file.path, kernel::CHOSEN);
+    }
+    Some(())
+}
+
+fn value<'a>(source: &Source<'a>, mut at: usize) -> Option<&'a str> {
+    if source.kind(at) == Some(Sign(b'[')) {
+        at = source.close(at)? + 1;
+    }
+    let text = match source.next(at) {
+        (Some(Sign(b'=' | b':')), Some(Text(text)), _) => text,
+        (Some(Sign(b'=' | b':')), Some(Sign(b'*')), Some(Text(text))) => text,
+        (Some(Sign(b'.')), Some(Word("copy_from_slice")), Some(Sign(b'('))) => {
+            let (Some(Text(text)), Some(Sign(b')')), _) = source.next(at + 3) else {
+                return None;
+            };
+            text
+        }
+        _ => return None,
+    };
+    Some(text.strip_suffix("\\0").unwrap_or(text))
+}
+
+fn copy<'a>(source: &Source<'a>, field: usize) -> Option<&'a str> {
+    source.budget.spend(128)?;
+    let is_copy = (field.saturating_sub(30)..field)
+        .rev()
+        .take_while(|at| !matches!(source.kind(*at), Some(Sign(b';' | b'{'))))
+        .any(|at| {
+            matches!(
+                source.next(at),
+                (
+                    Some(Word("libc")),
+                    Some(Path),
+                    Some(Word("strcpy" | "strncpy"))
+                )
+            )
+        });
+    if !is_copy {
+        return None;
+    }
+    for at in field + 1..(field + 32).min(source.tokens.len()) {
+        match source.next(at) {
+            (Some(Sign(b',')), Some(Text(text)), _) => {
+                return Some(text.strip_suffix("\\0").unwrap_or(text))
+            }
+            (Some(Sign(b';' | b'}')), ..) => return None,
+            _ => {}
+        }
+    }
+    None
+}

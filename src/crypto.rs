@@ -25,6 +25,7 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod linux_kernel;
 mod native;
 mod node;
 mod plist;

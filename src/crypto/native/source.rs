@@ -22,6 +22,8 @@ use std::{
     rc::Rc,
 };
 
+mod linux_kernel;
+
 const DAMAGED: &str = "is source code that ends in the middle";
 const CRYPTOPP: &str = "uses Crypto++, whose algorithms are not listed yet";
 const BOTAN: &str = "uses Botan, whose algorithms are not listed yet";
@@ -544,7 +546,10 @@ fn read_as(
         is_unclear: false,
         in_names: false,
     };
-    let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
+    let whole = reader
+        .go()
+        .and_then(|()| linux_kernel::read(reader.into, file, &all))
+        .filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {

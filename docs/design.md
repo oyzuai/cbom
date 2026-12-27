@@ -141,6 +141,40 @@ it is, and has a reader for each:
   [settings.md](settings.md) describes it, and lists which are still missing.
 - *Any other text* that names cryptography is reported as not read.
 
+![Source readers and ELF evidence lead to the same Linux Crypto API name parser](linux-kernel.svg)
+
+The Linux Crypto API takes algorithm names such as `cbc(aes)` and
+`authenc(hmac(sha256),cbc(aes))`. The parser in `crypto/linux_kernel.rs` reads the
+templates and their arguments together. It limits name length and nesting, and
+recognizes the usual names and driver spellings for the algorithms it knows.
+The findings keep the kernel name alongside the algorithm names used in the bill.
+
+- C and C++ read named and positional `sockaddr_alg` initializers from the Linux
+  headers, as well as literal assignments and string copies into a named address.
+  An `AF_ALG` socket call with an address whose name could not be determined is
+  reported as partially read. The reader follows those names within one file.
+- Rust follows `libc::sockaddr_alg` and its imported aliases to struct literals
+  and explicit variable and parameter types. It reads literal field values,
+  slice copies and C string copies. Field changes that need value flow are reported
+  as partially read.
+- Go reads the `Type` and `Name` fields of `golang.org/x/sys/unix.SockaddrALG`
+  literals through the import that names the type. An address built in steps or
+  with a field the reader cannot resolve is reported as partially read.
+- Python follows the family given to `socket.socket` and the address tuple passed
+  to `bind` on the same socket. An unresolved address or a socket whose bind
+  could not be followed is reported as partially read.
+- ELF data can contain a populated `sockaddr_alg`. The reader checks the address
+  family and the positions of the type and name in the Linux UAPI layout. A call
+  to `socket` and separate strings naming a compatible type and algorithm also
+  count as evidence. The finding says which one it used. A call with the Linux
+  Crypto API family and no readable name is reported as partially read.
+
+Kernel module allocation calls and dm-crypt settings are outside this reader.
+The interface and names come from the [Linux UAPI header](https://github.com/torvalds/linux/blob/master/include/uapi/linux/if_alg.h),
+[userspace interface](https://docs.kernel.org/crypto/userspace-if.html),
+[Crypto API architecture](https://docs.kernel.org/crypto/architecture.html) and
+[Crypto API examples](https://docs.kernel.org/4.18/crypto/api-samples.html).
+
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
 Java programs often write the name in one class and ask for it in another. While the
