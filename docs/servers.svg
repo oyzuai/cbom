@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+  <title id="title">Proposed server check and offline scan</title>
+  <desc id="desc">An explicit server command validates targets and pins one address per target. A bounded TCP connection carries TLS or SSH. Byte readers hand findings and gaps to the report. The separate scan path reads files offline.</desc>
+  <rect width="880" height="360" fill="#f8fafc"/>
+  <rect x="18" y="18" width="844" height="240" rx="8" fill="#eff6ff" stroke="#94a3b8"/>
+  <text x="36" y="45" font-size="16" font-weight="bold" fill="#0f172a">Explicit server command</text>
+  <path d="M648 53V242" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <text x="666" y="69" font-size="12" fill="#334155">Network boundary</text>
+  <g fill="#fff" stroke="#475569" stroke-width="1.5">
+    <rect x="36" y="88" width="170" height="61" rx="6"/>
+    <rect x="244" y="88" width="166" height="61" rx="6"/>
+    <rect x="448" y="88" width="170" height="61" rx="6"/>
+    <rect x="682" y="88" width="160" height="61" rx="6"/>
+    <rect x="448" y="181" width="170" height="57" rx="6"/>
+    <rect x="244" y="181" width="166" height="57" rx="6"/>
+  </g>
+  <g text-anchor="middle" font-size="14" fill="#0f172a">
+    <text x="121" y="112">Command-line targets</text>
+    <text x="327" y="112">Address checks</text>
+    <text x="533" y="112">TCP limits</text>
+    <text x="762" y="112">Named endpoint</text>
+    <text x="533" y="204">Byte readers</text>
+    <text x="327" y="204">CBOM and text</text>
+  </g>
+  <g text-anchor="middle" font-size="12" fill="#334155">
+    <text x="121" y="131">at most 20</text>
+    <text x="327" y="131">one lookup, pin one IP</text>
+    <text x="533" y="131">one socket at a time</text>
+    <text x="762" y="131">TLS or SSH</text>
+    <text x="533" y="222">no socket access</text>
+    <text x="327" y="222">findings and gaps</text>
+  </g>
+  <g fill="none" stroke="#475569" stroke-width="1.5">
+    <path d="M206 118H240m-7-4 7 4-7 4 M410 118H444m-7-4 7 4-7 4 M618 118H678m-7-4 7 4-7 4"/>
+    <path d="M762 149V210H622m7-4-7 4 7 4 M448 210H414m7-4-7 4 7 4"/>
+  </g>
+  <text x="668" y="200" font-size="12" fill="#334155">Bounded reply</text>
+  <rect x="18" y="277" width="844" height="65" rx="8" fill="#fff" stroke="#94a3b8"/>
+  <text x="36" y="316" font-size="16" font-weight="bold" fill="#0f172a">Offline scan command</text>
+  <text x="249" y="316" font-size="14" fill="#0f172a">Files only</text>
+  <path d="M328 311H365m-7-4 7 4-7 4" fill="none" stroke="#475569" stroke-width="1.5"/>
+  <text x="386" y="316" font-size="14" fill="#0f172a">Artifact readers</text>
+  <path d="M505 311H542m-7-4 7 4-7 4" fill="none" stroke="#475569" stroke-width="1.5"/>
+  <text x="563" y="316" font-size="14" fill="#0f172a">CBOM and text</text>
+</svg>
