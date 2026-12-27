@@ -381,6 +381,16 @@
         "kind": "digest"
       }
     ],
+    "dotnet-pages": [
+      {"name": "SHA-256", "kind": "digest", "in": "Seal.vb"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "SHA-512", "kind": "digest", "in": "Default.aspx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.ascx"},
+      {"name": "SHA-1", "kind": "digest", "in": "Hash.ashx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-512", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"}
+    ],
     "basic": [
       {
         "name": "AES-ECB",
@@ -3867,6 +3877,22 @@
       "unread": [
         "may turn the check of certificates off, which is only known when it runs"
       ]
+    },
+    {
+      "artifact": "dotnet-pages.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor source",
+      "planted": ["dotnet-pages"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "dotnet-pages-clean.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor without cryptography",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "Basic.dll",

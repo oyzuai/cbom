@@ -1,0 +1,102 @@
+use oyzu_cbom::{
+    crypto::Cryptography,
+    join,
+    walk::{self, Limits},
+};
+use serde_json::Value;
+use std::path::Path;
+
+fn read(name: &str, code: &str) -> Value {
+    let mut detector = Cryptography::of_source([]).naming_all();
+    walk::bytes(
+        code.as_bytes(),
+        name,
+        &mut [&mut detector],
+        Limits::default(),
+    )
+}
+
+fn findings(answer: &Value) -> &[Value] {
+    answer["findings"]["cryptography"].as_array().unwrap()
+}
+
+#[test]
+fn pages_keep_the_line_of_each_call() {
+    for (name, code, index) in [
+        (
+            "hash.aspx",
+            include_str!("corpus/src/dotnet/pages/Default.aspx"),
+            5,
+        ),
+        (
+            "hash.cshtml",
+            include_str!("corpus/src/dotnet/pages/Hash.cshtml"),
+            4,
+        ),
+    ] {
+        let answer = read(name, code);
+        let hash = findings(&answer)
+            .iter()
+            .find(|row| row["name"] == "SHA-512")
+            .unwrap();
+        assert_eq!(hash["occurrences"][0]["line"], index, "{answer}");
+    }
+}
+
+#[test]
+fn dotnet_source_names_the_parts_it_cannot_read() {
+    for (name, code, gap) in [
+        (
+            "unknown.aspx",
+            r#"<%@ Page Language="Unknown" %><%= Example() %>"#,
+            "language",
+        ),
+        ("default.ascx", "<% Example(); %>", "language"),
+        ("broken.razor", "@(Example(", "Razor"),
+        (
+            "runtime.vb",
+            "Option Strict Off\nModule M\nSub F(x As Object)\nx.Run()\nEnd Sub\nEnd Module",
+            "late-bound",
+        ),
+        ("later.fs", "module Later\nlet value = 1", "F#"),
+    ] {
+        let answer = read(name, code);
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert!(
+            answer["detectors"][0]["parts"].to_string().contains(gap),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn visual_basic_joins_its_compiled_assembly() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let mut source_detector = Cryptography::of_source([]).naming_all();
+    let mut source = walk::artifact(
+        &corpus.join("src/dotnet/basic"),
+        "basic",
+        &mut [&mut source_detector],
+        Limits::default(),
+    );
+    let mut assembly_detector = Cryptography::new([]).naming_all();
+    let mut assembly = walk::artifact(
+        &corpus.join("built/Basic.dll"),
+        "Basic.dll",
+        &mut [&mut assembly_detector],
+        Limits::default(),
+    );
+    join::join(&mut source, &mut [("Basic.dll".to_owned(), &mut assembly)]);
+    let hmac = findings(&source)
+        .iter()
+        .find(|one| one["name"] == "HMAC-SHA-256")
+        .unwrap();
+    assert!(
+        hmac["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["caller"] == "Login.Check" && one["ships"] == "yes"),
+        "{source}"
+    );
+}

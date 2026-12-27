@@ -8176,6 +8176,50 @@ fn source_that_is_all_numbers_is_cheap() {
     }
 }
 
+#[test]
+fn dotnet_source_stops_at_its_limits() {
+    for (name, source) in [
+        (
+            "large.vb",
+            "Module M\nSub F()\n".to_owned() + &"F(".repeat(300_000),
+        ),
+        (
+            "large.aspx",
+            "<%@ Page Language=\"VB\" %>\n".to_owned() + &"<%= x %>".repeat(300_000),
+        ),
+        ("large.razor", "@(".to_owned() + &"F(".repeat(300_000)),
+    ] {
+        is_cheap_source(name, source.as_bytes());
+    }
+}
+
+#[test]
+fn dotnet_source_reports_unread_expressions() {
+    for (name, code) in [
+        (
+            "broken.aspx",
+            "<%@ Page Language=\"VB\" %><span title='<%= F('></span>",
+        ),
+        (
+            "broken.razor",
+            "<button @onclick=\"@(() => F(\">Go</button>",
+        ),
+        (
+            "broken.vb",
+            "Module M\nSub F()\nWith g\n.Run(\nEnd With\nEnd Sub\nEnd Module",
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            code.as_bytes(),
+            name,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+}
+
 /// A program that Dart compiled, with these texts in it.
 fn dart(texts: &[u8]) -> Vec<u8> {
     dart_with(&[], texts)

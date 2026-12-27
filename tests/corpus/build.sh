@@ -106,6 +106,9 @@ for version in net20 net48; do
   cp "$work/dotnet-classic/bin/Release/$version/Classic.exe" "$out/classic-$version.exe"
 done
 cp "$work/dotnet-basic/bin/Release/net48/Basic.dll" "$out"
+for project in pages pages-clean; do
+  python3 -I "$here/archive.py" "$here/src/dotnet/$project" "$out/dotnet-$project.zip"
+done
 cp "$work/dotnet-checks/bin/Release/net11.0/Checks.dll" "$out/checks.dll"
 cp "$work/dotnet-own/bin/Release/net11.0/Own.dll" "$out/own.dll"
 cp "$work/dotnet-commands/bin/Release/net11.0/Commands.dll" "$out/commands.dll"
