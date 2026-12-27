@@ -779,7 +779,7 @@ impl<'a> Follower<'a> {
                     && !has_member
                     && !libraries::is_told(&class)
                     && by_class(outer).is_none()
-                    && unknown.insert(name)
+                    && unknown.insert(import.path)
                 {
                     let name = crate::crypto::name(name);
                     let reason = if library(&class).is_some() {
