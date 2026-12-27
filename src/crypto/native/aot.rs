@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     contains,
-    crypto::algorithms::{hash, hmac, named, Algorithm},
+    crypto::algorithms::{hash, hmac, named, tls, Algorithm},
     mark, turned, Look, SPENT,
 };
 use aho_corasick::AhoCorasick;
@@ -378,7 +378,7 @@ fn shim(suffix: &str) -> Option<Algorithm> {
         | "SslUseCertificate"
         | "SslUsePrivateKey"
         | "SslV2_3Method"
-        | "SslWrite" => return named("TLS"),
+        | "SslWrite" => return Some(tls()),
         _ => {}
     }
     let evp = suffix.strip_prefix("Evp")?;
