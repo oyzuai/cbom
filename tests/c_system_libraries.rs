@@ -128,7 +128,7 @@ fn tomcrypt_uses_the_registry_choice() {
         "{answer}"
     );
     assert!(
-        findings.iter().all(|finding| finding["name"] != "MD5"),
+        findings.iter().any(|finding| finding["name"] == "MD5"),
         "{answer}"
     );
     assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");

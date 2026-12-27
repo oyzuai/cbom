@@ -6149,6 +6149,7 @@ fn asked(name: &str, source: &str) -> Vec<String> {
 fn source_of_c_is_read_as_a_compiler_would() {
     for (source, expected) in [
         ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        ("CryptoPP::SHA256 hash;", &["SHA-256 - 1"]),
         // Not code.
         ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
         ("const EVP_MD *EVP_md5(void);", &[]),
@@ -6213,7 +6214,6 @@ fn source_of_c_is_read_as_a_compiler_would() {
             "when it runs",
         ),
         ("int f() { /* EVP_md5(); }", "ends in the middle"),
-        ("CryptoPP::SHA256 hash;", "Crypto++"),
     ] {
         let answer = scan("a.cpp", source.as_bytes(), Limits::default());
         assert!(unread(&answer).contains(reason), "{answer}");

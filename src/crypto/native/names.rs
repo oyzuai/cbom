@@ -41,6 +41,7 @@ pub(in crate::crypto) enum By {
     Nss(system::Nss),
     BotanName,
     BotanCppName,
+    CryptSetting,
     Descriptor(system::Registry),
     RegistryName(system::Registry),
     Index(system::Registry, Option<&'static str>),
@@ -57,6 +58,7 @@ impl By {
             Self::Nss(_)
                 | Self::BotanName
                 | Self::BotanCppName
+                | Self::CryptSetting
                 | Self::Descriptor(_)
                 | Self::RegistryName(_)
                 | Self::Index(..)

@@ -68,6 +68,7 @@ pub(super) struct Later {
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+    source: source::Later,
 }
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
@@ -243,6 +244,8 @@ struct Names {
     itself: Option<String>,
     /// ELF copies these imported descriptor objects to addresses in the program.
     descriptors: BTreeMap<u64, String>,
+    /// The library named by the import, if it is one of the system libraries.
+    owners: BTreeMap<String, Option<system::Library>>,
 }
 
 impl Names {
@@ -256,6 +259,7 @@ impl Names {
             needs: Vec::new(),
             itself: None,
             descriptors: BTreeMap::new(),
+            owners: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -340,6 +344,35 @@ impl Names {
             }
             names.needs = found.into_iter().filter(|name| !name.is_empty()).collect();
         }
+        if object.format() != object::BinaryFormat::Pe
+            && names
+                .needs
+                .iter()
+                .any(|name| system::Library::of(name).is_some())
+        {
+            file.budget.spend(file.bytes.len()).ok_or(WORK)?;
+            let imports = object.imports();
+            names.is_unclear |= imports.is_err();
+            for import in imports.into_iter().flatten() {
+                let Ok(import) = import else {
+                    names.is_unclear = true;
+                    break;
+                };
+                let library = import.library();
+                if library.is_empty() {
+                    continue;
+                }
+                let Some(name) = import.name().name() else {
+                    continue;
+                };
+                file.budget
+                    .spend(name.len() + library.len() + 32)
+                    .ok_or(WORK)?;
+                let name = String::from_utf8_lossy(name);
+                let owner = system::Library::of(&String::from_utf8_lossy(library));
+                names.owners.insert(plain(&name), owner);
+            }
+        }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
@@ -400,8 +433,10 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
-            self.calls
-                .insert(String::from_utf8_lossy(name).into_owned());
+            let name = String::from_utf8_lossy(name).into_owned();
+            self.owners
+                .insert(name.clone(), system::Library::of(library));
+            self.calls.insert(name);
         } else if is_known(library) {
             self.by_number.insert(library.to_ascii_lowercase());
         }
@@ -479,12 +514,64 @@ fn found(
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
     let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
-    let tomcrypt = needs(TOMCRYPT_LIBRARIES);
-    let softoken = needs(&["libsoftokn3", "softokn3"]);
-    let imported = |name: &str| {
-        function(name)
-            .or_else(|| tomcrypt.then(|| system::tomcrypt(name)).flatten())
-            .or_else(|| softoken.then(|| system::softoken(name)).flatten())
+    let tomcrypt = names
+        .needs
+        .iter()
+        .any(|name| system::Library::of(name) == Some(system::Library::TomCrypt));
+    let softoken = names
+        .needs
+        .iter()
+        .any(|name| system::Library::of(name) == Some(system::Library::Softoken));
+    let has_system = names
+        .needs
+        .iter()
+        .any(|name| system::Library::of(name).is_some());
+    let mut unnamed_imports = 0;
+    let mut imported = |name: &str| {
+        use system::Library::{Softoken, TomCrypt, Xcrypt};
+        let owner = names.owners.get(name).copied().flatten();
+        if owner.is_some_and(|owner| owner.harmless(name)) {
+            return Some(Meaning::Uses(Vec::new()));
+        }
+        let known = function(name).or_else(|| match owner {
+            Some(TomCrypt) => system::tomcrypt(name),
+            Some(Softoken) => system::softoken(name),
+            Some(Xcrypt) if matches!(name, "setkey" | "setkey_r" | "encrypt" | "encrypt_r") => {
+                Some(Meaning::Uses(vec![(named("DES")?, None)]))
+            }
+            _ if names.owners.contains_key(name) => None,
+            _ if tomcrypt => system::tomcrypt(name),
+            _ if softoken => system::softoken(name),
+            _ => None,
+        });
+        let why = match (&known, owner) {
+            (Some(Meaning::Unread(why)), Some(_)) => Some(*why),
+            (Some(Meaning::Unread(why)), None) if *why == system::TOMCRYPT => Some(*why),
+            (None, Some(owner)) => Some(owner.unread()),
+            (None, None)
+                if has_system
+                    && !names.owners.contains_key(name)
+                    && !matches!(
+                        name,
+                        "__gmon_start__" | "__cxa_finalize" | "_Jv_RegisterClasses"
+                    )
+                    && !name.starts_with("_ITM_") =>
+            {
+                Some("has imports whose system library could not be identified")
+            }
+            _ => None,
+        };
+        if let Some(why) = why {
+            if unnamed_imports < MAX_NAMED {
+                into.missed(file.path, format!("{why}: {}", shown(name)));
+            } else if unnamed_imports == MAX_NAMED {
+                into.missed(file.path, "has more imported names that are not read");
+            }
+            unnamed_imports += 1;
+            // There is no algorithm to recover from these calls.
+            return None;
+        }
+        known
     };
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
@@ -631,7 +718,7 @@ fn found(
                     let known = named(name).map(|one| (one, Some("keygen")));
                     uses(into, known.as_slice(), &callers);
                 } else if !all_told {
-                    reasons.insert(LATER);
+                    reasons.insert(system::selection_unread(*by));
                 }
             }
         }
@@ -931,6 +1018,10 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             .and_then(|at| code.text(at))
             .map(|text| system::botan_name(&text))
             .unwrap_or_default(),
+        By::CryptSetting => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::crypt_setting(&text))
+            .unwrap_or_default(),
         By::Nss(table) => number.map_or_else(Vec::new, |number| system::nss_number(table, number)),
         By::RegistryName(registry) => address
             .and_then(|at| code.text(at))
@@ -1100,7 +1191,8 @@ impl Cryptography {
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
-    let Later { needs, has } = std::mem::take(&mut into.native);
+    source::finish(into);
+    let Later { needs, has, .. } = std::mem::take(&mut into.native);
     let missing = |(name, _): &(&String, &String)| !has.contains(&name.to_ascii_lowercase());
     let missing: Vec<_> = needs.iter().filter(missing).collect();
     let Some((_, first)) = missing.first() else {
@@ -1128,43 +1220,29 @@ fn is_known(name: &str) -> bool {
         "bcrypt",
         "commoncrypto",
         "libargon2",
-        "libbotan",
-        "libcrypt",
         "libcrypto",
-        "libcrypto++",
-        "libcryptopp",
         "libgcrypt",
         "libgnutls",
         "libhogweed",
-        "libgssapi_krb5",
-        "libk5crypto",
-        "libkrb5",
         "libmbedcrypto",
         "libmbedtls",
         "libmbedx509",
         "libmd",
         "libnettle",
-        "libnss3",
-        "libnssutil3",
         "liboqs",
         "libsecp256k1",
-        "libsoftokn3",
         "libsodium",
-        "libssl3",
         "libssl",
-        "libssh",
-        "libssh2",
-        "libs2n",
         "libtls",
-        "libtomcrypt",
         "libwolfssl",
         "ncrypt",
-        "nss3",
         "security",
-        "softokn3",
-        "tomcrypt",
     ];
     is_one_of(name, NAMES)
+        || system::Library::of(name).is_some()
+        || system::DEFERRED
+            .iter()
+            .any(|(names, _)| is_one_of(name, names))
 }
 
 /// Libraries that are known to bring no cryptography.

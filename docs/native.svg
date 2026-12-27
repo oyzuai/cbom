@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="A native program is looked at in three ways: the functions it names, the arguments of their calls, and fixed tables. What is left is reported as not read">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 435" font-family="system-ui, sans-serif" font-size="14" role="img" aria-label="The native reader uses symbols, function arguments and fixed tables. Source files also supply library context through headers within the artifact.">
   <style>
     rect { fill: #fff; stroke: #475569; stroke-width: 1.5 }
     text { fill: #0f172a } .small { font-size: 12px; fill: #475569 }
@@ -7,7 +7,7 @@
     .open { stroke-dasharray: 5 4 }
   </style>
   <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
-  <rect class="back" width="880" height="340"/>
+  <rect class="back" width="880" height="435"/>
   <rect x="20" y="130" width="150" height="80" rx="6"/>
   <text x="95" y="158" text-anchor="middle">Native program</text>
   <text class="small" x="95" y="178" text-anchor="middle">ELF, PE or Mach-O,</text>
@@ -41,4 +41,14 @@
   <text class="small" x="790" y="288" text-anchor="middle">said each time</text>
   <text class="small" x="790" y="305" text-anchor="middle"></text>
   <path d="M170 150L228 72"/><path d="M170 170H228"/><path d="M170 190L228 268"/><path d="M460 60H518"/><path d="M670 60H718"/><path d="M460 170H718"/><path d="M460 280H718"/><path d="M460 97L718 150"/>
+  <rect x="20" y="350" width="150" height="65" rx="6"/>
+  <text x="95" y="378" text-anchor="middle">C and C++ source</text>
+  <text class="small" x="95" y="398" text-anchor="middle">files in one artifact</text>
+  <rect x="230" y="350" width="230" height="65" rx="6"/>
+  <text x="345" y="378" text-anchor="middle">Headers and references</text>
+  <text class="small" x="345" y="398" text-anchor="middle">quoted includes resolved after the walk</text>
+  <rect x="520" y="350" width="150" height="65" rx="6"/>
+  <text x="595" y="378" text-anchor="middle">Library context</text>
+  <text class="small" x="595" y="398" text-anchor="middle">known calls and objects</text>
+  <path d="M170 382H228"/><path d="M460 382H518"/>
 </svg>

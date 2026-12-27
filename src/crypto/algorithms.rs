@@ -55,7 +55,9 @@ impl Algorithm {
         if let Some(own) = named(&format!("{}-{}", self.name, mode.to_ascii_uppercase())) {
             return own.with(self.parameter);
         }
-        let mode = MODES.iter().find(|(_, known)| *known == mode);
+        let mode = MODES
+            .iter()
+            .find(|(_, known)| known.eq_ignore_ascii_case(mode));
         Self {
             mode: mode.map(|(_, known)| *known).or(self.mode),
             ..self
@@ -232,6 +234,10 @@ const ALGORITHMS: &[Row] = &[
     // The first encryption of zip files, which is broken.
     ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("md5crypt", "kdf", Some("md5crypt"), None),
+    ("sha256crypt", "kdf", Some("sha256crypt"), None),
+    ("sha512crypt", "kdf", Some("sha512crypt"), None),
+    ("yescrypt", "kdf", Some("yescrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
     ("sntrup761", "kem", None, None),

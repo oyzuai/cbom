@@ -1,0 +1,344 @@
+//! Library information from quoted headers in the same artifact.
+
+use super::{system, Cryptography, File, Kind, Known, Occurrence, Token};
+use crate::Budget;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+const MAX_FILES: usize = 64;
+const MAX_DEPTH: usize = 16;
+const MAX_EDGES: usize = 64;
+const MAX_PATH: usize = 512;
+const SEARCH: usize = 8192;
+const LIMIT: &str = "has an include chain that could not all be read";
+const NO_TOMCRYPT: &str = "has a possible LibTomCrypt call whose header could not be identified";
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Direct {
+    pub tomcrypt: bool,
+    pub pkcs11: bool,
+    pub xcrypt: bool,
+}
+
+#[derive(Default)]
+struct Header {
+    direct: Direct,
+    quoted: BTreeSet<String>,
+    limited: bool,
+}
+
+#[derive(Default)]
+pub(in crate::crypto) struct Later {
+    files: BTreeMap<String, Option<Header>>,
+    pending: BTreeMap<String, Vec<Pending>>,
+}
+
+pub(super) struct Pending {
+    pub place: Occurrence,
+    pub all: Vec<Known>,
+    pub note: Option<&'static str>,
+    pub library: system::Library,
+}
+
+impl Pending {
+    pub(super) fn tell(self, into: &mut Cryptography) {
+        if let Some(note) = self.note {
+            if note == self.library.unread() {
+                into.missed(
+                    &self.place.location,
+                    format!("{note}: {}", self.place.symbol),
+                );
+            } else {
+                into.missed(&self.place.location, note);
+            }
+        }
+        for (algorithm, action) in self.all {
+            into.found(algorithm, action, self.place.clone());
+        }
+    }
+}
+
+pub(super) fn collect(into: &mut Cryptography, file: &File, all: &[Token]) -> Option<Direct> {
+    use Kind::{Directive, End, Number, Sign, Text, Word};
+    let mut header = Header::default();
+    let mut macros = BTreeMap::new();
+    let mut inactive = Vec::new();
+    let mut at = 0;
+    while at < all.len() {
+        let Directive(word) = all[at].kind else {
+            at += 1;
+            continue;
+        };
+        let rest = &all[at + 1..];
+        let length = rest
+            .iter()
+            .position(|token| token.kind == End)
+            .unwrap_or(rest.len());
+        let rest = &rest[..length];
+        at += length + 2;
+        let is_inactive = |stack: &[bool]| stack.last().copied().unwrap_or(false);
+        match word {
+            "if" | "ifdef" | "ifndef" => {
+                inactive.push(
+                    is_inactive(&inactive)
+                        || word == "if" && matches!(rest, [one] if one.kind == Number(0)),
+                );
+                continue;
+            }
+            "endif" => {
+                inactive.pop();
+                continue;
+            }
+            "elif" | "elifdef" | "elifndef" | "else" => {
+                inactive.pop();
+                inactive.push(is_inactive(&inactive));
+                continue;
+            }
+            _ if is_inactive(&inactive) => continue,
+            "define" => {
+                if let [first, rhs @ ..] = rest {
+                    if let Word(name) = first.kind {
+                        if macros.len() < MAX_EDGES || macros.contains_key(name) {
+                            macros.insert(name, rhs);
+                        } else {
+                            header.limited = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            "undef" => {
+                if let [first] = rest {
+                    if let Word(name) = first.kind {
+                        macros.remove(name);
+                    }
+                }
+                continue;
+            }
+            "include" | "import" | "include_next" => {}
+            _ => continue,
+        }
+
+        let mut target = rest;
+        for _ in 0..MAX_DEPTH {
+            file.budget.spend(1)?;
+            let [first] = target else { break };
+            let Word(name) = first.kind else { break };
+            let Some(&rhs) = macros.get(name) else { break };
+            target = rhs;
+        }
+        let (path, quoted) = match target {
+            [first] if matches!(&first.kind, Text(text) if text.len() <= MAX_PATH) => {
+                let Text(text) = &first.kind else { continue };
+                (text.clone(), true)
+            }
+            [left, body @ .., right] if left.kind == Sign(b'<') && right.kind == Sign(b'>') => {
+                let Some(path) = angle_path(body) else {
+                    header.limited = true;
+                    continue;
+                };
+                (path, false)
+            }
+            _ => {
+                header.limited = true;
+                continue;
+            }
+        };
+        file.budget.spend(path.len() + 1)?;
+        let last = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+        header.direct.tomcrypt |= matches!(
+            last,
+            "tomcrypt.h"
+                | "tomcrypt_cipher.h"
+                | "tomcrypt_hash.h"
+                | "tomcrypt_mac.h"
+                | "tomcrypt_misc.h"
+                | "tomcrypt_pk.h"
+                | "tomcrypt_prng.h"
+        );
+        header.direct.pkcs11 |= matches!(last, "pkcs11.h" | "pkcs11t.h" | "pkcs11f.h");
+        header.direct.xcrypt |= last == "crypt.h";
+        if quoted && word != "include_next" {
+            if let Some(path) = local_path(file.path, Some(&path)) {
+                if header.quoted.len() < MAX_EDGES {
+                    header.quoted.insert(path);
+                } else if !header.quoted.contains(&path) {
+                    header.limited = true;
+                }
+            } else {
+                header.limited = true;
+            }
+        }
+    }
+    let direct = header.direct;
+    if let Some(path) = local_path(file.path, None) {
+        let size = path.len()
+            + 128
+            + header
+                .quoted
+                .iter()
+                .map(|name| name.len() + 48)
+                .sum::<usize>();
+        if into.keep(size) {
+            into.native
+                .source
+                .files
+                .entry(path)
+                .and_modify(|node| *node = None)
+                .or_insert(Some(header));
+        }
+    }
+    Some(direct)
+}
+
+fn angle_path(tokens: &[Token]) -> Option<String> {
+    let mut path = String::new();
+    for token in tokens {
+        match token.kind {
+            Kind::Word(word) if word.len() <= MAX_PATH - path.len() => path.push_str(word),
+            Kind::Sign(byte @ (b'/' | b'.' | b'-' | b'+' | b'\\')) if path.len() < MAX_PATH => {
+                path.push(char::from(byte))
+            }
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Keep the archive prefix and resolve only relative paths in its own tree.
+fn local_path(file: &str, include: Option<&str>) -> Option<String> {
+    if file.len() > MAX_PATH {
+        return None;
+    }
+    let (prefix, file) = file.rsplit_once("!/").unwrap_or(("", file));
+    let (directory, target) = match include {
+        Some(target) => (file.rsplit_once('/').map_or("", |(dir, _)| dir), target),
+        None => ("", file),
+    };
+    if target.starts_with(['/', '\\']) || target.contains(':') || target.contains("!/") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    // The first component of a directory scan is the artifact's own name.
+    let floor = usize::from(prefix.is_empty() && !directory.is_empty());
+    for part in directory.split('/').chain(target.split(['/', '\\'])) {
+        match part {
+            "" | "." => {}
+            ".." if parts.len() > floor => {
+                parts.pop();
+            }
+            ".." => return None,
+            part => parts.push(part),
+        }
+    }
+    let path = parts.join("/");
+    if prefix.is_empty() {
+        Some(path)
+    } else {
+        Some(format!("{prefix}!/{path}"))
+    }
+}
+
+pub(super) fn offer(into: &mut Cryptography, file: &File, pending: Pending) -> Option<()> {
+    let Some(path) = local_path(file.path, None) else {
+        into.missed(file.path, LIMIT);
+        return Some(());
+    };
+    let later = &into.native.source;
+    let Some(Some(header)) = later.files.get(&path) else {
+        into.missed(file.path, LIMIT);
+        return Some(());
+    };
+    if header.quoted.is_empty() {
+        let limited = header.limited;
+        unresolved(into, file.path, pending.library, limited);
+        return Some(());
+    }
+    if !later.pending.contains_key(&path) {
+        file.budget.spend(SEARCH)?;
+    }
+    let size = pending.place.location.len()
+        + pending.place.symbol.len()
+        + pending.place.caller.as_ref().map_or(0, String::len)
+        + 128;
+    file.budget.spend(size)?;
+    if into.keep(size) {
+        into.native
+            .source
+            .pending
+            .entry(path)
+            .or_default()
+            .push(pending);
+    } else {
+        into.missed(file.path, LIMIT);
+    }
+    Some(())
+}
+
+fn unresolved(into: &mut Cryptography, path: &str, library: system::Library, limited: bool) {
+    let reason = match library {
+        system::Library::TomCrypt => NO_TOMCRYPT,
+        _ => library.unread(),
+    };
+    into.missed(path, reason);
+    if limited {
+        into.missed(path, LIMIT);
+    }
+}
+
+pub(in crate::crypto) fn finish(into: &mut Cryptography) {
+    let Later { files, pending } = std::mem::take(&mut into.native.source);
+    for (root, calls) in pending {
+        let (direct, limited) = through(&files, &root);
+        if limited {
+            if let Some(call) = calls.first() {
+                into.missed(&call.place.location, LIMIT);
+            }
+        }
+        for call in calls {
+            let knows = match call.library {
+                system::Library::TomCrypt => direct.tomcrypt,
+                system::Library::Softoken => direct.pkcs11,
+                system::Library::Xcrypt => direct.xcrypt,
+                _ => false,
+            };
+            if knows {
+                call.tell(into);
+            } else {
+                unresolved(into, &call.place.location, call.library, false);
+            }
+        }
+    }
+}
+
+fn through(files: &BTreeMap<String, Option<Header>>, root: &str) -> (Direct, bool) {
+    let budget = Budget::of(SEARCH);
+    let mut direct = Direct::default();
+    let mut limited = false;
+    let mut seen = BTreeSet::from([root]);
+    let mut open = VecDeque::from([(root, 0)]);
+    while let Some((path, depth)) = open.pop_front() {
+        let Some(Some(header)) = files.get(path) else {
+            limited |= files.contains_key(path);
+            continue;
+        };
+        limited |= header.limited;
+        direct.tomcrypt |= header.direct.tomcrypt;
+        direct.pkcs11 |= header.direct.pkcs11;
+        direct.xcrypt |= header.direct.xcrypt;
+        for next in &header.quoted {
+            if budget.spend(next.len() + 1).is_none() {
+                return (direct, true);
+            }
+            if seen.contains(next.as_str()) {
+                continue;
+            }
+            if depth >= MAX_DEPTH || seen.len() >= MAX_FILES {
+                limited = true;
+                continue;
+            }
+            seen.insert(next);
+            open.push_back((next, depth + 1));
+        }
+    }
+    (direct, limited)
+}

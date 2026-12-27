@@ -361,15 +361,21 @@ the program, `app::Auth::login`, so that the two can be matched.
 
 | Library | What is read | What is reported as unread |
 | --- | --- | --- |
-| LibTomCrypt | Native imports with a LibTomCrypt dependency, including descriptor objects copied by the ELF loader. In source with a literal `tomcrypt.h` include, a registry selector can take a literal name, a descriptor address, or a local index assigned once from a known call to the registry. | Other registry values, including compiled indices, descriptors that cannot be resolved, and operations that take the cipher from a context. |
-| Crypto++ | Qualified types in source with a Crypto++ header, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types, modes supplied through another object, and namespace or type aliases the reader cannot follow. |
-| Botan | Qualified classes and literal factory arguments in source with a Botan header. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
-| NSS and softoken | Known `PK11_`, `HASH_` and `SECOID_` calls. NSS OID tags, hash identifiers and PKCS#11 mechanisms have separate tables. Source accepts their published constant names or numeric values. | Unknown tags, mechanisms and calls, arguments passed through mechanism structures, and calls through function lists. |
+| LibTomCrypt | Native imports, including descriptor objects copied by the ELF loader. Source uses the library's headers to identify calls, descriptor addresses and members, and simple registry choices. | Unresolved registry values, including compiled indices, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types, scoped `using` declarations, known types brought in by `using namespace`, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types and modes, namespace and type aliases outside these forms, and modes supplied through another object. |
+| Botan | Qualified classes and source factory arguments. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | OID tags, including signature OIDs, hash identifiers and PKCS#11 mechanisms. Source accepts their published constant names or numeric values. | Unknown tags, mechanisms and calls, mechanism structures and function lists. |
+| Password hashing with `crypt` | Recognized setting prefixes for `crypt`, its reentrant variants and `crypt_gensalt`. | Runtime settings and unrecognized prefixes. |
 
-Calls identified as coming from libxcrypt, libssh, libssh2, s2n and Kerberos
-still say that their algorithms are not listed yet. The source reader looks at
-individual files. It follows simple local selector values, with no preprocessing
-of included headers or analysis across translation units.
+For system libraries the reader names unresolved imports. It uses the library
+recorded on each import when available. Calls identified as coming from libssh,
+libssh2, s2n and Kerberos still say that their algorithms are not listed yet.
+
+The source reader follows quoted project headers inside one artifact after the
+walk has seen all its files. It recognizes library headers by their final path
+component, including in include directives that use a simple macro. The include
+walk has file, depth and work limits. It reports a chain that hits a limit and
+does not resolve includes using the host filesystem.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
