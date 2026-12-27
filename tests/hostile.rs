@@ -109,7 +109,10 @@ fn compiled_dynamic_calls_and_ordinary_groovy_are_told_apart() {
     for name in ["groovy25-get.jar", "groovy30-get.jar"] {
         let answer = scan(name, &built(name), Limits::default());
         assert_eq!(state(&answer), "partial", "{answer}");
-        assert!(unread(&answer).contains("Groovy call-site arrays"), "{answer}");
+        assert!(
+            unread(&answer).contains("Groovy call-site arrays"),
+            "{answer}"
+        );
     }
     let name = "groovy40-noise.zip";
     let answer = scan(name, &built(name), Limits::default());

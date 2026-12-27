@@ -62,9 +62,7 @@ pub(super) fn starts(owner: &str, name: &str) -> Option<Takes> {
         ("java/lang/Runtime", "exec")
         | ("org/codehaus/groovy/runtime/ProcessGroovyMethods", "execute")
         | (COMMAND_LINE, "parse")
-        | (EXECUTOR, "commandSplit") => {
-            Some(Takes::Line)
-        }
+        | (EXECUTOR, "commandSplit") => Some(Takes::Line),
         ("java/lang/ProcessBuilder" | EXECUTOR, "<init>" | "command") => Some(Takes::Words),
         (COMMAND_LINE, "<init>") => Some(Takes::Program),
         _ => None,

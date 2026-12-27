@@ -349,16 +349,22 @@ impl<'a> Flow<'a> {
     /// A call at a place. It is there once, whatever ways lead to it.
     pub(super) fn called(&mut self, place: u32, call: Call<'a>, room: &Room) -> Option<()> {
         self.puts_into(call.owner, call.name, &call.arguments, room)?;
-        if let (super::dispatch::GSTRING, "<init>", "([Ljava/lang/Object;[Ljava/lang/String;)V",
-            [Value::One(Source::Made(at)), _, _]) =
-            (call.owner, call.name, call.kind, call.arguments.as_slice())
+        if let (
+            super::dispatch::GSTRING,
+            "<init>",
+            "([Ljava/lang/Object;[Ljava/lang/String;)V",
+            [Value::One(Source::Made(at)), _, _],
+        ) = (call.owner, call.name, call.kind, call.arguments.as_slice())
         {
             room.budget.spend(1)?;
-            self.gstrings.entry(*at).and_modify(|call| {
-                if *call != Some(place) {
-                    *call = None;
-                }
-            }).or_insert(Some(place));
+            self.gstrings
+                .entry(*at)
+                .and_modify(|call| {
+                    if *call != Some(place) {
+                        *call = None;
+                    }
+                })
+                .or_insert(Some(place));
         }
         if call.owner.is_empty() {
             // The code that is made has them, and does with them what it wants.

@@ -1643,7 +1643,9 @@ impl<'a, 'b> Reading<'a, 'b> {
             return None;
         };
         if [values, strings].into_iter().any(|at| {
-            flow.scattered.contains(at) || method.loose.contains(at) || method.given.contains_key(at)
+            flow.scattered.contains(at)
+                || method.loose.contains(at)
+                || method.given.contains_key(at)
         }) {
             return None;
         }
@@ -3126,9 +3128,10 @@ fn reads_list(call: &Call, index: usize) -> bool {
 
 /// Nothing of the platform keeps a name and gives it back later.
 fn is_platform(class: &str) -> bool {
-    matches!(class, dispatch::ADAPTER | dispatch::GSTRING) || ["java/", "javax/", "kotlin/", "scala/"]
-        .iter()
-        .any(|platform| class.starts_with(platform))
+    matches!(class, dispatch::ADAPTER | dispatch::GSTRING)
+        || ["java/", "javax/", "kotlin/", "scala/"]
+            .iter()
+            .any(|platform| class.starts_with(platform))
 }
 
 /// The line of the source that a place in the code is from.
@@ -3179,7 +3182,9 @@ fn looked_up(flow: &Flow, call: &Call, budget: &Budget) -> Option<LookedUp> {
         return None;
     }
     budget.spend(method.sources().count())?;
-    let is_factory = method.sources().any(|name| matches!(name, Source::Text(name) if dispatch::intrinsic(name)));
+    let is_factory = method
+        .sources()
+        .any(|name| matches!(name, Source::Text(name) if dispatch::intrinsic(name)));
     let is_open = method
         .sources()
         .any(|name| !matches!(name, Source::Text(_)));
