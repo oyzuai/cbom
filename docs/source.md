@@ -248,8 +248,7 @@ In Dart:
   `as`, `show` and `hide`, by the file it is a `part` of, or by what an imported file
   passes on with `export`. `pubspec.yaml` says which folder `package:shop/…` is. If a
   name of a library is used and only a file that isn't in the checkout can bring it, the
-  file is read in part. A few names that everyone uses, such as `verify` and `get`, don't
-  count for that.
+  file is read in part. The verbs of HTTP, such as `get`, don't count for that.
 - Constants with a text, such as `const digest = 'SHA-256'`, are known in all files.
 
 A type that gets another name (`typedef A = AES`, `typealias A = AES`) is still that type
@@ -287,7 +286,9 @@ and the walk that Java and C# use says what it answers. Swift hands the server t
 program: a function that takes it (`URLCredential(trust:)`) and never has the system look
 at it (`SecTrustEvaluate…`) lets everyone through. What the system says has to decide, in an
 `if`, `guard`, `switch` or `? :` before it. If it doesn't, or if something else is asked, it is
-only said that it may. An `evaluate(_:forHost:)` for Alamofire is read in the same way.
+only said that it may. That is also so if it is asked about another server, or if the
+program has a function of its own that is called like the one of the system. An
+`evaluate(_:forHost:)` for Alamofire is read in the same way.
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
 names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.

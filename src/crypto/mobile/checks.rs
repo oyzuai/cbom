@@ -18,6 +18,7 @@ use crate::{
     },
     Budget,
 };
+pub(super) use trust::is_replaced;
 use trust::Trust;
 
 /// Something that turns it off, and whether that is certain.
@@ -26,10 +27,16 @@ pub(super) struct Off {
     pub symbol: &'static str,
     checks: Checks,
     is_certain: bool,
+    /// Only if the program has a function of its own that is called like one that
+    /// asks the system.
+    is_replaced: bool,
 }
 
 impl Off {
-    pub fn tell(&self, into: &mut Cryptography, place: Occurrence) {
+    pub fn tell(&self, into: &mut Cryptography, is_replaced: bool, place: Occurrence) {
+        if self.is_replaced && !is_replaced {
+            return;
+        }
         if self.is_certain {
             into.found_checked(self.checks, place);
         } else {
@@ -97,6 +104,7 @@ pub(super) fn dart(outline: &Outline) -> Option<Vec<Off>> {
                 symbol,
                 checks: Checks::Off,
                 is_certain,
+                is_replaced: false,
             });
         }
     }
@@ -208,12 +216,13 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
         if word == "func" {
             function = code_of(outline, at)?;
             known = None;
-            if let Some(is_certain) = evaluates(outline, at, function)? {
+            if let Some(verdict) = evaluates(outline, at, function)? {
                 all.push(Off {
                     at: at + 1,
                     symbol: "ServerTrustEvaluating.evaluate",
                     checks: Checks::Off,
-                    is_certain,
+                    is_certain: verdict == Some(true),
+                    is_replaced: verdict.is_none(),
                 });
             }
             continue;
@@ -224,6 +233,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 symbol,
                 checks,
                 is_certain,
+                is_replaced: false,
             });
         };
         if let Some((_, symbol)) = OPEN.iter().find(|row| row.0 == word) {
@@ -255,9 +265,13 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 }
                 None => Some(false),
             };
-            if let Some(is_certain) = verdict {
-                off("URLCredential.trust", Checks::Off, is_certain && is_known);
-            }
+            all.push(Off {
+                at,
+                symbol: "URLCredential.trust",
+                checks: Checks::Off,
+                is_certain: verdict == Some(true) && is_known,
+                is_replaced: verdict.is_none(),
+            });
         }
     }
     Some(all)
@@ -311,8 +325,13 @@ fn code_of(outline: &Outline, func: u32) -> Option<Option<(u32, u32)>> {
 }
 
 /// For Alamofire: whether `func evaluate(_ trust: SecTrust, forHost host: String)`
-/// takes every server, and whether that is certain.
-fn evaluates(outline: &Outline, func: u32, code: Option<(u32, u32)>) -> Option<Option<bool>> {
+/// takes every server, and whether that is certain. `None` within if it isn't such a
+/// function, and once more if it doesn't take them.
+fn evaluates(
+    outline: &Outline,
+    func: u32,
+    code: Option<(u32, u32)>,
+) -> Option<Option<Option<bool>>> {
     let Some(code) = code.filter(|_| outline.is(func + 1, "evaluate") && outline.is(func + 2, "("))
     else {
         return Some(None);
@@ -328,7 +347,14 @@ fn evaluates(outline: &Outline, func: u32, code: Option<(u32, u32)>) -> Option<O
     if !has_host || !throws && !has("Bool") {
         return Some(None);
     }
-    Trust::new(outline, code)?.answers_all(throws)
+    // `_ trust: SecTrust`
+    let name = given.first().map_or(0, |(_, (from, _))| *from);
+    let name = match outline.is(name + 1, ":") {
+        true => name,
+        false => name + 1,
+    };
+    let trust = Trust::new(outline, code)?;
+    trust.answers_all(throws, outline.word(name)).map(Some)
 }
 
 /// A function that is asked about servers.
@@ -361,7 +387,10 @@ impl<'o, 'a> Taker<'o, 'a> {
     /// Whether it takes any server with what it makes here, and whether that is
     /// certain. `None` within if the system decides.
     fn takes_all(&self, at: u32) -> Option<Option<bool>> {
-        if self.is_decided || self.trust.asks && self.trust.decides(at)? {
+        let trust = &self.trust;
+        // `URLCredential(trust: trust)`
+        let given = (at + 4, trust.outline_end(at + 1));
+        if trust.asks && trust.is_about(given)? && (self.is_decided || trust.decides(at)?) {
             return Some(None);
         }
         Some(Some(self.is_certain))

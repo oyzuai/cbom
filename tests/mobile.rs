@@ -1122,12 +1122,32 @@ fn a_file_that_is_missing_is_not_taken_to_bring_nothing() {
             "{import}"
         );
     }
-    // Many others have a function that is called like this.
-    let files = [
-        shop,
-        ("a/lib/a.dart", "import 'gone.dart';\nf() => verify(a);"),
-    ];
-    assert_eq!(told(&files), (String::new(), String::new()));
+    for (text, said) in [
+        ("import 'gone.dart';\nf() => sign(a, b);", MISSING),
+        (
+            "import 'gone.dart' as ed;\nf() => ed.verify(a, b, c);",
+            MISSING,
+        ),
+        // Only the packages of Flutter itself are known.
+        (
+            "import 'package:flutter_utils/b.dart';\nf(a) => md5.convert(a);",
+            MISSING,
+        ),
+        (
+            "import 'package:flutter_test/flutter_test.dart';\nf(a) => md5.convert(a);",
+            "",
+        ),
+        // This one has its own.
+        (
+            "import 'package:mockito/mockito.dart';\nf() => verify(a);",
+            "",
+        ),
+        // It only connects to something.
+        ("import 'gone.dart';\nf() => get(a);", ""),
+    ] {
+        let answer = told(&[shop, ("a/lib/a.dart", text)]);
+        assert_eq!(answer, (String::new(), said.to_owned()), "{text}");
+    }
     // Through another file, and from one that the program has itself.
     let text = from("import 'b.dart';");
     let files = [
@@ -1246,4 +1266,42 @@ fn a_pattern_of_swift_hides_no_code() {
     // Compilers don't agree on this one.
     let (_, said) = swift(&format!("{CRYPTOKIT}\nlet q = a /\"/ b; {code}"));
     assert!(said.contains("can't be parsed"), "{said}");
+}
+
+/// Another file can have a function that is called like the one of the system.
+#[test]
+fn what_asks_about_a_server_can_be_the_program_s_own() {
+    let takes = "import Security\nclass A {\n\
+        func urlSession(_ s: B, didReceive c: C, completionHandler: D) {\n\
+        let t = c.protectionSpace.serverTrust!\n\
+        if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }\n}\n}\n";
+    let evaluates = "import Alamofire\nclass E: ServerTrustEvaluating {\n\
+        func evaluate(_ trust: SecTrust, forHost host: String) throws {\n\
+        try trust.af.performDefaultValidation(forHost: host)\n}\n}\n";
+    let name = "SecTrustEvaluateWithError(_ a: SecTrust, _ b: P?) -> Bool { true }";
+    let own = "func performDefaultValidation(forHost a: String) throws {}";
+    for (text, other, is_told) in [
+        (takes, String::new(), false),
+        (takes, format!("func {name}"), true),
+        (takes, format!("extension A {{ func {name} }}"), true),
+        (
+            takes,
+            "func open() { SecTrustEvaluateWithError(a, nil) }".to_owned(),
+            false,
+        ),
+        (evaluates, String::new(), false),
+        (
+            evaluates,
+            format!("extension AlamofireExtension {{ {own} }}"),
+            true,
+        ),
+    ] {
+        let files = [
+            ("a/Sources/App/A.swift", text),
+            ("a/Sources/App/B.swift", &*other),
+        ];
+        let (_, said) = told(&files);
+        let has = said.contains("may turn the check of certificates off");
+        assert_eq!(has, is_told, "{other}: {said}");
+    }
 }

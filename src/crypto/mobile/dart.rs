@@ -1110,7 +1110,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             symbol: off.symbol.to_owned(),
             ..place("", "", off.at)
         };
-        off.tell(into, place);
+        off.tell(into, false, place);
     }
     let mut parts = Vec::new();
     // The first part of the addresses that `dio` is given, once for all.
@@ -1308,10 +1308,19 @@ fn directives(outline: &Outline, end: u32, unit: &mut Unit) -> Option<()> {
 /// What a file has from an import whose file isn't in the checkout. No package is
 /// called so.
 const MISSING: &str = "?";
-/// Functions of libraries whose names many others have too, such as `verify` in
-/// every second test.
-const ANYONES: &[&str] = &[
-    "delete", "get", "head", "patch", "post", "put", "read", "sign", "verify",
+/// Functions of libraries whose names many others have too. They only connect to
+/// something, which is told by its address.
+const ANYONES: &[&str] = &["delete", "get", "head", "patch", "post", "put", "read"];
+/// Packages for tests that have a `verify` of their own.
+const MOCKS: &[&str] = &["mockito", "mocktail"];
+/// Packages that bring no name of a library in the tables. Most others that are called
+/// `flutter_…` are not of Flutter.
+const NOTHING: &[&str] = &[
+    "flutter",
+    "flutter_driver",
+    "flutter_localizations",
+    "flutter_test",
+    "flutter_web_plugins",
 ];
 const FROM_MISSING: &str = "uses a name of a library through a file that is not here";
 
@@ -1343,7 +1352,9 @@ impl Project<'_> {
         match target {
             // Also when the checkout has it: a copy is still that package.
             Target::Package(name, _) => row_package(name).or_else(|| {
-                let is_known = name.starts_with("dart:") || name.starts_with("flutter");
+                let is_known = name.starts_with("dart:")
+                    || NOTHING.contains(&&**name)
+                    || MOCKS.contains(&&**name);
                 (!is_known && self.file(target).is_none()).then_some(MISSING)
             }),
             Target::File(_) => self.file(target).is_none().then_some(MISSING),
@@ -1456,6 +1467,9 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         {
             seen.push((import, project.reached(&import.target)));
         }
+        let has_mocks = seen.iter().any(|(import, _)| {
+            matches!(&import.target, Target::Package(name, _) if MOCKS.contains(&&**name))
+        });
         // Several packages can have a name, and only one of them is meant.
         let mut found: HashSet<(Option<u32>, &str)> = HashSet::new();
         let mut waiting: BTreeSet<(Option<u32>, &str)> = BTreeSet::new();
@@ -1487,6 +1501,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             }
             let is_known = everywhere.contains(one.name)
                 || ANYONES.contains(&one.name)
+                || one.name == "verify" && has_mocks
                 // This one has a type with that name, which is no use of it.
                 || one.name == "Digest" && has(CRYPTO);
             if !one.is_method && !is_known && (is_alone || has(MISSING)) {

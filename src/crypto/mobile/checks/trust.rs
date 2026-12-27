@@ -1,7 +1,11 @@
 //! Whether code in Swift takes a server only when the system trusts it. Asking the
 //! system isn't enough: what it says has to decide.
 
+mod names;
+
 use super::super::{code::Kind, outline::Outline};
+pub(in crate::crypto::mobile) use names::is_replaced;
+use names::Names;
 use std::collections::{HashMap, HashSet};
 
 /// How deep a condition is followed.
@@ -32,13 +36,22 @@ enum Says {
     Error,
 }
 
+/// Where the name is declared that is before the first point, if that is in the
+/// function, and all names: `challenge`, `protectionSpace`, `serverTrust`.
+type Server<'a> = (Option<u32>, Vec<&'a str>);
+
 /// A function, and what its names say.
 pub(super) struct Trust<'o, 'a> {
     outline: &'o Outline<'a>,
     within: (u32, u32),
-    names: HashMap<&'a str, Says>,
+    names: Names<'a>,
+    says: HashMap<&'a str, Says>,
+    /// Where the system writes to a name, and up to where it did that.
+    written: HashMap<&'a str, (u32, u32)>,
     /// It asks the system, whatever it does with the answer.
     pub asks: bool,
+    /// About which server, if it is always the same one.
+    about: Option<Server<'a>>,
     /// The system was told to trust what it didn't.
     has_exceptions: bool,
 }
@@ -49,28 +62,139 @@ impl<'o, 'a> Trust<'o, 'a> {
         let mut trust = Self {
             outline,
             within,
-            names: HashMap::new(),
+            names: Names::new(outline, within)?,
+            says: HashMap::new(),
+            written: HashMap::new(),
             asks: false,
+            about: None,
             has_exceptions: false,
         };
         let mut given = HashMap::new();
+        let mut asked = Vec::new();
         for at in within.0..within.1 {
             outline.budget.spend(1)?;
             let word = outline.word(at);
             trust.has_exceptions |= word == EXCEPTIONS;
             if word.starts_with("SecTrust") && trust.is_call(at) {
                 trust.asks |= word.starts_with("SecTrustEvaluate");
-                trust.answers(at, &mut given)?;
+                if trust.answers(at, &mut given)? {
+                    asked.push(at + 1);
+                }
             }
         }
         if !trust.asks || trust.has_exceptions {
             return Some(trust);
         }
-        trust.names.clone_from(&given);
+        for (index, open) in asked.into_iter().enumerate() {
+            let about = trust.server((open + 1, trust.part_end(open + 1)?))?;
+            if index > 0 && about != trust.about {
+                trust.about = None;
+                break;
+            }
+            trust.about = about;
+        }
+        given.retain(|name, _| trust.names.is_steady(name));
+        trust.says.clone_from(&given);
         for _ in 0..ROUNDS {
-            trust.names = trust.assigned(&given)?;
+            trust.says = trust.assigned(&given)?;
         }
         Some(trust)
+    }
+
+    fn part_end(&self, from: u32) -> Option<u32> {
+        let end = self.outline.other(from - 1);
+        Some(self.find(from, end, ",")?.unwrap_or(end))
+    }
+
+    /// Which server an expression is about: `challenge.protectionSpace.serverTrust`,
+    /// also by another name.
+    fn server(&self, (mut from, mut to): (u32, u32)) -> Option<Option<Server<'a>>> {
+        let outline = self.outline;
+        let mut path = Vec::new();
+        for _ in 0..MAX_DEPTH {
+            while from < to && outline.is(from, "(") && outline.other(from) + 1 == to {
+                outline.budget.spend(1)?;
+                (from, to) = (from + 1, to - 1);
+            }
+            let mut parts = Vec::new();
+            let mut is_part = true;
+            for at in from..to {
+                outline.budget.spend(2)?;
+                match outline.word(at) {
+                    "!" | "?" if !is_part => {}
+                    "." | "?." if !is_part => is_part = true,
+                    word if is_part && outline.kind(at) == Some(Kind::Word) => {
+                        parts.push(word);
+                        is_part = false;
+                    }
+                    _ => return Some(None),
+                }
+            }
+            if is_part {
+                return Some(None);
+            }
+            path.splice(0..0, parts);
+            // `(trust)`
+            while outline.is(from, "(") {
+                from += 1;
+            }
+            let Some(declared) = self.names.declared(outline, from)? else {
+                return Some(Some((None, path)));
+            };
+            if !self.names.is_constant(path[0]) {
+                return Some(None);
+            }
+            match declared.value {
+                // `let trust = challenge.protectionSpace.serverTrust`
+                Some(value) if self.names.is_path(outline, value)? => {
+                    (from, to) = value;
+                    path.remove(0);
+                }
+                _ => return Some(Some((Some(declared.at), path))),
+            }
+        }
+        Some(None)
+    }
+
+    pub fn outline_end(&self, open: u32) -> u32 {
+        self.outline.other(open)
+    }
+
+    /// Whether it asks about the server that is in this expression.
+    pub fn is_about(&self, given: (u32, u32)) -> Option<bool> {
+        Some(self.about.is_some() && self.server(given)? == self.about)
+    }
+
+    /// What a name says at a place where it is used.
+    fn says(&self, at: u32) -> Option<Option<Says>> {
+        let word = self.outline.word(at);
+        let Some(says) = self.says.get(word).copied() else {
+            return Some(None);
+        };
+        // There is no error as long as nobody asked.
+        let is_written = match self.written.get(word) {
+            Some((from, to)) if says == Says::Error => {
+                (*from..*to).contains(&at) && self.is_with(*from, at)?
+            }
+            _ => true,
+        };
+        Some((is_written && self.names.is_seen(at)).then_some(says))
+    }
+
+    /// Whether what is at the first place is also there when the second one is: no
+    /// `#if` ends between them.
+    fn is_with(&self, from: u32, to: u32) -> Option<bool> {
+        let mut depth = 0_usize;
+        for at in from..to {
+            self.outline.budget.spend(1)?;
+            match self.outline.word(at) {
+                "#if" => depth += 1,
+                "#endif" | "#else" | "#elseif" if depth == 0 => return Some(false),
+                "#endif" => depth -= 1,
+                _ => {}
+            }
+        }
+        Some(true)
     }
 
     fn is_call(&self, at: u32) -> bool {
@@ -78,8 +202,8 @@ impl<'o, 'a> Trust<'o, 'a> {
         outline.kind(at) == Some(Kind::Word) && outline.is(at + 1, "(") && !outline.is_own(at)
     }
 
-    /// The names that a call writes its answer to.
-    fn answers(&self, call: u32, into: &mut HashMap<&'a str, Says>) -> Option<()> {
+    /// The names that a call writes its answer to. Whether it is one that answers.
+    fn answers(&mut self, call: u32, into: &mut HashMap<&'a str, Says>) -> Option<bool> {
         let outline = self.outline;
         let word = outline.word(call);
         let says = match word {
@@ -89,7 +213,12 @@ impl<'o, 'a> Trust<'o, 'a> {
                 // `{ trust, isTrusted, error in`
                 let open = outline.other(call + 1) + 1;
                 if !outline.is(open, "{") {
-                    return Some(());
+                    return Some(true);
+                }
+                if outline.kind(open + 1) == Some(Kind::Word) {
+                    let first = (call + 2, self.part_end(call + 2)?);
+                    self.names
+                        .set_value(outline.word(open + 1), first, open + 1);
                 }
                 let says: &[_] = match word {
                     TELLS_LATER => &[None, Some(Says::Yes), Some(Says::Error)],
@@ -109,17 +238,42 @@ impl<'o, 'a> Trust<'o, 'a> {
                     }
                     at += 2;
                 }
-                return Some(());
+                return Some(true);
             }
-            _ => return Some(()),
+            _ => return Some(false),
+        };
+        // `isOpen || SecTrustEvaluateWithError(trust, &error)` may not ask.
+        let mut start = call;
+        let mut is_sure = true;
+        while start > self.within.0 && is_sure {
+            outline.budget.spend(1)?;
+            start -= 1;
+            if outline.line(start) < outline.line(start + 1) {
+                break;
+            }
+            match outline.word(start) {
+                "{" | "}" | ";" => break,
+                "&&" | "||" | "?" | "??" | "," => is_sure = false,
+                _ => {}
+            }
+        }
+        let until = if is_sure {
+            self.names.block_end(call)
+        } else {
+            call
         };
         for (_, (from, to)) in outline.given(call + 1) {
             outline.budget.spend(4)?;
             if to == from + 2 && outline.is(from, "&") {
-                into.insert(outline.word(from + 1), says);
+                let name = outline.word(from + 1);
+                into.insert(name, says);
+                let written = self.written.entry(name).or_insert((call, until));
+                if written.0 > call {
+                    *written = (call, until);
+                }
             }
         }
-        Some(())
+        Some(true)
     }
 
     /// What each name says by all that is assigned to it.
@@ -137,7 +291,11 @@ impl<'o, 'a> Trust<'o, 'a> {
                 // `let isTrusted: Bool = …`
                 name = equals - 3;
             }
-            let is_declared = matches!(outline.word(name.saturating_sub(1)), "let" | "var");
+            let before = outline.word(name.saturating_sub(1));
+            let is_declared = matches!(before, "let" | "var");
+            if before == "." || !self.names.is_steady(outline.word(name)) {
+                continue;
+            }
             let (from, to) = (equals + 1, outline.value_end(equals + 1)?);
             let name = outline.word(name);
             let word = if to == from + 1 {
@@ -220,6 +378,12 @@ impl<'o, 'a> Trust<'o, 'a> {
         if from >= to || self.has_exceptions {
             return Some(false);
         }
+        // What is between `#if` and `#endif` can be missing.
+        let mut all = from..to;
+        outline.budget.spend((to - from) as usize)?;
+        if all.any(|at| outline.is(at, "#if")) {
+            return Some(false);
+        }
         for (sign, all_true) in [(",", true), ("||", false), ("&&", true)] {
             let parts = self.split((from, to), sign)?;
             if parts.len() == 1 {
@@ -244,8 +408,7 @@ impl<'o, 'a> Trust<'o, 'a> {
         }
         // `if let error = error`
         if matches!(outline.word(from), "let" | "var") {
-            let name = outline.word(to - 1);
-            let is_error = self.names.get(name) == Some(&Says::Error);
+            let is_error = self.says(to - 1)? == Some(Says::Error);
             return Some(is_error && !value && to - from <= 4);
         }
         // `[.proceed, .unspecified].contains(result)`
@@ -255,7 +418,7 @@ impl<'o, 'a> Trust<'o, 'a> {
                 && outline.is(end + 2, "contains")
                 && outline.other(end + 3) == to - 1
                 && to - 1 == end + 5
-                && self.names.get(outline.word(end + 4)) == Some(&Says::Result);
+                && self.says(end + 4)? == Some(Says::Result);
             return Some(is_asked && value && self.is_trusted((from + 1, end))?);
         }
         let (links, end) = outline.chain_in((from, to))?;
@@ -265,7 +428,7 @@ impl<'o, 'a> Trust<'o, 'a> {
         if links[0].given.is_some() {
             return Some(value && links[0].name == TELLS && self.is_call(from));
         }
-        Some(match self.names.get(links[0].name) {
+        Some(match self.says(from)? {
             Some(Says::Yes) => value,
             Some(Says::No) => !value,
             _ => false,
@@ -280,12 +443,16 @@ impl<'o, 'a> Trust<'o, 'a> {
         is_same: bool,
         depth: usize,
     ) -> Option<bool> {
+        let says = |(from, to): (u32, u32)| match to == from + 1 {
+            true => self.says(from),
+            false => Some(None),
+        };
         let word = |(from, to): (u32, u32)| match to == from + 1 {
             true => self.outline.word(from),
             false => "",
         };
         for (one, other) in [(left, right), (right, left)] {
-            match (word(other), self.names.get(word(one))) {
+            match (word(other), says(one)?) {
                 ("true", _) => return self.tells(one, is_same, depth),
                 ("false", _) => return self.tells(one, !is_same, depth),
                 ("nil", Some(Says::Error)) => return Some(is_same),
@@ -314,12 +481,14 @@ impl<'o, 'a> Trust<'o, 'a> {
     /// Whether code always leaves the function: `{ cancel(); return }`.
     fn leaves(&self, open: u32) -> Option<bool> {
         let (mut at, end) = (open + 1, self.outline.other(open));
+        let mut conditions = 0_usize;
         while at < end {
             self.outline.budget.spend(1)?;
-            if self.outline.kind(at) == Some(Kind::Word)
-                && matches!(self.outline.word(at), "return" | "throw" | "fatalError")
-            {
-                return Some(true);
+            match self.outline.keyword(at) {
+                "#if" => conditions += 1,
+                "#endif" => conditions = conditions.saturating_sub(1),
+                "return" | "throw" if conditions == 0 => return Some(true),
+                _ => {}
             }
             at = self.outline.next(at);
         }
@@ -363,13 +532,9 @@ impl<'o, 'a> Trust<'o, 'a> {
             let mut at = from;
             while at < place && at < to {
                 outline.budget.spend(2)?;
-                let word = match outline.kind(at) {
-                    Some(Kind::Text) => "",
-                    _ => outline.word(at),
-                };
-                let is_first = at == 0 || !outline.is(at - 1, ".");
+                let word = outline.keyword(at);
                 match word {
-                    "if" if is_first => {
+                    "if" => {
                         let Some(open) = self.find(at + 1, to, "{")? else {
                             at += 1;
                             continue;
@@ -381,14 +546,14 @@ impl<'o, 'a> Trust<'o, 'a> {
                         }
                         let close = outline.other(open);
                         if place < close {
-                            if self.tells(condition, true, MAX_DEPTH)? {
+                            if self.decided(at, condition, true, place)? {
                                 return Some(true);
                             }
                             inner = Some((open + 1, close));
                             break;
                         }
                         let end = self.else_end(close + 1, to)?;
-                        let is_no = self.tells(condition, false, MAX_DEPTH)?;
+                        let is_no = self.decided(at, condition, false, place)?;
                         if place < end {
                             if is_no {
                                 return Some(true);
@@ -403,14 +568,14 @@ impl<'o, 'a> Trust<'o, 'a> {
                         if end > close + 1
                             && outline.is(other, "{")
                             && self.leaves(other)?
-                            && self.tells(condition, true, MAX_DEPTH)?
+                            && self.decided(at, condition, true, place)?
                         {
                             return Some(true);
                         }
                         (at, start) = (end, end);
                         continue;
                     }
-                    "guard" if is_first => {
+                    "guard" => {
                         let Some(other) = self.find(at + 1, to, "else")? else {
                             at += 1;
                             continue;
@@ -422,7 +587,7 @@ impl<'o, 'a> Trust<'o, 'a> {
                         let condition = (at + 1, other);
                         let close = outline.other(other + 1);
                         let is_inside = place < close;
-                        if self.tells(condition, !is_inside, MAX_DEPTH)? {
+                        if self.decided(at, condition, !is_inside, place)? {
                             return Some(true);
                         }
                         if is_inside {
@@ -432,7 +597,7 @@ impl<'o, 'a> Trust<'o, 'a> {
                         (at, start) = (close + 1, close + 1);
                         continue;
                     }
-                    "switch" if is_first => {
+                    "switch" => {
                         let Some(open) = self.find(at + 1, to, "{")? else {
                             at += 1;
                             continue;
@@ -475,6 +640,11 @@ impl<'o, 'a> Trust<'o, 'a> {
         }
     }
 
+    /// Whether what is asked at `at` tells it, and is there when `place` is.
+    fn decided(&self, at: u32, asked: (u32, u32), value: bool, place: u32) -> Option<bool> {
+        Some(self.tells(asked, value, MAX_DEPTH)? && self.is_with(at, place)?)
+    }
+
     /// Where the case of a `switch` goes that has a place in it. `None` within if
     /// the system trusts the server there.
     fn case(&self, asked: u32, open: u32, place: u32) -> Option<Option<(u32, u32)>> {
@@ -486,7 +656,7 @@ impl<'o, 'a> Trust<'o, 'a> {
             outline.budget.spend(1)?;
             match outline.word(at) {
                 // It can come here from another case.
-                "fallthrough" => return whole,
+                "fallthrough" | "#if" => return whole,
                 "case" | "default" if at < place => last = Some(at),
                 _ => {}
             }
@@ -500,7 +670,7 @@ impl<'o, 'a> Trust<'o, 'a> {
         };
         let pattern = (case + 1, colon);
         let is_result = open == asked + 1
-            && self.names.get(outline.word(asked)) == Some(&Says::Result)
+            && self.says(asked)? == Some(Says::Result)
             && self.is_trusted(pattern)?;
         let is_yes = colon == case + 2
             && match outline.word(case + 1) {
@@ -526,18 +696,18 @@ impl<'o, 'a> Trust<'o, 'a> {
 
     /// Whether a function that says yes or no, or throws, takes every server, and
     /// whether that is certain. `None` within if it doesn't.
-    pub fn answers_all(&self, throws: bool) -> Option<Option<bool>> {
+    pub fn answers_all(&self, throws: bool, server: &'a str) -> Option<Option<bool>> {
         let outline = self.outline;
         let (from, to) = self.within;
         let mut can_refuse = false;
         let mut is_decided = true;
         let mut has_answer = false;
+        if self.asks && self.about != Some((None, vec![server])) {
+            return Some(Some(false));
+        }
         for at in from..to {
             outline.budget.spend(1)?;
-            if outline.kind(at) != Some(Kind::Word) {
-                continue;
-            }
-            match outline.word(at) {
+            match outline.keyword(at) {
                 "throw" if throws => can_refuse = true,
                 "return" if throws => is_decided &= self.decides(at)?,
                 "try" if throws && !outline.is(at + 1, "?") => {
@@ -548,10 +718,8 @@ impl<'o, 'a> Trust<'o, 'a> {
                     } else {
                         at + 1
                     };
-                    let (links, _) = outline.chain(first)?;
-                    let name = links.last().map_or("", |link| link.name);
-                    let is_check = VALIDATES.iter().any(|start| name.starts_with(start));
-                    if is_check && is_decided && self.is_beside(at)? {
+                    let is_check = self.is_check(first, server)?;
+                    if is_check && is_decided && self.is_beside(at)? && self.is_with(at, to)? {
                         return Some(None);
                     }
                 }
@@ -586,7 +754,48 @@ impl<'o, 'a> Trust<'o, 'a> {
         }
         Some((!is_decided).then_some(!can_refuse))
     }
+
+    /// Whether this is a call of Alamofire that throws if the system doesn't trust the
+    /// server: `trust.af.performDefaultValidation(forHost: host)`.
+    fn is_check(&self, at: u32, server: &str) -> Option<bool> {
+        let (links, _) = self.outline.chain(at)?;
+        if self.names.has(server) {
+            return Some(false);
+        }
+        Some(match &links[..] {
+            [trust, of, check] => {
+                trust.name == server
+                    && trust.given.is_none()
+                    && of.name == "af"
+                    && check.given.is_some()
+                    && VALIDATES.contains(&check.name)
+            }
+            [class, check] => {
+                let Some(open) = check.given else {
+                    return Some(false);
+                };
+                class.given.is_some()
+                    && EVALUATORS.contains(&class.name)
+                    && check.name == "evaluate"
+                    && self.outline.word(open + 1) == server
+                    && self.outline.is(open + 2, ",")
+            }
+            _ => false,
+        })
+    }
 }
 
-/// Beginnings of the methods that throw if they don't trust a server.
-const VALIDATES: &[&str] = &["evaluate", "perform", "validate"];
+/// Methods of Alamofire that throw if the system doesn't trust a server.
+const VALIDATES: &[&str] = &[
+    "evaluate",
+    "performDefaultValidation",
+    "performValidation",
+    "validate",
+];
+/// Its classes for that.
+const EVALUATORS: &[&str] = &[
+    "DefaultTrustEvaluator",
+    "PinnedCertificatesTrustEvaluator",
+    "PublicKeysTrustEvaluator",
+    "RevocationTrustEvaluator",
+];

@@ -259,6 +259,20 @@ impl<'a> Outline<'a> {
         self.token(index).and_then(range).unwrap_or("")
     }
 
+    /// The word or sign that is there, or nothing if it is a text, the name of a
+    /// member, or a name between backticks.
+    pub fn keyword(&self, index: u32) -> &'a str {
+        let Some(token) = self.token(index).filter(|it| it.kind != Kind::Text) else {
+            return "";
+        };
+        let start = token.start as usize;
+        let is_quoted = start > 0 && self.text.as_bytes()[start - 1] == b'`';
+        match is_quoted || self.before(index) == "." && token.kind == Kind::Word {
+            true => "",
+            false => self.word(index),
+        }
+    }
+
     /// Whether this sign or word is there, and not a text that says the same.
     pub fn is(&self, index: u32, word: &str) -> bool {
         self.word(index) == word && self.kind(index) != Some(Kind::Text)
