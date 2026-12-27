@@ -976,7 +976,8 @@ impl<'a> Follower<'a> {
             // for a parameter. Keep it out of the inferred class names.
             if *is_member
                 && libraries::has_constants(program.name(one.class))
-                && !libraries::is_told(program.name(found))
+                && !libraries::is_accounted(program.name(found))
+                && !libraries::has_constants(program.name(found))
                 && !self.all.classes.contains_key(&found)
             {
                 return None;

@@ -1094,6 +1094,7 @@ fn a_known_library_is_told_where_it_is_called() {
     for (text, names) in [
         ("class A { Object a = org.apache.commons.codec.digest.DigestUtils.md5Hex(b); }", "MD5"),
         ("import static com.google.common.hash.Hashing.*; class A { Object a = sha256(); }", "SHA-256"),
+        ("import static org.apache.commons.codec.digest.MessageDigestAlgorithms.SHA_256; class A { Object a = SHA_256; }", "SHA-256"),
         ("import com.google.common.hash.*; class A { Object a = Hashing.crc32() + Hashing.md5(); }", "MD5"),
         // Another one by that name, and a constant of one's own.
         ("import org.shop.DigestUtils; class A { Object a = DigestUtils.md5Hex(b); }", ""),
