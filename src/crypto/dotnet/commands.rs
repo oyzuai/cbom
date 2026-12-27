@@ -393,7 +393,7 @@ impl Notes {
 
     /// Every program that is started, with where that is. `None` instead of one says
     /// that there are more than can be told.
-    pub(super) fn commands(&self) -> Vec<(u32, Option<Start>)> {
+    pub(super) fn commands(&self) -> Vec<(u32, Option<Rc<Start>>)> {
         let mut out = Vec::new();
         if self.started.is_empty() && self.objects.is_empty() {
             return out;
@@ -406,6 +406,7 @@ impl Notes {
             busy: HashSet::new(),
             known: RefCell::default(),
             texts: HashMap::new(),
+            starts: HashMap::new(),
         };
         let is_known = self.kept <= MAX_KEPT && end.order().is_some();
         let mut seen = BTreeSet::new();
@@ -418,12 +419,15 @@ impl Notes {
             let is_open = found.1 || found.0.is_empty();
             for object in found.0.iter().copied() {
                 end.all_like(object, &mut seen);
-                out.extend(end.started(object).into_iter().map(|one| (*at, Some(one))));
+                let starts = end.starts(object);
+                out.extend(starts.iter().map(|one| (*at, Some(one.clone()))));
             }
             if is_open {
                 // `Process.Start(tool)`, which can be a text as well.
                 let files = end.texts(what, 0);
-                let starts = files.into_iter().map(|file| (*at, Some(program(&file))));
+                let starts = files
+                    .into_iter()
+                    .map(|file| (*at, Some(Rc::new(program(&file)))));
                 out.extend(starts);
             }
             if budget.is_spent() {
@@ -434,7 +438,8 @@ impl Notes {
         for (object, at) in (0..).zip(&self.objects) {
             let is_new = is_known && !seen.contains(&object);
             if is_new && end.has_file(object) {
-                out.extend(end.started(object).into_iter().map(|one| (*at, Some(one))));
+                let starts = end.starts(object);
+                out.extend(starts.iter().map(|one| (*at, Some(one.clone()))));
             }
         }
         out
@@ -534,6 +539,8 @@ struct End<'a> {
     known: RefCell<HashMap<u32, Rc<Objects>>>,
     /// The same for the texts. One that is a part of itself is open there.
     texts: HashMap<u32, Vec<String>>,
+    /// What each object starts. It can be started in many places.
+    starts: HashMap<u32, Rc<[Rc<Start>]>>,
 }
 
 /// Objects, and whether it can be something else.
@@ -627,6 +634,16 @@ impl<'a> End<'a> {
                 }
             }
         }
+    }
+
+    fn starts(&mut self, object: u32) -> Rc<[Rc<Start>]> {
+        if let Some(known) = self.starts.get(&object) {
+            self.budget.spend(1 + known.len());
+            return known.clone();
+        }
+        let found: Rc<[_]> = self.started(object).into_iter().map(Rc::new).collect();
+        self.starts.insert(object, found.clone());
+        found
     }
 
     /// Every command that an object stands for.

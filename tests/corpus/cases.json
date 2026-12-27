@@ -577,7 +577,7 @@
         "kind": "digest"
       }
     ],
-    "java-derives": [
+    "derives": [
       {
         "name": "HKDF",
         "kind": "password",
@@ -1807,6 +1807,18 @@
         "name": "TLS",
         "kind": "protocol",
         "in": "own.py"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "evidence": "library-name",
+        "in": "derive.py"
+      },
+      {
+        "name": "ConcatKDF",
+        "kind": "password",
+        "evidence": "library-name",
+        "in": "derive.py"
       }
     ],
     "python-tests": [
@@ -3540,7 +3552,7 @@
       "shape": "Jar with algorithms of its own",
       "planted": [
         "own",
-        "java-derives"
+        "derives"
       ],
       "coverage": "covered"
     },
@@ -3751,7 +3763,8 @@
       "stack": ".NET",
       "shape": "Assembly with algorithms of its own",
       "planted": [
-        "own"
+        "own",
+        "derives"
       ],
       "coverage": "covered"
     },
@@ -5215,7 +5228,7 @@
       "shape": "App with algorithms of its own",
       "planted": [
         "own",
-        "java-derives"
+        "derives"
       ],
       "coverage": "covered"
     },

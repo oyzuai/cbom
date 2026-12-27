@@ -9,7 +9,10 @@ use super::{
     step_at, u32_at, Assembly, Member, MEMBER, METHOD,
 };
 use crate::{crypto::settings::Start, Budget};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
 
 /// What a value can be, as bits, since it can be more than one of them.
 const TLS: u8 = 1;
@@ -667,7 +670,7 @@ pub(super) struct Openings {
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
-    pub commands: Vec<(u32, Option<Start>)>,
+    pub commands: Vec<(u32, Option<Rc<Start>>)>,
 }
 
 /// Every call that opens an address, and what is known of that. `None` when it
