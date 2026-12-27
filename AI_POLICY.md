@@ -58,7 +58,8 @@ maintainers' accounts.
 
 The rules above are for contributions from outside. Our agents work for the maintainers of
 this project, who decide what gets built and answer for everything that is merged. The same
-[automated checks](docs/checks.md) run on our changes as on yours.
+[tests and security scans](docs/checks.md) run on our changes as on yours. Only the form and
+the sign-off are for contributions from outside.
 
 If you find something in our code that looks like nobody thought about it, please
 [tell us](https://github.com/oyzuai/cbom/issues/new/choose).

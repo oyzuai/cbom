@@ -137,6 +137,6 @@ those that don't follow it.
    yourself.
 3. **A maintainer merges it.** Your commits stay as they are, with your name on them.
 
-Automated reviews can ask for changes. They can't approve a pull request.
+Automated checks can stop a pull request. They can't approve one.
 
 If you've heard nothing for a week, leave a comment. If we say no, we'll say why.
