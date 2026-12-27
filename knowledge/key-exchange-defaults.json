@@ -1,6 +1,129 @@
 {
   "checked": "2026-12-27",
+  "Go without a version": {"groups": ["X25519", "P-256", "P-384", "P-521"], "sources": ["https://github.com/golang/go/blob/go1.17.6/src/crypto/tls/common.go"]},
   "crypto/tls": [
+    {
+      "first": "go1.17",
+      "last": "go1.17.13",
+      "tags": ["go1.17", "go1.17.1", "go1.17.2", "go1.17.3", "go1.17.4", "go1.17.5", "go1.17.6", "go1.17.7", "go1.17.8", "go1.17.9", "go1.17.10", "go1.17.11", "go1.17.12", "go1.17.13"],
+      "blobs": {
+        "src/crypto/tls/common.go": "d561e61707edd979576c9c21ec8224aa2228c447",
+        "src/crypto/tls/handshake_client.go": "4af3d998a36f800c02989a37b9f8ba0d3eaed36a",
+        "src/crypto/tls/handshake_server.go": "43f30e2fefd4fbec79f49f8e5ad78b51876c6dbe"
+      },
+      "versions": ["1.17", "1.17.1", "1.17.2", "1.17.3", "1.17.4", "1.17.5", "1.17.6", "1.17.7", "1.17.8", "1.17.9", "1.17.10", "1.17.11", "1.17.12", "1.17.13"],
+      "sources": ["https://github.com/golang/go/blob/go1.17.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.17.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.17.13/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.18",
+      "last": "go1.18.5",
+      "tags": ["go1.18", "go1.18.1", "go1.18.2", "go1.18.3", "go1.18.4", "go1.18.5"],
+      "blobs": {
+        "src/crypto/tls/common.go": "e6e7598ce97ea13c4fe6934826eac532bd8783fa",
+        "src/crypto/tls/handshake_client.go": "a3e00777f12559e4739eaf424e227695de1b3126",
+        "src/crypto/tls/handshake_server.go": "097046340b87b6714ad1ff7d8684c7b3d6a6a496"
+      },
+      "versions": ["1.18", "1.18.1", "1.18.2", "1.18.3", "1.18.4", "1.18.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.18.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.18.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.18.5/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.18.6",
+      "last": "go1.18.10",
+      "tags": ["go1.18.6", "go1.18.7", "go1.18.8", "go1.18.9", "go1.18.10"],
+      "blobs": {
+        "src/crypto/tls/common.go": "e6e7598ce97ea13c4fe6934826eac532bd8783fa",
+        "src/crypto/tls/handshake_client.go": "a3e00777f12559e4739eaf424e227695de1b3126",
+        "src/crypto/tls/handshake_server.go": "aaf8b21c43910ac94b37a8a1234397e21f4d1f98"
+      },
+      "versions": ["1.18.6", "1.18.7", "1.18.8", "1.18.9", "1.18.10"],
+      "sources": ["https://github.com/golang/go/blob/go1.18.10/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.18.10/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.18.10/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.19",
+      "last": "go1.19",
+      "tags": ["go1.19"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "1861efce66c96df3b93b8ce29104fa212b7e949b",
+        "src/crypto/tls/handshake_client.go": "e61e3eb5409690947452c8579f642d71e6ab3e0e",
+        "src/crypto/tls/handshake_server.go": "7606305c1dfbcc1573cee069158ff660b3ae468c",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.19"],
+      "sources": ["https://github.com/golang/go/blob/go1.19/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.19/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.19/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.19/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.19/src/crypto/tls/notboring.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.19.1",
+      "last": "go1.19.5",
+      "tags": ["go1.19.1", "go1.19.2", "go1.19.3", "go1.19.4", "go1.19.5"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "1861efce66c96df3b93b8ce29104fa212b7e949b",
+        "src/crypto/tls/handshake_client.go": "e61e3eb5409690947452c8579f642d71e6ab3e0e",
+        "src/crypto/tls/handshake_server.go": "92b38cb11b5cf99768cb220d6ee8fbe4cc4081d2",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.19.1", "1.19.2", "1.19.3", "1.19.4", "1.19.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.19.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.19.5/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.19.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.19.5/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.19.5/src/crypto/tls/notboring.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.19.6",
+      "last": "go1.19.11",
+      "tags": ["go1.19.6", "go1.19.7", "go1.19.8", "go1.19.9", "go1.19.10", "go1.19.11"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "14427cc112c08ccbee2f266b89371bf5efb3a98c",
+        "src/crypto/tls/handshake_client.go": "898d2e9af619c1353773b2a026d7853ee7468fd7",
+        "src/crypto/tls/handshake_server.go": "8cb9acf528d771ab50c0d9c4c49ae7a84e87c1ec",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.19.6", "1.19.7", "1.19.8", "1.19.9", "1.19.10", "1.19.11"],
+      "sources": ["https://github.com/golang/go/blob/go1.19.11/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.19.11/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.19.11/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.19.11/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.19.11/src/crypto/tls/notboring.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.19.12",
+      "last": "go1.19.12",
+      "tags": ["go1.19.12"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "14427cc112c08ccbee2f266b89371bf5efb3a98c",
+        "src/crypto/tls/handshake_client.go": "1c3d16714bead4a14378de2ecb3693e6e250e8b6",
+        "src/crypto/tls/handshake_server.go": "f0524af962e62b8f441f96d188fdd3dd5680d13c",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.19.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.19.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.19.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.19.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.19.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.19.12/src/crypto/tls/notboring.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.19.13",
+      "last": "go1.19.13",
+      "tags": ["go1.19.13"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "14427cc112c08ccbee2f266b89371bf5efb3a98c",
+        "src/crypto/tls/handshake_client.go": "5a524556a2d6ba96484cb9fdacb2194a90e855a2",
+        "src/crypto/tls/handshake_server.go": "65e3635c75b507e9c334dc080043f613c32a14fb",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.19.13"],
+      "sources": ["https://github.com/golang/go/blob/go1.19.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.19.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.19.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.19.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.19.13/src/crypto/tls/notboring.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
     {
       "first": "go1.20",
       "last": "go1.20",
@@ -2965,42 +3088,205 @@
     }
   ],
   "rustls": {
+    "0.23.0": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "68969ac7819b1af88431f2d2c358ead6bea1db1d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "3466cd9c84c88709e4838768f3f65a001197c4f4"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.0/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "512de10756b3e02bdced9e990bd53645aeacab0a", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "3466cd9c84c88709e4838768f3f65a001197c4f4"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.1": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "ca197f4254fc65563bfb16315c58031b9ba75a58", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.1/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "d8f90e530fac6fc4912821c09c48a6e06b8fbf2d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.2": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "ca197f4254fc65563bfb16315c58031b9ba75a58", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.2/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "d8f90e530fac6fc4912821c09c48a6e06b8fbf2d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.3": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "ca197f4254fc65563bfb16315c58031b9ba75a58", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.3/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "d8f90e530fac6fc4912821c09c48a6e06b8fbf2d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.4": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "ca197f4254fc65563bfb16315c58031b9ba75a58", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.4/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "d8f90e530fac6fc4912821c09c48a6e06b8fbf2d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.5": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b0d5585bffac0fd261ac6db949a952c28747d3e4", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.5/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "98fcd8c973a3c4d7ffa400f299f91a61a82a8add", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.6": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.6/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "5c6b87f34f749d3743ee535e309ad9e3343b7b80", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.7": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.7/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "5c6b87f34f749d3743ee535e309ad9e3343b7b80", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.8": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.8/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "5c6b87f34f749d3743ee535e309ad9e3343b7b80", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.9": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.9/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "ac1982c4f2fc36e94d83ca0463c9cdfc01b10044", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "db8734d981750e71a489ec21d72a4faf653a0ab9"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.10": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "ad3a54da48787fd5942fa43e613c476fef938a7a"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.10/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "ac1982c4f2fc36e94d83ca0463c9cdfc01b10044", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "ad3a54da48787fd5942fa43e613c476fef938a7a"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.11": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "55dcd2c090ec1f6712b1f540e2ced628467dc67d"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.11/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "ac1982c4f2fc36e94d83ca0463c9cdfc01b10044", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "55dcd2c090ec1f6712b1f540e2ced628467dc67d"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.12": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "b24c245df90d565431b3ee3ee29f74bfba1462cb", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "55dcd2c090ec1f6712b1f540e2ced628467dc67d"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.12/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "407658ff2b1e692fb60fcf6311ade1bc5cb7ff8b", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "55dcd2c090ec1f6712b1f540e2ced628467dc67d"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.13": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.13/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.14": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.14/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.15": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.15/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.16": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.16/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.17": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.17/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.18": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.18/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.19": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.19/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.20": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.20/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.21": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "8f8ffc0053d83e5815ea69a4547f11cf32df18a3", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/versions.rs", "https://github.com/rustls/rustls/blob/v/0.23.21/rustls/src/crypto/ring/kx.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "c31874aa92deea554e421c68d5278bdf5b2376ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c", "rustls/src/crypto/ring/kx.rs": "8c019d2ef256329a69c9dfd2b945e7fbb0038365"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]}
+    },
+    "0.23.22": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.22/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.22/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "5ddc87e20acc3980d73298b7dc84572510efddee", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.22/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.22/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.22/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "5bafc3d8e0a8fc5f9a3d73d9f892baf9f4358920", "rustls/Cargo.toml": "544e80f7113700d98c08e7c21f9a6c885fbf8f1e", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "alternate-groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": false, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.23": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.23/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.23/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "5ddc87e20acc3980d73298b7dc84572510efddee", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.23/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.23/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.23/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "5bafc3d8e0a8fc5f9a3d73d9f892baf9f4358920", "rustls/Cargo.toml": "1f7a332e1b258218835e9e852b9375c32718568f", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "alternate-groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": false, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.24": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.24/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.24/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "79c2307ea182fbd05892ab49c1c68f1fde667135", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.24/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.24/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.24/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "fe631bfc9f7913bc64cafb5cfdfb1b40bec1f2a9", "rustls/Cargo.toml": "dc416d3ae103c3b3b9d2985e322fd8bf236e13e8", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "alternate-groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": false, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.25": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.25/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.25/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "79c2307ea182fbd05892ab49c1c68f1fde667135", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.25/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.25/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.25/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "fe631bfc9f7913bc64cafb5cfdfb1b40bec1f2a9", "rustls/Cargo.toml": "fa9930bb7f38ea16265e3fa436084b67502cb2a0", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "alternate-groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": false, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.26": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.26/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.26/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "79c2307ea182fbd05892ab49c1c68f1fde667135", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.26/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.26/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.26/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "fe631bfc9f7913bc64cafb5cfdfb1b40bec1f2a9", "rustls/Cargo.toml": "9a1267466e4709bd2ef1ceb52bb78a2560bb1e46", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "alternate-groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": false, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.27": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.27/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.27/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "79c2307ea182fbd05892ab49c1c68f1fde667135", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.27/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.27/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.27/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "fe631bfc9f7913bc64cafb5cfdfb1b40bec1f2a9", "rustls/Cargo.toml": "7d93128a7e27262d3a9f83864ae9f167b6fd9eb1", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.28": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.28/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.28/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "79c2307ea182fbd05892ab49c1c68f1fde667135", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.28/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.28/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.28/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "6795db5d5587576fcb9e8ce88e15523f0e15d1a6", "rustls/Cargo.toml": "134d4c7c9754228e7768523c1c0a84beae32a44a", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.29": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.29/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.29/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.29/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.29/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.29/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1a7d226387cd67b532ee0b1e891b972ddc13f260", "rustls/Cargo.toml": "ee7f0d3cfcc182f64f02a7deb828e3290d548113", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.30": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.30/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.30/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.30/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.30/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.30/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1a7d226387cd67b532ee0b1e891b972ddc13f260", "rustls/Cargo.toml": "31c656f4591723b75e186c85f29be17ea458e5ae", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.31": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.31/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.31/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.31/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.31/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.31/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1a7d226387cd67b532ee0b1e891b972ddc13f260", "rustls/Cargo.toml": "9547631ddd19ac4218c246a1ddeef5f8064c121a", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.32": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.32/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.32/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.32/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.32/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.32/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "336866e0251c016cb83ffe8b5182dfcc98ec907c", "rustls/Cargo.toml": "198cb06174047618e9ff7820d914134a1f6c1d0c", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.33": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.33/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.33/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.33/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.33/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.33/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "336866e0251c016cb83ffe8b5182dfcc98ec907c", "rustls/Cargo.toml": "6df11eb49e664f9e1b26c32b291afcd3fe4a0947", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.34": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.34/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.34/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.34/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.34/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.34/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "336866e0251c016cb83ffe8b5182dfcc98ec907c", "rustls/Cargo.toml": "46317b68a293be995132f75cc7896c0b87f3fc10", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.35": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.35/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.35/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.35/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.35/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.35/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "336866e0251c016cb83ffe8b5182dfcc98ec907c", "rustls/Cargo.toml": "68600cf3a3ac8140ad8ccbd7694e89648c523da8", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.36": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.36/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.36/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.36/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.36/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.36/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "8a7fda7e39ee1b36fdf2672c44c425e4c610e898", "rustls/Cargo.toml": "58e904e90807d855cd3cc76be508e7ee36f5e54e", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.37": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.37/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.37/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.37/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.37/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.37/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "22fb7690e1b93344a9ed58a611b65fb17aababc4", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.38": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.38/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.38/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.38/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.38/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.38/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "fd4964ade92341df0230364b4c3b19f64e3cd3b1", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.39": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.39/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.39/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.39/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.39/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.39/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "c0b7675ef7b669ef0c5b1d87b7619e72a878f54b", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.40": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.40/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.40/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.40/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.40/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.40/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "131279701a2e3017469573bfd72bd31b2d7b7fbc", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.41": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.41/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.41/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.41/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.41/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.41/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "b7fe9c18f3e8d942d9f218ceb3790dbc22b209d4", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.42": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.42/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.42/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.42/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.42/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.42/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "0a5635b4b25f138aac1528c02e22ec1b1cf82c0f", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.43": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.43/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.43/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.43/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.43/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.43/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "1ab57dae6c51aae67ab343860f1f4ea22415caec", "rustls/Cargo.toml": "030ebe7e3f86f4dd16b1aaf87aca74f1a62759a2", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.44": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.44/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.44/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "3ce99b15297a6c85f6131e6407a171bb2d06ea28", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.44/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.44/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.44/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "ed53175e3f5cae8ee5731b56172e1aa4f0aa397f", "rustls/Cargo.toml": "ac334f10c21e506904836d952560a83fbd398bde", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.45": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.45/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.45/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "50f75dabcb560690523fa353366e979283484ea5", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.45/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.45/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.45/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "9262b9a7f6afa901caa4824d79049dbc49602050", "rustls/Cargo.toml": "a1c97bdf6bc29dc238ea22499d4893acdbbd61aa", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.46": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "50f75dabcb560690523fa353366e979283484ea5", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.46/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.46/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "9262b9a7f6afa901caa4824d79049dbc49602050", "rustls/Cargo.toml": "168aa060ddecfea6c0be1ae93aae5a57c20276c4", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.47": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.47/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.47/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "50f75dabcb560690523fa353366e979283484ea5", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519", "P-256", "P-384"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.47/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.47/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.47/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "9262b9a7f6afa901caa4824d79049dbc49602050", "rustls/Cargo.toml": "3789f957be99362636ce20930171f034ec6dc553", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384"], "alternate-groups": ["X25519", "P-256", "P-384", "X25519MLKEM768"], "ordering-feature": "prefer-post-quantum", "ordering-feature-default": true, "tls13-only": ["X25519MLKEM768"]}
+    },
+    "0.23.48": {
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.48/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.48/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "c0789331c8af14ff2b632b671ba7e0b3fd01bdab", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["P-384", "X25519", "P-256"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.48/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.48/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.48/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "8f912e9a56671a48fee84e9c7955bf91df6cd0ec", "rustls/Cargo.toml": "f7b223984a534aa76c3c2f379900e200faa26e9d", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "P-384", "X25519", "P-256"], "tls13-only": ["X25519MLKEM768"]}
+    },
     "0.23.49": {
-      "ring": {
-        "sources": [
-          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/ring/mod.rs",
-          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
-        ],
-        "protocols": [
-          "TLS 1.2",
-          "TLS 1.3"
-        ],
-        "groups": [
-          "P-384",
-          "X25519",
-          "P-256"
-        ]
-      },
-      "aws-lc-rs": {
-        "sources": [
-          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/aws_lc_rs/mod.rs",
-          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/Cargo.toml",
-          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
-        ],
-        "protocols": [
-          "TLS 1.2",
-          "TLS 1.3"
-        ],
-        "groups": [
-          "X25519MLKEM768",
-          "P-384",
-          "X25519",
-          "P-256"
-        ],
-        "tls13-only": [
-          "X25519MLKEM768"
-        ]
-      }
+      "ring": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/ring/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/ring/mod.rs": "c0789331c8af14ff2b632b671ba7e0b3fd01bdab", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["P-384", "X25519", "P-256"]},
+      "aws-lc-rs": {"sources": ["https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/aws_lc_rs/mod.rs", "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/Cargo.toml", "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/versions.rs"], "blobs": {"rustls/src/crypto/aws_lc_rs/mod.rs": "61d35e3e189251ec505b9d71da4a84c0c700148d", "rustls/Cargo.toml": "e54709632bc912927e5dd580ec87db430f921cb2", "rustls/src/versions.rs": "4acdf99ae1ec6c7af73a29c0214758ed4566e48c"}, "protocols": ["TLS 1.2", "TLS 1.3"], "groups": ["X25519MLKEM768", "P-384", "X25519", "P-256"], "tls13-only": ["X25519MLKEM768"]}
     }
   },
   "golang.org/x/crypto": [
@@ -3048,17 +3334,33 @@
     },
     {
       "first": "v0.37.0",
-      "last": "v0.38.0",
-      "tags": ["v0.37.0", "v0.38.0"],
+      "last": "v0.37.0",
+      "tags": ["v0.37.0"],
       "blobs": {
         "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
         "ssh/handshake.go": "b6bf546b4950569c8c82d2b499c6f10abe236d34",
         "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4"
       },
-      "versions": ["v0.37.0", "v0.38.0"],
-      "sources": ["https://github.com/golang/crypto/blob/v0.38.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/kex.go"],
+      "versions": ["v0.37.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.37.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.37.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.37.0/ssh/kex.go"],
       "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
       "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.38.0",
+      "last": "v0.38.0",
+      "tags": ["v0.38.0"],
+      "blobs": {
+        "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
+        "ssh/handshake.go": "b6bf546b4950569c8c82d2b499c6f10abe236d34",
+        "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4",
+        "ssh/mlkem.go": "40681dd696a4d567bfe518257b0423de604592e6"
+      },
+      "versions": ["v0.38.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.38.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/kex.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/mlkem.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"],
+      "mlkem-from-go-1.24": true
     },
     {
       "first": "v0.39.0",
@@ -3067,12 +3369,14 @@
       "blobs": {
         "ssh/common.go": "0415d33968b579a4a82032e23d789c35b951a0a5",
         "ssh/handshake.go": "a90bfe331c8cd449d880a23b7afb0f02509dc5cf",
-        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4"
+        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4",
+        "ssh/mlkem.go": "657e1079d4be63447aa88bc73d859586e8a068c9"
       },
       "versions": ["v0.39.0"],
-      "sources": ["https://github.com/golang/crypto/blob/v0.39.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/kex.go"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.39.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/kex.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/mlkem.go"],
       "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
-      "protocols": ["SSH 2"]
+      "protocols": ["SSH 2"],
+      "mlkem-from-go-1.24": true
     },
     {
       "first": "v0.40.0",
@@ -3081,12 +3385,14 @@
       "blobs": {
         "ssh/common.go": "f2ec0896c2931021449a258a92f17356c166ed8c",
         "ssh/handshake.go": "a90bfe331c8cd449d880a23b7afb0f02509dc5cf",
-        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4"
+        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4",
+        "ssh/mlkem.go": "657e1079d4be63447aa88bc73d859586e8a068c9"
       },
       "versions": ["v0.40.0", "v0.41.0"],
-      "sources": ["https://github.com/golang/crypto/blob/v0.41.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/kex.go"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.41.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/kex.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/mlkem.go"],
       "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
-      "protocols": ["SSH 2"]
+      "protocols": ["SSH 2"],
+      "mlkem-from-go-1.24": true
     },
     {
       "first": "v0.42.0",

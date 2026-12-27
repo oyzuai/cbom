@@ -102,7 +102,6 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     };
     if bytes.len() != file.bytes.len() || versions.next().is_some() {
         into.missed(file.path, "does not give one complete JDK release version");
-        return true;
     }
     if into.runtimes.len() < MOST {
         into.runtimes
@@ -164,39 +163,42 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     } else {
         None
     };
-    let record = |into: &mut Cryptography, version, version_from, status| {
+    let record = |into: &mut Cryptography, version, version_from, location, status| {
         Library {
             name: "SunJSSE",
             version,
             version_from,
             version_source: "JDK release file",
             provider: None,
+            provider_candidates: &[],
             protocols: None,
             role: None,
         }
-        .record(into, tls(), &path, status);
+        .record(into, tls(), location, status);
     };
     match runtimes.len() {
         0 => {
             into.note(&path, "uses the TLS of the Java that runs it, which isn't in here, so what that offers isn't known");
-            record(into, "", "", choice.or(Some(MACHINE)));
+            record(into, "", "", &path, choice.or(Some(MACHINE)));
         }
         1 => {
             let (from, (raw, version)) = runtimes.first_key_value().expect("one runtime");
-            if key_exchange::row("SunJSSE", raw).is_none() {
+            if key_exchange::known("SunJSSE", raw).is_none() {
                 into.note(
                     &path,
                     format!("uses TLS, and what {version} offers isn't known"),
                 );
             }
-            record(into, raw, from, choice);
+            record(into, raw, from, &path, choice);
         }
         _ => {
             into.note(
                 &path,
                 "uses TLS, and which of the bundled Java runtimes it uses isn't known",
             );
-            record(into, "", "", choice);
+            for (from, (raw, _)) in &runtimes {
+                record(into, raw, from, from, choice);
+            }
         }
     }
 }

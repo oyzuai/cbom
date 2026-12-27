@@ -42,6 +42,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, object: &object::File<'
         version_from: file.path,
         version_source: "OpenSSH version text",
         provider: None,
+        provider_candidates: &[],
         protocols: None,
         role: Some(role),
     }

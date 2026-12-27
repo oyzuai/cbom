@@ -1,4 +1,4 @@
-//! Upstream offers for the precise release named by an artifact.
+//! Upstream offers and the checked release that supports each one.
 
 use super::{list, text};
 use crate::crypto::{algorithms::tls, shown, Algorithm, Cryptography};
@@ -21,7 +21,11 @@ pub(in crate::crypto) const DEFAULT: &str = "offers by default";
 pub(in crate::crypto) const UNCONFIRMED: &str =
     "offers by default (a program choice couldn't be ruled out)";
 pub(in crate::crypto) const BUILD: &str = "offers with build settings";
+pub(in crate::crypto) const BUILD_UNCONFIRMED: &str =
+    "offers with build settings (a program choice couldn't be ruled out)";
 pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
+pub(in crate::crypto) const BUILD_DEPENDENT: &str = "depends on how it was built";
+const UNVERSIONED_GO: &str = "offers by default (Go release unknown; earlier Go groups)";
 
 pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Value> {
     let entries = &TABLE[library];
@@ -37,12 +41,90 @@ pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Va
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Release {
+    numbers: [u32; 5],
+    stage: u8,
+    build: u32,
+}
+
+impl Release {
+    fn read(version: &str) -> Option<Self> {
+        if version.len() > 64 {
+            return None;
+        }
+        let version = version.strip_prefix('v').unwrap_or(version);
+        let main = version.split_once('+').map_or(version, |(main, _)| main);
+        let end = main.find(|c: char| !(c.is_ascii_digit() || c == '.'));
+        let (numbers, suffix) = main.split_at(end.unwrap_or(main.len()));
+        let mut release = Self {
+            numbers: [0; 5],
+            stage: 3,
+            build: 0,
+        };
+        for (index, number) in numbers.split('.').enumerate() {
+            *release.numbers.get_mut(index)? = number.parse().ok()?;
+        }
+        if !suffix.is_empty() {
+            let (stage, number) = [("-ea", 0), ("beta", 1), ("rc", 2), ("-rc", 2), ("p", 3)]
+                .into_iter()
+                .find_map(|(mark, stage)| {
+                    suffix.strip_prefix(mark).map(|number| (stage, number))
+                })?;
+            release.stage = stage;
+            if !number.is_empty() {
+                release.build = number.parse().ok()?;
+            }
+        }
+        Some(release)
+    }
+}
+
+fn selection(library: &str, version: &str) -> Option<(&'static Value, Option<&'static str>)> {
+    if let Some(exact) = row(library, version) {
+        return Some((exact, None));
+    }
+    if library == "crypto/tls" && version.is_empty() {
+        return TABLE.get("Go without a version").map(|row| (row, None));
+    }
+    let wanted = Release::read(version)?;
+    let width = if library == "SunJSSE" { 1 } else { 2 };
+    let mut best = None;
+    let mut consider = |version: &'static str, row: &'static Value| {
+        if let Some(release) = Release::read(version) {
+            if release.numbers[..width] == wanted.numbers[..width]
+                && release <= wanted
+                && best.is_none_or(|(older, _, _)| release > older)
+            {
+                best = Some((release, row, version));
+            }
+        }
+    };
+    if let Some(by_release) = TABLE[library].as_object() {
+        for (version, row) in by_release {
+            consider(version, row);
+        }
+    } else {
+        for row in list(&TABLE[library]) {
+            for version in list(&row["versions"]).map(text) {
+                consider(version, row);
+            }
+        }
+    }
+    best.map(|(_, row, version)| (row, Some(version)))
+}
+
+pub(in crate::crypto) fn known(library: &str, version: &str) -> Option<&'static Value> {
+    selection(library, version).map(|(row, _)| row)
+}
+
 pub(in crate::crypto) struct Library<'a> {
     pub name: &'static str,
     pub version: &'a str,
     pub version_from: &'a str,
     pub version_source: &'static str,
     pub provider: Option<&'static str>,
+    pub provider_candidates: &'a [&'static str],
     pub protocols: Option<&'a [&'static str]>,
     pub role: Option<&'static str>,
 }
@@ -50,6 +132,7 @@ pub(in crate::crypto) struct Library<'a> {
 pub(in crate::crypto) struct BuildSettings<'a> {
     pub names: &'a [&'a str],
     pub groups: Option<&'a [&'static str]>,
+    pub program_choices: &'a [&'a str],
 }
 
 impl Library<'_> {
@@ -71,11 +154,16 @@ impl Library<'_> {
         status: Option<&'static str>,
         build: Option<BuildSettings<'_>>,
     ) {
-        let row = row(self.name, self.version).and_then(|row| {
+        let selected = selection(self.name, self.version);
+        let row = selected.and_then(|(row, _)| {
             let row = self.provider.map_or(row, |provider| &row[provider]);
             row["groups"].is_array().then_some(row)
         });
-        let status = status.unwrap_or(if row.is_some() { DEFAULT } else { UNKNOWN });
+        let status = status.unwrap_or_else(|| match (row, self.name, self.version) {
+            (None, _, _) => UNKNOWN,
+            (Some(_), "crypto/tls", "") => UNVERSIONED_GO,
+            (Some(_), _, _) => DEFAULT,
+        });
         let mut out = json!({
             "library": self.name,
             "location": shown(location),
@@ -85,23 +173,43 @@ impl Library<'_> {
             out["version"] = json!(shown(self.version));
             out["version-from"] = json!(shown(self.version_from));
             out["version-source"] = json!(self.version_source);
+        } else if self.name == "crypto/tls" || self.name == "rustls" {
+            out["version-status"] = json!("version isn't known");
         }
         if let Some(provider) = self.provider {
             out["provider"] = json!(provider);
         }
+        if !self.provider_candidates.is_empty() {
+            out["provider-candidates"] = json!(self.provider_candidates);
+        }
         if let Some(role) = self.role {
             out["role"] = json!(role);
         }
-        if let Some(build) = &build {
+        if let Some(build) = build.as_ref().filter(|build| !build.names.is_empty()) {
             out["settings"] = json!(build
                 .names
                 .iter()
                 .map(|name| shown(name))
                 .collect::<Vec<_>>());
         }
+        if let Some(build) = build
+            .as_ref()
+            .filter(|build| !build.program_choices.is_empty())
+        {
+            out["program-choices"] = json!(build
+                .program_choices
+                .iter()
+                .map(|name| shown(name))
+                .collect::<Vec<_>>());
+        }
         let groups: Option<Vec<_>> = match (status, row, build) {
-            (BUILD, Some(_), Some(build)) => build.groups.map(<[_]>::to_vec),
-            (DEFAULT | UNCONFIRMED, Some(row), _) => {
+            (BUILD | BUILD_UNCONFIRMED, Some(_), Some(build)) => build.groups.map(<[_]>::to_vec),
+            (DEFAULT | UNCONFIRMED | UNVERSIONED_GO, Some(_), Some(build))
+                if build.groups.is_some() =>
+            {
+                build.groups.map(<[_]>::to_vec)
+            }
+            (DEFAULT | UNCONFIRMED | UNVERSIONED_GO, Some(row), _) => {
                 let groups = if self.role == Some("server") && row["server-groups"].is_array() {
                     &row["server-groups"]
                 } else {
@@ -109,14 +217,53 @@ impl Library<'_> {
                 };
                 Some(list(groups).map(text).collect())
             }
+            (BUILD_DEPENDENT, Some(row), _) if row["alternate-groups"].is_array() => {
+                Some(list(&row["groups"]).map(text).collect())
+            }
             _ => None,
         };
+        if let Some((_, Some(checked))) = selected {
+            out["checked-release"] = json!(checked);
+            if groups.is_some() {
+                let doubt = if matches!(status, UNCONFIRMED | BUILD_UNCONFIRMED) {
+                    "; a program choice couldn't be ruled out"
+                } else {
+                    ""
+                };
+                let offer = match status {
+                    BUILD | BUILD_UNCONFIRMED => BUILD,
+                    BUILD_DEPENDENT => BUILD_DEPENDENT,
+                    _ => DEFAULT,
+                };
+                out["status"] = json!(format!(
+                    "{offer} (as in {checked}, this release wasn't checked{doubt})"
+                ));
+            }
+        }
         if let (Some(row), Some(groups)) = (row, &groups) {
             out["groups"] = json!(groups);
-            out["protocols"] = self
-                .protocols
-                .map_or_else(|| row["protocols"].clone(), |versions| json!(versions));
+            if let Some(versions) = self.protocols {
+                out["protocols"] = json!(versions);
+            } else if row["protocols"].is_array() {
+                out["protocols"] = row["protocols"].clone();
+            }
             out["source"] = row["sources"][0].clone();
+            if row["mlkem-from-go-1.24"] == true {
+                out["source"] = row["sources"]
+                    .as_array()
+                    .and_then(|sources| sources.last())
+                    .cloned()
+                    .unwrap_or_else(|| out["source"].clone());
+            }
+            for key in [
+                "alternate-groups",
+                "ordering-feature",
+                "ordering-feature-default",
+            ] {
+                if let Some(value) = row.get(key) {
+                    out[key] = value.clone();
+                }
+            }
             if row["tls13-only"].is_array() {
                 out["tls13-only"] = json!(list(&row["tls13-only"])
                     .map(text)

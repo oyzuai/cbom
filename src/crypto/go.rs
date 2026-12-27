@@ -16,7 +16,7 @@ use super::{
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
-use object::{Object, ObjectSection};
+use object::{Object, ObjectSection, ObjectSegment};
 use program::{Program, Use};
 pub(super) use source::{finish, module, read as source, Later};
 use std::{
@@ -48,6 +48,9 @@ static WANTED: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 static SEARCH: LazyLock<AhoCorasick> =
     LazyLock::new(|| AhoCorasick::new(WANTED.iter()).expect("the names are fixed and few"));
+static BUILD_INFO: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::new([crate::mark(&BUILD)]).expect("one fixed build information mark")
+});
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
     crate::contains(bytes, &crate::mark(&BUILD))
@@ -75,8 +78,7 @@ impl<'a> Build<'a> {
         })
     }
 
-    /// The version and the modules, each with its length before it. That is
-    /// how Go writes them since 1.18.
+    /// Build information lives in a named section or in mapped program data.
     fn texts(file: &File<'a>) -> Option<Self> {
         let object = object::File::parse(file.bytes).ok()?;
         let section = object
@@ -87,35 +89,91 @@ impl<'a> Build<'a> {
                     .then(|| object.section_by_name(".data"))
                     .flatten()
             });
-        let data = section?.data().ok()?;
-        file.budget.spend(data.len())?;
-        let at = AhoCorasick::new([crate::mark(&BUILD)])
-            .ok()?
-            .find_iter(data)
-            .find(|found| found.start() % 16 == 0)?
-            .start();
-        let info = data.get(at..)?;
-        if info.get(15)? & 2 == 0 {
-            return None;
+        if let Some(info) = section
+            .and_then(|section| section.data().ok())
+            .and_then(|data| Self::find_info(file, &object, data))
+        {
+            return Some(info);
         }
-        let mut rest = info.get(32..)?;
-        let mut text = || {
-            let mut length = 0_usize;
-            for shift in (0..28).step_by(7) {
-                let (byte, after) = rest.split_first()?;
-                rest = after;
-                length |= usize::from(byte & 0x7f) << shift;
-                if byte & 0x80 == 0 {
-                    let (text, after) = rest.split_at_checked(length)?;
-                    rest = after;
-                    file.budget.spend(length)?;
-                    return Some(text);
-                }
+        object
+            .segments()
+            .find_map(|segment| Self::find_info(file, &object, segment.data().ok()?))
+    }
+
+    fn find_info(file: &File<'a>, object: &object::File<'a>, data: &'a [u8]) -> Option<Self> {
+        file.budget.spend(data.len())?;
+        for found in BUILD_INFO.find_iter(data) {
+            file.budget.spend(64)?;
+            if found.start() % 16 != 0 {
+                continue;
             }
-            None
+            if let Some(info) = Self::info(file, object, &data[found.start()..]) {
+                return Some(info);
+            }
+        }
+        None
+    }
+
+    fn info(file: &File<'a>, object: &object::File<'a>, info: &'a [u8]) -> Option<Self> {
+        let flags = *info.get(15)?;
+        let (version, modules) = if flags & 2 != 0 {
+            let mut rest = info.get(32..)?;
+            let mut text = || {
+                let mut length = 0_usize;
+                for shift in (0..28).step_by(7) {
+                    let (byte, after) = rest.split_first()?;
+                    rest = after;
+                    length |= usize::from(byte & 0x7f) << shift;
+                    if byte & 0x80 == 0 {
+                        let (text, after) = rest.split_at_checked(length)?;
+                        rest = after;
+                        file.budget.spend(length)?;
+                        return Some(text);
+                    }
+                }
+                None
+            };
+            (text()?, text())
+        } else {
+            // Earlier linkers wrote virtual pointers to two Go string headers.
+            let width = usize::from(*info.get(14)?);
+            if !matches!(width, 4 | 8) {
+                return None;
+            }
+            let pointer = |bytes: &[u8]| {
+                let mut word = [0_u8; 8];
+                let bytes = bytes.get(..width)?;
+                Some(if flags & 1 == 0 {
+                    word[..width].copy_from_slice(bytes);
+                    u64::from_le_bytes(word)
+                } else {
+                    word[8 - width..].copy_from_slice(bytes);
+                    u64::from_be_bytes(word)
+                })
+            };
+            let at = |address, size| {
+                object
+                    .segments()
+                    .take(64)
+                    .find_map(|segment| segment.data_range(address, size).ok().flatten())
+            };
+            let text = |header| {
+                let header = at(header, 2 * width as u64)?;
+                let length = pointer(&header[width..])?;
+                if length == 0 {
+                    return Some(&[][..]);
+                }
+                file.budget.spend(usize::try_from(length).ok()?)?;
+                at(pointer(header)?, length)
+            };
+            (
+                text(pointer(info.get(16..)?)?)?,
+                pointer(info.get(16 + width..)?).and_then(text),
+            )
         };
-        let version = std::str::from_utf8(text()?).ok()?;
-        let modules = text().and_then(|bytes| {
+        let version = std::str::from_utf8(version).ok()?;
+        let release = Release::read(version)?;
+        let modules = modules.and_then(|bytes| {
             let end = bytes.len().checked_sub(16)?;
             let contents = bytes.get(16..end)?.strip_suffix(b"\n")?;
             std::str::from_utf8(contents).ok()
@@ -123,7 +181,7 @@ impl<'a> Build<'a> {
         let modules = modules.unwrap_or_default();
         let line = |key: &str| modules.lines().find_map(|line| line.strip_prefix(key));
         Some(Self {
-            release: Release::read(version),
+            release: Some(release),
             version: version.strip_prefix("go").unwrap_or(version),
             module: line("mod\t").and_then(|rest| rest.split('\t').next()),
             debug: line("build\tDefaultGODEBUG=").unwrap_or_default(),
@@ -170,7 +228,7 @@ impl<'a> Build<'a> {
     }
 
     fn groups(&self, settings: &BTreeMap<&str, &str>) -> Option<Vec<&'static str>> {
-        let row = key_exchange::row("crypto/tls", self.version)?;
+        let row = key_exchange::known("crypto/tls", self.version)?;
         let mut groups: Vec<_> = list(&row["groups"]).map(text).collect();
         let minor = self.release?.minor;
         let mut demote = true;
@@ -648,28 +706,53 @@ impl<'b> Seen<'_, 'b> {
                 BTreeMap::new()
             };
             let names: Vec<_> = settings.values().copied().collect();
-            let adjusted = (!settings.is_empty())
-                .then(|| self.build.groups(&settings))
-                .flatten();
-            let status = if protocol != tls() {
-                key_exchange::row(library, version)
-                    .map(|_| "program's SSH groups could not be checked")
-            } else if key_exchange::row(library, version).is_some() {
-                let sets = self.program.and_then(|program| {
+            let (choices, unchecked) = if protocol == tls() {
+                self.program.map_or((Vec::new(), true), |program| {
                     program
-                        .sets_tls_groups(|function| self.build.whose(function) != Whose::Standard)
-                });
-                match sets {
-                    Some(false) if settings.is_empty() => None,
-                    Some(false) if adjusted.is_some() => Some(key_exchange::BUILD),
-                    Some(false) => Some(key_exchange::PROGRAM),
-                    Some(true) => {
-                        into.missed(self.file.path, "sets Go TLS groups that are not followed");
-                        Some(key_exchange::PROGRAM)
-                    }
-                    None if settings.is_empty() => Some(key_exchange::UNCONFIRMED),
-                    None if adjusted.is_some() => Some(key_exchange::BUILD),
-                    None => Some(key_exchange::PROGRAM),
+                        .tls_group_choices(|function| self.build.whose(function) != Whose::Standard)
+                })
+            } else {
+                (Vec::new(), true)
+            };
+            for function in &choices {
+                into.missed(
+                    self.file.path,
+                    format!(
+                        "may set Go TLS groups in {} that are not followed",
+                        name(function)
+                    ),
+                );
+            }
+            let row = key_exchange::known(library, version);
+            let adjusted = if protocol == ssh() {
+                row.filter(|row| row["mlkem-from-go-1.24"] == true)
+                    .and_then(|row| {
+                        let go = self.build.release?;
+                        let mut groups: Vec<_> = list(&row["groups"]).map(text).collect();
+                        if go.minor >= 24 && self.build.version != "1.24rc1" {
+                            groups.insert(0, "mlkem768x25519-sha256");
+                        }
+                        Some(groups)
+                    })
+            } else if settings.is_empty() {
+                None
+            } else {
+                self.build.groups(&settings)
+            };
+            let status = if protocol == ssh() {
+                if row.is_some_and(|row| row["mlkem-from-go-1.24"] == true) && adjusted.is_none() {
+                    Some(key_exchange::BUILD_DEPENDENT)
+                } else {
+                    row.map(|_| key_exchange::UNCONFIRMED)
+                }
+            } else if row.is_some() {
+                match (settings.is_empty(), adjusted.is_some(), unchecked) {
+                    (true, _, _) if version.is_empty() => None,
+                    (true, _, true) => Some(key_exchange::UNCONFIRMED),
+                    (true, _, false) => None,
+                    (false, true, true) => Some(key_exchange::BUILD_UNCONFIRMED),
+                    (false, true, false) => Some(key_exchange::BUILD),
+                    (false, false, _) => Some(key_exchange::PROGRAM),
                 }
             } else {
                 None
@@ -680,6 +763,7 @@ impl<'b> Seen<'_, 'b> {
                 version_from: self.file.path,
                 version_source: "Go build information",
                 provider: None,
+                provider_candidates: &[],
                 protocols: (settings.get("tlskex") == Some(&"tlskex=pq"))
                     .then_some(&["TLS 1.3"][..]),
                 role: None,
@@ -689,10 +773,13 @@ impl<'b> Seen<'_, 'b> {
                 protocol,
                 self.file.path,
                 status,
-                (!names.is_empty()).then_some(BuildSettings {
-                    names: &names,
-                    groups: adjusted.as_deref(),
-                }),
+                (!names.is_empty() || !choices.is_empty() || adjusted.is_some()).then_some(
+                    BuildSettings {
+                        names: &names,
+                        groups: adjusted.as_deref(),
+                        program_choices: &choices,
+                    },
+                ),
             );
         }
     }

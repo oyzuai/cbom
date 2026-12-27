@@ -693,68 +693,141 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// A wide store to a field of a Config that code outside the standard
-    /// library creates. Reading the choice itself requires value flow.
-    pub(super) fn sets_tls_groups(&self, app: impl Fn(&str) -> bool) -> Option<bool> {
+    /// Names possible slice assignments whose function or direct caller uses the Config type.
+    pub(super) fn tls_group_choices(&self, app: impl Fn(&str) -> bool) -> (Vec<&'a str>, bool) {
+        const MOST: usize = 4;
         let configs = self.configs();
         let offsets: Vec<_> = configs.iter().filter_map(|config| config.curves).collect();
         if offsets.is_empty() {
-            return None;
+            return (Vec::new(), true);
         }
         let mut could_set = false;
+        let mut typed_calls = std::collections::BTreeSet::new();
+        let mut assignments = Vec::new();
         for (index, function) in self.functions.iter().enumerate() {
-            if !app(self.name(function.name)?) {
+            let Some(function) = self.name(function.name) else {
+                could_set = true;
+                continue;
+            };
+            if !app(function) {
                 continue;
             }
-            let (start, code) = self.code(index)?;
-            self.budget.spend(code.len() * (1 + offsets.len()))?;
+            let Some((start, code)) = self.code(index) else {
+                could_set = true;
+                continue;
+            };
+            if self
+                .budget
+                .spend(code.len() * (2 + offsets.len()))
+                .is_none()
+            {
+                could_set = true;
+                break;
+            }
             let mut makes_config = false;
             self.addresses(start, code, |_, target| {
                 makes_config |= configs.iter().any(|config| config.address == target);
             });
-            for &offset in &offsets {
-                let (writes_groups, writes_slice) = self.writes_slice(code, offset);
-                if makes_config && writes_slice {
-                    return Some(true);
-                }
-                could_set |= writes_groups;
+            if makes_config {
+                self.calls(start, code, |_, target| {
+                    if self
+                        .functions
+                        .binary_search_by_key(&target, |one| one.start)
+                        .is_ok()
+                    {
+                        if typed_calls.len() < 4096 {
+                            typed_calls.insert(target);
+                        } else {
+                            could_set = true;
+                        }
+                    }
+                });
             }
-            could_set |= makes_config;
+            for &offset in &offsets {
+                let (writes, slice) = self.writes_slice(code, offset);
+                if let Some(empty) = slice {
+                    if !empty {
+                        if assignments.len() < 128 {
+                            assignments.push((start, function, makes_config));
+                        } else {
+                            could_set = true;
+                        }
+                    }
+                    break;
+                }
+                could_set |= makes_config && writes;
+            }
         }
-        (!could_set).then_some(false)
+        let mut choices: Vec<_> = assignments
+            .into_iter()
+            .filter(|(start, _, makes_config)| *makes_config || typed_calls.contains(start))
+            .map(|(_, function, _)| function)
+            .collect();
+        choices.sort_unstable();
+        choices.dedup();
+        could_set |= choices.len() > MOST;
+        choices.truncate(MOST);
+        (choices, could_set)
     }
 
-    fn writes_slice(&self, code: &[u8], offset: u32) -> (bool, bool) {
+    /// A complete header is a pointer, a length and a capacity on the same base.
+    /// A known zero length still selects the upstream default.
+    fn writes_slice(&self, code: &[u8], offset: u32) -> (bool, Option<bool>) {
         const NEAR: usize = 128;
         let mut seen = false;
+        let mut empty = false;
         let mut fields = [[None; 3]; 32];
-        let mut write = |at: usize, base: usize, displacement: u32| {
+        let mut write = |at: usize, base: usize, displacement: u32, is_zero: bool| {
             let Some(part) = displacement.checked_sub(offset) else {
-                return false;
+                return None;
             };
             if !matches!(part, 0 | 8 | 16) {
-                return false;
+                return None;
             }
             seen = true;
             let fields = &mut fields[base];
-            fields[(part / 8) as usize] = Some(at);
-            fields
+            fields[(part / 8) as usize] = Some((at, is_zero));
+            if fields
                 .iter()
-                .all(|place| place.is_some_and(|place| at - place <= NEAR))
+                .all(|place| place.is_some_and(|(place, _)| at - place <= NEAR))
+            {
+                Some(fields[1].is_some_and(|(_, zero)| zero))
+            } else {
+                None
+            }
+        };
+        let mut store = |at, base, displacement, zero, pair| {
+            let first = write(at, base, displacement, zero);
+            let second = pair
+                .zip(displacement.checked_add(8))
+                .and_then(|(zero, next)| write(at, base, next, zero));
+            if first == Some(false) || second == Some(false) {
+                return true;
+            }
+            empty |= first == Some(true) || second == Some(true);
+            false
         };
         match self.machine {
             Machine::Amd64 => {
-                for (at, instruction) in code.windows(7).enumerate() {
-                    if instruction[0] & 0xf8 == 0x48
-                        && matches!(instruction[1], 0x89 | 0xc7)
-                        && instruction[2] & 7 != 4
-                        && instruction[2] >> 6 == 2
-                    {
-                        let base = usize::from((instruction[0] & 1) << 3 | instruction[2] & 7);
-                        let displacement = u32_at(instruction, 3).unwrap_or(0);
-                        if write(at, base, displacement) {
-                            return (true, true);
-                        }
+                for at in 0..code.len().saturating_sub(6) {
+                    let Some(GroupStore {
+                        base,
+                        distance,
+                        source,
+                        pair,
+                    }) = amd64_group_store(&code[at..])
+                    else {
+                        continue;
+                    };
+                    let zero = match source {
+                        Some((register, immediate)) => immediate.unwrap_or_else(|| {
+                            distance == offset.saturating_add(8)
+                                && amd64_zero(&code[at.saturating_sub(48)..at], register)
+                        }),
+                        None => false,
+                    };
+                    if store(at, base, distance, zero, pair.then_some(false)) {
+                        return (true, Some(false));
                     }
                 }
             }
@@ -762,16 +835,36 @@ impl<'a> Program<'a> {
                 for (at, word) in code.as_chunks::<4>().0.iter().enumerate() {
                     let word = u32::from_le_bytes(*word);
                     let base = (word >> 5 & 31) as usize;
-                    if word >> 22 == 0x3e4
-                        && base != 31
-                        && write(at * 4, base, (word >> 10 & 0xfff) * 8)
-                    {
-                        return (true, true);
+                    if base == 31 {
+                        continue;
+                    }
+                    let zero = |register| register == 31;
+                    if word >> 22 == 0x3e4 {
+                        let distance = (word >> 10 & 0xfff) * 8;
+                        let register = word & 31;
+                        let zero = zero(register)
+                            || (distance == offset.saturating_add(8)
+                                && number_in(&code[at.saturating_sub(16) * 4..at * 4], register).0
+                                    == Some(0));
+                        if store(at * 4, base, distance, zero, None) {
+                            return (true, Some(false));
+                        }
+                    } else if word & 0xffc0_0000 == 0xa900_0000 && word & (1 << 21) == 0 {
+                        let distance = (word >> 15 & 63) * 8;
+                        if store(
+                            at * 4,
+                            base,
+                            distance,
+                            zero(word & 31),
+                            Some(zero(word >> 10 & 31)),
+                        ) {
+                            return (true, Some(false));
+                        }
                     }
                 }
             }
         }
-        (seen, false)
+        (seen, empty.then_some(true))
     }
 
     /// Where a connection is set up without a check of the certificate, and
@@ -941,6 +1034,86 @@ impl<'a> Program<'a> {
             .collect::<Option<_>>()?;
         Some(Inlined { stretches, calls })
     }
+}
+
+struct GroupStore {
+    base: usize,
+    distance: u32,
+    source: Option<(u8, Option<bool>)>,
+    pair: bool,
+}
+
+/// MOVQ register/immediate, MOVUPS or MOVDQU into a fixed offset of a register.
+fn amd64_group_store(code: &[u8]) -> Option<GroupStore> {
+    let mut at = 0;
+    let mut rex = 0;
+    let sse_prefix = code.first() == Some(&0xf3);
+    if sse_prefix {
+        at += 1;
+    }
+    if *code.get(at)? & 0xf0 == 0x40 {
+        rex = code[at];
+        at += 1;
+    }
+    let opcode = *code.get(at)?;
+    at += 1;
+    let pair = opcode == 0x0f && {
+        let opcode = *code.get(at)?;
+        at += 1;
+        matches!((sse_prefix, opcode), (false, 0x11) | (true, 0x7f))
+    };
+    if !pair && !(rex & 8 != 0 && matches!(opcode, 0x89 | 0xc7)) {
+        return None;
+    }
+    let mode = *code.get(at)?;
+    at += 1;
+    if mode >> 6 != 2 || (opcode == 0xc7 && mode >> 3 & 7 != 0) {
+        return None;
+    }
+    let base = (rex & 1) << 3 | mode & 7;
+    if mode & 7 == 4 {
+        // Only [r12+offset], without an index or the stack register.
+        if base != 12 || rex & 2 != 0 || *code.get(at)? != 0x24 {
+            return None;
+        }
+        at += 1;
+    }
+    let displacement = u32_at(code, at)?;
+    let source = if pair {
+        None
+    } else if opcode == 0xc7 {
+        Some((0, Some(u32_at(code, at + 4)? == 0)))
+    } else {
+        Some(((rex & 4) << 1 | mode >> 3 & 7, None))
+    };
+    Some(GroupStore {
+        base: usize::from(base),
+        distance: displacement,
+        source,
+        pair,
+    })
+}
+
+fn amd64_zero(code: &[u8], register: u8) -> bool {
+    // A branch can bypass the zero write. A load or a call can also change it.
+    for at in (0..code.len().saturating_sub(1)).rev() {
+        let opcode = code[at];
+        let mode = code[at + 1];
+        let rex = at.checked_sub(1).map_or(0, |before| code[before]);
+        let rex = if rex & 0xf0 == 0x40 { rex } else { 0 };
+        let reg = (rex & 4) << 1 | mode >> 3 & 7;
+        let rm = (rex & 1) << 3 | mode & 7;
+        if opcode == 0x31 && mode >> 6 == 3 && reg == register && rm == register {
+            return true;
+        }
+        if matches!(opcode, 0xe8 | 0xe9 | 0xeb | 0x70..=0x7f)
+            || (matches!(opcode, 0x8b | 0x8d) && reg == register)
+            || (matches!(opcode, 0x89 | 0x31) && mode >> 6 == 3 && rm == register)
+        {
+            return false;
+        }
+    }
+    false
 }
 
 /// The number that code for Arm has in a register at its end, if it puts one in

@@ -160,6 +160,7 @@ impl Inventory {
                 version_from: &from,
                 version_source: source,
                 provider: None,
+                provider_candidates: &[],
                 protocols: None,
                 role: None,
             }

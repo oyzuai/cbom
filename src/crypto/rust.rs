@@ -11,7 +11,7 @@ mod table;
 
 use super::{
     algorithms::{curve, named, ssh, tls, Algorithm},
-    knowledge::key_exchange::{Library, PROGRAM},
+    knowledge::key_exchange::{self, Library, BUILD_DEPENDENT, UNCONFIRMED},
     marks, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
 use crate::Budget;
@@ -847,7 +847,8 @@ impl<'a> Reader<'a> {
         }
         self.out.retain(|algorithm, _| !less.contains(algorithm));
         let versions = versions(&self.sources);
-        let has_rustls = self.sources.iter().any(|(name, ..)| *name == "rustls");
+        let has_rustls = crates.others.contains("rustls")
+            || self.sources.iter().any(|(name, ..)| *name == "rustls");
         if self.out.contains_key(&tls()) && has_rustls {
             self.rustls_default(into, crates, &versions);
         }
@@ -885,29 +886,35 @@ impl<'a> Reader<'a> {
                 starts.is_some_and(|path| path.split(['/', '\\']).next() == Some(module))
             })
         };
-        let standalone_ring =
-            has("ring") && !has("aws_lc_rs") && !crates.others.contains("aws_lc_rs");
-        let standalone_aws = has("aws_lc_rs")
-            && !has("ring")
-            && crates.others.contains("aws_lc_sys")
-            && !crates.others.contains("aws_lc_fips_sys");
-        let provider = if standalone_ring {
-            Some("ring")
-        } else if standalone_aws {
-            Some("aws-lc-rs")
-        } else {
-            None
+        let ring = has("ring") || crates.others.contains("ring");
+        let aws_fips = crates.others.contains("aws_lc_fips_sys");
+        let aws = has("aws_lc_rs")
+            || aws_fips
+            || crates.others.contains("aws_lc_sys")
+            || crates.others.contains("aws_lc_rs");
+        let (provider, candidates): (_, &[_]) = match (ring, aws) {
+            (true, false) => (Some("ring"), &[]),
+            (false, true) => (Some("aws-lc-rs"), &[]),
+            _ => (None, &["ring", "aws-lc-rs"]),
         };
-        let status = if self.provider_unfollowed {
-            Some(PROGRAM)
-        } else if provider.is_none()
-            || !(self.default_builder || self.named_provider == provider)
+        let provider_row = version.zip(provider).and_then(|(version, provider)| {
+            key_exchange::known("rustls", version).map(|row| &row[provider])
+        });
+        let status = if provider.is_none() {
+            Some("program's key exchange provider could not be checked")
+        } else if aws_fips {
+            Some("depends on how it was built (FIPS provider)")
+        } else if provider_row.is_none_or(serde_json::Value::is_null) {
+            None
+        } else if provider_row.is_some_and(|row| row["alternate-groups"].is_array()) {
+            Some(BUILD_DEPENDENT)
+        } else if self.provider_unfollowed
             || self
                 .named_provider
                 .is_some_and(|named| Some(named) != provider)
-            || versions.is_empty()
+            || !(self.default_builder || self.named_provider == provider)
         {
-            Some("program's key exchange provider could not be checked")
+            Some(UNCONFIRMED)
         } else {
             None
         };
@@ -926,8 +933,9 @@ impl<'a> Reader<'a> {
             version: version.unwrap_or_default(),
             version_from: self.file.path,
             version_source: "Rust crate source path",
-            provider: provider.filter(|_| status.is_none()),
-            protocols: Some(&versions),
+            provider,
+            provider_candidates: candidates,
+            protocols: (!versions.is_empty()).then_some(&versions),
             role: None,
         }
         .record(into, tls(), self.file.path, status);
