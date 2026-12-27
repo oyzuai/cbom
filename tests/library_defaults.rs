@@ -1,0 +1,107 @@
+use oyzu_cbom::{
+    crypto::Cryptography,
+    walk::{self, Limits},
+};
+use serde_json::Value;
+
+fn scan(bytes: &[u8], name: &str) -> Value {
+    let mut detector = Cryptography::new([]);
+    walk::bytes(bytes, name, &mut [&mut detector], Limits::default())
+}
+
+fn tls(answer: &Value) -> &Value {
+    answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["name"] == "TLS")
+        .unwrap()
+}
+
+#[test]
+fn go_defaults_name_the_release_and_its_evidence() {
+    let answer = scan(include_bytes!("corpus/built/go-tls.zst"), "go-tls.zst");
+    let offered = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(offered["status"], "offers by default", "{answer}");
+    assert_eq!(offered["library"], "crypto/tls");
+    assert_eq!(offered["version"], "1.27.5");
+    assert_eq!(offered["version-source"], "Go build information");
+    assert_eq!(offered["x25519mlkem768"], true);
+    assert_eq!(
+        offered["protocols"],
+        serde_json::json!(["TLS 1.2", "TLS 1.3"])
+    );
+    assert!(offered["source"].as_str().unwrap().contains("go1.27.5"));
+    assert!(offered["groups"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("X25519MLKEM768")));
+}
+
+#[test]
+fn go_versions_without_a_verified_row_get_no_default() {
+    let program = go_program();
+    let marker = b"\xff Go buildinf:";
+    let info = program
+        .windows(marker.len())
+        .position(|word| word == marker)
+        .unwrap();
+    let start = info + 33;
+    assert_eq!(&program[start..start + 8], b"go1.27.5");
+    for version in [b"go1.27.4", b"go1.27.6", b"go1.99.5"] {
+        let mut bytes = program.clone();
+        bytes[start..start + version.len()].copy_from_slice(version);
+        let answer = scan(&bytes, "go-tls");
+        let finding = tls(&answer);
+        let offered = &finding["key_exchange_defaults"][0];
+        assert_eq!(offered["status"], "default isn't known", "{answer}");
+        assert!(offered["groups"].is_null(), "{offered}");
+        assert!(finding["groups"].is_null(), "{finding}");
+    }
+}
+
+fn go_program() -> Vec<u8> {
+    use std::io::Read as _;
+    let built = include_bytes!("corpus/built/go-tls.zst");
+    let mut program = Vec::new();
+    ruzstd::decoding::StreamingDecoder::new(&built[..])
+        .unwrap()
+        .read_to_end(&mut program)
+        .unwrap();
+    program
+}
+
+#[test]
+fn a_build_setting_takes_precedence_over_go_defaults() {
+    let mut program = go_program();
+    let old = b"build\t-trimpath=true";
+    let new = b"build\tDefaultGODEBUG=tlsmlkem=0";
+    // Replace two settings of the same total length in compiled build info.
+    let start = program
+        .windows(old.len())
+        .position(|word| word == old)
+        .unwrap();
+    let end = start + new.len();
+    program[start..end].copy_from_slice(new);
+    program[end] = b'\n';
+    let answer = scan(&program, "go-tls");
+    let offered = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(
+        offered["status"], "set by the program, not followed",
+        "{answer}"
+    );
+    assert!(offered["groups"].is_null(), "{offered}");
+    assert!(tls(&answer)["groups"].is_null(), "{answer}");
+}
+
+#[test]
+fn a_clean_go_program_has_no_crypto_findings() {
+    let answer = scan(include_bytes!("corpus/built/go-clean.zst"), "go-clean.zst");
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{answer}"
+    );
+}

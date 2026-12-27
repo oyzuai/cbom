@@ -33,6 +33,9 @@ the first time, most of it for building OpenSSL.
 It also writes `knowledge/checked.json`: the releases with nothing open. `oyzu-cbom` has that
 list inside it, and says so when a program was built with a newer Go, was compiled for a newer .NET, or comes
 with a newer Java, .NET or Node.js. A newer patch release is a note, and a newer line makes the answer incomplete.
+For Go TLS, the release probe checks the report against the version-specific
+[upstream defaults and sources](../knowledge/key-exchange-defaults.json).
+A new release can measure a difference without adding a default to the reader.
 
 ## What it doesn't see
 

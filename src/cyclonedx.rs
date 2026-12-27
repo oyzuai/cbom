@@ -309,6 +309,18 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     }
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
+            for entry in uses.iter().flat_map(|(.., finding)| {
+                finding["key_exchange_defaults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            }) {
+                let key = match entry["status"].as_str() {
+                    Some("offers by default") => "offers-by-default",
+                    _ => "key-exchange-default",
+                };
+                properties.push(property(key, &entry.to_string()));
+            }
             if let Some(from) = first["groups_from"].as_str() {
                 properties.push(property("groups-from", from));
             }

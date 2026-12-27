@@ -9,6 +9,7 @@ mod table;
 use super::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
+    knowledge::key_exchange::{self, Library},
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
@@ -19,7 +20,7 @@ use std::{
     sync::LazyLock,
 };
 use table::{
-    Release, Unchecked, CIPHERS, CURVES, FUNCTIONS, MODES, NOTHING, OFFERS, ONLY_CALLED, PACKAGES,
+    Release, Unchecked, CIPHERS, CURVES, FUNCTIONS, MODES, NOTHING, ONLY_CALLED, PACKAGES,
     REGISTERED, SSH, TLS,
 };
 
@@ -49,31 +50,35 @@ pub(super) fn is_program(bytes: &[u8]) -> bool {
 }
 
 /// What the program says about its own build.
-struct Build {
+struct Build<'a> {
     release: Option<Release>,
+    version: &'a str,
     /// The path of the project's own module.
-    module: Option<String>,
+    module: Option<&'a str>,
     /// Settings that change the defaults of the standard library.
-    debug: String,
+    debug: &'a str,
+    modules: &'a str,
 }
 
-impl Build {
-    fn read(bytes: &[u8]) -> Self {
-        Self::texts(bytes).unwrap_or(Self {
+impl<'a> Build<'a> {
+    fn read(file: &File<'a>) -> Self {
+        Self::texts(file).unwrap_or(Self {
             release: None,
+            version: "",
             module: None,
-            debug: String::new(),
+            debug: "",
+            modules: "",
         })
     }
 
     /// The version and the modules, each with its length before it. That is
     /// how Go writes them since 1.18.
-    fn texts(bytes: &[u8]) -> Option<Self> {
+    fn texts(file: &File<'a>) -> Option<Self> {
         let at = AhoCorasick::new([crate::mark(&BUILD)])
             .ok()?
-            .find(bytes)?
+            .find(file.bytes)?
             .start();
-        let info = bytes.get(at..)?;
+        let info = file.bytes.get(at..)?;
         if info.get(15)? & 2 == 0 {
             return None;
         }
@@ -87,35 +92,69 @@ impl Build {
                 if byte & 0x80 == 0 {
                     let (text, after) = rest.split_at_checked(length)?;
                     rest = after;
-                    return Some(String::from_utf8_lossy(text).into_owned());
+                    file.budget.spend(length)?;
+                    return Some(text);
                 }
             }
             None
         };
-        let version = text()?;
-        let modules = text().unwrap_or_default();
+        let version = std::str::from_utf8(text()?).ok()?;
+        let modules = text().and_then(|bytes| {
+            let end = bytes.len().checked_sub(16)?;
+            let contents = bytes.get(16..end)?.strip_suffix(b"\n")?;
+            std::str::from_utf8(contents).ok()
+        });
+        let modules = modules.unwrap_or_default();
         let line = |key: &str| modules.lines().find_map(|line| line.strip_prefix(key));
         Some(Self {
-            release: Release::read(&version),
-            module: line("mod\t").and_then(|rest| Some(rest.split('\t').next()?.to_owned())),
-            debug: line("build\tDefaultGODEBUG=")
-                .unwrap_or_default()
-                .to_owned(),
+            release: Release::read(version),
+            version: version.strip_prefix("go").unwrap_or(version),
+            module: line("mod\t").and_then(|rest| rest.split('\t').next()),
+            debug: line("build\tDefaultGODEBUG=").unwrap_or_default(),
+            modules,
         })
     }
 
-    /// The key exchanges that TLS offers when the program doesn't choose.
-    fn groups(&self) -> Vec<&'static str> {
-        let minor = self.release.map(|release| release.minor);
-        let is_set = |setting: &str| self.debug.split(',').any(|set| set == setting);
-        let offers = OFFERS.iter().filter(|offer| offer.is_made(minor, is_set));
-        offers.map(|offer| offer.group).collect()
+    fn module_version(&self, module: &str) -> Option<&str> {
+        let mut lines = self.modules.lines().peekable();
+        let mut found = None;
+        while let Some(line) = lines.next() {
+            let Some(line) = line.strip_prefix("dep\t") else {
+                continue;
+            };
+            let mut fields = line.split('\t');
+            if fields.next()? != module {
+                continue;
+            }
+            if found.is_some() || lines.peek().is_some_and(|line| line.starts_with("=>\t")) {
+                return None;
+            }
+            found = fields.next().filter(|version| version.starts_with('v'));
+        }
+        found
+    }
+
+    fn sets_tls_policy(&self) -> bool {
+        self.debug.split(',').any(|setting| {
+            let key = setting.split_once('=').map(|(key, _)| key);
+            matches!(
+                key,
+                Some(
+                    "tlsmlkem"
+                        | "tlssecpmlkem"
+                        | "tlsdemote256ecc"
+                        | "tlskex"
+                        | "tls10server"
+                        | "fips140"
+                )
+            )
+        })
     }
 
     /// Whose code a function is.
     fn whose(&self, function: &str) -> Whose {
         let package = package(function);
-        let own = self.module.as_deref().is_some_and(|module| {
+        let own = self.module.is_some_and(|module| {
             let rest = package.strip_prefix(module);
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         });
@@ -192,7 +231,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     if present.last() != Some(&true) {
         return Err("the names of its Go functions were taken out");
     }
-    let build = Build::read(file.bytes);
+    let build = Build::read(file);
     match build.release.map(|release| (release, release.unchecked())) {
         None => into.missed(
             file.path,
@@ -239,6 +278,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         callers: &callers,
         in_data: &in_data,
         traced: program.is_some(),
+        program: program.as_ref(),
         curves: Near::new(&callers, &CURVES),
         ciphers: Near::new(&callers, &CIPHERS),
         digests: digests(&callers),
@@ -270,11 +310,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 /// What was learned about each wanted function.
 struct Seen<'a, 'b> {
     file: &'a File<'a>,
-    build: &'a Build,
+    build: &'a Build<'b>,
     present: &'a [bool],
     callers: &'a HashMap<usize, Vec<Use<'b>>>,
     in_data: &'a [bool],
     traced: bool,
+    program: Option<&'a Program<'b>>,
     curves: Near<'b>,
     ciphers: Near<'b>,
     digests: HashMap<Line<'b>, Option<&'static str>>,
@@ -531,10 +572,42 @@ impl<'b> Seen<'_, 'b> {
                 let place = self.place(Evidence::Linked, WANTED[first], None);
                 into.found(protocol, None, place);
             }
-            if protocol == tls() {
-                let finding = into.findings.entry(protocol).or_default();
-                finding.groups.extend(self.build.groups());
+            let (library, version) = if protocol == tls() {
+                ("crypto/tls", self.build.version)
+            } else {
+                let library = "golang.org/x/crypto";
+                (
+                    library,
+                    self.build.module_version(library).unwrap_or_default(),
+                )
+            };
+            let status = if protocol != tls() {
+                None
+            } else if self.build.sets_tls_policy() {
+                Some(key_exchange::PROGRAM)
+            } else if key_exchange::row(library, version).is_some() {
+                let sets = self.program.and_then(|program| {
+                    program
+                        .sets_tls_groups(|function| self.build.whose(function) != Whose::Standard)
+                });
+                match sets {
+                    Some(false) => None,
+                    Some(true) => {
+                        into.missed(self.file.path, "sets Go TLS groups that are not followed");
+                        Some(key_exchange::PROGRAM)
+                    }
+                    None => Some("program's TLS groups could not be checked"),
+                }
+            } else {
+                None
+            };
+            Library {
+                name: library,
+                version,
+                version_from: self.file.path,
+                version_source: "Go build information",
             }
+            .record(into, protocol, self.file.path, status);
         }
     }
 }
@@ -633,7 +706,7 @@ fn is_new(function: &str) -> bool {
     is_public && KNOWN.contains(package) && !KNOWN.contains(function)
 }
 
-fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Build) {
+fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Build<'_>) {
     let (mut found, mut unknown) = (BTreeSet::new(), BTreeSet::new());
     let mut last = "";
     for function in program.functions() {
@@ -716,28 +789,26 @@ mod tests {
     }
 
     #[test]
-    fn a_build_can_leave_out_key_exchanges() {
-        let groups = |minor, debug: &str| {
-            let build = Build {
-                release: Release::read(&format!("go1.{minor}")),
-                module: None,
-                debug: debug.to_owned(),
-            };
-            build.groups().len()
-        };
-        for (minor, debug, expected) in [
-            (22, "", 4),
-            (24, "tlsmlkem=0", 4),
-            (27, "", 7),
-            (27, "tlskex=all", 7),
-            (27, "gotestjsonbuildtext=1,tlskex=no256ecc", 5),
-            (27, "tlskex=pq", 3),
-            (27, "fips140=on", 6),
-            (27, "fips140=only,tlskex=no256ecc", 5),
-            (27, "fips140=debug", 7),
-            (23, "fips140=on", 5),
+    fn a_build_can_set_tls_policy() {
+        for (debug, expected) in [
+            ("", false),
+            ("tlsmlkem=0", true),
+            ("tlskex=all", true),
+            ("gotestjsonbuildtext=1,tlskex=no256ecc", true),
+            ("tlskex=pq", true),
+            ("fips140=on", true),
+            ("fips140=only,tlskex=no256ecc", true),
+            ("fips140=debug", true),
+            ("gotestjsonbuildtext=1", false),
         ] {
-            assert_eq!(groups(minor, debug), expected, "go1.{minor} {debug}");
+            let build = Build {
+                release: None,
+                version: "",
+                module: None,
+                debug,
+                modules: "",
+            };
+            assert_eq!(build.sets_tls_policy(), expected, "{debug}");
         }
     }
 

@@ -212,6 +212,7 @@ struct Finding {
     paddings: BTreeSet<&'static str>,
     /// The key exchanges a protocol offers when nothing else is set.
     groups: BTreeSet<&'static str>,
+    key_exchange_defaults: BTreeMap<(String, &'static str), Value>,
     /// Those that a setting names.
     set_groups: BTreeSet<&'static str>,
     /// The cipher suites that a setting names, as IANA calls them.
@@ -262,6 +263,25 @@ impl Finding {
         }
         if !groups.is_empty() {
             out["groups_from"] = json!(from);
+        }
+        if !self.key_exchange_defaults.is_empty() {
+            let defaults = self
+                .key_exchange_defaults
+                .values()
+                .cloned()
+                .map(|mut entry| {
+                    if !self.set_groups.is_empty()
+                        && entry["status"] == knowledge::key_exchange::DEFAULT
+                    {
+                        let fields = entry.as_object_mut().expect("a default entry");
+                        for field in ["groups", "protocols", "source", "x25519mlkem768"] {
+                            fields.remove(field);
+                        }
+                        entry["status"] = json!("set by configuration");
+                    }
+                    entry
+                });
+            out["key_exchange_defaults"] = Value::Array(defaults.collect());
         }
         self.places.render(&mut out, named);
         out

@@ -470,6 +470,30 @@ a project has its own code for are found by their constants, as in programs.
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
 
+## Key exchanges a library offers
+
+![An artifact identifies a library and version. Configuration takes precedence before an exact release is looked up.](library-defaults.svg)
+
+The [defaults table](../knowledge/key-exchange-defaults.json) records what the
+makers ship. Each row links to its release notes, manual or tagged source.
+Distribution patches, policies on the machine, and choices made at runtime can
+change what a program offers. A library offers groups to its peer, which also
+has to agree on a group.
+
+The Go reader uses the toolchain and module versions in Go build information.
+It leaves out a default for a replaced module and for a version with no row.
+Build-time GODEBUG options that affect TLS take precedence. In amd64 and arm64
+programs the reader can recognize a write to `CurvePreferences` near a local
+`tls.Config` allocation. It says “set by the program, not followed” and leaves
+the default out. It does not follow a settings object through calls, reflection,
+or other code at runtime. A program without usable type information does not
+get a Go TLS default.
+
+The TLS or SSH finding names the version and the file that supplied it. For a
+verified release, the record also has the upstream group list and protocol
+versions. Go's hybrid TLS groups in the table are available with TLS 1.3.
+The SSH name `mlkem768x25519-sha256` is reported as spelled by SSH.
+
 ## Bills inside bills
 
 ![An image has a layer, the layer has a jar, and the jar has a class that asks for MD5. Each one has its own digest, and the same digest is in the bill that was made when the jar was built](containers.svg)

@@ -1,0 +1,37 @@
+{
+  "checked": "2026-12-27",
+  "crypto/tls": {
+    "1.24.0": {
+      "sources": [
+        "https://go.dev/doc/go1.24#crypto/tls",
+        "https://github.com/golang/go/blob/go1.24.0/src/crypto/tls/defaults.go",
+        "https://github.com/golang/go/blob/go1.24.0/src/crypto/tls/common.go"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"]
+    },
+    "1.26.12": {
+      "sources": [
+        "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/defaults.go",
+        "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/common.go"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"]
+    },
+    "1.27.5": {
+      "sources": [
+        "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults.go",
+        "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/common.go"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"]
+    }
+  },
+  "golang.org/x/crypto": {
+    "v0.62.0": {
+      "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"]
+    }
+  }
+}

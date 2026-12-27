@@ -1,6 +1,6 @@
 {
   "Languages": [
-    {"name": "Go", "forms": "Programs", "artifact": "Go", "source": true},
+    {"name": "Go", "forms": "Programs, TLS defaults from build information", "artifact": "Go", "source": true},
     {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": true},
     {"name": "Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},

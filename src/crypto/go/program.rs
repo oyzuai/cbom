@@ -64,6 +64,7 @@ struct Config {
     address: u64,
     /// Where `InsecureSkipVerify` is in it.
     unchecked: u32,
+    curves: Option<u32>,
     /// `VerifyPeerCertificate` and `VerifyConnection`, functions of one's own
     /// that check.
     own_checks: Vec<u32>,
@@ -533,7 +534,7 @@ impl<'a> Program<'a> {
     /// The types that are called `tls.Config`. Others make their own of the
     /// one in the standard library.
     fn configs(&self) -> Vec<Config> {
-        const NAME: &[u8] = b"\x0b*tls.Config";
+        static NAME: [u8; 12] = crate::turned(b"\x0b*tls.Config");
         const MOST: usize = 4;
         let mut found: Vec<Config> = Vec::new();
         for types in &self.types {
@@ -543,7 +544,7 @@ impl<'a> Program<'a> {
             if self.budget.spend(data.len() / 4).is_none() {
                 break;
             }
-            let Ok(search) = aho_corasick::AhoCorasick::new([NAME]) else {
+            let Ok(search) = aho_corasick::AhoCorasick::new([crate::mark(&NAME)]) else {
                 break;
             };
             // What kind of name it is comes first.
@@ -584,13 +585,17 @@ impl<'a> Program<'a> {
         let word = |at: u64| word(&self.segments, &self.loaded, at);
         let fields = word(address.checked_add(56)?)?;
         let count = word(address.checked_add(64)?)?;
-        let (mut unchecked, mut own_checks) = (None, Vec::new());
+        let (mut unchecked, mut curves, mut own_checks) = (None, None, Vec::new());
+        static CURVES: [u8; 17] = crate::turned(b"\x10CurvePreferences");
+        let curve_mark = crate::mark(&CURVES);
         for index in 0..count.min(MOST) {
             let field = fields.checked_add(index * 24)?;
             let name = self.data(word(field)?.checked_add(1)?)?;
             let at = u32::try_from(word(field.checked_add(16)?)?).ok()?;
             if name.starts_with(b"\x12InsecureSkipVerify") {
                 unchecked = Some(at);
+            } else if name.starts_with(&curve_mark) {
+                curves = Some(at);
             } else if name.starts_with(b"\x15VerifyPeerCertificate")
                 || name.starts_with(b"\x10VerifyConnection")
             {
@@ -601,6 +606,7 @@ impl<'a> Program<'a> {
             address,
             // As far as the instructions that are known here reach.
             unchecked: unchecked.filter(|at| (128..4096).contains(at))?,
+            curves,
             own_checks,
         })
     }
@@ -683,6 +689,50 @@ impl<'a> Program<'a> {
                 word >> 22 == 0x3e4
                     && word >> 5 & 31 == put.object
                     && own_checks.contains(&((word >> 10 & 0xfff) * 8))
+            }),
+        }
+    }
+
+    /// A wide store to a field of a Config that code outside the standard
+    /// library creates. Reading the choice itself requires value flow.
+    pub(super) fn sets_tls_groups(&self, app: impl Fn(&str) -> bool) -> Option<bool> {
+        let configs = self.configs();
+        let offsets: Vec<_> = configs.iter().filter_map(|config| config.curves).collect();
+        if offsets.is_empty() {
+            return None;
+        }
+        for (index, function) in self.functions.iter().enumerate() {
+            if !app(self.name(function.name)?) {
+                continue;
+            }
+            let (start, code) = self.code(index)?;
+            self.budget.spend(code.len() * (1 + offsets.len()))?;
+            let mut makes_config = false;
+            self.addresses(start, code, |_, target| {
+                makes_config |= configs.iter().any(|config| config.address == target);
+            });
+            if makes_config && offsets.iter().any(|&offset| self.writes_word(code, offset)) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn writes_word(&self, code: &[u8], offset: u32) -> bool {
+        match self.machine {
+            Machine::Amd64 => {
+                let offset = offset.to_le_bytes();
+                code.windows(7).any(|instruction| {
+                    instruction[0] & 0xf8 == 0x48
+                        && matches!(instruction[1], 0x89 | 0xc7)
+                        && instruction[2] & 0xc7 != 0x84
+                        && instruction[2] >> 6 == 2
+                        && instruction[3..] == offset
+                })
+            }
+            Machine::Arm64 => code.as_chunks::<4>().0.iter().any(|word| {
+                let word = u32::from_le_bytes(*word);
+                word >> 22 == 0x3e4 && (word >> 10 & 0xfff) * 8 == offset
             }),
         }
     }

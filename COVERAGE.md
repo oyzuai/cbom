@@ -27,7 +27,7 @@ the lists under the table say what is known to go wrong.
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
-| Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Go | TLS server with Go 1.27.5 build information | Yes | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
@@ -280,7 +280,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | **Started** |
+| Go | Programs, TLS defaults from build information | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
