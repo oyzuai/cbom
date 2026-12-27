@@ -13,6 +13,7 @@ const MAX_MORE_NAMES: usize = 100;
 const MAX_REASONS: usize = 8;
 const MAX_REASON_WIDTH: usize = 600;
 const OMISSION: &str = "... ( chars omitted) ...";
+const UNREAD_PREFIX: &str = "  Not read: ";
 
 const ALGORITHMS: &[(&str, &[&str])] = &[
     ("Hashes", &["hash", "xof"]),
@@ -58,7 +59,7 @@ impl Report {
         };
         self.line(&format!("{}: {state}", artifact.name), true);
         for part in parts.iter().take(MAX_REASONS).filter_map(Value::as_str) {
-            self.coverage("  Not read: ", part);
+            self.coverage(UNREAD_PREFIX, part);
         }
         if parts.len() > MAX_REASONS {
             self.line(
@@ -384,8 +385,11 @@ fn middle(line: &str, width: usize) -> Cow<'_, str> {
 
 /// The detector still has the path and reason separately at this point.
 pub(crate) fn coverage_path<'a>(path: &'a str, prefix: &str, reason: &str) -> Cow<'a, str> {
+    let before_path = prefix.len() + 2;
+    let one_line = COLUMNS.saturating_sub(UNREAD_PREFIX.len() + before_path);
     let room = MAX_REASON_WIDTH
-        .saturating_sub(prefix.len() + 2 + reason.chars().map(columns).sum::<usize>());
+        .saturating_sub(before_path + reason.chars().map(columns).sum::<usize>())
+        .min(one_line);
     let width = path.chars().map(columns).sum::<usize>();
     if width <= room {
         return path.into();

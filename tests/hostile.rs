@@ -4339,6 +4339,8 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
         "{said}"
     );
     let (coverage, rest) = said.split_once("TLS certificate check is off").unwrap();
+    assert!(coverage.lines().count() <= 3, "{said}");
+    let coverage = coverage.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(
         coverage.matches("Cython is not read yet").count(),
         1,
@@ -4354,7 +4356,7 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
         "{said}"
     );
     assert!(said.contains("Also there: SHA-384, SHA-512"), "{said}");
-    assert!(said.contains("chars omitted"), "{said}");
+    assert!(coverage.contains("chars omitted"), "{said}");
     assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
 }
