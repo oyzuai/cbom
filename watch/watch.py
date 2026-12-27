@@ -112,25 +112,39 @@ def measure(library, version, program, cache, before, decided):
     return result
 
 
-def work(arguments):
-    libraries, decided = load("libraries.toml"), decisions()
-    chosen = arguments.library or list(libraries)
-    todo, broken = [], 0
-    for library in chosen:
+def fresh(chosen, again=False):
+    """The releases to measure, as (library, version), and how many publishers can't be reached."""
+    libraries, todo, broken = load("libraries.toml"), [], 0
+    for library in chosen or libraries:
         settings = libraries[library]
         try:
-            versions = arguments.version or releases.listed(library, settings)
+            versions = releases.listed(library, settings)
         except Exception as error:  # A publisher that can't be reached must not hide the others.
             print(f"the releases of {library} could not be listed: {error}", file=sys.stderr)
             broken += 1
             continue
         for version in versions:
             before = read(state(library, version, settings))
-            if arguments.again or not before or before["version"] != version:
-                todo.append((library, version, before))
+            if again or not before or before["version"] != version:
+                todo.append((library, version))
+    return todo, broken
+
+
+def named(text):
+    """`go=1.27.5`, as (library, version)."""
+    library, _, version = text.partition("=")
+    if library not in stacks.ALL or not releases.VERSION.fullmatch(version):
+        raise argparse.ArgumentTypeError(f"{text!r} is no release")
+    return library, version
+
+
+def work(arguments):
+    libraries, decided = load("libraries.toml"), decisions()
+    todo, broken = (arguments.release, 0) if arguments.release else fresh(arguments.library, arguments.again)
 
     def one(task):
-        library, version, before = task
+        library, version = task
+        before = read(state(library, version, libraries[library]))
         try:
             return measure(library, version, arguments.reader, arguments.cache, before, decided.get(library, {}))
         except Exception as error:  # One that breaks must not hide the others.
@@ -180,13 +194,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["releases", "run", "report"])
     parser.add_argument("--library", action="append", choices=list(stacks.ALL))
-    parser.add_argument("--version", action="append", help="with one --library, these instead of the newest")
+    parser.add_argument("--release", action="append", type=named, metavar="LIBRARY=VERSION", help="these, and not what is new")
     parser.add_argument("--again", action="store_true", help="measures what was measured before too")
     parser.add_argument("--reader", type=Path, default=HERE.parent / "target/release/oyzu-cbom")
     parser.add_argument("--cache", type=Path, default=CACHE)
     arguments = parser.parse_args()
-    if arguments.version and len(arguments.library or []) != 1:
-        parser.error("--version needs one --library")
     if arguments.command == "releases":
         return show(load("libraries.toml"))
     if arguments.command == "report":
