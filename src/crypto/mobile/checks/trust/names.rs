@@ -52,6 +52,12 @@ pub(super) struct Names<'a> {
     has_types: bool,
     /// Where the block begins and ends that has the names of an `if`, `for` or `func`.
     head: Option<(u32, u32)>,
+    /// Where each name gets a value that isn't the one it is declared with.
+    changes: HashMap<&'a str, Vec<u32>>,
+    /// What can run more than once: loops, closures and functions.
+    repeated: Vec<(u32, u32)>,
+    /// Where the blocks begin that run once.
+    once: HashSet<u32>,
 }
 
 /// `None` is always too much work here.
@@ -68,6 +74,9 @@ impl<'a> Names<'a> {
             }],
             has_types: false,
             head: None,
+            changes: HashMap::new(),
+            repeated: Vec::new(),
+            once: HashSet::new(),
         };
         for at in within.0..within.1 {
             outline.budget.spend(4)?;
@@ -78,6 +87,10 @@ impl<'a> Names<'a> {
                 let close = outline.other(at);
                 let until = close;
                 names.blocks.push(Block { close, until });
+                let before = outline.keyword(at.saturating_sub(1));
+                if !names.once.contains(&at) && !matches!(before, "do" | "else" | "defer") {
+                    names.repeated.push((at, close));
+                }
             }
             names.look(outline, at, within.1)?;
         }
@@ -96,6 +109,14 @@ impl<'a> Names<'a> {
             self.head = None;
             let open = body_of(outline, at + 1, end)?;
             self.head = open.map(|open| (open, outline.other(open)));
+            match (word, self.head) {
+                ("if" | "catch", Some((open, _))) => drop(self.once.insert(open)),
+                ("while" | "for", Some((_, close))) => self.repeated.push((at, close)),
+                _ => {}
+            }
+        }
+        if word == "switch" {
+            self.once.extend(body_of(outline, at + 1, end)?);
         }
         if outline.kind(at) == Some(Kind::Word) {
             let name = outline.word(at);
@@ -104,12 +125,15 @@ impl<'a> Names<'a> {
                     let before = outline.keyword(at.saturating_sub(1));
                     if !matches!(before, "let" | "var" | "," | ".") {
                         self.assigned.insert(name);
+                        self.changes.entry(name).or_default().push(at);
                     }
                     true
                 }
-                false => {
-                    is_written(outline, at.saturating_sub(1)) || is_read(outline, (at, at + 1))
+                false if is_written(outline, at.saturating_sub(1)) => {
+                    self.changes.entry(name).or_default().push(at);
+                    true
                 }
+                false => is_read(outline, (at, at + 1)),
             };
             if !is_known {
                 self.odd.insert(name);
@@ -361,6 +385,27 @@ impl<'a> Names<'a> {
         Some(all.iter().rev().find(|one| one.is_seen(at)).copied())
     }
 
+    /// Whether the value that a name has at a place was surely given to it since it was
+    /// declared last. In a loop it can be of the round before, about another server.
+    pub fn is_fresh(&self, outline: &Outline, at: u32) -> Option<bool> {
+        let word = self.words.get(&at).map_or("", |(word, _)| word);
+        let Some(changes) = self.changes.get(word) else {
+            return Some(true);
+        };
+        let Some(declared) = self.declared(outline, at)? else {
+            return Some(false);
+        };
+        outline.budget.spend(changes.len() + self.repeated.len())?;
+        let around = self.repeated.iter().filter(|(from, to)| {
+            let within = *from..*to;
+            within.contains(&at) && !within.contains(&declared.at)
+        });
+        // They are within each other, so the first one has all others.
+        let around = around.min().copied().unwrap_or((at, at));
+        let is_before = |change: &u32| *change < at && !(around.0..around.1).contains(change);
+        Some(changes.iter().all(is_before))
+    }
+
     /// Whether a value is only names with points between them.
     pub fn is_path(&self, outline: &Outline, (from, to): (u32, u32)) -> Option<bool> {
         outline.budget.spend(to.saturating_sub(from) as usize)?;
@@ -547,8 +592,21 @@ const OURS: &[&str] = &["Bool", "CFError", "SecTrustResultType"];
 /// Whether a file has something of its own that is called like what asks the system.
 pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> {
     let mut types = HashSet::new();
+    let (mut anchors, mut takes_out) = (false, false);
     for at in 1..outline.count() {
         outline.budget.spend(1)?;
+        let word = outline.word(at);
+        if word == super::EXCEPTIONS {
+            return Some(true);
+        }
+        if word == super::ANCHORS {
+            anchors = true;
+            // `let set = SecTrustSetAnchorCertificates` is called by another name.
+            if !outline.is(at + 1, "(") || is_own_anchor(outline, at)? {
+                return Some(true);
+            }
+        }
+        takes_out |= super::TAKES_OUT.contains(&word);
         let is_type = matches!(
             outline.keyword(at - 1),
             "class" | "struct" | "enum" | "actor"
@@ -556,6 +614,9 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         if is_type && !is_brought(outline, at) {
             types.insert(outline.word(at));
         }
+    }
+    if anchors && takes_out {
+        return Some(true);
     }
     // The types that are open here, and where they end.
     let mut open: Vec<(u32, &str)> = Vec::new();
@@ -609,6 +670,23 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         }
     }
     Some(false)
+}
+
+/// Whether the certificates that a server is checked by come from the server:
+/// `SecTrustSetAnchorCertificates(trust, chain(of: trust))`.
+fn is_own_anchor(outline: &Outline, call: u32) -> Option<bool> {
+    let (open, close) = (call + 1, outline.other(call + 1));
+    outline.budget.spend((close - open) as usize)?;
+    let Some(comma) = (open..close).find(|at| outline.is(*at, ",")) else {
+        return Some(true);
+    };
+    let is_name = |at: &u32| outline.kind(*at) == Some(Kind::Word) && !outline.is(*at, "self");
+    let server: HashSet<_> = (open..comma)
+        .filter(is_name)
+        .map(|at| outline.word(at))
+        .collect();
+    let mut value = (comma + 1..close).filter(is_name);
+    Some(value.any(|at| server.contains(outline.word(at))))
 }
 
 /// `import struct Shop.Kind` declares nothing.

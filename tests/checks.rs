@@ -1481,6 +1481,99 @@ fn swift_that_gives_its_answer_back() {
 }
 
 #[test]
+fn swift_whose_answer_is_about_another_server() {
+    let ask = "SecTrustEvaluateWithError(t, nil)";
+    let take = "completionHandler(.useCredential, URLCredential(trust: t))";
+    let turn = format!("if ok {{ {take}; return }}\nok = {ask}");
+    let anchors = "SecTrustSetAnchorCertificates";
+    let server = "let t = challenge.protectionSpace.serverTrust!";
+    let is_ok = format!("if {ask} {{ {take} }}");
+    for (code, expected) in [
+        // What was said in the round before.
+        (
+            format!("var ok = false\nwhile let t = all.popLast() {{\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nfor i in 0..<2 {{\nlet t = all[i]\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nrepeat {{\nlet t = all[i]\n{turn}\n}} while a"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nall.forEach {{ x in\nlet t = x\n{turn}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var ok = false\nfor i in 0..<2 {{\nlet t = all[i]\nif i == 0 {{ ok = {ask} }}\nif ok {{ {take} }}\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var r = SecTrustResultType.invalid\nfor i in 0..<2 {{\nlet t = all[i]\nif r == .proceed {{ {take} }}\nSecTrustEvaluate(t, &r)\n}}"),
+            "maybe",
+        ),
+        (
+            format!("var c: URLCredential?\nfor i in 0..<2 {{\nlet t = all[i]\nif {ask} {{ completionHandler(.useCredential, c) }}\nc = URLCredential(trust: t)\n}}"),
+            "maybe",
+        ),
+        (
+            format!("for i in 0..<2 {{\nlet t = all[i]\nlet ok = {ask}\nif ok {{ {take} }}\n}}"),
+            "none",
+        ),
+        (
+            format!("{server}\nvar ok = false\nqueue.sync {{ ok = {ask} }}\nif ok {{ {take} }}"),
+            "none",
+        ),
+        // The server is checked by its own certificate.
+        (
+            format!("{server}\n{anchors}(t, [SecTrustGetCertificateAtIndex(t, 0)!] as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet mine = SecTrustCopyCertificateChain(t)!\n{anchors}(t, mine)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet mine = chain(challenge)\n{anchors}(t, mine)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nvar mine = [SecCertificate]()\nmine.append(chain(t))\n{anchors}(t, mine as CFArray)\n{is_ok}"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nprepare(t)\n{is_ok}\n}}\nfunc prepare(_ x: SecTrust) {{\n{anchors}(x, SecTrustCopyCertificateChain(x)!)"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nprepare(t)\n{is_ok}\n}}\nfunc prepare(_ x: SecTrust) {{\nSecTrustSetExceptions(x, SecTrustCopyExceptions(x))"),
+            "maybe",
+        ),
+        (
+            format!("{server}\nlet set = {anchors}\n_ = set(t, chain(t))\n{is_ok}"),
+            "maybe",
+        ),
+        // By one that the app brings along.
+        (
+            format!("{server}\nlet cert = SecCertificateCreateWithData(nil, data)!\n{anchors}(t, [cert] as CFArray)\n{is_ok}"),
+            "none",
+        ),
+        (
+            format!("{server}\n{anchors}(t, pins as CFArray)\n{is_ok}"),
+            "none",
+        ),
+    ] {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
+             {code}\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
 fn an_evaluator_of_alamofire_that_takes_all() {
     for (code, expected) in [
         ("throws {}", "off"),

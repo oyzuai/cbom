@@ -25,6 +25,13 @@ const WRITES: &[&str] = &["SecTrustEvaluate", "SecTrustGetTrustResult"];
 const WRITES_LATER: &str = "SecTrustEvaluateAsync";
 /// Has the system trust what it didn't.
 const EXCEPTIONS: &str = "SecTrustSetExceptions";
+/// Has the system trust what these certificates signed.
+const ANCHORS: &str = "SecTrustSetAnchorCertificates";
+/// Give the certificates of the server. As anchors, they have it trust itself.
+const TAKES_OUT: &[&str] = &[
+    "SecTrustCopyCertificateChain",
+    "SecTrustGetCertificateAtIndex",
+];
 
 /// What a name says about the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,7 +62,7 @@ pub(super) struct Trust<'o, 'a> {
     pub asks: bool,
     /// About which server, if it is always the same one.
     about: Option<Server<'a>>,
-    /// The system was told to trust what it didn't.
+    /// The system was told to trust what it didn't, maybe by the server's certificate.
     has_exceptions: bool,
 }
 
@@ -74,16 +81,23 @@ impl<'o, 'a> Trust<'o, 'a> {
         };
         let mut given = HashMap::new();
         let mut asked = Vec::new();
+        let mut anchors = Vec::new();
         for at in within.0..within.1 {
             outline.budget.spend(1)?;
             let word = outline.word(at);
             trust.has_exceptions |= word == EXCEPTIONS;
+            if word == ANCHORS && trust.is_call(at) {
+                anchors.push(at);
+            }
             if word.starts_with("SecTrust") && trust.is_call(at) {
                 trust.asks |= word.starts_with("SecTrustEvaluate");
                 if trust.answers(at, &mut given)? {
                     asked.push(at + 1);
                 }
             }
+        }
+        for call in anchors {
+            trust.has_exceptions |= !trust.is_known_anchor(call)?;
         }
         if !trust.asks || trust.has_exceptions {
             return Some(trust);
@@ -102,6 +116,43 @@ impl<'o, 'a> Trust<'o, 'a> {
             trust.says = trust.assigned(&given)?;
         }
         Some(trust)
+    }
+
+    /// Whether the certificates that a server is checked by surely aren't its own: no name
+    /// that they come from has anything to do with it.
+    fn is_known_anchor(&self, call: u32) -> Option<bool> {
+        let outline = self.outline;
+        let first = (call + 2, self.part_end(call + 2)?);
+        let mut server: HashSet<&str> = (first.0..first.1).map(|at| outline.word(at)).collect();
+        if let Some((_, path)) = self.server(first)? {
+            server.extend(path);
+        }
+        let is_name = |at: u32| outline.kind(at) == Some(Kind::Word) && !outline.is(at - 1, ".");
+        let mut open = vec![(first.1 + 1, outline.other(call + 1))];
+        let mut seen = HashSet::new();
+        while let Some((from, to)) = open.pop() {
+            for at in from..to {
+                outline.budget.spend(1)?;
+                if !is_name(at) || outline.is(at, "self") {
+                    continue;
+                }
+                if server.contains(outline.word(at)) {
+                    return Some(false);
+                }
+                outline.budget.spend(64)?;
+                let Some(declared) = self.names.declared(outline, at)? else {
+                    continue;
+                };
+                if !seen.insert(declared.at) {
+                    continue;
+                }
+                match declared.value {
+                    Some(value) if self.names.is_constant(outline.word(at)) => open.push(value),
+                    _ => return Some(false),
+                }
+            }
+        }
+        Some(true)
     }
 
     fn part_end(&self, from: u32) -> Option<u32> {
@@ -181,7 +232,9 @@ impl<'o, 'a> Trust<'o, 'a> {
             }
             _ => true,
         };
-        Some((is_written && self.names.is_seen(at)).then_some(says))
+        let is_told =
+            is_written && self.names.is_seen(at) && self.names.is_fresh(self.outline, at)?;
+        Some(is_told.then_some(says))
     }
 
     /// Whether what is at the first place is also there when the second one is: no
@@ -777,7 +830,7 @@ impl<'o, 'a> Trust<'o, 'a> {
                 && outline.kind(other) == Some(Kind::Word)
                 && !outline.is(other + 1, "=")
                 && !matches!(outline.word(other - 1), "." | "let" | "var");
-            if is_use && !self.is_safe(other, depth)? {
+            if is_use && !(self.is_safe(other, depth)? && self.names.is_fresh(outline, other)?) {
                 return Some(false);
             }
         }
