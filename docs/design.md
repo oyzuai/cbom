@@ -169,6 +169,9 @@ with all its meanings, and the class is reported as one where it is chosen.
   A name that depends on a `StringContext` library call
   or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
   reported as unread, including Clojure source shipped in a jar on its own.
+  Scala's `Source.fromURL` and process helpers, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are outside the address and command readers. A Scala
+  structural method lookup with a cryptographic name is reported as open.
 
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java

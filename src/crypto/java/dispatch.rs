@@ -505,9 +505,7 @@ impl<'a> Method<'a, '_> {
                 let Some(property) = text(selector) else {
                     return self.unknown_selector(self.owner(calls, receiver, OBJECT));
                 };
-                let Some((first, rest)) = property.split_at_checked(1) else {
-                    return None;
-                };
+                let (first, rest) = property.split_at_checked(1)?;
                 if !first.as_bytes()[0].is_ascii_alphabetic() {
                     return Some(Outcome::Other);
                 }
