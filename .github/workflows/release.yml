@@ -1,0 +1,129 @@
+name: Release
+
+# Builds the programs, tries each one on the system that it is for, and can put them into
+# a draft of a release. It only starts by hand. Publishing the draft is for an owner.
+# release/README.md has the steps.
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Make a draft of the release, if every try is good
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  build:
+    # Elsewhere the machines cost money.
+    if: github.event.repository.private != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Get what builds for every system
+        env:
+          ZIG: zig-x86_64-linux-0.17.1
+          DIGEST: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.17.1/$ZIG.tar.xz"
+          echo "$DIGEST  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$ZIG" >>"$GITHUB_PATH"
+          rustup toolchain install
+          cargo install --locked cargo-zigbuild@0.25.1
+      - run: release/build.sh "$RUNNER_TEMP/programs"
+      - name: Try the one for this machine, whose answers the others have to give too
+        run: release/try.sh "$RUNNER_TEMP/programs" x86_64-linux "$RUNNER_TEMP/expected"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: ${{ runner.temp }}/programs
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: expected
+          path: ${{ runner.temp }}/expected
+          if-no-files-found: error
+
+  try:
+    needs: build
+    if: github.event.repository.private != true
+    # Only the standard machines, which are free for a public repository.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: ubuntu-24.04, system: x86_64-linux }
+          - { machine: ubuntu-24.04-arm, system: aarch64-linux }
+          - { machine: macos-15-intel, system: x86_64-macos }
+          - { machine: macos-15, system: aarch64-macos }
+          - { machine: windows-2025, system: x86_64-windows }
+          - { machine: windows-11-arm, system: aarch64-windows }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: tried
+      - run: release/try.sh tried/programs "$SYSTEM" tried/expected ./
+        env:
+          SYSTEM: ${{ matrix.system }}
+      - name: Use it as an action
+        id: action
+        uses: ./
+        with:
+          program: ./oyzu-cbom
+          artifact: tests/corpus/built/planted.jar
+          source: tests/corpus/src/java
+      - run: |
+          echo "$ALGORITHMS kinds of cryptography"
+          [ "$ALGORITHMS" -gt 0 ] && [ -s cbom.cdx.json ] && [ -s cbom.sarif ]
+        env:
+          ALGORITHMS: ${{ steps.action.outputs.algorithms }}
+
+  draft:
+    needs: try
+    if: inputs.draft && github.ref == 'refs/heads/main' && github.event.repository.private != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The only job that may write. It runs nothing that was built, and nothing from the
+    # repository: it compares the programs with the list that was reviewed.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: action/release.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: programs
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(head -n 1 action/release.txt)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tail -n +2 action/release.txt | diff - programs/SHA256SUMS
+          (cd programs && sha256sum --check --strict SHA256SUMS)
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "oyzu-cbom $version" \
+            --notes "What it reads and what it doesn't yet is in [COVERAGE.md](https://github.com/$GH_REPO/blob/v$version/COVERAGE.md)." \
+            programs/oyzu-cbom-"$version"-*.tar.gz programs/oyzu-cbom-"$version"-*.zip programs/SHA256SUMS
