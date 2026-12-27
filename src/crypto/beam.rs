@@ -10,7 +10,7 @@ use self::{
     format::{literal_data, Arg, Bytes, Instruction, Line, Module, Target},
     terms::{Terms, Value},
 };
-use super::{name, Cryptography};
+use super::{material, name, Cryptography};
 use crate::{File, Look, SPENT};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +24,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
     let module = Module::read(file.bytes, file.budget)?;
     let data = literal_data(module.literal_chunk, file.budget)?;
     let mut terms = Terms::default();
+    if module.literal_chunk.is_some() {
+        // A key is one of the texts in the table, which is packed as a rule.
+        file.budget.spend(data.len()).ok_or(SPENT)?;
+        let texts = File {
+            bytes: &data,
+            ..*file
+        };
+        material::embedded(into, &texts, false);
+    }
     let literals = terms.literals(&data, file.budget)?;
     let mut registers = Registers::default();
     let mut code = Bytes(module.code);
@@ -63,6 +72,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 {
                     return Err(CODE.into());
                 }
+                // Code from elsewhere gets here too, so what is known ends.
+                file.budget.spend(registers.0.len()).ok_or(SPENT)?;
+                escape(&mut site, registers.0.values().copied(), &terms)?;
                 registers.clear();
             }
             2 => {
@@ -288,6 +300,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 // code. Discard values when their writes are not modeled here.
                 file.budget.spend(registers.0.len()).ok_or(SPENT)?;
                 escape(&mut site, registers.0.values().copied(), &terms)?;
+                let written = instruction.args.iter();
+                let written = written.chain(instruction.extra.iter().flatten());
+                let written = written.filter(|arg| arg.tag == 8);
+                escape(&mut site, written.map(|&arg| value(arg)), &terms)?;
                 registers.clear();
             }
         }
@@ -459,6 +475,9 @@ fn invoke<'a>(
                 0
             };
             escape(site, args.iter().copied().skip(skipped), terms)?;
+            if named(args, terms, site.file) {
+                site.missed(ESCAPED);
+            }
             site.call(target, get, terms)?;
         }
     }
@@ -490,6 +509,7 @@ fn invoke_mfa<'a>(
             if calls::possible(function, args.len()) {
                 site.missed(DYNAMIC);
             }
+            escape(site, args.iter().copied(), terms)?;
             Ok(Value::Unknown)
         }
         _ => {
@@ -497,6 +517,30 @@ fn invoke_mfa<'a>(
             Ok(Value::Unknown)
         }
     }
+}
+
+/// Whether a call is handed the module, the function and the arguments of another
+/// one that it makes, as those of `timer`, `rpc` and `proc_lib` are.
+fn named(args: &[Value<'_>], terms: &Terms<'_>, file: &File<'_>) -> bool {
+    args.windows(3).any(|args| {
+        let (Some(module), Some(function)) = (args[0].atom(), args[1].atom()) else {
+            return false;
+        };
+        let arities = match args[2] {
+            Value::Integer(_) => return false,
+            list => match terms.list(list, 255, file.budget) {
+                Some(values) => values.len()..=values.len(),
+                None => 0..=7,
+            },
+        };
+        arities.into_iter().any(|arity| {
+            calls::makes(Target {
+                module,
+                function,
+                arity,
+            })
+        })
+    })
 }
 
 /// A fun that is handed in is told where it is made, so not knowing which one it is
@@ -516,11 +560,10 @@ fn invoke_fun<'a>(
         Value::Remote(target) if target.arity == args.len() => {
             invoke(site, target, args, terms, depth)
         }
-        Value::Local => {
+        _ => {
             escape(site, args.iter().copied(), terms)?;
             Ok(Value::Unknown)
         }
-        _ => Ok(Value::Unknown),
     }
 }
 

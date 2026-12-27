@@ -34,12 +34,31 @@ pub(in crate::crypto) fn release_manifest(extension: &str, bytes: &[u8]) -> bool
         return false;
     };
     let start = start.trim_ascii_start();
+    // An application can come with settings, and those can be about TLS.
+    if extension == "app" && has_settings(prefix) {
+        return false;
+    }
     let rest = match extension {
         "app" => start.strip_prefix(mark(&APPLICATION).as_slice()),
         "rel" => start.strip_prefix(mark(&RELEASE).as_slice()),
         _ => None,
     };
     rest.is_some_and(|rest| rest.trim_ascii_start().starts_with(b","))
+}
+
+/// Whether `{env, [..]}` of an application, however it is spaced, has anything in it.
+fn has_settings(bytes: &[u8]) -> bool {
+    static ENV: [u8; 3] = turned(b"env");
+    let env = mark(&ENV);
+    bytes.windows(env.len()).enumerate().any(|(at, word)| {
+        word == env
+            && bytes[..at].trim_ascii_end().ends_with(b"{")
+            && !bytes[at + env.len()..]
+                .trim_ascii_start()
+                .strip_prefix(b",")
+                .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"["))
+                .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"]"))
+    })
 }
 
 pub(in crate::crypto) fn release_boot(bytes: &[u8]) -> bool {
@@ -187,7 +206,7 @@ impl Instruction {
                     return Err(BAD);
                 }
                 budget.spend(extra_count).ok_or(SPENT)?;
-                if matches!(opcode, 164 | 171 | 172) {
+                if matches!(opcode, 154 | 155 | 164 | 171 | 172 | 181) {
                     if extra_count > MAX_ROWS {
                         return Err("has too many BEAM operands to follow");
                     }

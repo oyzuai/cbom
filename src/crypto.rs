@@ -651,6 +651,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "erlang",
             "native",
             "webassembly",
             "rust",

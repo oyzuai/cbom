@@ -48,6 +48,7 @@ enum Call {
     Pbkdf2(usize),
     PublicKey,
     Tls,
+    Ssh,
     Httpc,
     Scheme,
     Web(usize),
@@ -59,6 +60,15 @@ enum Call {
 
 pub(super) fn relevant(target: Target<'_>) -> bool {
     meaning(target).is_some()
+}
+
+/// Whether a call is known to use cryptography, and not only its module.
+pub(super) fn makes(target: Target<'_>) -> bool {
+    match meaning(target) {
+        Some(Call::PublicKey) => public_key_operation(target.function, target.arity),
+        Some(Call::Unknown) | None => false,
+        Some(_) => true,
+    }
 }
 
 pub(super) fn fun_hint(hint: &str) -> bool {
@@ -87,6 +97,7 @@ pub(super) fn possible(function: &str, arity: usize) -> bool {
     // the same entries. The catchall for a known module is not a method.
     for key in keys!(
         b"ssl",
+        b"ssh",
         b"httpc",
         b"Elixir.Mint.HTTP",
         b"Elixir.Finch",
@@ -164,10 +175,28 @@ fn meaning(target: Target<'_>) -> Option<Call> {
     if at!(module, b"public_key") {
         return Some(Call::PublicKey);
     }
+    // These are part of the VM, and older than the module for cryptography.
+    if at!(module, b"erlang")
+        && match arity {
+            0 => at!(function, b"md5_init"),
+            1 => at!(function, b"md5", b"md5_final"),
+            2 => at!(function, b"md5_update"),
+            _ => false,
+        }
+    {
+        return Some(Call::Plain("MD5", "digest"));
+    }
+    if at!(module, b"ssh")
+        && ((1..=4).contains(&arity) && at!(function, b"connect", b"daemon")
+            || (1..=3).contains(&arity) && at!(function, b"shell"))
+    {
+        return Some(Call::Ssh);
+    }
     if at!(module, b"ssl")
         && ((arity == 2 && at!(function, b"listen"))
             || (2..=4).contains(&arity) && at!(function, b"connect")
-            || (1..=3).contains(&arity) && at!(function, b"handshake", b"ssl_accept"))
+            || (1..=3).contains(&arity) && at!(function, b"handshake", b"ssl_accept")
+            || (2..=3).contains(&arity) && at!(function, b"handshake_continue"))
     {
         return Some(Call::Tls);
     }
@@ -584,7 +613,12 @@ impl Site<'_, '_, '_> {
             }
             Call::PublicKey => self.public_key(target, args, terms, &place),
             Call::Tls => {
-                let options = if at!(target.function, b"handshake", b"ssl_accept") {
+                let options = if at!(
+                    target.function,
+                    b"handshake",
+                    b"ssl_accept",
+                    b"handshake_continue"
+                ) {
                     match args(1) {
                         _ if target.arity == 1 => Value::Nil,
                         Value::Integer(_) if target.arity == 2 => Value::Nil,
@@ -603,6 +637,9 @@ impl Site<'_, '_, '_> {
                     }
                 };
                 self.tls(options, terms, place);
+            }
+            Call::Ssh => {
+                self.into.found(algorithms::ssh(), None, place);
             }
             Call::Httpc => {
                 let request = args(usize::from(target.arity >= 4));
@@ -914,10 +951,8 @@ fn cipher(kind: &str) -> Option<algorithms::Algorithm> {
         ("ChaCha20-Poly1305", None)
     } else if at!(kind, b"chacha20") {
         ("ChaCha20", None)
-    } else if at!(kind, b"des_ede3_cbc", b"des3_cbc") {
-        ("3DES-CBC", None)
-    } else if at!(kind, b"des_cbc") {
-        ("DES-CBC", None)
+    } else if let Some(algorithm) = older_cipher(kind) {
+        return Some(algorithm);
     } else if at!(kind, b"rc4") {
         ("RC4", None)
     } else {
@@ -951,6 +986,43 @@ fn cipher(kind: &str) -> Option<algorithms::Algorithm> {
         (name, size)
     };
     algorithms::named(name).map(|algorithm| algorithm.with(bits))
+}
+
+/// Ciphers of `crypto` other than AES, whose names end in the mode.
+fn older_cipher(kind: &str) -> Option<algorithms::Algorithm> {
+    let (cipher, mode) = kind.rsplit_once('_')?;
+    let name = if at!(cipher, b"des_ede3", b"des3") {
+        "3DES"
+    } else if at!(cipher, b"des") {
+        "DES"
+    } else if at!(cipher, b"blowfish") {
+        "Blowfish"
+    } else if at!(cipher, b"rc2") {
+        "RC2"
+    } else if at!(cipher, b"sm4") {
+        "SM4"
+    } else {
+        return None;
+    };
+    // Some say how many bits come back, and `des3_cbf` is a slip of OTP's own.
+    let mode = if at!(mode, b"cbc") {
+        "cbc"
+    } else if at!(mode, b"cfb", b"cfb8", b"cfb64", b"cfb128", b"cbf") {
+        "cfb"
+    } else if at!(mode, b"ecb") {
+        "ecb"
+    } else if at!(mode, b"ofb", b"ofb64", b"ofb128") {
+        "ofb"
+    } else if at!(mode, b"ctr") {
+        "ctr"
+    } else if at!(mode, b"gcm") {
+        "gcm"
+    } else if at!(mode, b"ccm") {
+        "ccm"
+    } else {
+        return None;
+    };
+    algorithms::named(name).map(|algorithm| algorithm.in_mode(mode))
 }
 
 fn signature(kind: &str, options: Value<'_>, terms: &Terms<'_>) -> Option<algorithms::Algorithm> {
@@ -995,9 +1067,28 @@ fn signature(kind: &str, options: Value<'_>, terms: &Terms<'_>) -> Option<algori
     } else if at!(kind, b"dss") {
         "DSA"
     } else {
-        return None;
+        return post_quantum(kind);
     };
     algorithms::named(name)
+}
+
+/// The names of OTP 28 for keys that a quantum computer doesn't break.
+fn post_quantum(kind: &str) -> Option<algorithms::Algorithm> {
+    algorithms::named(if at!(kind, b"mldsa44") {
+        "ML-DSA-44"
+    } else if at!(kind, b"mldsa65") {
+        "ML-DSA-65"
+    } else if at!(kind, b"mldsa87") {
+        "ML-DSA-87"
+    } else if at!(kind, b"mlkem512") {
+        "ML-KEM-512"
+    } else if at!(kind, b"mlkem768") {
+        "ML-KEM-768"
+    } else if at!(kind, b"mlkem1024") {
+        "ML-KEM-1024"
+    } else {
+        return None;
+    })
 }
 
 fn key(kind: &str, parameter: Value<'_>, terms: &Terms<'_>) -> Option<algorithms::Algorithm> {
@@ -1026,6 +1117,6 @@ fn key(kind: &str, parameter: Value<'_>, terms: &Terms<'_>) -> Option<algorithms
     } else if at!(kind, b"dh") {
         algorithms::named("DH")
     } else {
-        None
+        post_quantum(kind)
     }
 }

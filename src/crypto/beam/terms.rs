@@ -196,6 +196,7 @@ impl<'a> Terms<'a> {
 
     fn etf(&mut self, bytes: &mut Bytes<'a>, budget: &Budget, depth: usize) -> Option<Value<'a>> {
         if depth == 32 {
+            self.limited = true;
             return None;
         }
         budget.spend(1)?;
