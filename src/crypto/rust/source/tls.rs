@@ -35,6 +35,8 @@ enum Target {
     MailParameters,
     MailTls,
     Redis,
+    /// What makes a Redis client in one step, or says where the server is.
+    RedisServer,
     Mqtt,
     MqttTransport,
 }
@@ -124,6 +126,11 @@ fn target(path: &str) -> Option<(Target, Option<&str>)> {
                 && is!(ty, b"Client", b"ClusterClient", b"ClusterClientBuilder")
             {
                 Redis
+            } else if is!(krate, b"redis")
+                && (prefix.is_empty() && is!(ty, b"ConnectionInfo", b"ConnectionAddr")
+                    || is!(prefix, b"sentinel") && is!(ty, b"SentinelClient"))
+            {
+                RedisServer
             } else if is!(krate, b"rumqttc") && (prefix.is_empty() || is!(prefix, b"v5")) {
                 if is!(ty, b"Transport") {
                     MqttTransport
@@ -197,8 +204,9 @@ fn action(role: Target, member: &str) -> Option<Action> {
         MailParameters if is!(word, b"dangerous_accept_invalid_hostnames") => {
             Toggle(Checks::HostnameOff)
         }
-        Redis if is!(word, b"open", b"new", b"builder") => Address,
+        Redis if is!(word, b"open", b"new", b"builder", b"build_with_tls") => Address,
         Redis if is!(word, b"danger_accept_invalid_hostnames") => Toggle(Checks::HostnameOff),
+        RedisServer if is!(word, b"build", b"from_str", b"TcpTls") => Address,
         Mqtt if is!(word, b"parse_url") => Address,
         Mqtt if is!(word, b"set_transport") => Mode,
         MqttTransport
@@ -280,8 +288,10 @@ fn address(role: Target, bytes: &[u8]) -> Result<Option<Checks>, &'static str> {
     match role {
         Target::Tonic if is!(scheme, b"https", b"http") => secure(is!(scheme, b"https")),
         Target::WebSocket if is!(scheme, b"wss", b"ws") => secure(is!(scheme, b"wss")),
-        Target::Redis if is!(scheme, b"redis", b"redis+unix", b"unix") => Ok(None),
-        Target::Redis if is!(scheme, b"rediss") => {
+        Target::Redis | Target::RedisServer if is!(scheme, b"redis", b"redis+unix", b"unix") => {
+            Ok(None)
+        }
+        Target::Redis | Target::RedisServer if is!(scheme, b"rediss") => {
             let fragment = split(bytes, b'#').map(|(_, fragment)| fragment);
             Ok(Some(
                 if fragment.is_some_and(|text| is!(text, b"insecure")) {
@@ -298,12 +308,7 @@ fn address(role: Target, bytes: &[u8]) -> Result<Option<Checks>, &'static str> {
             }
             let hyphen = bytes!(b"ssl-mode");
             let plain = bytes!(b"sslmode");
-            let keys: &[&[u8]] = if is!(scheme, b"postgres", b"postgresql") {
-                &[&hyphen, &plain]
-            } else {
-                &[&hyphen]
-            };
-            let value = parameter(bytes, keys);
+            let value = parameter(bytes, &[&hyphen, &plain]);
             ssl_mode(&value.unwrap_or(b"prefer").to_ascii_lowercase())
         }
         Target::Mail if is!(scheme, b"smtp", b"smtps") => {
@@ -576,19 +581,42 @@ impl Libraries {
 }
 
 struct Scope<'a> {
+    start: usize,
     end: usize,
+    /// The body of a function sees no variables from around it.
+    is_function: bool,
     names: types::Names<'a>,
     initializers: HashMap<&'a str, usize>,
 }
 
 impl<'a> Scope<'a> {
-    fn new(end: usize, names: types::Names<'a>) -> Self {
+    fn new(start: usize, end: usize, names: types::Names<'a>) -> Self {
         Self {
+            start,
             end,
+            is_function: false,
             names,
             initializers: HashMap::new(),
         }
     }
+}
+
+/// The scope that a variable is from.
+fn bound<'s, 'a>(
+    source: &Source,
+    scopes: &'s [Scope<'a>],
+    word: &str,
+) -> Result<Option<&'s Scope<'a>>, &'static str> {
+    source.budget.spend(scopes.len()).ok_or(SPENT)?;
+    for scope in scopes.iter().rev() {
+        if scope.names.contains_key(word) {
+            return Ok(Some(scope));
+        }
+        if scope.is_function {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 fn binding<'a>(
@@ -596,13 +624,90 @@ fn binding<'a>(
     scopes: &[Scope<'a>],
     word: &str,
 ) -> Result<Option<Ty<'a>>, &'static str> {
-    source.budget.spend(scopes.len()).ok_or(SPENT)?;
-    Ok(scopes
-        .iter()
-        .rev()
-        .find_map(|scope| scope.names.get(word))
-        .copied()
-        .flatten())
+    Ok(bound(source, scopes, word)?.and_then(|scope| scope.names[word]))
+}
+
+/// The variables of a pattern that hide one that is known: nothing says their type.
+fn hidden<'a>(
+    source: &Source<'a>,
+    scopes: &[Scope<'a>],
+    pattern: std::ops::Range<usize>,
+) -> Result<types::Names<'a>, &'static str> {
+    let mut names = types::Names::new();
+    for at in pattern {
+        source.budget.spend(1).ok_or(SPENT)?;
+        if let Some(Kind::Word(word)) = source.kind(at) {
+            if bound(source, scopes, word)?.is_some() {
+                names.insert(word, None);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The type of an expression that is a variable, a field or a method's answer.
+fn variable<'a>(
+    source: &Source<'a>,
+    types: &Types<'a>,
+    scopes: &[Scope<'a>],
+    start: usize,
+) -> Result<Option<Ty<'a>>, &'static str> {
+    let Some(Kind::Word(word)) = source.kind(start) else {
+        return Ok(None);
+    };
+    let mut ty = binding(source, scopes, word)?;
+    let mut at = start + 1;
+    while let (Some(Kind::Sign(b'.')), Some(Kind::Word(member)), _) = source.next(at) {
+        if ty.is_none() || member == "await" {
+            break;
+        }
+        source.budget.spend(1).ok_or(SPENT)?;
+        let open = arguments(source, at + 2);
+        if source.kind(open) == Some(Kind::Sign(b'(')) {
+            let Some(close) = source.close(open) else {
+                return Ok(None);
+            };
+            ty = match ty {
+                Some(Ty::Local(owner)) => types.returned(Some(owner), member),
+                library => library,
+            };
+            at = close + 1;
+        } else {
+            ty = types.field(ty, member);
+            at += 2;
+        }
+    }
+    Ok(ty.filter(|ty| matches!(ty, Ty::Library(_)) || types::is_end(source, at)))
+}
+
+/// Where the pattern of an arm begins, whose arrow is here.
+fn arm(source: &Source, arrow: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = arrow;
+    while at > arrow.saturating_sub(MAX_INSIDE) {
+        if source.budget.spend(1).is_none() {
+            break;
+        }
+        match source.kind(at - 1) {
+            Some(Kind::Sign(b')' | b']')) => depth += 1,
+            // Of the pattern, and not of the arm before it.
+            Some(Kind::Sign(b'}'))
+                if depth > 0
+                    || matches!(
+                        source.kind(at),
+                        Some(Kind::Sign(b'=' | b'|') | Kind::Word("if"))
+                    ) =>
+            {
+                depth += 1;
+            }
+            Some(Kind::Sign(b'(' | b'[' | b'{')) if depth > 0 => depth -= 1,
+            Some(Kind::Sign(b'(' | b'[' | b'{' | b'}' | b';')) | None => break,
+            Some(Kind::Sign(b',')) if depth == 0 => break,
+            _ => {}
+        }
+        at -= 1;
+    }
+    at
 }
 
 fn converted_address<'a>(
@@ -623,17 +728,29 @@ fn converted_address<'a>(
                 )
             )
         {
-            source.budget.spend(scopes.len()).ok_or(SPENT)?;
-            let origin = scopes
-                .iter()
-                .rev()
-                .find(|scope| scope.names.contains_key(word))
+            let origin = bound(source, scopes, word)?
                 .and_then(|scope| scope.initializers.get(word))
                 .ok_or(ADDRESS)?;
             return literal(source, *origin, 0);
         }
     }
     literal(source, start, 0)
+}
+
+/// Whether an initializer turns something into the type that is written before it.
+fn converts(source: &Source, start: usize) -> Result<bool, &'static str> {
+    let end = source.until(start, |kind| kind == Kind::Sign(b';'));
+    source
+        .budget
+        .spend(end.saturating_sub(start))
+        .ok_or(SPENT)?;
+    Ok((start..end).any(|at| {
+        matches!(
+            source.next(at),
+            (Some(Kind::Sign(b'.')), Some(Kind::Word(word)), _)
+                if is!(word.as_bytes(), b"parse", b"into", b"try_into")
+        )
+    }))
 }
 
 fn receiver<'a>(
@@ -736,7 +853,7 @@ pub(super) fn read(
         }
         Ok(())
     };
-    let mut scopes = vec![Scope::new(source.tokens.len(), types::Names::new())];
+    let mut scopes = vec![Scope::new(0, source.tokens.len(), types::Names::new())];
     let mut chains = HashMap::new();
     let mut closure_inputs = HashMap::new();
     let mut at = 0;
@@ -749,10 +866,50 @@ pub(super) fn read(
         let after = source.kind(at + 1);
         match kind {
             Kind::Sign(b'{') => {
-                scopes.push(Scope::new(
-                    types.braces[at],
-                    types.bodies.remove(&at).unwrap_or_default(),
-                ));
+                let body = types.bodies.remove(&at);
+                let is_function = body.is_some();
+                let mut scope = Scope::new(at, types.braces[at], body.unwrap_or_default());
+                scope.is_function = is_function;
+                scopes.push(scope);
+            }
+            Kind::Sign(b'=') if after == Some(Kind::Sign(b'>')) => {
+                let names = hidden(source, &scopes, arm(source, at)..at)?;
+                if !names.is_empty() {
+                    let end = types::closure_end(source, &types.braces, at + 2);
+                    scopes.push(Scope::new(at, end, names));
+                }
+            }
+            Kind::Word("let")
+                if !matches!(
+                    source.next(at + 1 + usize::from(after == Some(Kind::Word("mut")))),
+                    (Some(Kind::Word(_)), Some(Kind::Sign(b':' | b'=' | b';')), _)
+                ) =>
+            {
+                let equal = source.until(at, |kind| kind == Kind::Sign(b'='));
+                let names = hidden(source, &scopes, at + 1..equal)?;
+                if !names.is_empty() {
+                    if matches!(prev, Some(Kind::Word("if" | "while") | Kind::Sign(b'&'))) {
+                        let body = source.until(equal, |kind| kind == Kind::Sign(b'{'));
+                        let end = types.braces.get(body).copied().unwrap_or(body);
+                        scopes.push(Scope::new(at, end, names));
+                    } else {
+                        let scope = scopes.last_mut().expect("file scope");
+                        scope.names.extend(names);
+                    }
+                }
+            }
+            Kind::Word("for") => {
+                let of = source.until(at, |kind| {
+                    matches!(kind, Kind::Word("in") | Kind::Sign(b'{' | b';'))
+                });
+                if source.kind(of) == Some(Kind::Word("in")) {
+                    let names = hidden(source, &scopes, at + 1..of)?;
+                    if !names.is_empty() {
+                        let body = source.until(of, |kind| kind == Kind::Sign(b'{'));
+                        let end = types.braces.get(body).copied().unwrap_or(body);
+                        scopes.push(Scope::new(at, end, names));
+                    }
+                }
             }
             Kind::Sign(b'|')
                 if matches!(
@@ -762,13 +919,14 @@ pub(super) fn read(
             {
                 let close = source.until(at + 1, |kind| kind == Kind::Sign(b'|'));
                 if source.kind(close) == Some(Kind::Sign(b'|')) {
-                    let mut names = types.names(source, at + 1, close)?;
+                    let mut names = hidden(source, &scopes, at + 1..close)?;
+                    names.extend(types.names(source, at + 1, close)?);
                     if let Some((parameter, ty)) = closure_inputs.remove(&at) {
                         names.insert(parameter, Some(ty));
                     }
                     if !names.is_empty() {
                         let end = types::closure_end(source, &types.braces, close + 1);
-                        scopes.push(Scope::new(end, names));
+                        scopes.push(Scope::new(at, end, names));
                     }
                 }
             }
@@ -785,8 +943,9 @@ pub(super) fn read(
             {
                 if let Some(written) = source.written(at + 2) {
                     if let Some(inside) = written.inside.first() {
-                        if let Some(Ty::Library(role @ (Target::Tonic | Target::Sqlx))) =
-                            types.ty(source, inside.start)?
+                        if let Some(Ty::Library(
+                            role @ (Target::Tonic | Target::Sqlx | Target::RedisServer),
+                        )) = types.ty(source, inside.start)?
                         {
                             report(
                                 at,
@@ -820,20 +979,29 @@ pub(super) fn read(
                     let initializer =
                         (source.kind(equal) == Some(Kind::Sign(b'='))).then_some(equal + 1);
                     if let Some(start) = initializer {
-                        if ty == Some(Ty::Library(Target::Tonic))
-                            && types.initializer(source, start)?.is_none()
-                        {
-                            report(
-                                start,
-                                "Endpoint",
-                                converted_address(source, &scopes, start)
-                                    .and_then(|text| address(Target::Tonic, text)),
-                            )?;
+                        let role = match ty {
+                            Some(Ty::Library(role @ Target::Tonic)) => Some((role, "Endpoint")),
+                            Some(Ty::Library(role @ (Target::Sqlx | Target::RedisServer)))
+                                if converts(source, start)? =>
+                            {
+                                Some((role, "parse"))
+                            }
+                            _ => None,
+                        };
+                        if let Some((role, member)) = role {
+                            if types.initializer(source, start)?.is_none() {
+                                report(
+                                    start,
+                                    member,
+                                    converted_address(source, &scopes, start)
+                                        .and_then(|text| address(role, text)),
+                                )?;
+                            }
                         }
                         if ty.is_none() {
                             ty = types.initializer(source, start)?;
-                            if let (None, Some(Kind::Word(value))) = (ty, source.kind(start)) {
-                                ty = binding(source, &scopes, value)?;
+                            if ty.is_none() {
+                                ty = variable(source, &types, &scopes, start)?;
                             }
                         }
                     }
@@ -923,20 +1091,26 @@ pub(super) fn read(
                             }
                         }
                     }
-                    file.budget.spend(scopes.len()).ok_or(SPENT)?;
-                    let shadowed = prev != Some(Kind::Path)
-                        && (types.shadows(source, at, word)?
-                            || after != Some(Kind::Path)
-                                && scopes
-                                    .iter()
-                                    .rev()
-                                    .any(|scope| scope.names.contains_key(word)));
+                    let hides = match bound(source, &scopes, word)? {
+                        // A name that is brought in further inside hides the variable.
+                        Some(scope) if after != Some(Kind::Path) => {
+                            let imports = source.imports.get(word).map_or(&[][..], Vec::as_slice);
+                            file.budget.spend(imports.len()).ok_or(SPENT)?;
+                            !imports.iter().any(|import| {
+                                import.around.contains(&at) && import.around.start >= scope.start
+                            })
+                        }
+                        _ => false,
+                    };
+                    let shadowed =
+                        prev != Some(Kind::Path) && (types.shadows(source, at, word)? || hides);
                     if !shadowed {
                         if let Some((path, end)) = library_path(source, at)? {
                             let call = target(&path).or_else(|| {
                                 let (owner, member) = path.rsplit_once("::")?;
-                                (types.generated(owner) && is!(member.as_bytes(), b"connect"))
-                                    .then_some((Target::Tonic, Some(member)))
+                                (types.generated(source, owner)
+                                    && is!(member.as_bytes(), b"connect"))
+                                .then_some((Target::Tonic, Some(member)))
                             });
                             match call {
                                 Some((role, Some(member))) => {

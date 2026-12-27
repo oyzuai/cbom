@@ -1232,7 +1232,8 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                     && first != "rand")
     });
     connections(into, file, &source, &tokens.constants, &tokens.lines)?;
-    tls::read(into, file, &source)?;
+    // What is found besides stays, also when this takes too long.
+    let tls = tls::read(into, file, &source);
     let includes = tokens.includes.then_some(INCLUDES);
     let hands_on = hands_on.then_some(HANDS_ON);
     for why in [hands_on, includes, source.open].into_iter().flatten() {
@@ -1261,7 +1262,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if !found.is_empty() {
         into.rust.uses.push((file.path.to_owned(), found));
     }
-    Ok(())
+    tls
 }
 
 /// Crates that bring TLS themselves, and use it if an address says so.

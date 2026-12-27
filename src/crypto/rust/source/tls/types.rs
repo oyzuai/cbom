@@ -97,9 +97,11 @@ impl<'a> Types<'a> {
                             ty = part + 1;
                         }
                     }
-                    if let (Some(Kind::Sign(b'{')), Some(Ty::Local(owner))) =
-                        (source.kind(body), types.ty(source, ty)?)
-                    {
+                    if source.kind(body) == Some(Kind::Sign(b'{')) {
+                        let owner = match types.ty(source, ty)? {
+                            Some(Ty::Local(owner)) => Some(owner),
+                            _ => None,
+                        };
                         owners.push((types.braces[body], body, owner));
                     }
                 }
@@ -125,7 +127,7 @@ impl<'a> Types<'a> {
                     let owner = owners
                         .last()
                         .filter(|&&(_, body, _)| body < at)
-                        .map(|&(_, _, owner)| owner);
+                        .and_then(|&(_, _, owner)| owner);
                     let returns = if matches!(
                         source.next(first),
                         (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
@@ -150,12 +152,21 @@ impl<'a> Types<'a> {
                     let body = body(source, first);
                     if source.kind(body) == Some(Kind::Sign(b'{')) {
                         let mut names = types.names(source, open + 1, close)?;
+                        for ty in names.values_mut() {
+                            // A type parameter hides a type of the same name.
+                            source.budget.spend(open - at).ok_or(SPENT)?;
+                            if let Some(Ty::Local(word)) = *ty {
+                                if (at + 2..open)
+                                    .any(|at| source.kind(at) == Some(Kind::Word(word)))
+                                {
+                                    *ty = None;
+                                }
+                            }
+                        }
                         if let Some(owner) = owner {
                             names.insert("self", Some(Ty::Local(owner)));
                         }
-                        if !names.is_empty() {
-                            types.bodies.insert(body, names);
-                        }
+                        types.bodies.insert(body, names);
                     }
                 }
                 _ => {}
@@ -191,11 +202,17 @@ impl<'a> Types<'a> {
         self.fields.get(&(owner, field)).copied().flatten()
     }
 
-    pub(super) fn generated(&self, path: &str) -> bool {
+    pub(super) fn generated(&self, source: &Source, path: &str) -> bool {
         let Some((prefix, ty)) = path.rsplit_once("::") else {
             return false;
         };
-        if self.locals.contains_key(ty) {
+        // Only a type that the file itself has in that module is its own.
+        let module = prefix.rsplit("::").next();
+        if self.locals.get(ty).is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                matches!(super::before(source, block.start), Some(Kind::Word(word)) if Some(word) == module)
+            })
+        }) {
             return false;
         }
         let client = ty.as_bytes().ends_with(&bytes!(b"Client"))
@@ -253,7 +270,7 @@ impl<'a> Types<'a> {
             if let Some((role, None)) = target(&path) {
                 return Ok(Some(Ty::Library(role)));
             }
-            if self.generated(&path) {
+            if self.generated(source, &path) {
                 return Ok(Some(Ty::Library(Target::Tonic)));
             }
         }
@@ -321,9 +338,29 @@ impl<'a> Types<'a> {
         source: &Source<'a>,
         at: usize,
     ) -> Result<Option<Ty<'a>>, &'static str> {
+        let ty = self.beginning(source, at)?;
+        // What follows, such as another call, can have any type.
+        if matches!(ty, Some(Ty::Local(_))) {
+            let mut end = source.written(at).map_or(at + 1, |written| written.end);
+            end = match source.kind(end) {
+                Some(Kind::Sign(b'(')) => source.close(end).map_or(end, |close| close + 1),
+                Some(Kind::Sign(b'{')) => self.braces[end] + 1,
+                _ => end,
+            };
+            if !is_end(source, end) {
+                return Ok(None);
+            }
+        }
+        Ok(ty)
+    }
+
+    /// The type of the first name or call of an expression.
+    fn beginning(&self, source: &Source<'a>, at: usize) -> Result<Option<Ty<'a>>, &'static str> {
         if let (Some(Kind::Word(word)), Some(Kind::Sign(b'(')), _) = source.next(at) {
-            if let Some(ty) = self.returned(None, word) {
-                return Ok(Some(ty));
+            if !source.imports.contains_key(word) {
+                if let Some(ty) = self.returned(None, word) {
+                    return Ok(Some(ty));
+                }
             }
         }
         let written = source.written(at);
@@ -369,6 +406,21 @@ fn skip_angles(source: &Source, at: usize) -> usize {
         return source.close(at).map_or(at, |end| end + 1);
     }
     at
+}
+
+/// Whether an expression ends here, with or without `.await` and `?`.
+pub(super) fn is_end(source: &Source, mut at: usize) -> bool {
+    if matches!(
+        source.next(at),
+        (Some(Kind::Sign(b'.')), Some(Kind::Word("await")), _)
+    ) {
+        at += 2;
+    }
+    at += usize::from(source.kind(at) == Some(Kind::Sign(b'?')));
+    matches!(
+        source.kind(at),
+        Some(Kind::Sign(b';' | b')' | b',' | b'}')) | None
+    )
 }
 
 fn body(source: &Source, at: usize) -> usize {
