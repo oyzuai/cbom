@@ -11,19 +11,19 @@ use oyzu_cbom::{
 use serde_json::Value;
 
 fn report(files: &[(&str, &[u8])], source: bool) -> Value {
+    let bytes = made::zip(files);
+    scan(&bytes, "example.zip", source)
+}
+
+fn scan(bytes: &[u8], name: &str, source: bool) -> Value {
     let mut detector = if source {
         Cryptography::of_source([])
     } else {
         Cryptography::new([])
     };
-    let answer = walk::bytes(
-        &made::zip(files),
-        "example.zip",
-        &mut [&mut detector],
-        Limits::default(),
-    );
+    let answer = walk::bytes(bytes, name, &mut [&mut detector], Limits::default());
     bill(&[Artifact {
-        name: "example.zip",
+        name,
         sha256: None,
         is_source: source,
         answer: &answer,
@@ -139,4 +139,52 @@ fn a_range_in_a_declaration_is_not_a_package_url_version() {
     );
     let library = libraries(&output).next().unwrap();
     assert!(library["purl"].is_null());
+}
+
+#[test]
+fn the_go_linkers_module_version_is_used() {
+    let output = scan(
+        include_bytes!("corpus/built/go-linux-amd64.zst"),
+        "go-linux-amd64.zst",
+        false,
+    );
+    let library = libraries(&output)
+        .find(|component| component["name"] == "golang.org/x/crypto")
+        .expect("Go module");
+    assert_eq!(library["purl"], "pkg:golang/golang.org/x/crypto@v0.62.0");
+    let edge = dependency(&output, &library["bom-ref"]);
+    let provides = edge["provides"].as_array().unwrap();
+    assert!(provides.contains(&Value::from("crypto:algorithm:bcrypt")));
+    assert!(!provides.contains(&Value::from("crypto:algorithm:md5")));
+}
+
+#[test]
+fn a_known_call_without_an_algorithm_is_still_a_use() {
+    let manifest = (
+        "package.json",
+        &br#"{"dependencies":{"tweetnacl":"1.0.3","crypto-js":"4.2.0"}}"#[..],
+    );
+    let code = ("index.js", &b"require('tweetnacl').randomBytes(32)"[..]);
+    let output = report(&[manifest, code], true);
+    let names: Vec<_> = libraries(&output)
+        .map(|one| one["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["crypto-js"]);
+}
+
+#[test]
+fn a_known_call_can_name_a_library_without_guessing_a_version() {
+    let output = report(
+        &[("index.js", b"require('crypto-js').SHA256('message')")],
+        false,
+    );
+    let library = libraries(&output)
+        .find(|one| one["name"] == "crypto-js")
+        .unwrap();
+    assert!(library["version"].is_null());
+    assert!(library["purl"].is_null());
+    assert_eq!(
+        dependency(&output, &library["bom-ref"])["provides"],
+        serde_json::json!(["crypto:algorithm:sha-256"])
+    );
 }
