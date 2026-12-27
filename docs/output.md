@@ -1,7 +1,39 @@
 # Reading the output
 
-oyzu-cbom writes CycloneDX 1.7 by default, and SARIF 2.1.0 with `--format sarif`. This page
-explains what it adds to them.
+When standard output is a terminal, `oyzu-cbom scan ARTIFACT` shows a short text report.
+Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a file,
+or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
+`--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
+
+## Reading the text report
+
+For each artifact, the first line says how much was read. Each reason that kept
+parts from being read appears once with its count. A TLS certificate or host name
+check that is off comes next. Algorithms are grouped by kind. The evidence describes
+the first listed place, and the count includes every place the detector recorded.
+Protocols, certificate end dates and key kinds follow. A private key is listed by
+its kind alone.
+
+The report shows up to eight unread reasons and five findings per kind. Long lines
+and lists show how much was omitted. Names are escaped for a plain 80-column
+display. Windows consoles use plain text. Set `NO_COLOR` to disable styling in
+other terminals.
+
+This example scans a shell script containing one hash command. The script is only read.
+
+```sh
+printf '#!/bin/sh\nsha256sum input.txt\n' > demo.sh
+NO_COLOR=1 oyzu-cbom scan --format text demo.sh
+```
+
+```text
+demo.sh: read completely
+Hashes
+  SHA-256 | used by its own code | 1 place
+    First: demo.sh:2
+
+For the full CycloneDX document, run the scan with --format cyclonedx.
+```
 
 ## How sure a finding is
 
@@ -42,11 +74,11 @@ that their own builds and registries know them by.
 
 ## What wasn't read
 
-Finding nothing in a file that wasn't read must never look like finding nothing. So what
-can't be read is said each time, on standard error and in the document. The exceptions we
-know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the
-artifact is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and
-each part that wasn't read is a property `oyzu-cbom:not-read`.
+Finding nothing in a file that wasn't read must never look like finding nothing. Unread
+parts appear first in the text report, and on standard error when writing a document.
+The exceptions we know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the artifact
+is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and each
+part that wasn't read is a property `oyzu-cbom:not-read`.
 
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.

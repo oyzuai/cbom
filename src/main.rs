@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, printable, sarif,
+    join, printable, sarif, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -17,23 +17,30 @@ use std::{
 struct Options {
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
-    sarif: bool,
+    format: Option<Format>,
     output: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    CycloneDx,
+    Sarif,
+    Text,
 }
 
 fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif|text] [--output FILE] [ARTIFACT...]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
 the checkout that the artifact was built from, and what is in the source and
-doesn't ship. Without an artifact, the source is read by itself. The answer goes
-to standard output, and what could not be read is listed in it and on standard
-error. Having read nothing is an answer too and not a failure, so the program
-ends with 0 then as well."
+doesn't ship. Without an artifact, the source is read by itself. With no format
+or output file specified, a terminal gets text and redirected output gets
+CycloneDX. With a document format, unread parts also go to standard error.
+Having read nothing is an answer too, so the program ends with 0 then as well."
     )
 }
 
@@ -42,7 +49,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
         paths: Vec::new(),
         source: None,
-        sarif: false,
+        format: None,
         output: None,
     };
     let mut arguments = std::env::args_os().skip(1);
@@ -64,11 +71,12 @@ fn options() -> Result<Option<Options>, String> {
             Some("--help" | "-h") => return Ok(None),
             Some("--format") => {
                 let format = arguments.next();
-                options.sarif = match format.as_deref().and_then(|format| format.to_str()) {
-                    Some("cyclonedx") => false,
-                    Some("sarif") => true,
-                    _ => return Err("--format takes cyclonedx or sarif".to_owned()),
-                };
+                options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
+                    Some("cyclonedx") => Format::CycloneDx,
+                    Some("sarif") => Format::Sarif,
+                    Some("text") => Format::Text,
+                    _ => return Err("--format takes cyclonedx, sarif, or text".to_owned()),
+                });
             }
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
@@ -117,10 +125,17 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<(), String> {
+    let mut stdout = io::stdout();
+    let terminal = options.output.is_none() && stdout.is_terminal();
+    let format = options.format.unwrap_or(if terminal {
+        Format::Text
+    } else {
+        Format::CycloneDx
+    });
     // A file that breaks a detector is reported as not read, like any other.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let scanned = scan(options);
+    let scanned = scan(options, format);
     std::panic::set_hook(usual);
     let scanned = scanned?;
     let artifacts: Vec<_> = scanned
@@ -132,25 +147,37 @@ fn run(options: &Options) -> Result<(), String> {
             is_source: scanned.is_source,
         })
         .collect();
-    let out = if options.sarif {
-        let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-        sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
-    } else {
-        cyclonedx::bill(&artifacts)
+    let bytes = match format {
+        Format::Text => {
+            // Windows consoles do not all interpret ANSI styling.
+            let colour = terminal
+                && !cfg!(windows)
+                && std::env::var_os("NO_COLOR").is_none()
+                && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+            text::report(&artifacts, colour).into_bytes()
+        }
+        _ => {
+            let document = if format == Format::Sarif {
+                let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
+                sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
+            } else {
+                cyclonedx::bill(&artifacts)
+            };
+            let mut bytes =
+                serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+            bytes.push(b'\n');
+            bytes
+        }
     };
-    let mut text = serde_json::to_vec_pretty(&out).map_err(|error| error.to_string())?;
-    text.push(b'\n');
     match &options.output {
         Some(file) => {
-            std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
+            std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", file.display()))
         }
-        None => io::stdout()
-            .write_all(&text)
-            .map_err(|error| error.to_string()),
+        None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
     }
 }
 
-fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
+fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
     let mut scanned: Vec<Scanned> = Vec::new();
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
@@ -175,7 +202,9 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
         }
-        summary(&name, &answer);
+        if format != Format::Text {
+            summary(&name, &answer);
+        }
         scanned.push(Scanned {
             is_source,
             path: from_here(&path),

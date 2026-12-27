@@ -225,12 +225,12 @@ fn text_distinguishes_dependency_calls_from_presence() {
     let text = stdout(
         demo.scan(&["--format", "text"])
             .arg(corpus.join("node-shipped.tar.gz"))
-            .arg(corpus.join("libown.a"))
+            .arg(corpus.join("own.dll"))
             .output()
             .unwrap(),
     );
-    let (node, native) = text.split_once("\nlibown.a:").unwrap();
+    let (node, assembly) = text.split_once("\nown.dll:").unwrap();
     assert!(node.contains("used by a dependency"), "{node}");
-    assert!(native.contains("only there"), "{native}");
-    assert!(native.find("Hashes\n").unwrap() < native.find("Ciphers\n").unwrap());
+    assert!(assembly.contains("only there"), "{assembly}");
+    assert!(assembly.find("Hashes\n").unwrap() < assembly.find("Ciphers\n").unwrap());
 }
