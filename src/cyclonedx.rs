@@ -6,7 +6,7 @@
 
 use crate::{
     contents::{around, sha256},
-    crypto::MAX_OCCURRENCES,
+    crypto::{security_levels, MAX_OCCURRENCES},
     image::Layers,
     TOOL,
 };
@@ -274,6 +274,8 @@ fn reference_of(finding: &Value) -> String {
 }
 
 fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
+    use crate::crypto::chrome_p256 as chrome;
+
     let first = uses[0].2;
     let all = |key: &str| -> BTreeSet<&str> {
         let lists = uses
@@ -368,7 +370,13 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if !functions.is_empty() {
                 algorithm.insert("cryptoFunctions".to_owned(), json!(functions));
             }
-            json!({"assetType": "algorithm", "algorithmProperties": algorithm})
+            let mut crypto = json!({"assetType": "algorithm", "algorithmProperties": algorithm});
+            let details = security_levels::of(first);
+            if let Some(oid) = details.oid {
+                crypto["oid"] = json!(oid);
+            }
+            details.write_levels(&mut crypto["algorithmProperties"]);
+            crypto
         }
     };
     let mut occurrences = Vec::new();
@@ -408,9 +416,21 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
         }
     }
+    let mut roles = all("chrome_p256_plan");
+    if roles.contains(chrome::ISSUED) {
+        roles.remove(chrome::MAY_BE_ISSUED);
+    }
+    if !roles.is_empty() {
+        properties.extend(roles.iter().map(|role| property(chrome::RULE, role)));
+        properties.push(property("chrome-p256-plan-date", chrome::DATE));
+        properties.push(property("chrome-p256-plan-note", chrome::PLAN));
+    }
     let mut out = json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
         "cryptoProperties": crypto, "evidence": {"occurrences": occurrences},
         "properties": properties});
+    if !roles.is_empty() {
+        out["externalReferences"] = json!([{"type": "documentation", "url": chrome::SOURCE}]);
+    }
     // CycloneDX's word for what a program doesn't have when it runs.
     if ships.iter().eq(["not-found"].iter()) {
         out["scope"] = json!("excluded");

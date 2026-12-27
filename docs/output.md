@@ -1,7 +1,51 @@
 # Reading the output
 
-oyzu-cbom writes CycloneDX 1.7 by default, and SARIF 2.1.0 with `--format sarif`. This page
-explains what it adds to them.
+When standard output is a terminal, `oyzu-cbom scan ARTIFACT` shows a short text report.
+Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a file,
+or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
+`--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
+
+## Reading the text report
+
+For each artifact, the first line says how much was read. Each reason that kept
+parts from being read appears once with its count. Reasons and notes wrap with a
+hanging indent. For a long entry the path is shortened first, with a limit of 600
+display characters per reason or note. A TLS certificate or host name check that
+is off comes next.
+
+Algorithms are grouped by kind. Calls in the artifact's own code or its dependencies,
+and choices in settings, come first. Within each group, MD2, MD4, MD5, SHA-1, DES,
+3DES, RC2, RC4, ECB modes, and RSA and DSA below 2048 bits appear before the other
+names. Ties are ordered by name. The evidence describes the first listed place,
+and the count includes every place the detector recorded.
+
+Protocols show the versions the artifact names. Certificates show their end dates
+and locations. Keys show their kinds and locations. A scan with `--source` also
+lists findings with source places that the comparison could not find in what ships.
+
+The report gives details for up to five findings per kind and lists up to 100 more
+names for algorithms, protocols, and keys. Long lines and lists show how much was
+omitted. Names are escaped for an 80-column display. Windows consoles use plain
+text. Set `NO_COLOR` to disable styling in other terminals.
+
+This example scans a shell script containing one hash command. The script is only read.
+
+```sh
+printf '#!/bin/sh\nsha256sum input.txt\n' > demo.sh
+NO_COLOR=1 oyzu-cbom scan --format text demo.sh
+```
+
+```text
+demo.sh: read completely
+Hashes
+  SHA-256 | used by its own code | 1 place
+    First: demo.sh:2
+
+For the full CycloneDX document, run the scan with --format cyclonedx.
+```
+
+A scan of a script that uses more than five hashes continues the section with a
+line such as `Also there: SHA-384, SHA-512`.
 
 ## How sure a finding is
 
@@ -40,13 +84,106 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Chrome's P-256 plan
+
+Chrome plans to stop trusting ECDSA P-256 CA keys on March 15, 2027, in chains that end
+in the Chrome Root Store. Locally trusted private CAs are outside the plan.
+
+CycloneDX puts `oyzu-cbom:chrome-p256-plan` on each relevant certificate component.
+It also gives the date in `oyzu-cbom:chrome-p256-plan-date` and links to Google's post,
+read December 27, 2026. A certificate can have more than one role.
+
+| Value | What the scan found |
+| --- | --- |
+| `authority` | A CA certificate with a P-256 public key. |
+| `issued-by-authority` | An issuer with a P-256 key matched by its name and key identifier in the scanned artifact. |
+| `may-be-issued-by-authority` | There is no matching P-256 issuer key. The ECDSA signature is short enough for P-256. It could also be from secp256k1, brainpoolP256 or a smaller curve. |
+| `server-key` | A possible TLS server certificate with a P-256 key. This corresponds to Google's separate server-key migration advice. |
+
+SARIF uses the `chrome-p256-plan` rule at level `note`. Each file gets one note with
+counts by role. Cross-signed copies of the same CA key count once in a file.
+Extended key usage restricted to code signing, email, or another purpose is left out.
+
+The scan cannot tell whether a chain ends in the Chrome Root Store, which certificate
+a server sends, or whether a file is used. [Chrome's March 2027 plan](chrome-p256.md)
+shows how to run the scan.
+
+## Algorithm strength and identifiers
+
+CycloneDX puts published strengths in `algorithmProperties` and a matching object
+identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
+`properties`. Results still have level `note`.
+
+`classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
+For AES it describes key search against the underlying cipher. The field is absent
+when the needed size or a published value is unavailable. For example, a DSA or
+finite-field DH modulus alone does not specify the subgroup size used in NIST's table.
+An explicitly configured FFDHE group identifies the full parameter set. Its level
+uses the upper end of NIST's supported range. RSA uses NIST's estimates for the
+identified modulus. [NIST SP 800-56A Rev. 3, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3)
+and [NIST SP 800-56B Rev. 2, Table 2](https://doi.org/10.6028/NIST.SP.800-56Br2).
+
+DES has a 56-bit key. Triple DES has no classical level with either keying option.
+Both options are below the first NIST quantum category.
+[FIPS 46-3, §3 and p. 16](https://csrc.nist.gov/CSRC/media/Publications/fips/46/3/archive/1999-10-25/documents/fips46-3.pdf) and
+[NIST SP 800-57 Part 1, Tables 2 and 3](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
+
+`nistQuantumSecurityLevel` is the published NIST category or reference level. RSA,
+DSA, finite-field DH and elliptic-curve algorithms get `0` even if the size is
+unknown. A published bound below the AES-128 key-search benchmark also gets `0`.
+SHA-1, for example, has a quantum level of `0` and its classical level is absent
+because NIST gives an upper bound for collisions. A post-quantum family name alone
+leaves the category open when the standard assigns it by parameter set.
+[NIST call for proposals, §4.A.5](https://csrc.nist.gov/CSRC/media/Projects/Post-Quantum-Cryptography/documents/call-for-proposals-final-dec-2016.pdf)
+and [FIPS 202, Table 4](https://doi.org/10.6028/NIST.FIPS.202).
+
+Some findings have no published value at the precision shown.
+
+| Finding | Why a level is absent |
+| --- | --- |
+| 3DES | It encrypts blocks of 64 bits. The published strength holds only for a limited number of blocks under one key, which the finding lacks. The quantum level is `0`. [NIST SP 800-67 Rev. 2, §3.3](https://doi.org/10.6028/NIST.SP.800-67r2). |
+| RC2 | The finding lacks the effective key length. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 2268, §2](https://www.rfc-editor.org/rfc/rfc2268.html#section-2) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
+| RC4 | The generic finding gives no comparable strength in bits. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 7465, §1](https://www.rfc-editor.org/rfc/rfc7465.html#section-1) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
+| SHAKE128 or SHAKE256 | Collision strength depends on the requested output length, which the finding lacks. [FIPS 202, Table 4](https://doi.org/10.6028/NIST.FIPS.202). |
+| BLAKE2b or BLAKE2s without a digest size | The registered variants have different strengths. A finding of BLAKE2b-256, for example, has a classical level of 128 and its own OID. [RFC 7693, §4](https://www.rfc-editor.org/rfc/rfc7693.html#section-4). |
+| ChaCha20 | The RFC gives a classical strength of 256 bits. It assigns no NIST quantum category. [RFC 8439, §4](https://www.rfc-editor.org/rfc/rfc8439.html#section-4). |
+
+An OID is written when the finding selects the registered variant. AES-GCM without
+a key size and AES-CFB with an unspecified feedback width have no OID.
+A named EC domain parameter can have a curve OID. For an
+ECDSA finding, the curve alone does not identify a signature scheme with its hash.
+These fields record published facts about the finding. They leave the choice of
+algorithms to the reader.
+[NIST algorithm registry](https://csrc.nist.gov/projects/computer-security-objects-register/algorithm-registration),
+[SEC 2, §A.2](https://www.secg.org/sec2-v2.pdf), [RFC 5480, §2](https://www.rfc-editor.org/rfc/rfc5480.html#section-2).
+
+For example, these are the `cryptoProperties` of an AES-128-GCM finding.
+
+```json
+{
+  "assetType": "algorithm",
+  "algorithmProperties": {
+    "algorithmFamily": "AES",
+    "primitive": "ae",
+    "parameterSetIdentifier": "128",
+    "mode": "gcm",
+    "classicalSecurityLevel": 128,
+    "nistQuantumSecurityLevel": 1
+  },
+  "oid": "2.16.840.1.101.3.4.1.6"
+}
+```
+
+The CycloneDX serial number includes the published levels and OIDs. A different
+value changes the serial number used by BOM-Link.
+
 ## What wasn't read
 
-Finding nothing in a file that wasn't read must never look like finding nothing. So what
-can't be read is said each time, on standard error and in the document. The exceptions we
-know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the
-artifact is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and
-each part that wasn't read is a property `oyzu-cbom:not-read`.
+Finding nothing in a file that wasn't read must never look like finding nothing. Unread
+parts appear first in the text report, and on standard error when writing a document.
+The exceptions we know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the artifact
+is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and each
+part that wasn't read is a property `oyzu-cbom:not-read`.
 
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.

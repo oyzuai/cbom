@@ -5,14 +5,17 @@
 use super::{Names, Sym};
 use std::collections::HashMap;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Folder {
     around: u32,
     depth: u32,
     name: Sym,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Folders {
     all: Vec<Folder>,
+    #[serde(with = "crate::wire::pairs")]
     inner: HashMap<(u32, Sym), u32>,
     /// The folders that the last path went through. The next one is mostly near.
     last: Vec<u32>,
@@ -33,6 +36,36 @@ impl Folders {
             inner: HashMap::new(),
             last: Vec::new(),
         }
+    }
+
+    pub(super) fn absorb(&mut self, other: Self, symbol: impl Fn(Sym) -> Sym) -> Vec<u32> {
+        let Self {
+            all,
+            inner: _,
+            last,
+        } = other;
+        let mut folders = vec![0];
+        for Folder {
+            around,
+            depth,
+            name,
+        } in all.into_iter().skip(1)
+        {
+            let around = folders[around as usize];
+            let name = symbol(name);
+            let next = self.all.len() as u32;
+            let known = *self.inner.entry((around, name)).or_insert(next);
+            if known == next {
+                self.all.push(Folder {
+                    around,
+                    depth,
+                    name,
+                });
+            }
+            folders.push(known);
+        }
+        self.last = last.into_iter().map(|at| folders[at as usize]).collect();
+        folders
     }
 
     /// The number of the last of these, and how many of them are new.
