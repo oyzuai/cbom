@@ -142,7 +142,7 @@
   {
     "name": "dotnet",
     "runs": 5000,
-    "reads": ["crypto/dotnet"],
+    "reads": ["crypto/dotnet", "crypto/library_meanings"],
     "names": ["A.dll", "a.exe", "app.config", "A.deps.json", "A.runtimeconfig.json"],
     "source": ["A.cs", "A.csproj", "A.vb"],
     "seeds": ["tests/corpus/built/*.dll", "tests/corpus/built/*.exe",
