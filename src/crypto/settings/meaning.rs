@@ -633,6 +633,8 @@ impl Reader<'_, '_> {
             "curvepreferences",
             "tlsgroups",
             "sslgroups",
+            "tlseecdhautocurves",
+            "tlsffdheautogroups",
         ]) || one.tls && (low.ends_with("curves") || low == "groups")
         {
             self.groups(one);
@@ -728,23 +730,7 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
-        self.tls(shown, line);
-        for word in value.split([':', ',', ' ', '/']) {
-            // Newer ones mark what may be missing, and what to send first.
-            let word = word.trim_start_matches(['?', '*']);
-            if word.is_empty() || word.starts_with('-') {
-                continue;
-            }
-            match names::group(word) {
-                Some(group) => {
-                    self.tls(shown, line).set_groups.insert(group);
-                }
-                None if matches!(&*word.to_ascii_lowercase(), "auto" | "default") => {
-                    self.missed(shown, line, LEFT);
-                }
-                None => self.missed(shown, line, reason(word)),
-            }
-        }
+        super::tls_groups::offers(self, value, shown, line);
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`

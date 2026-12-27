@@ -323,6 +323,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     .map(|word| property("version-allowed", word)),
             );
             let (groups, suites) = (all("groups"), all("suites"));
+            if first["groups_usage"] == "allowed" {
+                properties.extend(groups.iter().map(|group| property("group-allowed", group)));
+            }
             let mut listed: Vec<_> = suites.iter().map(|name| json!({"name": name})).collect();
             if !groups.is_empty() {
                 listed.push(json!({"tlsGroups": groups}));

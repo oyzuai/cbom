@@ -7,6 +7,7 @@
 mod apache;
 mod batch;
 mod bicep;
+mod caddy;
 mod chef;
 mod docker;
 mod dotnet;
@@ -27,6 +28,7 @@ mod sql;
 mod suites;
 mod template;
 mod terraform;
+mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
@@ -52,6 +54,9 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    Stunnel,
+    Postfix,
+    Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
@@ -74,6 +79,7 @@ pub(super) enum Format {
     Vault,
     /// `name=value` in lines, as Java has them.
     Properties,
+    JvmOptions,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -171,6 +177,21 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
+    }
+    if name.starts_with("stunnel") && name.ends_with(".conf") {
+        return Some(Format::Stunnel);
+    }
+    if name == "main.cf" {
+        return Some(Format::Postfix);
+    }
+    if name == "caddyfile" || name.ends_with(".caddyfile") {
+        return Some(Format::Caddy);
+    }
+    if name == "jvm.options"
+        || name.ends_with(".vmoptions")
+        || path.contains("jvm.options.d/") && name.ends_with(".options")
+    {
+        return Some(Format::JvmOptions);
     }
     if name.starts_with(".env") {
         return Some(Format::Env);
@@ -530,6 +551,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::Stunnel => lines::stunnel(reader, &text),
+        Format::Postfix => lines::postfix(reader, &text),
+        Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
         Format::Toml => toml::read(reader, &text),
@@ -545,6 +569,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
+        Format::JvmOptions => java::vm_options(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),

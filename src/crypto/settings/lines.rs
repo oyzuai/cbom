@@ -290,6 +290,141 @@ const COMMANDS: &[&str] = &[
     "signaturealgorithms",
 ];
 
+/// A TLS directive in a file whose reader already knows its program.
+pub(super) fn tls_setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32) {
+    let value = variables(value);
+    reader.setting(&Setting {
+        name,
+        shown,
+        value: &value,
+        line,
+        tls: true,
+        named: false,
+        kind: "",
+        beside: &alone,
+    });
+}
+
+pub(super) fn stunnel(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none()
+        || text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
+    {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    for (line, row) in (1..).zip(text.lines()) {
+        let row = row.trim();
+        if row.is_empty()
+            || row.starts_with([';', '#'])
+            || row.starts_with('[') && row.ends_with(']')
+        {
+            continue;
+        }
+        let Some((name, value)) = row.split_once('=') else {
+            if names_any(row) {
+                reader.missed("", line, OTHER_SETTINGS);
+            }
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        let known = low(name);
+        match known.as_str() {
+            "curves" | "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin"
+            | "sslversionmax" => {
+                tls_setting(reader, name, name, value, line);
+            }
+            "config" => match value.split_once(':') {
+                Some((command, value)) if COMMANDS.contains(&low(command).as_str()) => {
+                    tls_setting(reader, command.trim(), name, value.trim(), line);
+                }
+                _ => reader.missed(name, line, UNKNOWN),
+            },
+            "include" => reader.includes(&variables(value), line),
+            "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
+            _ if names_any(name) => reader.missed(name, line, UNKNOWN),
+            _ => {}
+        }
+    }
+}
+
+/// Postfix continues an assignment on lines that start with a space or tab.
+pub(super) fn postfix(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let mut assignment = None;
+    let mut value = String::new();
+    for (line, row) in (1..).zip(text.lines()) {
+        let part = row.trim();
+        if part.is_empty() || part.starts_with('#') {
+            continue;
+        }
+        if row.starts_with([' ', '\t']) && assignment.is_some() {
+            value.push(' ');
+            value.push_str(part);
+            continue;
+        }
+        if let Some((name, line)) = assignment.take() {
+            postfix_setting(reader, name, &value, line);
+        }
+        value.clear();
+        if let Some((name, part)) = part.split_once('=') {
+            assignment = Some((name.trim(), line));
+            value.push_str(part.trim());
+        } else if names_any(part) {
+            reader.missed("", line, OTHER_SETTINGS);
+        }
+    }
+    if let Some((name, line)) = assignment {
+        postfix_setting(reader, name, &value, line);
+    }
+}
+
+fn postfix_setting(reader: &mut Reader, name: &str, value: &str, line: u32) {
+    match name {
+        "tls_eecdh_auto_curves"
+        | "tls_eecdh_strong_curve"
+        | "tls_eecdh_ultra_curve"
+        | "tls_ffdhe_auto_groups" => {
+            if value.is_empty() {
+                reader.missed(name, line, super::meaning::LEFT);
+            } else {
+                tls_setting(reader, "groups", name, value, line);
+            }
+        }
+        "tls_high_cipherlist"
+        | "tls_medium_cipherlist"
+        | "tls_low_cipherlist"
+        | "tls_export_cipherlist"
+        | "tls_null_cipherlist" => {
+            tls_setting(reader, name, name, value, line);
+        }
+        _ if ["smtp_tls_", "smtpd_tls_", "lmtp_tls_"]
+            .iter()
+            .any(|start| {
+                name.strip_prefix(start)
+                    .is_some_and(|rest| matches!(rest, "ciphers" | "mandatory_ciphers"))
+            }) =>
+        {
+            reader.missed(name, line, super::meaning::LEFT);
+        }
+        _ if ["smtp_tls_", "smtpd_tls_", "lmtp_tls_"]
+            .iter()
+            .any(|start| {
+                name.strip_prefix(start)
+                    .is_some_and(|rest| matches!(rest, "protocols" | "mandatory_protocols"))
+            }) =>
+        {
+            if value.contains(['!', '>', '<']) {
+                reader.missed(name, line, UNKNOWN);
+            } else {
+                tls_setting(reader, "protocols", name, value, line);
+            }
+        }
+        _ if names_any(name) || names_any(value) => reader.missed(name, line, UNKNOWN),
+        _ => {}
+    }
+}
+
 /// `[section]` and `name = value`, as OpenSSL and MySQL write them.
 pub(super) fn openssl(reader: &mut Reader, text: &str) {
     let rows = joined(text);
@@ -348,7 +483,7 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
 }
 
 /// The value without what is said about it behind a `#`.
-fn uncommented(value: &str) -> &str {
+pub(super) fn uncommented(value: &str) -> &str {
     let mut before = ' ';
     let end = value.char_indices().find(|(_, letter)| {
         let begins = *letter == '#' && matches!(before, ' ' | '\t');

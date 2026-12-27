@@ -262,6 +262,9 @@ impl Finding {
         }
         if !groups.is_empty() {
             out["groups_from"] = json!(from);
+            if from == "config" {
+                out["groups_usage"] = json!("allowed");
+            }
         }
         self.places.render(&mut out, named);
         out

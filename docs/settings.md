@@ -15,10 +15,11 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
+| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the `tls` block in a Caddyfile |
 | OpenSSL and MySQL | `.cnf` |
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
-| Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
+| Java | `.properties`, `java.security`, VM options files and arguments, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
@@ -86,6 +87,35 @@ A list of cipher suites is taken apart: each finding of TLS has the suites, and 
 algorithms in them are findings of their own at the same place. Such a finding has the
 evidence `config`. A command that a script runs, such as `openssl enc -aes-256-cbc`,
 is the script's `own-call`.
+
+## Allowed TLS groups and suites
+
+The TLS finding lists the configured groups as allowed. Each named group also
+has its own algorithm finding with configuration evidence. These settings say
+what can be offered for negotiation. The list's order and the outcome of any
+handshake are outside the file. The IANA code points are 256–260 for the five
+`ffdhe` groups, 4587 for `SecP256r1MLKEM768`, 4588 for `X25519MLKEM768`,
+and 4589 for `SecP384r1MLKEM1024`. The reader accepts these in decimal or hex.
+See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8).
+
+- nginx `ssl_ecdh_curve` and `ssl_conf_command`, Apache `SSLOpenSSLConfCmd`,
+  OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
+  settings use the same group and cipher-suite interpretation.
+- Envoy's `ecdh_curves` and `cipher_suites` are typed lists. Caddy's `tls` block
+  has `curves`, `ciphers` and `protocols`. Other cryptography in a Caddyfile is
+  reported when its setting names it. The reader does not expand Caddyfile imports.
+- stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
+  commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
+  there gets a reason. Postfix reads its explicit group lists, cipher lists and
+  plain protocol lists. Cipher grades and protocol expressions get a reason.
+- Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
+  properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
+  `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
+  identify conditional options. The result includes their choices without deciding
+  which Java version runs.
+
+Unknown names get a reason at the directive. A removed group does not count as an
+offer. A default group list is left to the software that supplies it.
 
 ## What isn't known
 

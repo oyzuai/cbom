@@ -144,6 +144,7 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
             .find(|finding| finding["name"] == "TLS")
             .unwrap_or_else(|| panic!("{file}: {answer}"));
         assert_eq!(tls["groups_from"], "config", "{file}: {answer}");
+        assert_eq!(tls["groups_usage"], "allowed", "{file}: {answer}");
         assert!(
             tls["groups"].as_array().unwrap().contains(&json!(group)),
             "{file}: {answer}"
