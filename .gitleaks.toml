@@ -1,0 +1,8 @@
+# The rule for anything that looks like a key takes the names of algorithms for one. It is
+# off where those are listed. The rules for keys of a known kind stay on everywhere.
+[extend]
+useDefault = true
+
+[[allowlists]]
+targetRules = ["generic-api-key"]
+paths = ['''^(knowledge|src/crypto|tests|watch/measured)/''']

@@ -1,0 +1,4 @@
+rules:
+  # Asks for `$/` in place of `./`, which actionlint doesn't know yet.
+  self-repository:
+    disable: true

@@ -1,0 +1,30 @@
+# What is checked before a change is merged
+
+Everything here runs by itself for every pull request, on GitHub's own machines. No job
+that runs the code of a pull request has a secret or may write to the repository, and it
+leaves no cache behind for others.
+
+| Check | What stops a merge | To run it yourself |
+| --- | --- | --- |
+| Rust, scripts | A test, a lint or the format fails | `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check` |
+| Dependencies and licences | Any known vulnerability, a licence not in [deny.toml](../deny.toml), a source other than crates.io | `cargo deny check` |
+| Secrets | A key or password anywhere in the history | `gitleaks git .` |
+| Code | CodeQL finds something critical or high in Rust, Python or the workflows | It is under Security once it ran |
+| Workflows | Anything that actionlint or zizmor finds, such as an action that isn't pinned to a commit | `actionlint` and `zizmor .` |
+| Contribution | A pull request from outside without a sign-off by the author on each commit, or that doesn't say what AI had to do with it | `git log --format='%an <%ae>%n%(trailers:key=Signed-off-by)'` |
+
+`.github/checks/tools.sh FOLDER actionlint cargo-deny gitleaks zizmor` gets the scanners for
+Linux in the versions that the checks use, each by its digest.
+
+The scans run for `main` every morning too, since a hole can become known in something
+that hasn't changed. Dependabot proposes new versions once a week, seven days after they
+came out, and at once if they close a hole. OpenSSF Scorecard looks at how the repository
+is kept.
+
+A false alarm of CodeQL is closed under Security, with a reason. One of the secret scan
+gets its fingerprint into `.gitleaksignore`, in a pull request where everyone can see it.
+
+The commits of our own people need no sign-off, and neither do those of Dependabot and
+the release watch: only who may write here can push a branch to this repository. A pull
+request from outside is merged with a merge commit, so that each sign-off stays with its
+commit.
