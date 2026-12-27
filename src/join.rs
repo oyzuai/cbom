@@ -791,6 +791,62 @@ mod tests {
     }
 
     #[test]
+    fn bare_algorithm_names_join_only_their_own_parameter_sets() {
+        let algorithm = |name, family: Option<&str>, parameter: Option<&str>| json!({"kind": "algorithm", "name": name, "family": family, "parameter": parameter});
+        let kyber = algorithm("Kyber", None, None);
+        let kyber768 = algorithm("Kyber768", None, Some("768"));
+        let dilithium = algorithm("Dilithium", None, None);
+        let dilithium3 = algorithm("Dilithium3", None, Some("3"));
+        let sphincs = algorithm("SPHINCS+", None, None);
+        let sphincs128 = algorithm("SPHINCS+-SHA2-128f-simple", None, Some("SHA2-128f-simple"));
+        let ml_kem = algorithm("ML-KEM", Some("ML-KEM"), None);
+        let ml_kem768 = algorithm("ML-KEM-768", Some("ML-KEM"), Some("768"));
+        for (one, other, expected) in [
+            (&kyber, &kyber768, true),
+            (&dilithium, &dilithium3, true),
+            (&sphincs, &sphincs128, true),
+            (&kyber768, &algorithm("Kyber512", None, Some("512")), false),
+            (
+                &dilithium3,
+                &algorithm("Dilithium5", None, Some("5")),
+                false,
+            ),
+            (
+                &sphincs128,
+                &algorithm("SPHINCS+-SHA2-128s-simple", None, Some("SHA2-128s-simple")),
+                false,
+            ),
+            (&kyber, &ml_kem, false),
+            (&kyber, &ml_kem768, false),
+            (&kyber768, &ml_kem768, false),
+            (&ml_kem, &ml_kem768, true),
+            (
+                &algorithm("AES", Some("AES"), None),
+                &algorithm("AES-256", Some("AES"), Some("256")),
+                true,
+            ),
+            (
+                &algorithm("RSA", None, None),
+                &algorithm("RSA-2048", None, Some("2048")),
+                true,
+            ),
+            (
+                &algorithm("ECDH", Some("ECDH"), None),
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                true,
+            ),
+            (
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                &algorithm("ECDH-P-384", Some("ECDH"), Some("P-384")),
+                false,
+            ),
+        ] {
+            assert_eq!(is_alike(one, other), expected, "{one} and {other}");
+            assert_eq!(is_alike(other, one), expected, "{other} and {one}");
+        }
+    }
+
+    #[test]
     fn a_compiler_s_names_for_inner_code_are_those_of_the_code_around_it() {
         for (made, expected) in [
             ("main.run.func1.2", "main.run"),
