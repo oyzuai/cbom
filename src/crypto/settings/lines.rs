@@ -3,8 +3,8 @@
 use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
-        alone, is_crypto, low, names_any, ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED,
-        OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
+        alone, is_crypto, lists_packages, low, names_any, ssh_list, Reader, Setting, SettingPath,
+        OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
     },
     Format,
 };
@@ -61,9 +61,24 @@ fn assignments<'t>(
     let mut unread = None;
     let mut unsupported = trailing.is_some();
     let mut depth = 0;
+    let is_project = reader.is_project();
+    let mut in_packages = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
     for (line, row) in input {
+        // More lines of a list are indented.
+        let is_more = row.starts_with([' ', '\t']);
         let (row, valid) = plain_text(row.trim(), &mut depth);
+        if is_project && !row.is_empty() {
+            in_packages = is_more && in_packages
+                || !row.starts_with('[')
+                    && section
+                        .split('.')
+                        .chain([assignment(row).0])
+                        .any(lists_packages);
+            if in_packages {
+                continue;
+            }
+        }
         if !valid {
             unsupported = true;
             if unread.is_none() && relevant(row) {
@@ -156,6 +171,9 @@ fn assignments<'t>(
         if compatible && with_sign {
             let command = COMMANDS.contains(&&*low(name));
             reader.compatible_line(path, original, value, line, command, literal.is_some());
+            continue;
+        }
+        if value.contains(['$', '{']) && reader.password_hash(value, &path.shown(name), line) {
             continue;
         }
         let value = if literal.is_none() && value.contains('$') {

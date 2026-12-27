@@ -70,6 +70,44 @@ fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String])
 }
 
 #[test]
+fn packages_that_a_project_needs_are_no_settings() {
+    let packages = [
+        (
+            "pyproject.toml",
+            "[project]\ndependencies = [\"bcrypt\", \"scrypt\", \"ed25519\"]\n[project.optional-dependencies]\nbcrypt = [\"bcrypt\"]\n[dependency-groups]\ndev = [\"blake3\"]\n[tool.poetry.dependencies]\nbcrypt = \"^4\"\n[tool.poetry.dependencies.ed25519]\nversion = \"1\"\n[tool.poetry.extras]\ncrypto = [\"bcrypt\"]\n",
+        ),
+        (
+            "setup.cfg",
+            "[options]\ninstall_requires =\n    bcrypt\n    ed25519\n[options.extras_require]\nbcrypt = bcrypt\nmore =\n    scrypt\n",
+        ),
+        (
+            "tox.ini",
+            "[testenv]\ndeps =\n    bcrypt\n    one,two: scrypt\n    django-wdeps: bcrypt\n",
+        ),
+        ("Pipfile", "[packages]\nbcrypt = \"*\"\n"),
+        (
+            "libs.versions.toml",
+            "[versions]\nbcrypt = \"0.4\"\n[bundles]\ncrypto = [\"bcrypt\", \"blake3\"]\n",
+        ),
+    ];
+    for (file, text) in packages {
+        setting_result(file, text, &[], &[]);
+    }
+    for (file, text) in [
+        ("pyproject.toml", "[tool.signer]\nhash = \"sha256\"\n"),
+        ("setup.cfg", "[signer]\nhash = sha256\n"),
+        (
+            "tox.ini",
+            "[testenv]\ndeps =\n    bcrypt\n[signer]\nhash = sha256\n",
+        ),
+        // The names mean nothing of the kind in other files.
+        ("app.toml", "[dependencies]\nhash = \"sha256\"\n"),
+    ] {
+        setting_result(file, text, &["SHA-256"], &[]);
+    }
+}
+
+#[test]
 fn credential_settings_keep_algorithm_names_without_reporting_values() {
     let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
     for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {
@@ -121,6 +159,112 @@ fn public_keys_in_plain_settings_are_told() {
         let answer = scan(file, text.as_bytes(), Limits::default());
         assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
         assert!(!answer.to_string().contains("\"me\""), "{file}: {answer}");
+    }
+}
+
+#[test]
+fn what_follows_a_public_key_in_a_setting_is_not_shown() {
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+    for (file, text) in [
+        ("a.sh", format!("DEPLOY_KEY=\"{key}\" DB_PASS=hunter2\n")),
+        ("b.sh", format!("DEPLOY_KEY='{key} hunter2'\n")),
+        ("c.sh", format!("KEY=\"a \\\" {key} hunter2\"\n")),
+        ("a.properties", format!("deploy.key={key} hunter2\n")),
+        ("a.cnf", format!("[x]\nkey = \"{key} hunter2\"\n")),
+        ("a.txt", format!("key=\"{key}\" hunter2\n")),
+        ("a.yaml", format!("key: \"{key} hunter2\"\n")),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
+        let artifacts = [Artifact {
+            name: file,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        for output in [
+            answer.to_string(),
+            cyclonedx::bill(&artifacts).to_string(),
+            sarif::log(&artifacts).to_string(),
+        ] {
+            assert!(!output.contains("hunter2"), "{file}: {output}");
+        }
+    }
+    // Options before a key can look like one, and its comment is still told.
+    let line = format!("command=\"ssh-wrapper --x\",no-pty ssh-hop {key} me@host\n");
+    let answer = scan("authorized_keys", line.as_bytes(), Limits::default());
+    assert!(finds(&answer, "Ed25519 public key"), "{answer}");
+    assert!(answer.to_string().contains("me@host"), "{answer}");
+}
+
+#[test]
+fn lists_under_names_that_say_nothing_are_told() {
+    let both = ["AES-GCM-256", "ChaCha20-Poly1305"];
+    for (file, text) in [
+        (
+            "a.toml",
+            "prefer = \"aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\"\n",
+        ),
+        (
+            "b.toml",
+            "[ciphers]\nallowed = \"AES-256-GCM:CHACHA20-POLY1305\"\n",
+        ),
+        ("a.conf", "allowed = AES-256-GCM CHACHA20-POLY1305\n"),
+    ] {
+        setting_result(file, text, &both, &[]);
+    }
+    for (file, text) in [
+        (
+            "a.cfg",
+            "[ssl]\nsuites = TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\n",
+        ),
+        (
+            "c.toml",
+            "[ssl]\nsuites = \"TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\"\n",
+        ),
+        (
+            "b.conf",
+            "kex = curve25519-sha256,diffie-hellman-group14-sha256\n",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{file}: {answer}");
+        assert!(finds(&answer, "SHA-256") || finds(&answer, "AES-GCM-128"));
+    }
+    for (file, text) in [
+        ("d.toml", "allowed = \"AES-256-GCM:unheard-of\"\n"),
+        ("e.toml", "allowed = \"digest(HMAC-SHA256)\"\n"),
+        ("f.toml", "allowed = \"HIGH:!MD5\"\n"),
+        ("c.conf", "allowed = AES-256-GCM:${OTHER}\n"),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{file}: {answer}");
+    }
+}
+
+#[test]
+fn toml_escapes_hide_no_setting() {
+    for text in [
+        "cipher = \"AES-256-GCM\\u0000\"\n",
+        "cipher = \"AES-256-GCM\\u0001\"\n",
+        "prefer = \"AES-256-GCM\\U00000001\"\n",
+        "[tls]\ncipher = \"AES-256-GCM\"\nmin_version = \"TLS1.0\\u0001\"\n",
+    ] {
+        let answer = scan("a.toml", text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{text}: {answer}");
+    }
+}
+
+#[test]
+fn password_hashes_in_settings_of_any_program_are_told() {
+    let hash = format!("$2y$10${}", "a".repeat(53));
+    for (file, text) in [
+        ("a.toml", format!("password_hash = \"{hash}\"\n")),
+        ("a.conf", format!("password_hash = {hash}\n")),
+        ("b.conf", format!("users = \"me:{hash}\"\n")),
+    ] {
+        let answer = setting_result(file, &text, &["bcrypt"], &[]);
+        assert!(!answer.to_string().contains("aaaa"), "{file}: {answer}");
     }
 }
 

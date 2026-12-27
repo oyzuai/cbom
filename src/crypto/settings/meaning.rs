@@ -104,7 +104,7 @@ impl<'a> SettingPath<'a> {
         }
     }
 
-    fn shown(self, name: &str) -> String {
+    pub(super) fn shown(self, name: &str) -> String {
         let shown = self
             .parents
             .into_iter()
@@ -112,6 +112,28 @@ impl<'a> SettingPath<'a> {
             .filter(|part| !part.is_empty());
         super::super::name(&shown.map(super::tree::cut).collect::<Vec<_>>().join("."))
     }
+}
+
+/// Whether the settings of a Python project list packages under this name, which
+/// can be called like an algorithm.
+pub(super) fn lists_packages(name: &str) -> bool {
+    matches!(
+        low(name).replace(['-', '_'], "").as_str(),
+        "dependencies"
+            | "devdependencies"
+            | "optionaldependencies"
+            | "constraintdependencies"
+            | "overridedependencies"
+            | "builddependencies"
+            | "dependencygroups"
+            | "extras"
+            | "requires"
+            | "installrequires"
+            | "setuprequires"
+            | "testsrequire"
+            | "extrasrequire"
+            | "deps"
+    )
 }
 
 fn ignored(name: &str, low: &str) -> bool {
@@ -198,6 +220,13 @@ pub(super) struct Reader<'a, 'f> {
 }
 
 impl Reader<'_, '_> {
+    /// Whether it is about a Python project, and the packages that it needs.
+    pub(super) fn is_project(&self) -> bool {
+        const FILES: [&str; 3] = ["pyproject.toml", "setup.cfg", "tox.ini"];
+        let name = self.file.name();
+        FILES.iter().any(|file| name.eq_ignore_ascii_case(file))
+    }
+
     /// Other settings are read here, from a file or all of a folder.
     pub(super) fn includes(&mut self, path: &str, line: u32) {
         let path = path.trim().trim_matches(['"', '\'']);
@@ -325,8 +354,7 @@ impl Reader<'_, '_> {
             self.secret_choice(&shown, value, line);
             return;
         }
-        // A password hash uses the same dollar signs as a variable reference.
-        if value.len() <= MAX_VALUE && self.kept_password(value.trim(), &shown, line) {
+        if self.password_hash(value, &shown, line) {
             return;
         }
         let value = if !literal && value.contains('$') {
@@ -347,6 +375,12 @@ impl Reader<'_, '_> {
             },
             SettingMode::CompatibleLine,
         );
+    }
+
+    /// A password hash uses the same dollar signs as a variable, so this comes
+    /// before those are looked for.
+    pub(super) fn password_hash(&mut self, value: &str, shown: &str, line: u32) -> bool {
+        value.len() <= MAX_VALUE && self.kept_password(value.trim(), shown, line)
     }
 
     /// A file of an unknown program has no program-specific defaults, and its
@@ -403,9 +437,8 @@ impl Reader<'_, '_> {
                 || !specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            let is_told = matches!(leaf.as_str(), "run" | "command") || is_joined(value);
-            if !list && is_told && names_any(value) {
-                self.missed(name, line, UNKNOWN);
+            if !list {
+                self.unnamed(path, name, &leaf, value, line);
             }
             return;
         }
@@ -423,6 +456,39 @@ impl Reader<'_, '_> {
             },
             SettingMode::Generic,
         );
+    }
+
+    /// A text of more than one name, under a name that says nothing. A list of
+    /// algorithms counts as each of them would alone.
+    fn unnamed(&mut self, path: SettingPath<'_>, name: &str, leaf: &str, value: &str, line: u32) {
+        if !names_any(value) || is_hash(value) {
+            return;
+        }
+        let work = value.len().saturating_mul(16);
+        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
+            return self.missed(name, line, TOO_MUCH);
+        }
+        let is_known = |part: &str| {
+            specific_name(part)
+                && word(part.as_bytes()).is_some()
+                && (names::algorithms(part).is_some() || names::suite(part).is_some())
+        };
+        let parts = value.split(|c: char| c.is_whitespace() || ",:;".contains(c));
+        let parts = parts.filter(|part| !part.is_empty());
+        if parts.clone().count() > 1 && parts.clone().all(is_known) {
+            for part in parts {
+                if self.file.budget.spend(64 + 4 * name.len()).is_none() {
+                    return self.missed(name, line, TOO_MUCH);
+                }
+                self.generic(path, name, part, line, false);
+            }
+            return;
+        }
+        let mut words = value.split(|c: char| !c.is_ascii_alphanumeric() && !"-_./+@".contains(c));
+        if matches!(leaf, "run" | "command") || is_joined(value) || words.any(is_known) {
+            let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
+            self.missed(name, line, reason);
+        }
     }
 
     fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
