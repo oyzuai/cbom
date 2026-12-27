@@ -219,7 +219,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         "proxy_pass" | "grpc_pass" | "uwsgi_pass"
             if ["https://", "grpcs://", "suwsgi://"]
                 .iter()
-                .any(|start| low(&value).starts_with(start)) =>
+                .any(|start| value.to_ascii_lowercase().starts_with(start)) =>
         {
             reader.tls(name, line);
         }

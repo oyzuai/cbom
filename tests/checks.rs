@@ -942,9 +942,89 @@ fn nginx_in_front_of_another_server() {
                 "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify off;\n}\n",
                 "off tls",
             ),
-            ("location / {\n proxy_pass https://b.example;\n proxy_ssl_verify on;\n}\n", "tls"),
+            (
+                "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify on;\n}\n",
+                "tls",
+            ),
             ("location / {\n grpc_pass grpcs://b.example;\n}\n", "tls"),
             ("location / {\n proxy_pass http://b.example;\n}\n", "none"),
         ],
+    );
+}
+
+#[test]
+fn libcurl_in_c() {
+    let program = |lines: &str| format!("void f(CURL *c, char *u, long n) {{ {lines} }}");
+    let url = "curl_easy_setopt(c, CURLOPT_URL, \"https://a.b\");";
+    for (lines, expected) in [
+        (url.to_owned(), "tls"),
+        (
+            "curl_easy_setopt(c, CURLOPT_URL, \"http://a.b\");".into(),
+            "none",
+        ),
+        (
+            "curl_easy_setopt(c, CURLOPT_URL, \"https://\" HOST);".into(),
+            "tls",
+        ),
+        (
+            format!("{url} curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L);"),
+            "off tls",
+        ),
+        (
+            format!("{url} curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);"),
+            "tls",
+        ),
+        (
+            format!("{url} curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0);"),
+            "hostname-off tls",
+        ),
+        (
+            format!("{url} curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, n);"),
+            "maybe tls",
+        ),
+        ("curl_easy_setopt(c, CURLOPT_TIMEOUT, 0L);".into(), "none"),
+    ] {
+        check("a.c", &[(&program(&lines), expected)]);
+    }
+    let answer = scan("a.c", &program("curl_easy_setopt(c, CURLOPT_URL, u);"));
+    let unread = answer["detectors"][0]["parts"].to_string();
+    assert!(
+        unread.contains("only known when it runs, maybe with TLS"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn clients_in_rust() {
+    check(
+        "a.rs",
+        &[
+            ("fn f() { reqwest::blocking::Client::new().get(\"https://a.b\").send(); }", "tls"),
+            ("fn f() { ureq::get(\"https://a.b\").call(); }", "tls"),
+            ("fn f() { ureq::get(\"http://a.b\").call(); }", "none"),
+            ("use reqwest::Error; fn f(e: Error) { g(\"https://a.b\") }", "none"),
+            (
+                "use reqwest::Client; fn f() { let c = Client::builder()\n.danger_accept_invalid_certs(true).build();\nc.get(\"https://a.b\").send(); }",
+                "off tls",
+            ),
+            (
+                "fn f() { let t = ureq::tls::TlsConfig::builder().disable_verification(true).build(); ureq::get(\"https://a.b\")\n.call(); }",
+                "off tls",
+            ),
+            (
+                "use reqwest::Client; fn f(n: bool) { let c = Client::builder().danger_accept_invalid_certs(n).build(); c.get(\"https://a.b\").send(); }",
+                "maybe tls",
+            ),
+            (
+                "use reqwest::Client; fn f() { let c = Client::builder().danger_accept_invalid_certs(false).build(); c.get(\"https://a.b\").send(); }",
+                "tls",
+            ),
+        ],
+    );
+    let answer = scan("a.rs", "fn f(u: &str) { ureq::get(u).call(); }");
+    let unread = answer["detectors"][0]["parts"].to_string();
+    assert!(
+        unread.contains("only known when it runs, maybe with TLS"),
+        "{answer}"
     );
 }

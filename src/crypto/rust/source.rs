@@ -7,7 +7,12 @@ use super::{
     Found, Names, Whole, PIECES, TELLING,
 };
 use crate::{
-    crypto::{algorithms::Algorithm, marks, Cryptography, Evidence, File, Occurrence, MAX_NAME},
+    crypto::{
+        address::{is_tls, ADDRESS},
+        algorithms::Algorithm,
+        checks::{Checks, MAYBE},
+        marks, Cryptography, Evidence, File, Occurrence, MAX_NAME,
+    },
     shortened, Budget,
 };
 use std::{
@@ -1205,6 +1210,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             && !NEUTRAL.contains(&rest)
             && first != "rand"
     });
+    connections(into, file, &source, &tokens.constants, &tokens.lines)?;
     let includes = tokens.includes.then_some(INCLUDES);
     let hands_on = hands_on.then_some(HANDS_ON);
     for why in [hands_on, includes, source.open].into_iter().flatten() {
@@ -1232,6 +1238,94 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     if !found.is_empty() {
         into.rust.uses.push((file.path.to_owned(), found));
+    }
+    Ok(())
+}
+
+/// Crates that bring TLS themselves, and use it if an address says so.
+const CLIENTS: &[&str] = &[
+    "attohttpc",
+    "awc",
+    "isahc",
+    "minreq",
+    "reqwest",
+    "surf",
+    "ureq",
+];
+
+/// The connections of a file that sends something with one of the [`CLIENTS`]. An address
+/// isn't followed to where it is used: that one stands in the same file is enough.
+fn connections(
+    into: &mut Cryptography,
+    file: &File,
+    source: &Source,
+    constants: &[u8],
+    lines: &[(usize, u32)],
+) -> Result<(), &'static str> {
+    file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
+    let imported = source.imports.values().flatten();
+    let mut named = imported.map(|import| import.target.split("::").next().unwrap_or_default());
+    let is_client = |name: &str| CLIENTS.contains(&name) && !source.modules.contains(name);
+    let mut client = named.find(|name| is_client(name));
+    let (mut sends, mut checks) = (false, Vec::new());
+    for (at, token) in source.tokens.iter().enumerate() {
+        let Kind::Word(word) = token.kind else {
+            continue;
+        };
+        let after = |by: usize| source.kind(at + by);
+        let is_method = at > 0 && source.kind(at - 1) == Some(Kind::Sign(b'.'));
+        if !is_method && is_client(word) && after(1) == Some(Kind::Path) {
+            client = client.or(Some(word));
+            // `ureq::get(…)`
+            let is_lower = |name: &str| name.starts_with(|c: char| c.is_ascii_lowercase());
+            sends |= matches!(after(2), Some(Kind::Word(name)) if is_lower(name))
+                && after(3) == Some(Kind::Sign(b'('));
+        }
+        if !is_method || after(1) != Some(Kind::Sign(b'(')) {
+            continue;
+        }
+        sends |= matches!(word, "send" | "execute" | "call");
+        let off = match word {
+            "danger_accept_invalid_certs" | "tls_danger_accept_invalid_certs"
+            // Of ureq 3.
+            | "disable_verification" => Checks::Off,
+            "danger_accept_invalid_hostnames" | "tls_danger_accept_invalid_hostnames" => {
+                Checks::HostnameOff
+            }
+            _ => continue,
+        };
+        match after(2) {
+            Some(Kind::Word("true")) => checks.push((off, token.line, word)),
+            Some(Kind::Word("false")) => {}
+            _ => into.missed(file.path, MAYBE),
+        }
+    }
+    let place = |line: u32, symbol: &str| Occurrence {
+        evidence: Evidence::Source,
+        location: file.path.to_owned(),
+        line: Some(line),
+        symbol: symbol.to_owned(),
+        caller: None,
+        source: None,
+    };
+    for (off, line, symbol) in checks {
+        into.found_checked(off, place(line, symbol));
+    }
+    let Some(client) = client.filter(|_| sends) else {
+        return Ok(());
+    };
+    let (mut any, mut last) = (false, 0);
+    for (at, line) in lines {
+        let text = &constants[(*at).min(constants.len())..];
+        let is_tls = is_tls(text);
+        any |= is_tls || text.starts_with(b"http:");
+        if is_tls && last != *line {
+            into.found_checked(Checks::Unseen, place(*line, client));
+            last = *line;
+        }
+    }
+    if !any {
+        into.missed(file.path, ADDRESS);
     }
     Ok(())
 }

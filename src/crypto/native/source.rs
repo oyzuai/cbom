@@ -7,7 +7,9 @@
 
 use super::{
     super::{
+        address::{self, ADDRESS},
         algorithms::{curve, named, size, tls},
+        checks::{Checks, MAYBE},
         ended, marks, Cryptography, Evidence, File, Occurrence,
     },
     apple,
@@ -1072,6 +1074,9 @@ impl<'a> Reader<'a, '_> {
         }
         let line = self.all[at].line;
         let place = |symbol: &str| place(self.file, Evidence::Source, line, symbol, caller);
+        if is_call && matches!(word, "curl_easy_setopt" | "curl_url_set") {
+            return self.curl(at, caller);
+        }
         if sets_version(word) {
             for value in self.argument(at + 1, 1)? {
                 let version = match value {
@@ -1161,6 +1166,50 @@ impl<'a> Reader<'a, '_> {
             }
             Some(Meaning::Chooses(..)) => drop(self.reasons.insert(LATER)),
             Some(Meaning::Control) | None => {}
+        }
+        Some(())
+    }
+
+    /// What libcurl is told, which brings TLS by itself.
+    fn curl(&mut self, at: usize, caller: Option<&str>) -> Option<()> {
+        let options = self.argument(at + 1, 1)?;
+        let line = self.all[at].line;
+        for option in options {
+            let Value::Name(option) = option else {
+                continue;
+            };
+            let is_address = matches!(option, "CURLOPT_URL" | "CURLUPART_URL" | "CURLUPART_SCHEME");
+            let checks = match option {
+                "CURLOPT_SSL_VERIFYPEER" => Checks::Off,
+                "CURLOPT_SSL_VERIFYHOST" => Checks::HostnameOff,
+                _ => Checks::Unseen,
+            };
+            if !is_address && checks == Checks::Unseen {
+                continue;
+            }
+            let place = place(self.file, Evidence::Source, line, option, caller);
+            let values = self.argument(at + 1, 2)?;
+            // Of what is written one behind another, the first says how it begins.
+            let values = values.split(|value| matches!(value, Value::Or));
+            for value in values.filter_map(<[_]>::first) {
+                let known = match value {
+                    Value::Text(text) if is_address => {
+                        address::is_tls(text.as_bytes()) || text.eq_ignore_ascii_case("https")
+                    }
+                    Value::Number(number) if !is_address => *number == 0,
+                    Value::Name("false" | "FALSE") if !is_address => true,
+                    Value::Name("true" | "TRUE" | "NULL" | "nullptr") => false,
+                    Value::Number(0) => false,
+                    _ => {
+                        let reason = if is_address { ADDRESS } else { MAYBE };
+                        self.reasons.insert(reason);
+                        false
+                    }
+                };
+                if known {
+                    self.into.found_checked(checks, place.clone());
+                }
+            }
         }
         Some(())
     }
