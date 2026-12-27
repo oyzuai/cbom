@@ -46,6 +46,19 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
+#[test]
+fn mozilla_cose_manifest_is_signing_metadata() {
+    let metadata = b"Manifest-Version: 1.0\n\nName: rules.json\nDigest-Algorithms: SHA1 SHA256\nSHA1-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nSHA256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n";
+    let signed_layout = zip(&[("META-INF/cose.manifest", metadata), ("rules.json", b"{}")]);
+    let answer = scan("extension.xpi", &signed_layout, Limits::default());
+    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+
+    let settings = zip(&[("META-INF/tls-settings.txt", b"cipher = AES-256-GCM\n")]);
+    let answer = scan("extension.xpi", &settings, Limits::default());
+    assert!(unread(&answer).contains("tls-settings.txt"));
+    assert!(unread(&answer).contains("names cryptography"));
+}
+
 fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String]) -> Value {
     let answer = scan(file, text.as_bytes(), Limits::default());
     let actual: BTreeSet<_> = answer["findings"]["cryptography"]

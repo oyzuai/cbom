@@ -953,7 +953,7 @@ const LICENCES: &[&str] = &[
 ];
 
 /// Documentation and lists, among files that are text to their end.
-fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
+fn is_prose(bytes: &[u8], path: &str, name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
     const NAMES: &[&str] = &[
         "manifest.mf",
@@ -971,6 +971,9 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || name == "cose.manifest"
+            && path.rsplit('/').nth(1).is_some_and(|parent| parent.eq_ignore_ascii_case("META-INF"))
+            && bytes.starts_with(&crate::mark(&crate::turned(b"Manifest-Version: ")))
         || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
@@ -1110,7 +1113,7 @@ fn kind(file: &File) -> Kind {
     let is_inert = if is_text {
         // The linker of GNU takes these for a library.
         let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
-        is_script || is_prose(bytes, name, extension)
+        is_script || is_prose(bytes, file.path, name, extension)
     } else {
         is_system_data(bytes, file.path)
             || is_media(bytes, extension)
