@@ -504,6 +504,13 @@ property takes precedence. The reader also recognizes that property in
 `jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
 reader or reports that the program's choice was not followed.
 
+For rustls, a crate path in the program gives the crate version. A call to the
+implicit client or server builder can use a single identifiable built-in
+provider. The release table has separate entries for ring and AWS-LC. When
+the program supplies its own provider or installs one globally, the reader
+records that choice without following its group list. Stripped code and
+ambiguous providers give no default.
+
 The TLS or SSH finding names the version and the file that supplied it. For a
 verified release, the record also has the upstream group list and protocol
 versions. Go's hybrid TLS groups in the table are available with TLS 1.3.

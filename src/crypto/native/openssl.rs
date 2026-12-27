@@ -159,6 +159,8 @@ impl Inventory {
                 version: &version,
                 version_from: &from,
                 version_source: source,
+                provider: None,
+                protocols: None,
             }
             .record(into, tls(), path, status);
         };

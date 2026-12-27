@@ -170,6 +170,8 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             version,
             version_from,
             version_source: "JDK release file",
+            provider: None,
+            protocols: None,
         }
         .record(into, tls(), &path, status);
     };

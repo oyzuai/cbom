@@ -608,6 +608,8 @@ impl<'b> Seen<'_, 'b> {
                 version,
                 version_from: self.file.path,
                 version_source: "Go build information",
+                provider: None,
+                protocols: None,
             }
             .record(into, protocol, self.file.path, status);
         }

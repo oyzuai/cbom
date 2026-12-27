@@ -11,6 +11,7 @@ mod table;
 
 use super::{
     algorithms::{curve, named, ssh, tls, Algorithm},
+    knowledge::key_exchange::{Library, PROGRAM},
     marks, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
 use crate::Budget;
@@ -202,21 +203,9 @@ impl Crates {
     }
 }
 
-impl Crates {
-    /// The key exchanges that rustls offers with `ring`, which has no others.
-    fn groups(&self) -> &'static [&'static str] {
-        let has = |name: &str| self.others.contains(name);
-        if has("rustls") && has("ring") && !has("aws_lc_rs") {
-            &["X25519", "P-256", "P-384"]
-        } else {
-            &[]
-        }
-    }
-}
-
-/// A source file that is named in the program: its crate, whether that came
-/// with a version, and its path in the crate without the end.
-type Source<'a> = (&'a str, bool, &'a str);
+/// A source file that is named in the program: its crate, version if any,
+/// and its path in that crate without the end.
+type Source<'a> = (&'a str, Option<&'a str>, &'a str);
 
 /// The files whose names are there for the messages of a panic.
 fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
@@ -249,9 +238,11 @@ fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
             let rest = &folder[at + 1..];
             rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains('.')
         });
-        let name = version.map_or(folder, |(at, _)| &folder[..at]);
+        let (name, version) = version.map_or((folder, None), |(at, _)| {
+            (&folder[..at], Some(&folder[at + 1..]))
+        });
         if !name.is_empty() && name != "registry" {
-            out.insert((name, version.is_some(), &path[..end]));
+            out.insert((name, version, &path[..end]));
         }
     }
     out
@@ -447,6 +438,8 @@ struct Reader<'a> {
     sources: BTreeSet<Source<'a>>,
     /// Whether the program lists everything it was built from.
     listed: bool,
+    default_builder: bool,
+    explicit_provider: bool,
     /// The bytes of the texts in what was found.
     kept: usize,
     out: BTreeMap<Algorithm, Vec<(Option<&'static str>, Occurrence)>>,
@@ -458,14 +451,14 @@ impl<'a> Reader<'a> {
         let plain = |name: &str| name.replace('-', "_");
         let listed = packages::listed(bytes, file.budget);
         let mut others: BTreeSet<_> = into.packages.iter().map(|name| plain(name)).collect();
-        let versions = sources.iter().filter(|(_, version, _)| *version);
+        let versions = sources.iter().filter(|(_, version, _)| version.is_some());
         others.extend(versions.map(|(name, ..)| plain(name)));
         // A library is named after its crate: `libplanted.so`.
         let name = file.name().split('.').next().unwrap_or_default();
         let own = [name, name.strip_prefix("lib").unwrap_or(name)];
         let mut own: BTreeSet<_> = own.iter().map(|name| plain(name)).collect();
         // Those of a workspace are in its own folders, without a version.
-        let folders = sources.iter().filter(|(_, version, _)| !version);
+        let folders = sources.iter().filter(|(_, version, _)| version.is_none());
         own.extend(folders.map(|(name, ..)| plain(name)));
         let all = || listed.iter().flatten();
         others.extend(all().filter(|p| !p.local).map(|p| plain(&p.name)));
@@ -480,6 +473,8 @@ impl<'a> Reader<'a> {
             crates: Crates { own, others },
             sources,
             listed: listed.is_some(),
+            default_builder: false,
+            explicit_provider: false,
             kept: 0,
             out: BTreeMap::new(),
         }
@@ -611,7 +606,7 @@ impl<'a> Reader<'a> {
                 crates.insert(first.to_owned());
             }
             let says = says(&NAMES, &name);
-            if !says.is_empty() {
+            if !says.is_empty() || provider_choice(&name).is_some() {
                 kept += name.len();
                 if kept > MAX_NAMES {
                     into.missed(self.file.path, MORE_NAMES);
@@ -665,6 +660,11 @@ impl<'a> Reader<'a> {
                 }
                 _ => continue,
             };
+            match provider_choice(&thing.symbol) {
+                Some(true) => self.explicit_provider = true,
+                Some(false) => self.default_builder = true,
+                None => {}
+            }
             for (algorithm, function) in &thing.found {
                 let place = self.place(evidence, &thing.symbol, Some(caller.clone()));
                 let makes =
@@ -831,7 +831,11 @@ impl<'a> Reader<'a> {
             }
         }
         self.out.retain(|algorithm, _| !less.contains(algorithm));
-        let (versions, groups) = (versions(&self.sources), crates.groups());
+        let versions = versions(&self.sources);
+        let has_rustls = self.sources.iter().any(|(name, ..)| *name == "rustls");
+        if self.out.contains_key(&tls()) && has_rustls {
+            self.rustls_default(into, crates, &versions);
+        }
         for (algorithm, places) in self.out {
             let calls = places
                 .iter()
@@ -847,10 +851,79 @@ impl<'a> Reader<'a> {
                 let finding = into.found(algorithm, function, place);
                 if algorithm == tls() {
                     finding.versions.extend(&versions);
-                    finding.groups.extend(groups);
                 }
             }
         }
+    }
+
+    fn rustls_default(&self, into: &mut Cryptography, crates: &Crates, versions: &[&'static str]) {
+        let sources = || self.sources.iter().filter(|(name, ..)| *name == "rustls");
+        let mut found = sources().filter_map(|(_, version, _)| *version);
+        let version = found
+            .next()
+            .filter(|first| found.all(|next| next == *first));
+        let has = |module: &str| {
+            sources().any(|(_, _, path)| {
+                let starts = path
+                    .strip_prefix("crypto/")
+                    .or_else(|| path.strip_prefix("crypto\\"));
+                starts.is_some_and(|path| path.split(['/', '\\']).next() == Some(module))
+            })
+        };
+        let standalone_ring =
+            has("ring") && !has("aws_lc_rs") && !crates.others.contains("aws_lc_rs");
+        let standalone_aws = has("aws_lc_rs")
+            && !has("ring")
+            && crates.others.contains("aws_lc_sys")
+            && !crates.others.contains("aws_lc_fips_sys");
+        let provider = if standalone_ring {
+            Some("ring")
+        } else if standalone_aws {
+            Some("aws-lc-rs")
+        } else {
+            None
+        };
+        let status = if self.explicit_provider {
+            Some(PROGRAM)
+        } else if !self.default_builder || provider.is_none() || versions.is_empty() {
+            Some("program's key exchange provider could not be checked")
+        } else {
+            None
+        };
+        let versions: Vec<_> = versions
+            .iter()
+            .map(|version| {
+                if *version == "1.2" {
+                    "TLS 1.2"
+                } else {
+                    "TLS 1.3"
+                }
+            })
+            .collect();
+        Library {
+            name: "rustls",
+            version: version.unwrap_or_default(),
+            version_from: self.file.path,
+            version_source: "Rust crate source path",
+            provider: provider.filter(|_| status.is_none()),
+            protocols: Some(&versions),
+        }
+        .record(into, tls(), self.file.path, status);
+    }
+}
+
+/// True when the caller supplies a provider. The implicit builder uses the
+/// process default, which must also have only one built-in provider.
+fn provider_choice(name: &str) -> Option<bool> {
+    if crate_of(name) != "rustls" {
+        return None;
+    }
+    let (owner, method) = name.rsplit_once("::")?;
+    match (owner.trim_end_matches('>').rsplit("::").next()?, method) {
+        ("ClientConfig" | "ServerConfig", "builder") => Some(false),
+        ("ClientConfig" | "ServerConfig", "builder_with_provider" | "builder_with_details")
+        | ("CryptoProvider", "install_default") => Some(true),
+        _ => None,
     }
 }
 
@@ -1074,9 +1147,9 @@ mod tests {
         let budget = Budget::new(1 << 20);
         budget.begin(bytes.len());
         let found = sources(bytes, &budget);
-        assert!(found.contains(&("md-5", true, "lib")));
-        assert!(found.contains(&("seal", false, "a/b")));
-        assert!(found.contains(&("sha2", true, "sha256")));
+        assert!(found.contains(&("md-5", Some("0.10.6"), "lib")));
+        assert!(found.contains(&("seal", None, "a/b")));
+        assert!(found.contains(&("sha2", Some("0.10.9"), "sha256")));
         assert_eq!(found.len(), 3);
     }
 }

@@ -122,3 +122,18 @@ fn openssl_import_without_a_library_names_the_machine() {
     assert!(offered["groups"].is_null(), "{offered}");
     assert!(offered["version"].is_null(), "{offered}");
 }
+
+#[test]
+fn rustls_records_the_version_but_leaves_an_explicit_provider_unfollowed() {
+    let answer = scan(include_bytes!("corpus/built/rust-tls.zst"), "rust-tls.zst");
+    let finding = tls(&answer);
+    let offered = &finding["key_exchange_defaults"][0];
+    assert_eq!(offered["library"], "rustls", "{answer}");
+    assert_eq!(offered["version"], "0.23.49", "{offered}");
+    assert_eq!(offered["version-source"], "Rust crate source path");
+    assert_eq!(
+        offered["status"], "set by the program, not followed",
+        "{offered}"
+    );
+    assert!(offered["groups"].is_null(), "{offered}");
+}

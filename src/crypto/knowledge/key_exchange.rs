@@ -1,7 +1,7 @@
 //! Upstream offers for the precise release named by an artifact.
 
 use super::{list, parsed, text};
-use crate::crypto::{shown, Algorithm, Cryptography};
+use crate::crypto::{algorithms::tls, shown, Algorithm, Cryptography};
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
@@ -27,6 +27,8 @@ pub(in crate::crypto) struct Library<'a> {
     pub version: &'a str,
     pub version_from: &'a str,
     pub version_source: &'static str,
+    pub provider: Option<&'static str>,
+    pub protocols: Option<&'a [&'static str]>,
 }
 
 impl Library<'_> {
@@ -37,7 +39,10 @@ impl Library<'_> {
         location: &str,
         status: Option<&'static str>,
     ) {
-        let row = row(self.name, self.version);
+        let row = row(self.name, self.version).and_then(|row| {
+            let row = self.provider.map_or(row, |provider| &row[provider]);
+            row["groups"].is_array().then_some(row)
+        });
         let status = status.unwrap_or(if row.is_some() { DEFAULT } else { UNKNOWN });
         let mut out = json!({
             "library": self.name,
@@ -49,16 +54,23 @@ impl Library<'_> {
             out["version-from"] = json!(shown(self.version_from));
             out["version-source"] = json!(self.version_source);
         }
+        if let Some(provider) = self.provider {
+            out["provider"] = json!(provider);
+        }
         if let Some(row) = row.filter(|_| status == DEFAULT) {
             out["groups"] = row["groups"].clone();
-            out["protocols"] = row["protocols"].clone();
+            out["protocols"] = self
+                .protocols
+                .map_or_else(|| row["protocols"].clone(), |versions| json!(versions));
             out["source"] = row["sources"][0].clone();
             if row["tls13-only"].is_array() {
                 out["tls13-only"] = row["tls13-only"].clone();
             }
-            out["x25519mlkem768"] = json!(list(&row["groups"])
-                .map(text)
-                .any(|group| group == "X25519MLKEM768"));
+            if protocol == tls() {
+                out["x25519mlkem768"] = json!(list(&row["groups"])
+                    .map(text)
+                    .any(|group| group == "X25519MLKEM768"));
+            }
         }
         let key = (shown(location), self.name);
         let finding = into.findings.entry(protocol).or_default();

@@ -77,6 +77,28 @@
       "tls13-only": ["X25519MLKEM768"]
     }
   },
+  "rustls": {
+    "0.23.49": {
+      "ring": {
+        "sources": [
+          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/ring/mod.rs",
+          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
+        ],
+        "protocols": ["TLS 1.2", "TLS 1.3"],
+        "groups": ["P-384", "X25519", "P-256"]
+      },
+      "aws-lc-rs": {
+        "sources": [
+          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/aws_lc_rs/mod.rs",
+          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/Cargo.toml",
+          "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
+        ],
+        "protocols": ["TLS 1.2", "TLS 1.3"],
+        "groups": ["X25519MLKEM768", "P-384", "X25519", "P-256"],
+        "tls13-only": ["X25519MLKEM768"]
+      }
+    }
+  },
   "golang.org/x/crypto": {
     "v0.62.0": {
       "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"],
