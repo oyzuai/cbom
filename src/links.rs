@@ -5,7 +5,7 @@
 use std::{
     collections::{hash_map::RandomState, BTreeMap, HashMap, HashSet},
     hash::BuildHasher,
-    rc::Rc,
+    sync::Arc,
 };
 
 /// How many paths and how much text of links are kept. Links that can't be told
@@ -46,13 +46,28 @@ pub struct Links {
     /// The layers of an image can have several of one name.
     links: HashMap<u64, Vec<Link>>,
     /// Those that there was no room for, by archive.
-    lost: BTreeMap<Rc<str>, usize>,
+    lost: BTreeMap<Arc<str>, usize>,
     text: usize,
-    archive: Option<Rc<str>>,
+    archive: Option<Arc<str>>,
+    trace: Option<Trace>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Trace {
+    entries: Vec<Tracing>,
+    size: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Tracing {
+    #[serde(with = "crate::wire::path")]
+    archive: String,
+    name: String,
+    to: Option<String>,
 }
 
 struct Link {
-    archive: Rc<str>,
+    archive: Arc<str>,
     name: Box<str>,
     to: Box<str>,
 }
@@ -84,6 +99,76 @@ fn is_known(path: &str) -> bool {
 }
 
 impl Links {
+    pub(crate) fn for_layer(&self, trace: bool) -> Self {
+        Self {
+            keys: self.keys.clone(),
+            trace: trace.then(Trace::default),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn trace(&self) -> Option<&Trace> {
+        self.trace.as_ref()
+    }
+
+    pub(crate) fn restore(&mut self, trace: Trace) -> Option<()> {
+        if trace.size > MAX_TEXT || trace.entries.len() > MAX_PATHS {
+            return None;
+        }
+        self.trace = None;
+        for Tracing { archive, name, to } in trace.entries {
+            if let Some(to) = to {
+                self.link(&archive, &name, &to);
+            } else {
+                self.there(&archive, &name);
+            }
+        }
+        Some(())
+    }
+
+    fn remember(&mut self, archive: &str, name: &str, to: Option<&str>) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        trace.size += archive.len() + name.len() + to.map_or(0, str::len) + size_of::<Tracing>();
+        if trace.size > MAX_TEXT {
+            self.trace = None;
+        } else {
+            trace.entries.push(Tracing {
+                archive: archive.to_owned(),
+                name: name.to_owned(),
+                to: to.map(str::to_owned),
+            });
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            keys: _,
+            there,
+            links,
+            lost,
+            text,
+            archive,
+            trace: _,
+        } = other;
+        if self.there.len() + there.len() > MAX_PATHS || self.text + text > MAX_TEXT {
+            return None;
+        }
+        self.there.extend(there);
+        for (place, links) in links {
+            self.links.entry(place).or_default().extend(links);
+        }
+        for (archive, count) in lost {
+            *self.lost.entry(archive).or_default() += count;
+        }
+        self.text += text;
+        if archive.is_some() {
+            self.archive = archive;
+        }
+        Some(())
+    }
+
     fn top(&self, archive: &str) -> u64 {
         let around = archive.rsplit_once("!/").map_or("", |(around, _)| around);
         self.keys.hash_one(around)
@@ -95,6 +180,7 @@ impl Links {
 
     /// A file or a folder is here, and so is every folder that it is in.
     pub fn there(&mut self, archive: &str, name: &str) {
+        self.remember(archive, name, None);
         if !is_kept(name) {
             return;
         }
@@ -113,6 +199,7 @@ impl Links {
     }
 
     pub fn link(&mut self, archive: &str, name: &str, to: &str) {
+        self.remember(archive, name, Some(to));
         let archive = match &self.archive {
             Some(known) if **known == *archive => known.clone(),
             _ => self.archive.insert(archive.into()).clone(),
@@ -142,9 +229,12 @@ impl Links {
 
     /// How many links of each archive lead to nothing that is known. `pay` says
     /// whether that much more may be done.
-    pub fn leading_out(&self, mut pay: impl FnMut(usize) -> bool) -> BTreeMap<Rc<str>, usize> {
+    pub fn leading_out(&self, mut pay: impl FnMut(usize) -> bool) -> BTreeMap<Arc<str>, usize> {
         let mut out = self.lost.clone();
-        for link in self.links.values().flatten() {
+        // Where it ends must not depend on the sums, which are others each time.
+        let mut links: Vec<_> = self.links.values().flatten().collect();
+        links.sort_unstable_by_key(|link| (&link.archive, &link.name, &link.to));
+        for link in links {
             if !self.is_there(link, &mut pay) {
                 *out.entry(link.archive.clone()).or_default() += 1;
             }
