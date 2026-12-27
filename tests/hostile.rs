@@ -285,6 +285,11 @@ fn newer_signature_names_need_full_names_or_signature_context() {
     }
     let clean = "learning_management_system: LMS\nhome_subscriber_server: HSS\npython_web_framework: Falcon\n# signature: Falcon-512\n";
     setting_result("ordinary.yaml", clean, &[], &[]);
+    // Other things have these names too: a language model, a shared database, a label.
+    let names = "model: falcon-7b\nrocket: Falcon-9\ndatabase: lms_shared\nshard: lms-shard-1\n";
+    setting_result("names.yaml", names, &[], &[]);
+    let labels = "matchExpressions:\n  - key: lms\n  - key: falcon\n  - key: hss\n";
+    setting_result("labels.yaml", labels, &[], &[]);
     for value in [
         "SLH-DSA-SHA2-128x",
         "SPHINCS+-SHAKE-128s-unknown",

@@ -95,7 +95,7 @@ YAML, JSON and Java properties share the signature names in
 with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
-Bare `LMS`, `HSS` and `Falcon` need a signature or key setting. An identifiable
+Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type. An identifiable
 family with an unsupported parameter gives a reason at the setting without
 quoting its value.
 

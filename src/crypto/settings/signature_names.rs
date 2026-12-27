@@ -66,7 +66,7 @@ fn in_signature_context(shown: &str) -> bool {
             || part.starts_with("sigalg")
             || matches!(
                 part.as_str(),
-                "key" | "keys" | "keyalg" | "keytype" | "keyalgorithm" | "keyspec" | "kty"
+                "keyalg" | "keytype" | "keyalgorithm" | "keyspec" | "kty"
             )
             || part.starts_with("publickey")
             || part.starts_with("privatekey")
@@ -75,9 +75,11 @@ fn in_signature_context(shown: &str) -> bool {
 
 fn is_parameter(name: &str, rest: &str) -> bool {
     match name {
-        "Falcon" => rest.starts_with(|c: char| c.is_ascii_digit()) || has_prefix(rest, "padded"),
+        "Falcon" => ["512", "1024", "padded"]
+            .iter()
+            .any(|head| has_prefix(rest, head)),
         "HSS" => has_prefix(rest, "lms"),
-        "LMS" => has_prefix(rest, "sha"),
+        "LMS" => has_prefix(rest, "sha256") || has_prefix(rest, "shake"),
         _ => true,
     }
 }
