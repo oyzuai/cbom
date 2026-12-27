@@ -1439,6 +1439,10 @@ fn swift_that_changes_what_the_system_says_in_another_file() {
         ("extension URLAuthenticationChallenge { @objc(protectionSpace) func next() -> URLProtectionSpace { a } }".into(), false),
         ("extension URLCredential { @objc(initWithTrust:) convenience init(next: SecTrust) { self.init() } }".into(), false),
         ("extension Own { @objc(next) func a() {} }".into(), true),
+        // So can a credential.
+        ("extension URLCredential { convenience init(trust: SecTrust) { self.init(own: a) } }".into(), false),
+        ("extension URLCredential { public convenience init?<T>(trust server: T) { self.init(own: a) } }".into(), false),
+        ("extension URLCredential { convenience init(user: String) { self.init(own: user) } }".into(), true),
         (format!("class Own: URLProtectionSpace {{ override public internal(set) final dynamic nonisolated {server} }}"), false),
         (format!("class Own: URLProtectionSpace {{ override @available(iOS 13.0, macOS 10.15, tvOS 13.0, *) {server} }}"), false),
         (format!("class Own: Other {{ override func a() {{}}\n{server} }}"), true),

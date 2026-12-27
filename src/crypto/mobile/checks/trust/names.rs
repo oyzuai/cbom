@@ -786,12 +786,27 @@ fn gives_server(outline: &Outline, at: u32) -> Option<bool> {
     let (mut member, end) = (start + 1, outline.other(start));
     while member < end {
         outline.budget.spend(1)?;
-        if is_member(member) {
+        if is_member(member) || makes_credential(outline, member)? {
             return Some(true);
         }
         member = outline.next(member);
     }
     Some(false)
+}
+
+/// `convenience init(trust: SecTrust) {` in an extension counts before the one of the
+/// system, and can make a credential for another server.
+fn makes_credential(outline: &Outline, at: u32) -> Option<bool> {
+    if outline.keyword(at) != "init" {
+        return Some(false);
+    }
+    // `init?<T>(trust: T)`
+    let mut open = at + 1;
+    while !matches!(outline.word(open), "" | "(" | "{" | "}" | ";") {
+        outline.budget.spend(1)?;
+        open += 1;
+    }
+    Some(outline.is(open, "(") && outline.is(open + 1, "trust"))
 }
 
 /// `import struct Shop.Kind` declares nothing.
