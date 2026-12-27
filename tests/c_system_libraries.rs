@@ -127,8 +127,8 @@ fn a_program_function_does_not_identify_a_linked_library() {
     let mut decoder = ruzstd::decoding::StreamingDecoder::new(&fixture[..]).unwrap();
     let mut bytes = Vec::new();
     decoder.read_to_end(&mut bytes).unwrap();
-    let from = b"read_first\0";
-    let to = b"gss_custom\0";
+    let from = b"find_hash\0";
+    let to = b"gss_local\0";
     let mut changed = false;
     for at in 0..=bytes.len() - from.len() {
         if &bytes[at..at + from.len()] == from {
