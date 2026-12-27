@@ -544,6 +544,36 @@ impl Cryptography {
         self.findings.is_empty() && self.certificates.is_empty() && self.keys.is_empty()
     }
 
+    /// To read a file a second time in another way.
+    fn empty(&self) -> Self {
+        Self {
+            is_source: self.is_source,
+            ..Self::default()
+        }
+    }
+
+    /// Whether everything that another one found is here too, by the line it is in.
+    fn has_all_of(&self, other: &Self) -> bool {
+        let has = |(algorithm, theirs): (&Algorithm, &Finding)| {
+            let Some(ours) = self.findings.get(algorithm) else {
+                return false;
+            };
+            let mut lines: BTreeMap<_, Checks> = BTreeMap::new();
+            for (place, checks) in &ours.places.all {
+                let known = lines.entry((&place.location, place.line)).or_default();
+                *known = checks.max(known).to_owned();
+            }
+            let has_place = |(place, checks): (&Occurrence, &Checks)| {
+                let known = lines.get(&(&place.location, place.line));
+                known.is_some_and(|known| known >= checks)
+            };
+            theirs.functions.is_subset(&ours.functions)
+                && theirs.versions.is_subset(&ours.versions)
+                && theirs.places.all.iter().all(has_place)
+        };
+        other.unread.is_empty() && other.findings.iter().all(has)
+    }
+
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
         add(&mut self.unread, path, reason.as_ref());
     }
@@ -681,7 +711,17 @@ impl Detector for Cryptography {
         if is_text {
             self.text(file.path);
         }
+        let extension = material::extension::format(file)
+            .map(|signature| material::extension::read(self, file, signature));
+        if extension.is_some() {
+            file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+        }
         let marks = material::embedded(self, file, is_text);
+        if let Some(read) = extension {
+            read?;
+            self.read += 1;
+            return Ok(());
+        }
         match kind {
             Kind::Go => {
                 if let Err(why) = go::read(self, file) {
