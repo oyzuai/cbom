@@ -56,7 +56,8 @@ def load(name):
 def families(name, known):
     """The algorithms that a tool means by a name, each as a list of what it may be.
     `known` has every algorithm of the answers by its name in capitals."""
-    name = name.upper()
+    # SHA256 is SHA-256.
+    name = re.sub(r"\bSHA(1|224|256|384|512)\b", r"SHA-\1", name.upper())
     for start in ("HMAC", "PBKDF2", "DSA"):
         # Two in one, such as HMAC-SHA-256.
         if name.startswith(start + "-"):

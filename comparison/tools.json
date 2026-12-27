@@ -1,0 +1,218 @@
+{
+ "oyzu-cbom": {
+  "title": "oyzu-cbom",
+  "link": "https://github.com/oyzuai/cbom",
+  "version": "0.1.0",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux. Our own.",
+  "command": ["oyzu-cbom", "scan", "--source", ".", "--output", "{out}"],
+  "product_command": ["oyzu-cbom", "scan", "--output", "{out}", "{in}"]
+ },
+ "cbomkit": {
+  "title": "CBOMkit",
+  "link": "https://github.com/cbomkit/cbomkit",
+  "version": "3.0.0-beta.3",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux. Its commands for source, folders and images, counted together.",
+  "command": ["cbomkit", "scan", "code", "{in}", "-o", "{out}"]
+ },
+ "cbomkit-dir": {
+  "title": "CBOMkit",
+  "link": "",
+  "version": "",
+  "licence": "",
+  "how": "",
+  "command": ["cbomkit", "scan", "dir", "{in}", "-o", "{out}"],
+  "image_command": ["cbomkit", "scan", "image", "{in}", "-o", "{out}"],
+  "part_of": "cbomkit"
+ },
+ "cbomkit-theia": {
+  "title": "CBOMkit-theia",
+  "link": "https://github.com/cbomkit/cbomkit-theia",
+  "version": "1.3.0",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux. It says itself that it does not read source code.",
+  "command": ["cbomkit-theia", "dir", "{in}"],
+  "image_command": ["cbomkit-theia", "image", "oci-dir:{in}"],
+  "prints": true
+ },
+ "cdxgen": {
+  "title": "cdxgen",
+  "link": "https://github.com/cdxgen/cdxgen",
+  "version": "13.12.0",
+  "licence": "Apache-2.0",
+  "how": "From npm. Its command `cbom`. Its helper `atom` stopped with an error in our container when it was started through its Node.js wrapper, so `ATOM_CMD` pointed at the same program inside of the npm package.",
+  "command": ["cbom", "--no-install-deps", "--no-validate", "-o", "{out}", "{in}"]
+ },
+ "cryptoscan": {
+  "title": "CryptoScan",
+  "link": "https://github.com/csnp/cryptoscan",
+  "version": "1.5.0",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux. With `--include-quantum-safe`, without which it leaves out AES and SHA-2.",
+  "command": ["cryptoscan", "scan", ".", "--format", "cbom", "--no-color", "--include-quantum-safe"],
+  "prints": true
+ },
+ "qnsqy-cbom": {
+  "title": "qnsqy-cbom",
+  "link": "https://github.com/quantumsequrity/qnsqy-cbom",
+  "version": "0.1.0",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux.",
+  "command": ["qnsqy-cbom", "scan", ".", "--quiet", "--format", "cyclonedx"],
+  "prints": true
+ },
+ "pqproof": {
+  "title": "pqproof",
+  "link": "https://github.com/g1mn/pqproof",
+  "version": "0.17.0",
+  "licence": "MIT",
+  "how": "From PyPI.",
+  "command": ["pqproof", "inventory", "."],
+  "environment": {
+   "OUT": "{tmp}/o"
+  },
+  "writes": "**/*cbom*.json"
+ },
+ "pqaudit": {
+  "title": "pqaudit",
+  "link": "https://github.com/techwithshadab/pqaudit",
+  "version": "1.1.0",
+  "licence": "Apache-2.0",
+  "how": "From PyPI. With `--no-env`, so that it leaves out the machine it runs on.",
+  "command": ["pqaudit", "audit", "--no-env", "--path", ".", "--format", "cbom", "--output", "{out}"]
+ },
+ "xgrep": {
+  "title": "Mondoo xgrep",
+  "link": "https://www.npmjs.com/package/@mondoohq/xgrep",
+  "version": "0.152.0",
+  "licence": "free to use, not open source",
+  "how": "From npm.",
+  "command": ["xgrep", "sbom", ".", "--include", "cbom", "--cbom-scope", "all", "--format", "cyclonedx-json", "--no-telemetry", "--state-dir", "{tmp}"],
+  "prints": true
+ },
+ "oqs-scanner": {
+  "title": "OQS Scanner",
+  "link": "https://github.com/jimbo111/open-quantum-secure",
+  "version": "2.2.1",
+  "licence": "MIT",
+  "how": "The release for Linux, with all of the helpers that it uses when they are there: ast-grep 0.51.4, cipherscope 0.3.0, CryptoScan 1.5.0, cryptodeps 1.3.1, cdxgen 10.10.7, syft 1.21.0 and CBOMkit-theia 1.3.0. Semgrep is left out, since it only runs when asked for by name.",
+  "command": ["oqs-scanner", "scan", ".", "--format", "cbom", "--output", "{out}"],
+  "product_command": ["oqs-scanner", "scan", ".", "--scan-type", "all", "--binary-path", "{in}", "--format", "cbom", "--output", "{out}"]
+ },
+ "oqs-scanner-alone": {
+  "title": "OQS Scanner, without helpers",
+  "link": "https://github.com/jimbo111/open-quantum-secure",
+  "version": "2.2.1",
+  "licence": "MIT",
+  "how": "The same program with none of its helpers, to show what it finds by itself.",
+  "command": ["oqs-scanner-alone", "scan", ".", "--format", "cbom", "--output", "{out}"],
+  "product_command": ["oqs-scanner-alone", "scan", ".", "--scan-type", "all", "--binary-path", "{in}", "--format", "cbom", "--output", "{out}"]
+ },
+ "kvant": {
+  "title": "KVANT",
+  "link": "https://github.com/ferlosec/kvant-scanner",
+  "version": "0.1.0",
+  "licence": "MIT",
+  "how": "From PyPI.",
+  "command": ["kvant", "scan", ".", "-f", "cbom", "-o", "{tmp}", "--no-history"],
+  "writes": "**/*cbom*.json"
+ },
+ "sqan": {
+  "title": "SQAN",
+  "link": "https://github.com/Quattro-Labs/sqan",
+  "version": "0.5.0",
+  "licence": "PolyForm Shield, not open source",
+  "how": "From PyPI. Its commands for source and for infrastructure code, counted together.",
+  "command": ["sqan", "-format", "cbom", "."],
+  "prints": true
+ },
+ "sqan-iac": {
+  "title": "SQAN",
+  "link": "",
+  "version": "",
+  "licence": "",
+  "how": "",
+  "command": ["sqan", "iac", "-format", "cbom", "."],
+  "prints": true,
+  "part_of": "sqan"
+ },
+ "gerion-cbom": {
+  "title": "Gerion CBOM",
+  "link": "https://github.com/gerion-appsec/gerion-cbom",
+  "version": "0.10.0",
+  "licence": "AGPL-3.0",
+  "how": "From PyPI.",
+  "command": ["gerion-cbom", "scan", ".", "-o", "{out}"]
+ },
+ "ciphersift": {
+  "title": "ciphersift",
+  "link": "https://github.com/SEG-UNIBE/ciphersift",
+  "version": "1.2.0",
+  "licence": "Apache-2.0",
+  "how": "Built from its tag with JDK 25, and started with `java -jar`. It reads Java, Python and Go.",
+  "command": ["ciphersift", "scan", "-o", "{out}", "."]
+ },
+ "keylens-cbom": {
+  "title": "keylens cbom",
+  "link": "https://github.com/keylens/cbom",
+  "version": "at commit 8d75d87",
+  "licence": "MPL-2.0",
+  "how": "Built from source without `--locked`, since its lock file was out of date. Its program is called `cbom`, like the one of cdxgen, so we renamed it.",
+  "command": ["keylens-cbom", "scan", "--path", ".", "--format", "cyclonedx"],
+  "prints": true
+ },
+ "torvon": {
+  "title": "Torvon",
+  "link": "https://github.com/TorvonHQ/torvon",
+  "version": "0.1.3",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux.",
+  "command": ["torvon", "scan", "repo", ".", "--format", "cbom", "--out", "{tmp}"],
+  "writes": "torvon.cbom.json"
+ },
+ "qscan": {
+  "title": "qScan",
+  "link": "https://github.com/quantakrypto/pqc-tools",
+  "version": "0.12.0",
+  "licence": "Apache-2.0",
+  "how": "From npm.",
+  "command": ["qscan", ".", "--format", "cbom", "-o", "{out}"]
+ },
+ "cbom-lens": {
+  "title": "CBOM-Lens",
+  "link": "https://github.com/OmniTrustILM/cbom-lens",
+  "version": "1.2.0",
+  "licence": "Apache-2.0",
+  "how": "The release for Linux. With its filesystem scan and its reading of TLS settings on.",
+  "command": ["cbom-lens", "run", "--config", "{tmp}/config.yaml"],
+  "image_command": ["cbom-lens", "scan-image", "{in}"],
+  "prints": true,
+  "config": "version: 0\nservice:\n  mode: manual\nfilesystem:\n  enabled: true\n  paths: [\"{in}\"]\n  tls_config: true\ncbom:\n  version: \"1.7\"\n"
+ },
+ "pqscan": {
+  "title": "pqscan",
+  "link": "https://github.com/opsilux/pqscan",
+  "version": "0.17.2, at commit bedb1f9",
+  "licence": "Apache-2.0",
+  "how": "Installed from source. It is made for finished programs and firmware, not for source code.",
+  "command": ["pqscan", ".", "--cbom", "{out}"]
+ },
+ "cbom-generator": {
+  "title": "cbom-generator",
+  "link": "https://github.com/CipherIQ/cbom-generator",
+  "version": "1.9.3",
+  "licence": "GPL-3.0",
+  "how": "The release for Linux, with its plugins and its registry for Ubuntu. It is made to look at whole Linux systems.",
+  "command": ["cbom-generator", "--cross-arch", "--discover-services", "-o", "{out}", "."]
+ },
+ "pqcensus": {
+  "title": "PQCensus",
+  "link": "https://github.com/XiantingWu/PQCensus",
+  "version": "0.1.0, at commit 535d56f",
+  "licence": "Apache-2.0",
+  "how": "Installed from source. Its documents name no places, so the test programs could not be scored.",
+  "command": ["pqcensus", "cbom", ".", "--output", "{out}"],
+  "no_places": true
+ }
+}

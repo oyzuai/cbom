@@ -7,7 +7,7 @@
 
 use super::{
     super::{
-        algorithms::{curve, size, ssh, tls, Algorithm},
+        algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
     },
@@ -261,6 +261,21 @@ impl Reader<'_, '_> {
 
     pub(super) fn tls(&mut self, symbol: &str, line: u32) -> &mut Finding {
         self.found(tls(), None, symbol, line, Evidence::Config)
+    }
+
+    pub(super) fn named_group(
+        &mut self,
+        group: &'static str,
+        symbol: &str,
+        line: u32,
+        evidence: Evidence,
+    ) {
+        self.found(tls(), None, symbol, line, evidence)
+            .set_groups
+            .insert(group);
+        if let Some(dh) = ffdhe(group) {
+            self.found(dh, None, symbol, line, evidence);
+        }
     }
 
     /// `name` is that of a setting or a command, never a value.
@@ -753,9 +768,7 @@ impl Reader<'_, '_> {
                 continue;
             }
             match names::group(word) {
-                Some(group) => {
-                    self.tls(shown, line).set_groups.insert(group);
-                }
+                Some(group) => self.named_group(group, shown, line, Evidence::Config),
                 None if matches!(&*word.to_ascii_lowercase(), "auto" | "default") => {
                     self.missed(shown, line, LEFT);
                 }
