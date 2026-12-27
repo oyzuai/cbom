@@ -18,14 +18,17 @@ const MAX_KEPT: usize = 64 << 20;
 const MAX_AROUND: usize = 32;
 
 /// Every archive and program that was opened, by its path.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Contents {
+    #[serde(with = "crate::wire::path_keys")]
     known: HashMap<String, Content>,
     kept: usize,
+    peak: usize,
     /// How many files were found in others.
     pub inside: u64,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Content {
     /// `None` when it isn't certain, such as for two files with the same path.
     sha256: Option<String>,
@@ -36,6 +39,23 @@ pub struct Content {
 }
 
 impl Contents {
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            known,
+            kept,
+            peak,
+            inside,
+        } = other;
+        if self.kept + peak > MAX_KEPT || known.keys().any(|path| self.known.contains_key(path)) {
+            return None;
+        }
+        self.peak = self.peak.max(self.kept + peak);
+        self.kept += kept;
+        self.inside += inside;
+        self.known.extend(known);
+        Some(())
+    }
+
     /// What is known by this path, which is then free for what is read next.
     pub fn take(&mut self, path: &str) -> Option<Content> {
         let content = self.known.remove(path)?;
@@ -52,6 +72,7 @@ impl Contents {
     pub fn add(&mut self, path: &str, content: Content) {
         if self.kept + size(path) <= MAX_KEPT && !self.known.contains_key(path) {
             self.kept += size(path);
+            self.peak = self.peak.max(self.kept);
             self.known.insert(path.to_owned(), content);
         }
     }
@@ -167,7 +188,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes).as_slice())
 }
 
-fn hex(digest: &[u8]) -> String {
+pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
         out

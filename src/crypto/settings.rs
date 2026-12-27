@@ -17,7 +17,7 @@ mod jetty;
 mod liberty;
 mod lines;
 mod meaning;
-mod names;
+pub(super) mod names;
 mod nginx;
 mod powershell;
 mod puppet;
