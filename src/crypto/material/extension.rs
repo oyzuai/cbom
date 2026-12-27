@@ -4,7 +4,7 @@ use super::{
     certificate, hash, known_key, named, oid, place, plain, public_key, signature, Algorithm,
     Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
 };
-use crate::{archive, archive::Crx, Budget, SPENT};
+use crate::{archive, archive::Crx, Budget};
 
 pub(in crate::crypto) enum Format {
     Crx,
