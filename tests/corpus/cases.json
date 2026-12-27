@@ -1,7 +1,7 @@
 {
   "planted": {
     "dotnet-library-calls": [
-      {"name": "bcrypt", "kind": "kdf"}
+      {"name": "bcrypt", "kind": "password"}
     ],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
