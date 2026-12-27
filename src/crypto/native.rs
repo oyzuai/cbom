@@ -756,6 +756,9 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
         if known || text.len() < 6 {
             return;
         }
+        // A linker can put texts without an end of their own behind each other, and
+        // the first of them is then no name. No library has one that is this long.
+        let is_joined = text.len() > 64;
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
             if !names
@@ -765,7 +768,7 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
             {
                 libraries.insert(library.to_owned());
             }
-        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+        } else if let Some(meaning) = function(text).filter(|_| !is_joined && is_name(text)) {
             functions.insert(text.to_owned(), meaning);
         }
     });
