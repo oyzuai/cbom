@@ -295,6 +295,7 @@ pub struct Cryptography {
     #[serde(with = "crate::wire::pairs")]
     findings: BTreeMap<Algorithm, Finding>,
     libraries: libraries::Inventory,
+    #[serde(skip)]
     library_report: Vec<Value>,
     /// By fingerprint.
     certificates: BTreeMap<String, (material::Certificate, Places)>,

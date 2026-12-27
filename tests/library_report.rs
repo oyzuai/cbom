@@ -412,3 +412,25 @@ fn poetry_constraints_can_have_multiline_alternatives() {
                 .as_str()
                 .is_some_and(|text| text.contains("^43") && text.contains("^44"))));
 }
+
+#[test]
+fn a_manifest_outside_the_project_keeps_its_uses_from_the_projects_version() {
+    let pom = |artifact: &str, version: &str| {
+        format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>{artifact}</artifactId><version>{version}</version></dependency></dependencies></project>")
+    };
+    let output = report(
+        &[
+            ("pom.xml", pom("bcprov-jdk15on", "1.50").as_bytes()),
+            ("example/pom.xml", pom("bcprov-jdk18on", "1.78").as_bytes()),
+            (
+                "example/src/A.java",
+                b"import org.bouncycastle.crypto.digests.MD5Digest; class A { void f(){ new MD5Digest(); } }",
+            ),
+        ],
+        true,
+    );
+    assert!(
+        libraries(&output).all(|one| dependency(&output, &one["bom-ref"])["provides"].is_null()),
+        "{output}"
+    );
+}

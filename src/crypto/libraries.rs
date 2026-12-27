@@ -13,7 +13,9 @@ const MAX_DECLARATIONS: usize = 1024;
 const MAX_WORKSPACE_MEMBERS: usize = 1024;
 const MAX_LOCK_PACKAGES: usize = 8192;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Kind {
     Npm,
     Maven,
@@ -27,7 +29,9 @@ pub(super) enum Kind {
     Native,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Origin {
     Observed,
     Declared,
@@ -47,12 +51,13 @@ impl Origin {
     }
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 struct Claim {
     kind: Kind,
     package: String,
     module: String,
     version: String,
+    #[serde(with = "crate::wire::path")]
     path: String,
     origin: Origin,
 }
@@ -144,8 +149,7 @@ impl Claim {
             Kind::Cargo => {
                 let module = self.crate_module();
                 let names_crate = |name: &str| {
-                    below(name.trim_start_matches('<'), &module, "::")
-                        || below(name, &self.package, "-") && name.contains("/src/")
+                    below(name.trim_start_matches('<'), &module, "::") || self.is_folder_of(name)
                 };
                 names_crate(symbol) || place.caller.as_deref().is_some_and(names_crate)
             }
@@ -164,6 +168,22 @@ impl Claim {
                 .is_some_and(|path| below(path, &self.package, "/")),
             _ => false,
         }
+    }
+
+    /// Whether a source path starts with the folder that Cargo keeps this crate in:
+    /// `aes-0.8.4/src/..`. That of the crate `aes-gcm` starts with `aes-` too.
+    fn is_folder_of(&self, path: &str) -> bool {
+        let Some((folder, rest)) = path.split_once('/') else {
+            return false;
+        };
+        let version = folder
+            .strip_prefix(self.package.as_str())
+            .and_then(|rest| rest.strip_prefix('-'));
+        rest.starts_with("src/")
+            && version.is_some_and(|version| match self.version.as_str() {
+                "" => version.starts_with(|first: char| first.is_ascii_digit()),
+                own => version == own,
+            })
     }
 
     fn crate_module(&self) -> std::borrow::Cow<'_, str> {
@@ -368,27 +388,42 @@ fn known(kind: Kind, package: &str) -> bool {
         .any(|known| package.eq_ignore_ascii_case(known)),
         Kind::Composer | Kind::Gem => super::scripts::is_crypto_package(package),
         Kind::Pub => super::dart::is_crypto_package(package),
-        Kind::Native => matches!(package, "OpenSSL" | "LibreSSL" | "BoringSSL" | "AWS-LC"),
+        // These are only taken from the marks of `native`. Written out here, this
+        // program would find them in itself.
+        Kind::Native => true,
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Inventory {
+    #[serde(with = "crate::wire::path_keys")]
     by_scope: BTreeMap<String, BTreeSet<Claim>>,
+    #[serde(with = "crate::wire::paths")]
     workspaces: BTreeSet<String>,
     declarations: usize,
+    #[serde(with = "crate::wire::path_keys")]
     cargo_locks: BTreeMap<String, BTreeMap<String, BTreeSet<LockedPackage>>>,
     lock_packages: usize,
     imports: BTreeMap<Kind, BTreeSet<String>>,
     read_sources: BTreeSet<Kind>,
     partial_sources: BTreeSet<Kind>,
-    java_types: BTreeMap<(String, Option<u32>, String), BTreeSet<String>>,
+    /// By file, then by line and what the use is called there.
+    #[serde(with = "crate::wire::path_keys")]
+    java_types: BTreeMap<String, Calls>,
+    #[serde(with = "crate::wire::path_keys")]
     ssl_links: BTreeMap<String, String>,
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
+/// The library types that each of these can be.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Calls(
+    #[serde(with = "crate::wire::pairs")] BTreeMap<(Option<u32>, String), BTreeSet<String>>,
+);
+
+#[derive(Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 struct LockedPackage {
     version: String,
+    #[serde(with = "crate::wire::path")]
     from: String,
 }
 
@@ -507,10 +542,12 @@ pub(super) fn java_type(into: &mut Cryptography, budget: &Budget, place: &Occurr
         into.missed(&place.location, SPENT);
         return;
     }
-    let key = (shown(&place.location), place.line, shown(&place.symbol));
     into.libraries
         .java_types
-        .entry(key)
+        .entry(shown(&place.location))
+        .or_default()
+        .0
+        .entry((place.line, shown(&place.symbol)))
         .or_default()
         .insert(shown(&class));
 }
@@ -602,6 +639,54 @@ fn add_named(
 }
 
 impl Inventory {
+    /// Takes what a layer has. `None` if the artifact would be past a limit, which
+    /// is then reported by the walk that reads one file after the other.
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            by_scope,
+            workspaces,
+            declarations,
+            cargo_locks,
+            lock_packages,
+            imports,
+            read_sources,
+            partial_sources,
+            java_types,
+            ssl_links,
+        } = other;
+        self.declarations += declarations;
+        self.lock_packages += lock_packages;
+        if self.declarations > MAX_DECLARATIONS
+            || self.lock_packages > MAX_LOCK_PACKAGES
+            || self.workspaces.len() + workspaces.len() > MAX_WORKSPACE_MEMBERS
+        {
+            return None;
+        }
+        self.workspaces.extend(workspaces);
+        for (scope, claims) in by_scope {
+            self.by_scope.entry(scope).or_default().extend(claims);
+        }
+        for (scope, packages) in cargo_locks {
+            let known = self.cargo_locks.entry(scope).or_default();
+            for (name, versions) in packages {
+                known.entry(name).or_default().extend(versions);
+            }
+        }
+        for (kind, names) in imports {
+            self.imports.entry(kind).or_default().extend(names);
+        }
+        self.read_sources.extend(read_sources);
+        self.partial_sources.extend(partial_sources);
+        for (path, calls) in java_types {
+            let known = &mut self.java_types.entry(path).or_default().0;
+            for (call, types) in calls.0 {
+                known.entry(call).or_default().extend(types);
+            }
+        }
+        self.ssl_links.extend(ssl_links);
+        Some(())
+    }
+
     fn cargo_version(&self, claim: &Claim) -> Option<&LockedPackage> {
         if claim.kind != Kind::Cargo || !claim.origin.declared() {
             return None;
@@ -783,7 +868,8 @@ impl Inventory {
             Some("java" | "kt" | "kts" | "class")
         ) {
             self.java_types
-                .get(&(shown(&place.location), place.line, shown(&place.symbol)))
+                .get(&shown(&place.location))
+                .and_then(|calls| calls.0.get(&(place.line, shown(&place.symbol))))
                 .filter(|types| types.len() == 1)
                 .and_then(|types| types.first())
         } else {
@@ -793,7 +879,15 @@ impl Inventory {
             .location
             .rsplit_once("!/")
             .map(|(archive, _)| &place.location[..archive.len() + 1]);
+        let calls_it = |claim: &Claim| {
+            claim.called(place)
+                || claim.kind == Kind::Maven
+                    && java.is_some_and(|class| maven_class(&claim.package, class))
+        };
         let mut scope = place.location.as_str();
+        // A manifest closer to the use asks for the library, and is not a part of
+        // the project. What the project asks for is not what is used here.
+        let mut is_apart = false;
         loop {
             work.spend(scope.len() + 1)?;
             if let Some(npm) = npm {
@@ -810,6 +904,10 @@ impl Inventory {
                     return Some(Attribution::Uncertain);
                 }
                 if claim.origin.declared() && !projects.contains(scope) {
+                    is_apart |= calls_it(claim);
+                    continue;
+                }
+                if claim.origin.declared() && is_apart {
                     continue;
                 }
                 if claim.origin.declared()
@@ -824,10 +922,7 @@ impl Inventory {
                 {
                     continue;
                 }
-                if claim.called(place)
-                    || claim.kind == Kind::Maven
-                        && java.is_some_and(|class| maven_class(&claim.package, class))
-                {
+                if calls_it(claim) {
                     calls.push(claim);
                 }
                 if claim.owns(scope, place) {
@@ -857,10 +952,7 @@ impl Inventory {
                                 work.spend(other.package.len() + place.symbol.len() + 1)?;
                                 if other.kind == Kind::Maven
                                     && other.origin.declared()
-                                    && (other.called(place)
-                                        || java.is_some_and(|class| {
-                                            maven_class(&other.package, class)
-                                        }))
+                                    && calls_it(other)
                                 {
                                     return Some(Attribution::Uncertain);
                                 }
@@ -1180,7 +1272,7 @@ mod tests {
     fn native_library_identity_comes_from_its_banner() {
         for (bytes, expected) in [
             (&b"LibreSSL 2.7.5\0"[..], Some(("LibreSSL", "2.7.5"))),
-            (&b"BoringSSL\0"[..], Some(("BoringSSL", ""))),
+            (&b"BoringSSL\0"[..], Some((concat!("Boring", "SSL"), ""))),
             (&b"AWS-LC 1.59.0\0"[..], Some(("AWS-LC", "1.59.0"))),
             (&b"OpenSSL 3.0.13\0"[..], Some(("OpenSSL", "3.0.13"))),
             (&b"ordinary library data"[..], None),
@@ -1240,6 +1332,18 @@ mod tests {
             assert!(claim(Kind::Cargo, package, "1", Origin::Auditable).called(&place));
             assert!(observed(&place).is_none());
         }
+    }
+
+    #[test]
+    fn cargo_folders_name_one_crate_and_one_version() {
+        let old = claim(Kind::Cargo, "aes", "0.7.5", Origin::Auditable);
+        let new = claim(Kind::Cargo, "aes", "0.8.4", Origin::Auditable);
+        let unversioned = claim(Kind::Cargo, "aes", "", Origin::Auditable);
+        let own = place("program", "aes-0.8.4/src/soft.rs");
+        assert!(new.called(&own) && unversioned.called(&own) && !old.called(&own));
+        let other = place("program", "aes-gcm-0.10.3/src/lib.rs");
+        assert!(!new.called(&other) && !unversioned.called(&other));
+        assert!(claim(Kind::Cargo, "aes-gcm", "0.10.3", Origin::Auditable).called(&other));
     }
 
     #[test]

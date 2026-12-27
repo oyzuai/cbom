@@ -637,8 +637,9 @@ continues to come from the language reader.
   `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
   `Gemfile`, and `pubspec.yaml`. This inventory uses the project root and
   its declared workspace members. Manifests from installed dependencies
-  supply package identity. Maven's `dependencyManagement` supplies
-  version configuration. Declarations can carry requirements, exact
+  supply package identity. A use below a manifest that is not a part of the
+  project gets no version from the project's manifest. Maven's
+  `dependencyManagement` supplies version configuration. Declarations can carry requirements, exact
   versions, or references to versions set elsewhere. Version catalogs,
   inherited versions supplied by a build tool, and build expressions are
   outside this reading. Cargo dependency tables, workspace references,
