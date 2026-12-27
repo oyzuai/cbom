@@ -35,6 +35,7 @@ enum Sign {
     ScryptName,
     BlakeSigma,
     Blake2bName,
+    Blake2bText,
     Scrypt,
     ScryptShort,
     InnerPad,
@@ -176,7 +177,9 @@ static SIGNS: &[(Sign, Numbers)] = &[
     (BlakeSigma, Bytes(&sigma::<64>(0))),
     (BlakeSigma, Bytes(&sigma::<64>(3))),
     // Optimized implementations can unroll the permutation. Require the IV too.
-    (Blake2bName, Bytes(&turned(b"blake2b"))),
+    (Blake2bName, Bytes(&turned(b"\0blake2b\0"))),
+    (Blake2bName, Bytes(&turned(b"\0BLAKE2b\0"))),
+    (Blake2bText, Bytes(&turned(b"blake2b"))),
     (ChaChaName, Bytes(&turned(b"ChaCha20"))),
     (ChaChaName, Bytes(&turned(b"chacha20"))),
     (ChaChaName, Bytes(&turned(b"CHACHA20"))),
@@ -427,7 +430,7 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
             }
             Bytes(bytes) => {
                 let bytes: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
-                if *name == Blake2bName {
+                if *name == Blake2bText {
                     // Fold only this name. The other patterns include binary data.
                     let letters = bytes
                         .iter()
@@ -656,8 +659,13 @@ impl Tracker {
         }
         if has(Blake2bName) {
             blake[1].extend(&initial512);
-        } else if !sha512 {
-            blake[1].extend(places(Start512));
+        } else {
+            if !sha512 {
+                blake[1].extend(places(Start512));
+            }
+            if has(Blake2bText) {
+                blake[1].extend(places(Start512Weak));
+            }
         }
         for (name, starts) in ["BLAKE2s", "BLAKE2b"].into_iter().zip(&mut blake) {
             starts.sort_unstable();

@@ -447,11 +447,11 @@ what is linked, with the following order of evidence.
 2. A BLAKE2 message permutation can identify BLAKE2 with a nearby initial
    state. The word width gives BLAKE2b or BLAKE2s. In JavaScript, upper words
    with the corresponding lower words count as a 64-bit initial state.
-   BLAKE2b can also be identified by its name and initial words. Its name
-   can appear in any letter case and as part of a longer name. A full
+   BLAKE2b can also be identified by its name and initial words. A full
    integer initial state can name BLAKE2b as a fallback when SHA-512 rounds
    are absent. Words assembled from ARM64 instruction pieces and words in
-   binary128 significands need the permutation or the name as well.
+   binary128 significands need the permutation or the name as well. For
+   those words the name can be in any letter case and part of a longer name.
 3. A quarter-round rotation schedule can identify ChaCha20 or Salsa20.
    The 16- and 32-byte-key constants are shared and can be text, byte arrays
    or four words in either byte order. A Salsa schedule alone resolves that
