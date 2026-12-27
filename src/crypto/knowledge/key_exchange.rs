@@ -14,7 +14,7 @@ static TABLE: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_slice(&bytes).expect("the tests read the table")
 });
 
-const MOST: usize = 100;
+pub(in crate::crypto) const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";
 pub(in crate::crypto) const PROGRAM: &str = "set by the program, not followed";
 pub(in crate::crypto) const DEFAULT: &str = "offers by default";
@@ -279,7 +279,7 @@ impl Library<'_> {
                 out["x25519mlkem768"] = json!(groups.contains(&"X25519MLKEM768"));
             }
         }
-        let key = (shown(location), self.name);
+        let key = (location.to_owned(), self.name);
         let finding = into.findings.entry(protocol).or_default();
         if finding.key_exchange_defaults.len() == MOST
             && !finding.key_exchange_defaults.contains_key(&key)

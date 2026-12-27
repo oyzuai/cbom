@@ -1,0 +1,289 @@
+//! Put together detector states before running any artifact-wide analysis.
+
+use super::{
+    Cryptography, Finding, Places, Reasons, MAX_CERTIFICATES, MAX_KEPT, MAX_REASONS, MAX_SEEN,
+};
+use crate::wire::{Label, Path, Relative};
+use serde::{Deserialize, Deserializer, Serializer};
+use std::collections::BTreeMap;
+
+type Keys = BTreeMap<(String, &'static str, bool), Places>;
+type Needed = BTreeMap<(String, &'static str), String>;
+type SavedKeys = Vec<((String, Label, bool), Places)>;
+type SavedNeeded = Vec<((String, Label), Path)>;
+type SavedReasons = Vec<(String, (usize, Path))>;
+
+pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
+    Ok(SavedKeys::deserialize(deserializer)?
+        .into_iter()
+        .map(|((name, kind, encrypted), places)| ((name, kind.0, encrypted), places))
+        .collect())
+}
+
+pub(super) fn needed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Needed, D::Error> {
+    Ok(SavedNeeded::deserialize(deserializer)?
+        .into_iter()
+        .map(|((name, reason), path)| ((name, reason.0), path.0))
+        .collect())
+}
+
+pub(super) mod path_reasons {
+    use super::*;
+
+    pub(in crate::crypto) fn serialize<S: Serializer>(
+        reasons: &Reasons,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            reasons
+                .iter()
+                .map(|(reason, (count, path))| (reason, (*count, Relative(path)))),
+        )
+    }
+
+    pub(in crate::crypto) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Reasons, D::Error> {
+        Ok(SavedReasons::deserialize(deserializer)?
+            .into_iter()
+            .map(|(reason, (count, path))| (reason, (count, path.0)))
+            .collect())
+    }
+}
+
+/// What libraries offer by default. A file that is read by itself has its own
+/// version, so the only path in there is the one it is kept under.
+pub(super) mod defaults {
+    use super::*;
+    use serde::{de::Error as _, ser::Error as _};
+    use serde_json::{Map, Value};
+
+    type Defaults = BTreeMap<(String, &'static str), Value>;
+
+    const PATHS: [&str; 2] = ["location", "version-from"];
+
+    pub(in crate::crypto) fn serialize<S: Serializer>(
+        defaults: &Defaults,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut saved = Vec::new();
+        for ((path, library), entry) in defaults {
+            let mut entry = entry.clone();
+            for field in PATHS {
+                if let Some(value) = entry.get_mut(field) {
+                    if *value != crate::crypto::shown(path) {
+                        return Err(S::Error::custom("a version from another file"));
+                    }
+                    *value = Value::Null;
+                }
+            }
+            saved.push((Relative(path), library, entry));
+        }
+        serializer.collect_seq(saved)
+    }
+
+    pub(in crate::crypto) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Defaults, D::Error> {
+        let saved = Vec::<(Path, Label, Map<String, Value>)>::deserialize(deserializer)?;
+        if saved.len() > crate::crypto::knowledge::key_exchange::MOST {
+            return Err(D::Error::custom("too many defaults"));
+        }
+        let entries = saved.into_iter().map(|(path, library, mut entry)| {
+            for field in PATHS {
+                if let Some(value) = entry.get_mut(field) {
+                    *value = crate::crypto::shown(&path.0).into();
+                }
+            }
+            ((path.0, library.0), Value::Object(entry))
+        });
+        Ok(entries.collect())
+    }
+}
+
+impl Cryptography {
+    pub(crate) fn for_layer(&self) -> Option<Self> {
+        (!self.is_source).then(|| Self {
+            packages: self.packages.clone(),
+            names_all: self.names_all,
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn prepare_cache(&mut self) {
+        self.node.save_paths();
+    }
+
+    pub(crate) fn restore_cache(&mut self) -> Option<()> {
+        if self.is_source || self.kept > MAX_KEPT {
+            return None;
+        }
+        self.node.restore_paths()?;
+        self.python.restore_folders()?;
+        Some(())
+    }
+
+    pub(crate) fn cacheable(&self) -> bool {
+        !self.is_source && self.dotnet.cacheable() && self.java.cacheable()
+    }
+
+    /// The caller discards the attempt if the artifact would need its serial walk.
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            findings,
+            certificates,
+            keys,
+            packages,
+            java,
+            runtimes,
+            java_sets_groups,
+            java_options_set_groups,
+            nodes,
+            native,
+            node,
+            python,
+            rust,
+            launchers,
+            needed,
+            texts,
+            assemblies,
+            read,
+            is_source,
+            names_all,
+            short_coverage_paths: _,
+            go,
+            dotnet,
+            shared,
+            unread,
+            notes,
+            kept,
+        } = other;
+        if is_source
+            || self.is_source
+            || self.names_all != names_all
+            || self.packages != packages
+            || self.kept.checked_add(kept)? > MAX_KEPT
+            || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
+            || self.unread.len() + unread.len() >= MAX_REASONS
+            || self.notes.len() + notes.len() >= MAX_REASONS
+            || self.runtimes.len() + runtimes.len() >= super::java::runtime::MOST
+            || self.nodes.len() + nodes.len() >= super::node::runtime::MOST
+        {
+            return None;
+        }
+        let mut duplicate = self.java.absorb(java)?;
+        duplicate += self.native.absorb(native)?;
+        self.node.absorb(node)?;
+        self.python.absorb(python)?;
+        self.rust.absorb(rust);
+        duplicate += self.go.absorb(go);
+        self.dotnet.absorb(dotnet)?;
+        self.shared.absorb(shared);
+        for (algorithm, found) in findings {
+            duplicate += self.findings.entry(algorithm).or_default().absorb(found)?;
+        }
+        for (key, (certificate, places)) in certificates {
+            let known = self
+                .certificates
+                .entry(key)
+                .or_insert_with(|| (certificate, Places::default()));
+            duplicate += known.1.absorb(places)?;
+        }
+        for (key, places) in keys {
+            duplicate += self.keys.entry(key).or_default().absorb(places)?;
+        }
+        first(&mut self.runtimes, runtimes);
+        self.java_sets_groups |= java_sets_groups;
+        self.java_options_set_groups |= java_options_set_groups;
+        first(&mut self.nodes, nodes);
+        for (key, place) in needed {
+            match self.needed.entry(key) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().0.len() + place.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(place);
+                }
+            }
+        }
+        self.launchers.extend(launchers);
+        for text in texts {
+            if self.texts.contains(&text) {
+                duplicate += text.len() + size_of::<String>();
+            } else {
+                self.texts.insert(text);
+            }
+        }
+        self.assemblies.extend(assemblies);
+        reasons(&mut self.unread, unread);
+        reasons(&mut self.notes, notes);
+        self.read += read;
+        self.kept += kept.checked_sub(duplicate)?;
+        Some(())
+    }
+}
+
+pub(super) fn first<K: Ord, V>(into: &mut BTreeMap<K, V>, other: BTreeMap<K, V>) {
+    for (key, value) in other {
+        into.entry(key).or_insert(value);
+    }
+}
+
+fn reasons(into: &mut Reasons, other: Reasons) {
+    for (reason, (count, first)) in other {
+        into.entry(reason).or_insert((0, first)).0 += count;
+    }
+}
+
+impl Places {
+    fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self { all, checks } = other;
+        if self.all.len() + all.len() >= MAX_SEEN {
+            return None;
+        }
+        self.checks = self.checks.max(checks);
+        let mut duplicate = 0;
+        for (place, checks) in all {
+            if let Some(known) = self.all.get_mut(&place) {
+                duplicate += place.size();
+                *known = (*known).max(checks);
+            } else {
+                self.all.insert(place, checks);
+            }
+        }
+        Some(duplicate)
+    }
+}
+
+impl Finding {
+    fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            functions,
+            paddings,
+            groups,
+            key_exchange_defaults,
+            set_groups,
+            suites,
+            versions,
+            protocols,
+            is_used_elsewhere,
+            places,
+        } = other;
+        if self.key_exchange_defaults.len() + key_exchange_defaults.len()
+            >= super::knowledge::key_exchange::MOST
+        {
+            return None;
+        }
+        first(&mut self.key_exchange_defaults, key_exchange_defaults);
+        let duplicate = self.places.absorb(places)?;
+        self.functions.extend(functions);
+        self.paddings.extend(paddings);
+        self.groups.extend(groups);
+        self.set_groups.extend(set_groups);
+        self.suites.extend(suites);
+        self.versions.extend(versions);
+        self.protocols.extend(protocols);
+        self.is_used_elsewhere |= is_used_elsewhere;
+        Some(duplicate)
+    }
+}

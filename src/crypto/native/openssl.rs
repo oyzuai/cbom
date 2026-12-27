@@ -2,24 +2,63 @@
 
 use super::{Names, WORK};
 use crate::crypto::{
+    absorb::first,
     algorithms::tls,
     knowledge::key_exchange::{Library, MACHINE, PROGRAM},
     shown, Cryptography, File,
 };
-use crate::{mark, turned, Look, SPENT};
+use crate::{mark, turned, wire, Look, SPENT};
 use aho_corasick::AhoCorasick;
+use serde::{Deserialize, Deserializer, Serializer};
 use std::collections::BTreeMap;
 
 const MOST: usize = 100;
 const SSL: &str = "libssl.so.3";
 const CRYPTO: &str = "libcrypto.so.3";
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Inventory {
+    #[serde(with = "wire::path_keys")]
     libraries: BTreeMap<String, String>,
+    #[serde(with = "wire::path_keys")]
     crypto: BTreeMap<String, String>,
+    /// The version that a package gives, by the path of the package without its
+    /// ending, and the file that says so.
+    #[serde(with = "packages")]
     packages: BTreeMap<String, (String, String)>,
+    #[serde(serialize_with = "wire::path_keys::serialize")]
+    #[serde(deserialize_with = "users")]
     users: BTreeMap<String, Option<&'static str>>,
+}
+
+mod packages {
+    use super::*;
+    use wire::{Path, Relative};
+
+    type Packages = BTreeMap<String, (String, String)>;
+
+    pub(super) fn serialize<S: Serializer>(packages: &Packages, to: S) -> Result<S::Ok, S::Error> {
+        let packages = packages.iter();
+        to.collect_seq(
+            packages.map(|(package, (version, from))| (Relative(package), version, Relative(from))),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Packages, D::Error> {
+        let packages = Vec::<(Path, String, Path)>::deserialize(from)?.into_iter();
+        let packages = packages.map(|(package, version, from)| (package.0, (version, from.0)));
+        Ok(packages.collect())
+    }
+}
+
+type Users = BTreeMap<String, Option<&'static str>>;
+
+fn users<'de, D: Deserializer<'de>>(from: D) -> Result<Users, D::Error> {
+    let users: BTreeMap<String, Option<wire::Label>> = wire::path_keys::deserialize(from)?;
+    let users = users.into_iter();
+    Ok(users
+        .map(|(path, status)| (path, status.map(|label| label.0)))
+        .collect())
 }
 
 pub(in crate::crypto) fn package(into: &mut Cryptography, file: &File) -> Look {
@@ -55,7 +94,7 @@ pub(in crate::crypto) fn package(into: &mut Cryptography, file: &File) -> Look {
     if known.len() == MOST {
         return Err(WORK.into());
     }
-    known.insert(shown(package), (shown(version), shown(file.path)));
+    known.insert(package.to_owned(), (shown(version), file.path.to_owned()));
     Ok(())
 }
 
@@ -107,14 +146,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File, names: &Names, control:
             into.missed(file.path, WORK);
         } else {
             let version = banner(file).unwrap_or_default();
-            inventory.crypto.insert(shown(file.path), shown(version));
+            inventory
+                .crypto
+                .insert(file.path.to_owned(), shown(version));
         }
     } else if names.itself.as_deref() == Some(SSL) && uses_tls(&names.offers) {
         if inventory.libraries.len() == MOST {
             into.missed(file.path, WORK);
         } else {
             let version = banner(file).unwrap_or_default();
-            inventory.libraries.insert(shown(file.path), shown(version));
+            inventory
+                .libraries
+                .insert(file.path.to_owned(), shown(version));
         }
     } else if names.needs.iter().any(|library| library == SSL) && uses_tls(&names.calls) {
         if inventory.users.len() == MOST {
@@ -138,7 +181,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, names: &Names, control:
         } else {
             None
         };
-        inventory.users.insert(shown(file.path), status);
+        inventory.users.insert(file.path.to_owned(), status);
     }
 }
 
@@ -147,6 +190,28 @@ fn parent(path: &str) -> &str {
 }
 
 impl Inventory {
+    /// Whoever has more than are kept reads all of it in one go, to say so.
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            libraries,
+            crypto,
+            packages,
+            users,
+        } = other;
+        if self.libraries.len() + libraries.len() >= MOST
+            || self.crypto.len() + crypto.len() >= MOST
+            || self.packages.len() + packages.len() >= MOST
+            || self.users.len() + users.len() >= MOST
+        {
+            return None;
+        }
+        first(&mut self.libraries, libraries);
+        first(&mut self.crypto, crypto);
+        first(&mut self.packages, packages);
+        first(&mut self.users, users);
+        Some(())
+    }
+
     pub(super) fn finish(self, into: &mut Cryptography) {
         let version = |path: &str, banner: &str| {
             if !banner.is_empty() {

@@ -8,7 +8,7 @@ use super::{
 };
 
 /// What one name stands for, which can be several algorithms at once.
-pub(super) type Algorithms = Vec<Algorithm>;
+pub(in crate::crypto) type Algorithms = Vec<Algorithm>;
 
 fn all(names: &[&str]) -> Algorithms {
     names.iter().filter_map(|name| named(name)).collect()
@@ -490,7 +490,7 @@ pub(super) fn ssh_any(name: &str) -> Option<Algorithms> {
 
 /// A cipher suite of TLS by any of its names: the one name it is reported by,
 /// and what it is made of.
-pub(super) fn suite(name: &str) -> Option<(&'static str, Algorithms)> {
+pub(in crate::crypto) fn suite(name: &str) -> Option<(&'static str, Algorithms)> {
     let upper = name.to_ascii_uppercase();
     // Java still calls some by the name they had in SSL.
     let upper = match upper.strip_prefix("SSL_") {
@@ -615,7 +615,7 @@ pub(super) fn cipher_word(word: &str) -> Option<Word> {
 
 /// A version of TLS, however it is written: `TLSv1.2`, `VersionTLS12`, `TLS_1_2`.
 /// A number alone counts only where nothing else can be meant.
-pub(super) fn version(name: &str, is_tls: bool) -> Option<&'static str> {
+pub(in crate::crypto) fn version(name: &str, is_tls: bool) -> Option<&'static str> {
     let mut plain = plain(name);
     // Clouds put the year of a list of ciphers behind it.
     if let Some((before, year)) = name.rsplit_once('_') {

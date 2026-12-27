@@ -38,7 +38,7 @@ pub(in crate::crypto) fn options(into: &mut Cryptography, file: &File) -> Look {
 }
 
 /// `25.0.5`, by its numbers. Java 8 calls itself 1.8.0.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Version(Vec<u32>);
 
 impl Version {
@@ -72,6 +72,9 @@ impl std::fmt::Display for Version {
 /// Each Java that is there, and where.
 pub(in crate::crypto) type Runtimes = BTreeMap<String, (String, Version)>;
 
+/// There are few in any artifact, and each is looked at again in the end.
+pub(in crate::crypto) const MOST: usize = 100;
+
 static CHECKED: LazyLock<Vec<Version>> = LazyLock::new(|| {
     let known = checked("java").map(|one| Version::read(one).expect("this is a version"));
     known.collect()
@@ -79,8 +82,6 @@ static CHECKED: LazyLock<Vec<Version>> = LazyLock::new(|| {
 
 /// Whether this is what a Java says about itself, in the file `release`.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
-    /// There are few in any artifact, and each is looked at again in the end.
-    const MOST: usize = 100;
     if file.name() != "release" {
         return false;
     }
@@ -105,7 +106,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     }
     if into.runtimes.len() < MOST {
         into.runtimes
-            .insert(shown(file.path), (shown(raw), version));
+            .insert(file.path.to_owned(), (shown(raw), version));
     } else {
         into.missed(file.path, "has more JDK release files than could be kept");
     }
