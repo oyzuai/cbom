@@ -28,22 +28,16 @@ them into a draft. Nothing is published until an owner publishes the draft.
 6. Try what was published, from another repository: `uses: oyzuai/cbom@v…`, once with
    `code-scanning: true`.
 
-## Before the repository is public
+## Settings of the repository
 
-- [ ] The history, issues and pull requests were read for what shouldn't be seen, by two.
-- [ ] No [run of a workflow](https://github.com/oyzuai/cbom/actions) with a log that
-      shouldn't be seen, and no [secret](https://github.com/oyzuai/cbom/settings/secrets/actions).
-- [ ] [Rules](https://github.com/oyzuai/cbom/settings/rules) for `main` and for tags are
-      active: `only-owners-change-main.json` and `only-owners-change-tags.json` from
-      [`.github/rulesets`](../.github/rulesets).
-- [ ] No workflow runs on `pull_request_target`, has a secret, or may write while it runs
-      something from a pull request.
+These have to be so before a release, and only an owner can see or change them:
 
-## Right after
-
-- [ ] [Actions](https://github.com/oyzuai/cbom/settings/actions) are on, with only reading
-      allowed by default, and every pull request from outside waits for approval.
-- [ ] [Security](https://github.com/oyzuai/cbom/settings/security_analysis): private
-      reports of holes, secret scanning and push protection are on.
-- [ ] [Releases](https://github.com/oyzuai/cbom/settings) can't be changed once published.
-- [ ] The steps above, for the first release.
+- [Rules](https://github.com/oyzuai/cbom/settings/rules): both files in
+  [`.github/rulesets`](../.github/rulesets) are imported and active, so that only owners
+  change `main` and make tags.
+- [Actions](https://github.com/oyzuai/cbom/settings/actions): workflows may only read
+  unless they ask for more, and each one from outside waits for approval.
+- [Security](https://github.com/oyzuai/cbom/settings/security_analysis): private reports
+  of holes, secret scanning and push protection are on.
+- [General](https://github.com/oyzuai/cbom/settings): a release can't be changed once it is
+  published.
