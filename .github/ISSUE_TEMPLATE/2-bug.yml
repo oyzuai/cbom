@@ -1,0 +1,35 @@
+name: Something else is broken
+description: It crashes, hangs, won't build, or the output doesn't work in another tool
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        If a file makes it crash, hang or fill the memory, please
+        [report it privately](https://github.com/oyzuai/cbom/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, and your system
+      placeholder: main at a76a928, Ubuntu 24.04 on x86-64
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: Did AI help you find or write this?
+      description: That's fine. Say which tool, and check first that the problem is real.
+  - type: checkboxes
+    id: person
+    attributes:
+      label: Before you send it
+      options:
+        - label: I am a person, I saw this happen myself, and I wrote this report
+          required: true

@@ -167,11 +167,12 @@ dependencies in an SBOM, and works best on a full checkout that it can build.
 ## Help and contributing
 
 Did it miss something, or report something that isn't there?
-[Open an issue](https://github.com/oyzuai/cbom/issues/new) with the smallest file that shows
-it. That is the most useful thing you can send us, and questions are welcome there too.
+[Open an issue](https://github.com/oyzuai/cbom/issues/new/choose) with the smallest file that
+shows it. That is the most useful thing you can send us, and questions are welcome there too.
 
-To work on the code, clone the repository and run `cargo test`. The right version of Rust is
-picked for you.
+[CONTRIBUTING.md](CONTRIBUTING.md) gets you from a clone to a pull request. AI tools are fine
+to use here if you understand and stand behind every line: the [AI policy](AI_POLICY.md) has
+the rules. Please report security problems [privately](SECURITY.md).
 
 ## License
 

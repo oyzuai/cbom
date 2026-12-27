@@ -1,0 +1,23 @@
+name: An idea
+description: A language, a format or a feature you would like to see
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: What you're trying to find out, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: An example
+      description: A file or project it should work on, if you have one.
+  - type: checkboxes
+    id: person
+    attributes:
+      label: Before you send it
+      options:
+        - label: I am a person, and I wrote this myself
+          required: true
