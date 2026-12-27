@@ -35,7 +35,7 @@
   <rect x="750" y="220" width="190" height="100" rx="6"/>
   <text x="845.0" y="257.0" text-anchor="middle">Not read</text>
   <text class="small" x="845.0" y="275.0" text-anchor="middle">a variable chooses it, a group,</text>
-  <text class="small" x="845.0" y="293.0" text-anchor="middle">not understood, or broken</text>
+  <text class="small" x="845.0" y="293.0" text-anchor="middle">unread crypto or broken syntax</text>
   <path d="M160 200H208"/>
   <path d="M440 180H498"/>
   <path d="M690 160L748 115"/>

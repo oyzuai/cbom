@@ -93,7 +93,6 @@ pub(super) struct SettingPath<'a> {
     parents: [&'a str; 2],
     tls: bool,
     named: bool,
-    hidden: bool,
 }
 
 impl<'a> SettingPath<'a> {
@@ -102,7 +101,6 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
-            hidden: self.hidden || is_secret(&low(name)),
         }
     }
 
@@ -116,7 +114,41 @@ impl<'a> SettingPath<'a> {
     }
 }
 
-fn is_secret(low: &str) -> bool {
+fn ignored(name: &str, low: &str) -> bool {
+    const NEGATED: &[&str] = &[
+        "ignore", "exclude", "skip", "deny", "disallow", "banned", "disabled",
+    ];
+    is_prose(low)
+        || matches!(
+            low,
+            "features" | "keywords" | "select" | "example" | "examples" | "stopwords"
+        )
+        || NEGATED.iter().any(|word| low.starts_with(word))
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
+}
+
+fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
+    match low {
+        "signature" | "kem" => "algorithm",
+        "checksum" => "hash",
+        _ => name,
+    }
+}
+
+fn specific_name(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:+@".contains(&byte))
+        && !matches!(
+            names::plain(value).as_str(),
+            "AES" | "DES" | "RSA" | "EC" | "DH" | "DSA" | "SHA"
+        )
+}
+
+pub(super) fn is_secret(low: &str) -> bool {
     matches!(low, "credentials" | "secrets")
         || ["password", "passwd", "passphrase", "secret", "token", "key"]
             .iter()
@@ -238,26 +270,33 @@ impl Reader<'_, '_> {
     pub(super) fn compatible_line(
         &mut self,
         path: SettingPath<'_>,
-        name: &str,
+        original: &str,
         value: &str,
         line: u32,
         command: bool,
         literal: bool,
     ) {
-        let shown = path.shown(name);
+        let (original, name) =
+            original
+                .rsplit_once('.')
+                .map_or((original, original), |(prefix, leaf)| {
+                    (
+                        if prefix.bytes().all(|b| b.is_ascii_digit()) {
+                            leaf
+                        } else {
+                            original
+                        },
+                        leaf,
+                    )
+                });
+        let shown = super::super::name(original);
         let leaf = low(name);
-        // A password hash uses the same dollar signs as a variable reference.
-        if value.len() <= MAX_VALUE && self.kept_password(value.trim(), &shown, line) {
+        if is_secret(&leaf) {
+            self.secret_choice(&shown, value, line);
             return;
         }
-        if path.hidden || is_secret(&leaf) {
-            if value.contains("://")
-                || value
-                    .split_whitespace()
-                    .any(|word| java::option(word).is_some())
-            {
-                self.missed(&shown, line, UNKNOWN);
-            }
+        // A password hash uses the same dollar signs as a variable reference.
+        if value.len() <= MAX_VALUE && self.kept_password(value.trim(), &shown, line) {
             return;
         }
         let value = if !literal && value.contains('$') {
@@ -267,10 +306,7 @@ impl Reader<'_, '_> {
         };
         self.interpret(
             &Setting {
-                name: match leaf.as_str() {
-                    "signature" | "kem" => "algorithm",
-                    _ => name,
-                },
+                name: name_of_choice(name, &leaf),
                 shown: &shown,
                 value: &value,
                 line,
@@ -285,19 +321,32 @@ impl Reader<'_, '_> {
 
     /// A file of an unknown program has no program-specific defaults, and its
     /// values do not become commands, addresses or paths to other files.
-    pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
+    pub(super) fn generic(
+        &mut self,
+        path: SettingPath<'_>,
+        name: &str,
+        value: &str,
+        line: u32,
+        list: bool,
+    ) {
         let leaf = low(name);
-        // A scanner's list of words to ignore can contain complete algorithm names.
-        if path.hidden
-            || is_secret(&leaf)
-            || is_name(&leaf)
-            || is_prose(&leaf)
-            || leaf == "stopwords"
-        {
+        if ignored(name, &leaf) {
+            return;
+        }
+        if is_secret(&leaf) {
+            if !list {
+                self.secret_choice(&path.shown(name), value, line);
+            }
+            return;
+        }
+        if is_name(&leaf) && leaf != "checksum" {
             return;
         }
         let value = value.trim();
-        let choice = matches!(leaf.as_str(), "hash" | "digest" | "signature" | "kem");
+        let choice = matches!(
+            leaf.as_str(),
+            "hash" | "digest" | "signature" | "kem" | "checksum"
+        );
         let purpose = choice
             || is_crypto(name)
             || chooses(name)
@@ -316,25 +365,20 @@ impl Reader<'_, '_> {
                         | "curves"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
-        let proven = || {
-            names_any(value)
-                && (names::algorithms(value).is_some()
-                    || value.len() <= 128 && names::suite(value).is_some())
-        };
-        if !purpose && !proven() {
-            if matches!(leaf.as_str(), "run" | "command") && names_any(value) {
+        if !purpose
+            && (list
+                || !specific_name(value)
+                || names::algorithms(value).is_none() && names::suite(value).is_none())
+        {
+            if !list && matches!(leaf.as_str(), "run" | "command") && names_any(value) {
                 self.missed(name, line, UNKNOWN);
             }
             return;
         }
         let shown = path.shown(name);
-        let name = match leaf.as_str() {
-            "signature" | "kem" => "algorithm",
-            _ => name,
-        };
         self.interpret(
             &Setting {
-                name,
+                name: name_of_choice(name, &leaf),
                 shown: &shown,
                 value,
                 line,
@@ -345,6 +389,16 @@ impl Reader<'_, '_> {
             },
             SettingMode::Generic,
         );
+    }
+
+    fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
+        let value = value.trim();
+        if !specific_name(value) {
+            return;
+        }
+        if let Some(algorithms) = names::algorithms(value) {
+            self.set(&algorithms, shown, line);
+        }
     }
 
     fn interpret(&mut self, setting: &Setting, mode: SettingMode) {

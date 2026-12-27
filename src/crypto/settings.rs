@@ -334,7 +334,12 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         match std::str::from_utf8(file.bytes) {
             Ok(text) => Cow::Borrowed(text),
             Err(_) if format == Format::Toml => return into.missed(file.path, BROKEN),
-            Err(_) => return into.missed(file.path, OTHER_SETTINGS),
+            Err(_) => {
+                if meaning::names_any(&String::from_utf8_lossy(file.bytes)) {
+                    into.missed(file.path, OTHER_SETTINGS);
+                }
+                return;
+            }
         }
     } else {
         match wide(file.bytes) {

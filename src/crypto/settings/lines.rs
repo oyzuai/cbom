@@ -15,7 +15,7 @@ const MAX_ROWS: usize = 1 << 16;
 /// The fallback has no rules for any one program. Check the whole file before
 /// giving the table of meanings any settings.
 pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
-    if reader.file.budget.spend(text.len()).is_none() {
+    if reader.file.budget.spend(2 * text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
     }
     let text = text.trim_start_matches('\u{feff}');
@@ -30,7 +30,10 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
             .lines()
             .next_back()
             .is_some_and(|row| row.ends_with('\\'))
-            .then(|| rows.pop().map_or(1, |(line, _)| line));
+            .then(|| {
+                rows.pop()
+                    .map_or((1, false), |(line, row)| (line, relevant(&row)))
+            });
         assignments(
             reader,
             rows.iter().map(|(line, row)| (*line, &**row)),
@@ -48,7 +51,7 @@ fn assignments<'t>(
     reader: &mut Reader,
     input: impl Iterator<Item = (u32, &'t str)>,
     format: Format,
-    trailing: Option<u32>,
+    trailing: Option<(u32, bool)>,
 ) {
     let mut section = "";
     let mut sections = HashSet::new();
@@ -56,19 +59,28 @@ fn assignments<'t>(
     let mut unsigned = None;
     let mut signed = false;
     let mut unread = None;
+    let mut unsupported = trailing.is_some();
+    let mut depth = 0;
     let compatible = matches!(format, Format::Ini | Format::Env);
     for (line, row) in input {
-        let Some(row) = plain_text(row.trim()) else {
-            unread.get_or_insert(line);
+        let (row, valid) = plain_text(row.trim(), &mut depth);
+        if !valid {
+            unsupported = true;
+            if unread.is_none() && relevant(row) {
+                unread = Some(line);
+            }
             continue;
-        };
+        }
         if row.is_empty() {
             continue;
         }
         if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
             let heading = heading.trim();
             if !plain_name(heading) {
-                unread.get_or_insert(line);
+                unsupported = true;
+                if unread.is_none() && relevant(row) {
+                    unread = Some(line);
+                }
                 section = "";
                 continue;
             }
@@ -97,7 +109,10 @@ fn assignments<'t>(
             )
             || value.starts_with('[')
         {
-            unread.get_or_insert(line);
+            unsupported = true;
+            if unread.is_none() && relevant(row) {
+                unread = Some(line);
+            }
             continue;
         }
         if rows.len() == MAX_ROWS || reader.file.budget.spend(64).is_none() {
@@ -105,35 +120,33 @@ fn assignments<'t>(
         }
         if with_sign.is_some() {
             signed = true;
-        } else {
-            unsigned.get_or_insert(line);
+        } else if unsigned.is_none() && relevant(row) {
+            unsigned = Some(line);
         }
         rows.push((section, name, value, line, with_sign.is_some()));
     }
-    let unread = unread
+    let signed_only = signed || unsupported;
+    if let Some(line) = unread
         .into_iter()
-        .chain(unsigned.filter(|_| signed))
-        .chain(trailing)
-        .min();
-    if let Some(line) = unread {
+        .chain(unsigned.filter(|_| signed_only))
+        .chain(trailing.and_then(|(line, relevant)| relevant.then_some(line)))
+        .min()
+    {
         reader.missed("", line, OTHER_SETTINGS);
-        if !compatible {
-            return;
-        }
     }
-    for (section, name, value, line, with_sign) in rows {
-        if unread.is_some() && !with_sign || sections.contains(value) {
+    for (section, original, value, line, with_sign) in rows {
+        if signed_only && !with_sign || sections.contains(value) {
             continue;
         }
         if reader
             .file
             .budget
-            .spend(2 * (section.len() + name.len()))
+            .spend(2 * (section.len() + original.len()))
             .is_none()
         {
             return reader.missed("", line, TOO_MUCH);
         }
-        let (prefix, name) = name.rsplit_once('.').unwrap_or(("", name));
+        let (prefix, name) = original.rsplit_once('.').unwrap_or(("", original));
         let parents = section.split('.').chain(prefix.split('.'));
         let path = parents
             .filter(|part| !part.is_empty())
@@ -142,7 +155,7 @@ fn assignments<'t>(
         let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
         if compatible && with_sign {
             let command = COMMANDS.contains(&&*low(name));
-            reader.compatible_line(path, name, value, line, command, literal.is_some());
+            reader.compatible_line(path, original, value, line, command, literal.is_some());
             continue;
         }
         let value = if literal.is_none() && value.contains('$') {
@@ -150,8 +163,18 @@ fn assignments<'t>(
         } else {
             Cow::Borrowed(value)
         };
-        reader.generic(path, name, &value, line);
+        reader.generic(path, name, &value, line, false);
     }
+}
+
+fn relevant(row: &str) -> bool {
+    let (name, rest) = assignment(row);
+    let name = name.rsplit('.').next().unwrap_or(name);
+    // A malformed assignment can still have an identifiable credential name.
+    if rest.starts_with(['=', ':']) && plain_name(name) && super::meaning::is_secret(&low(name)) {
+        return false;
+    }
+    names_any(row)
 }
 
 fn assignment(row: &str) -> (&str, &str) {
@@ -202,14 +225,17 @@ fn one_value(value: &str) -> bool {
 
 /// Comment marks start a line or follow whitespace outside a quoted value.
 /// A brace outside a quote is only allowed in a simple variable reference.
-fn plain_text(text: &str) -> Option<&str> {
+fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
     let mut bytes = text.bytes().enumerate().peekable();
     let mut quote = None;
     let mut before = b' ';
+    let mut valid = *depth == 0;
     while let Some((at, byte)) = bytes.next() {
         match quote {
             Some(b'"') if byte == b'\\' => {
-                bytes.next()?;
+                if bytes.next().is_none() {
+                    valid = false;
+                }
             }
             Some(end) if byte == end => quote = None,
             Some(_) => {}
@@ -217,7 +243,7 @@ fn plain_text(text: &str) -> Option<&str> {
                 && (matches!(byte, b'#' | b';')
                     || byte == b'/' && text[at..].starts_with("//")) =>
             {
-                return Some(text[..at].trim_end());
+                return (text[..at].trim_end(), valid);
             }
             None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
             None if byte == b'{' && before == b'$' => {
@@ -227,16 +253,27 @@ fn plain_text(text: &str) -> Option<&str> {
                 {
                     bytes.next();
                 }
-                if !matches!(bytes.next(), Some((_, b'}'))) {
-                    return None;
+                if matches!(bytes.peek(), Some((_, b'}'))) {
+                    bytes.next();
+                } else {
+                    valid = false;
+                    *depth += 1;
                 }
             }
-            None if matches!(byte, b'{' | b'}' | b';' | b'\\' | b'`') => return None,
+            None if byte == b'{' => {
+                valid = false;
+                *depth += 1;
+            }
+            None if byte == b'}' => {
+                valid = false;
+                *depth = depth.saturating_sub(1);
+            }
+            None if matches!(byte, b';' | b'\\' | b'`') => valid = false,
             None => {}
         }
         before = byte;
     }
-    quote.is_none().then_some(text)
+    (text, valid && quote.is_none())
 }
 
 /// The names that OpenSSL's own commands have in its settings.

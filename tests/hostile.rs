@@ -1392,7 +1392,7 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         ("digest = sha224\n", Some("SHA-224")),
         ("kdf = argon2id\n", Some("Argon2")),
         ("# -----BEGIN of it\nalgorithm: SHA-256\n", Some("SHA-256")),
-        ("-----BEGIN KEY-----\nalgorithm: SHA-256\n", None),
+        ("-----BEGIN KEY-----\nalgorithm: SHA-256\n", Some("SHA-256")),
         (
             "{\"ca\":\"-----BEGIN A-----\\nAAAA\\n-----END A-----\", \"cipher\":\"aes\"}",
             None,
@@ -1413,6 +1413,11 @@ fn text_that_names_cryptography_in_any_way_says_so() {
     for name in ["a.txt", "a.conf"] {
         is_reported(name, b"run: gpg --sign y\n", "names cryptography");
     }
+    is_reported(
+        "a.conf",
+        b"-----BEGIN RSA PRIVATE KEY-----\nalgorithm: SHA-256\n",
+        "not read yet",
+    );
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
         (

@@ -2244,7 +2244,7 @@ fn settings_without_a_reader_are_said() {
 }
 
 #[test]
-fn plain_settings_need_a_whole_file_of_assignments() {
+fn plain_settings_require_the_right_shape_for_each_assignment() {
     for (file, text) in [
         ("a.conf", "[storage]\ncipher = AES-256-GCM # note\n"),
         ("a.cfg", "cipher: 'AES-256-GCM' ; note\n"),
@@ -2257,16 +2257,32 @@ fn plain_settings_need_a_whole_file_of_assignments() {
         assert_eq!(names(&answer), ["AES-GCM-256"], "{file}");
         assert_eq!(state(&answer), "covered", "{file}: {}", unread(&answer));
     }
-    for text in [
-        "cipher AES-256-GCM\nretries = 2\n",
-        "cipher = AES-256-GCM\nretries 2\n",
-        "cipher = AES-256-GCM\nother {\n  retries = 2\n}\n",
-        "cipher = AES-256-GCM\ncommand alpha beta\n",
-        "cipher = AES-256-GCM\ninclude \"another.conf\"\n",
+    let mixed = scan("a.cfg", "cipher AES-256-GCM\nretries = 2\n");
+    assert!(names(&mixed).is_empty());
+    assert!(unread(&mixed).contains("a.cfg:1: uses a settings format that is not read yet"));
+    for (text, reason) in [
+        ("cipher = AES-256-GCM\nretries 2\n", None),
+        ("cipher = AES-256-GCM\nother {\n  retries = 2\n}\n", None),
+        ("cipher = AES-256-GCM\ncommand alpha beta\n", None),
+        ("cipher = AES-256-GCM\ninclude \"another.conf\"\n", None),
+        (
+            "cipher = AES-256-GCM\ninclude \"tls.conf\"\n",
+            Some("a.cfg:2: uses a settings format that is not read yet"),
+        ),
     ] {
         let answer = scan("a.cfg", text);
-        assert!(names(&answer).is_empty());
-        assert!(unread(&answer).contains("not read yet"));
+        assert_eq!(names(&answer), ["AES-GCM-256"]);
+        assert_eq!(
+            state(&answer),
+            if reason.is_some() {
+                "partial"
+            } else {
+                "covered"
+            }
+        );
+        if let Some(reason) = reason {
+            assert!(unread(&answer).contains(reason));
+        }
     }
     let postgres = scan(
         "postgresql.conf",

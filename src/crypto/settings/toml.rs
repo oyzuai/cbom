@@ -402,7 +402,9 @@ impl<'a> Toml<'a, '_> {
                         self.report(reader, *table, path.inside(name));
                     }
                 }
-                Node::Value(value, line) => self.report_value(reader, path, name, value, *line),
+                Node::Value(value, line) => {
+                    self.report_value(reader, path, name, value, *line, false)
+                }
             }
         }
     }
@@ -414,16 +416,17 @@ impl<'a> Toml<'a, '_> {
         name: &str,
         value: &Value<'_>,
         line: u32,
+        list: bool,
     ) {
         match value {
             Value::Scalar(value) => {
                 if !super::meaning::is_open(value) {
-                    reader.generic(path, name, value, line);
+                    reader.generic(path, name, value, line, list);
                 }
             }
             Value::Array(values) => {
                 for value in values {
-                    self.report_value(reader, path, name, value, line);
+                    self.report_value(reader, path, name, value, line, true);
                 }
             }
             Value::Inline(table) => self.report(reader, *table, path.inside(name)),

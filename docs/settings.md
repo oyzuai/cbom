@@ -34,22 +34,25 @@ line in the file it was written in.
 
 ## Files of other programs
 
-The program-specific readers have first choice. An unclaimed `.conf` or `.cfg`
-is read as plain settings if every non-comment line is a section or an assignment.
-Assignments may use `=` or `:`. Space alone works when every assignment in the
-file uses space and each value is one word or one quoted string. A word such as
-`cipher=AES-256-GCM` or `tls:on` is an assignment in its own right. `[section]`
-and dotted assignment names supply context. `#`, `;` and `//` start a comment at
-the start of a line or after whitespace outside a quote. Blocks, continuations,
-include directives and other syntax outside these forms leave the file reported as
-not read yet.
+The program-specific readers have first choice. For example, a HAProxy `listen`
+section has a name after `listen`. A `listen = …` assignment is plain settings.
+Unclaimed `.conf`, `.cfg`, `.ini` and `.env` files use the same assignment reader.
+It accepts `=` and `:` assignments even when there are other kinds of lines in
+the file. Space alone works when all assignments use space, every value is one
+word or one quoted string, and the file contains only assignments, sections and
+comments. A free-standing value such as `cipher=AES-256-GCM` or `tls:on` does not
+meet the space rule. `[section]` and dotted names supply context.
 
-`.ini` and `.env` use the same assignment forms and join lines ending in a
-backslash. `.env` also accepts `export NAME=value`. Their signed assignments keep
-the earlier meanings for TLS addresses, Java options and password hashes. A line
-outside the accepted forms gives an unread reason and leaves well-formed signed
-assignments available. `.properties` uses the Java properties reader, including
-its escaping and continuation rules.
+`#`, `;` and `//` start a comment at the start of a line or after whitespace
+outside a quote. `.ini` and `.env` join lines ending in a backslash, and `.env`
+accepts `export NAME=value`. Their signed assignments retain the earlier TLS
+address, Java option and password-hash interpretation. For compatibility, an
+occurrence in one of these assignments shows the original setting name.
+`.properties` uses the Java properties reader, including escaping and continuations.
+
+Plain settings report the first unrecognized line that names cryptography, including
+an include directive whose path names it. Braced blocks and their contents stay unread.
+An unrecognized directive without a cryptographic name gives no unread reason.
 
 TOML validates assignments, quoted and dotted keys, tables, arrays of tables, inline
 tables, arrays and single-line and multiline strings. It validates booleans, numbers,
@@ -62,10 +65,15 @@ The last key part names the setting. A dot inside a quoted TOML key is part of t
 key. Earlier parts and enclosing tables carry TLS or cryptography context through all
 levels. For example, `[tls]` makes `min_version` a TLS version. The occurrence shows
 the two closest enclosing names and the last key part, at the line of the assignment.
-The readers pass a setting to the shared table when its name gives a cryptographic
-purpose or its complete value is a known algorithm or suite. Labels, checksum values
-and settings in credential groups do not supply algorithm choices. Secret values are
-never quoted in a finding or an unread reason.
+A name that selects algorithms can use a TOML list. Without a selecting name, only
+a scalar with a specific full algorithm or suite name counts. Bare labels such as
+`AES`, `DES` and `RSA`, and lists of features or keywords supply no choice. Fields
+for exclusions and disabled algorithms supply none either. A checksum digest is data.
+An explicit hash name in a checksum setting can name the algorithm.
+
+Credential sections can contain ordinary algorithm settings. A scalar whose own
+name is a credential counts only if its complete value names an algorithm.
+Credential values themselves are never quoted in findings or unread reasons.
 
 ## One table for all
 
