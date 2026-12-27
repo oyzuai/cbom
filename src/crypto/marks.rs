@@ -4,6 +4,7 @@
 //!
 //! A mark says that the code of an algorithm is there, not who uses it.
 
+use crate::turned;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -31,6 +32,21 @@ enum Sign {
 }
 use Sign::*;
 
+macro_rules! turn {
+    ($name:ident, $number:ty) => {
+        const fn $name<const N: usize>(mut numbers: [$number; N]) -> [$number; N] {
+            let mut at = 0;
+            while at < N {
+                numbers[at] = !numbers[at];
+                at += 1;
+            }
+            numbers
+        }
+    };
+}
+turn!(words, u32);
+turn!(longs, u64);
+
 enum Numbers {
     /// In any order, each at most so far from the others.
     Words(&'static [u32], usize),
@@ -40,192 +56,262 @@ enum Numbers {
 }
 use Numbers::*;
 
-const SIGNS: &[(Sign, Numbers)] = &[
+/// With each bit turned, or this program would be taken for one that has all of them.
+static SIGNS: &[(Sign, Numbers)] = &[
     // FIPS 197: the start of the S-box, and of the tables made from it.
-    (Is("AES"), Bytes(b"\x63\x7c\x77\x7b\xf2\x6b\x6f\xc5")),
-    (Is("AES"), Bytes(b"\x52\x09\x6a\xd5\x30\x36\xa5\x38")),
     (
         Is("AES"),
-        Words(&[0xc663_63a5, 0xf87c_7c84, 0xee77_7799, 0xf67b_7b8d], NEAR),
+        Bytes(&turned(b"\x63\x7c\x77\x7b\xf2\x6b\x6f\xc5")),
     ),
     (
         Is("AES"),
-        Words(&[0xa563_63c6, 0x847c_7cf8, 0x9977_77ee, 0x8d7b_7bf6], NEAR),
+        Bytes(&turned(b"\x52\x09\x6a\xd5\x30\x36\xa5\x38")),
+    ),
+    (
+        Is("AES"),
+        Words(
+            &words([0xc663_63a5, 0xf87c_7c84, 0xee77_7799, 0xf67b_7b8d]),
+            NEAR,
+        ),
+    ),
+    (
+        Is("AES"),
+        Words(
+            &words([0xa563_63c6, 0x847c_7cf8, 0x9977_77ee, 0x8d7b_7bf6]),
+            NEAR,
+        ),
     ),
     // FIPS 46: the first S-box, by rows, by input, and with its permutation.
     (
         Is("DES"),
-        Bytes(&[14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7]),
+        Bytes(&turned(&[
+            14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7,
+        ])),
     ),
     (
         Is("DES"),
-        Bytes(&[14, 0, 4, 15, 13, 7, 1, 4, 2, 14, 15, 2, 11, 13, 8, 1]),
+        Bytes(&turned(&[
+            14, 0, 4, 15, 13, 7, 1, 4, 2, 14, 15, 2, 11, 13, 8, 1,
+        ])),
     ),
     (
         Is("DES"),
-        Words(&[0x0208_0800, 0x0008_0000, 0x0200_0002, 0x0208_0802], 16),
+        Words(
+            &words([0x0208_0800, 0x0008_0000, 0x0200_0002, 0x0208_0802]),
+            16,
+        ),
     ),
     (
         Is("DES"),
-        Words(&[0x0101_0400, 0x0001_0000, 0x0101_0404, 0x0101_0004], 24),
+        Words(
+            &words([0x0101_0400, 0x0001_0000, 0x0101_0404, 0x0101_0004]),
+            24,
+        ),
     ),
     // The start of its second S-box, also of bcrypt. It begins with the first
     // digits of pi, but so do the numbers that maps with fast hashes start from.
     (
         Is("Blowfish"),
-        Words(&[0x4b7a_70e9, 0xb5b3_2944, 0xdb75_092e, 0xc419_2623], NEAR),
+        Words(
+            &words([0x4b7a_70e9, 0xb5b3_2944, 0xdb75_092e, 0xc419_2623]),
+            NEAR,
+        ),
     ),
     // What bcrypt encrypts, as a text and by numbers.
-    (Is("bcrypt"), Bytes(b"OrpheanBeholderScryDoubt")),
+    (Is("bcrypt"), Bytes(&turned(b"OrpheanBeholderScryDoubt"))),
     (
         Is("bcrypt"),
-        Words(&[0x4f72_7068, 0x6561_6e42, 0x6568_6f6c, 0x6465_7253], NEAR),
+        Words(
+            &words([0x4f72_7068, 0x6561_6e42, 0x6568_6f6c, 0x6465_7253]),
+            NEAR,
+        ),
     ),
     // APPNOTE.TXT, 6.1: how the keys of a zip file start, and what changes them.
     (
         Is("ZipCrypto"),
-        Words(&[0x1234_5678, 0x2345_6789, 0x3456_7890, 0x0808_8405], NEAR),
+        Words(
+            &words([0x1234_5678, 0x2345_6789, 0x3456_7890, 0x0808_8405]),
+            NEAR,
+        ),
     ),
-    (Is("ChaCha"), Bytes(b"expand 32-byte k")),
+    (Is("ChaCha"), Bytes(&turned(b"expand 32-byte k"))),
     (
         Is("Poly1305"),
-        Longs(&[0x0fff_fffc_0fff_ffff, 0x0fff_fffc_0fff_fffc], NEAR),
+        Longs(&longs([0x0fff_fffc_0fff_ffff, 0x0fff_fffc_0fff_fffc]), NEAR),
     ),
     (
         Is("Poly1305"),
-        Words(&[0x03ff_ff03, 0x03ff_c0ff, 0x03f0_3fff, 0x000f_ffff], NEAR),
+        Words(
+            &words([0x03ff_ff03, 0x03ff_c0ff, 0x03f0_3fff, 0x000f_ffff]),
+            NEAR,
+        ),
     ),
     // RFC 1321 and FIPS 180.
     (
         Is("MD5"),
-        Words(&[0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee], NEAR),
+        Words(
+            &words([0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee]),
+            NEAR,
+        ),
     ),
     (
         Is("SHA-1"),
-        Words(&[0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6], 8192),
+        Words(
+            &words([0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6]),
+            8192,
+        ),
     ),
     (
         Rounds256,
-        Words(&[0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5], NEAR),
+        Words(
+            &words([0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5]),
+            NEAR,
+        ),
     ),
     (
         Start224,
-        Words(&[0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939], NEAR),
+        Words(
+            &words([0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939]),
+            NEAR,
+        ),
     ),
     (
         Start256,
-        Words(&[0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a], NEAR),
+        Words(
+            &words([0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a]),
+            NEAR,
+        ),
     ),
     (
         Rounds512,
-        Longs(&[0x428a_2f98_d728_ae22, 0x7137_4491_23ef_65cd], NEAR),
+        Longs(&longs([0x428a_2f98_d728_ae22, 0x7137_4491_23ef_65cd]), NEAR),
     ),
     (
         Start384,
-        Longs(&[0xcbbb_9d5d_c105_9ed8, 0x629a_292a_367c_d507], NEAR),
+        Longs(&longs([0xcbbb_9d5d_c105_9ed8, 0x629a_292a_367c_d507]), NEAR),
     ),
     (
         Start512,
-        Longs(&[0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b], NEAR),
+        Longs(&longs([0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b]), NEAR),
     ),
     // GB/T 32905: how SM3 starts.
     (
         Is("SM3"),
-        Words(&[0x7380_166f, 0x4914_b2b9, 0x1724_42d7, 0xda8a_0600], NEAR),
+        Words(
+            &words([0x7380_166f, 0x4914_b2b9, 0x1724_42d7, 0xda8a_0600]),
+            NEAR,
+        ),
     ),
     // ISO/IEC 10118-3: the start of the table of Whirlpool.
     (
         Is("Whirlpool"),
-        Longs(&[0x1818_6018_c078_30d8, 0x2323_8c23_05af_4626], NEAR),
+        Longs(&longs([0x1818_6018_c078_30d8, 0x2323_8c23_05af_4626]), NEAR),
     ),
     // FIPS 202: two of the round constants of Keccak.
     (
         Is("SHA-3"),
-        Longs(&[0x8000_0000_8000_8081, 0x8000_0000_0000_808a], NEAR),
+        Longs(&longs([0x8000_0000_8000_8081, 0x8000_0000_0000_808a]), NEAR),
     ),
     // RFC 2104: eight of the bytes a key is mixed with.
-    (InnerPad, Bytes(&[0x36; 8])),
-    (OuterPad, Bytes(&[0x5c; 8])),
+    (InnerPad, Bytes(&turned(&[0x36; 8]))),
+    (OuterPad, Bytes(&turned(&[0x5c; 8]))),
     // The same key, from one of the two to the other.
-    (OuterPad, Bytes(&[0x6a; 8])),
+    (OuterPad, Bytes(&turned(&[0x6a; 8]))),
     // SEC 2: the orders of the curves.
     (
         Is("EC-P-256"),
-        Longs(&[0xf3b9_cac2_fc63_2551, 0xbce6_faad_a717_9e84], NEAR),
+        Longs(&longs([0xf3b9_cac2_fc63_2551, 0xbce6_faad_a717_9e84]), NEAR),
     ),
     (
         Is("EC-P-384"),
-        Longs(&[0xecec_196a_ccc5_2973, 0x581a_0db2_48b0_a77a], NEAR),
+        Longs(&longs([0xecec_196a_ccc5_2973, 0x581a_0db2_48b0_a77a]), NEAR),
     ),
     (
         Is("EC-P-521"),
-        Longs(&[0xbb6f_b71e_9138_6409, 0x3bb5_c9b8_899c_47ae], NEAR),
+        Longs(&longs([0xbb6f_b71e_9138_6409, 0x3bb5_c9b8_899c_47ae]), NEAR),
     ),
     (
         Is("EC-secp256k1"),
-        Longs(&[0xbfd2_5e8c_d036_4141, 0xbaae_dce6_af48_a03b], NEAR),
+        Longs(&longs([0xbfd2_5e8c_d036_4141, 0xbaae_dce6_af48_a03b]), NEAR),
     ),
     // The same in the pieces of 62 and of 30 bits that libsecp256k1 divides by.
     (
         Is("EC-secp256k1"),
-        Longs(&[0x3fd2_5e8c_d036_4141, 0x2abb_739a_bd22_80ee], NEAR),
+        Longs(&longs([0x3fd2_5e8c_d036_4141, 0x2abb_739a_bd22_80ee]), NEAR),
     ),
     (
         Is("EC-secp256k1"),
-        Words(&[0x1036_4141, 0x3f49_7a33, 0x348a_03bb, 0x2bb7_39ab], NEAR),
+        Words(
+            &words([0x1036_4141, 0x3f49_7a33, 0x348a_03bb, 0x2bb7_39ab]),
+            NEAR,
+        ),
     ),
     // The orders in the code of processors with 32 bits.
     (
         Is("EC-secp256k1"),
-        Words(&[0xd036_4141, 0xbfd2_5e8c, 0xaf48_a03b, 0xbaae_dce6], NEAR),
+        Words(
+            &words([0xd036_4141, 0xbfd2_5e8c, 0xaf48_a03b, 0xbaae_dce6]),
+            NEAR,
+        ),
     ),
     (
         Is("EC-P-256"),
-        Words(&[0xfc63_2551, 0xf3b9_cac2, 0xa717_9e84, 0xbce6_faad], NEAR),
+        Words(
+            &words([0xfc63_2551, 0xf3b9_cac2, 0xa717_9e84, 0xbce6_faad]),
+            NEAR,
+        ),
     ),
     (
         Is("Ed25519"),
-        Words(&[0x5cf5_d3ed, 0x5812_631a, 0xa2f7_9cd6, 0x14de_f9de], NEAR),
+        Words(
+            &words([0x5cf5_d3ed, 0x5812_631a, 0xa2f7_9cd6, 0x14de_f9de]),
+            NEAR,
+        ),
     ),
     // RFC 8032: the order of the group, in numbers of 64 and of 52 bits.
     // Only signatures count in it, not X25519.
     (
         Is("Ed25519"),
-        Longs(&[0x5812_631a_5cf5_d3ed, 0x14de_f9de_a2f7_9cd6], NEAR),
+        Longs(&longs([0x5812_631a_5cf5_d3ed, 0x14de_f9de_a2f7_9cd6]), NEAR),
     ),
     (
         Is("Ed25519"),
-        Longs(&[0x0002_631a_5cf5_d3ed, 0x000d_ea2f_79cd_6581], NEAR),
+        Longs(&longs([0x0002_631a_5cf5_d3ed, 0x000d_ea2f_79cd_6581]), NEAR),
     ),
     // The same order in the pieces of 21 bits that most code divides by.
     (
         Is("Ed25519"),
-        Words(&[666_643, 470_296, 654_183, 997_805], NEAR),
+        Words(&words([666_643, 470_296, 654_183, 997_805]), NEAR),
     ),
     // RFC 2409 and 3526: how the primes of all their groups start.
     (
         Is("DH"),
-        Bytes(b"\xff\xff\xff\xff\xc9\x0f\xda\xa2\x21\x68\xc2\x34\xc4\xc6\x62\x8b"),
+        Bytes(&turned(
+            b"\xff\xff\xff\xff\xc9\x0f\xda\xa2\x21\x68\xc2\x34\xc4\xc6\x62\x8b",
+        )),
     ),
     // FIPS 203: powers of 17 modulo 3329.
     (
         Is("ML-KEM"),
-        Bytes(&[
+        Bytes(&turned(&[
             0xc1, 0x06, 0x14, 0x0a, 0xd9, 0x0c, 0x52, 0x0a, 0x76, 0x02, 0x75, 0x02,
-        ]),
+        ])),
     ),
     // Four of them times 65536, as they are after the same three in every form of
     // the first implementation.
     (
         Is("ML-KEM"),
-        Bytes(&[0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01, 0xca, 0x00]),
+        Bytes(&turned(&[0xd5, 0x05, 0x8e, 0x05, 0x1f, 0x01, 0xca, 0x00])),
     ),
     // FIPS 204: powers of 1753 modulo 8380417.
-    (Is("ML-DSA"), Words(&[25847, 5_771_523, 7_861_508], NEAR)),
+    (
+        Is("ML-DSA"),
+        Words(&words([25847, 5_771_523, 7_861_508]), NEAR),
+    ),
     // The same from -4190208 to 4190208.
     (
         Is("ML-DSA"),
-        Words(&[25847, 0xffd8_3102, 0xfff8_1503, 0x0003_9e44], NEAR),
+        Words(&words([25847, 0xffd8_3102, 0xfff8_1503, 0x0003_9e44]), NEAR),
     ),
 ];
 
@@ -250,7 +336,7 @@ struct Search {
 
 static SEARCH: LazyLock<Search> = LazyLock::new(|| {
     let (mut texts, mut parts, mut values) = (Vec::new(), Vec::new(), HashMap::new());
-    for (sign, (_, numbers)) in SIGNS.iter().enumerate() {
+    for (sign, (_, numbers)) in std::hint::black_box(&SIGNS).iter().enumerate() {
         let mut add = |part: usize, value: u64, little: Vec<u8>| {
             let big = little.iter().rev().copied().collect();
             values.insert(value, (sign, part));
@@ -260,19 +346,22 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
         match numbers {
             Words(words, _) => {
                 for (part, word) in words.iter().enumerate() {
-                    add(part, (*word).into(), word.to_le_bytes().to_vec());
+                    let word = !word;
+                    add(part, word.into(), word.to_le_bytes().to_vec());
                 }
             }
             Longs(longs, _) => {
                 for (part, long) in longs.iter().enumerate() {
-                    add(part, *long, long.to_le_bytes().to_vec());
+                    let long = !long;
+                    add(part, long, long.to_le_bytes().to_vec());
                 }
             }
             Bytes(bytes) => {
-                if let Ok(eight) = <[u8; 8]>::try_from(*bytes) {
+                let bytes: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
+                if let Ok(eight) = <[u8; 8]>::try_from(&*bytes) {
                     values.insert(u64::from_le_bytes(eight), (sign, 0));
                 }
-                texts.push(bytes.to_vec());
+                texts.push(bytes);
                 parts.push((sign, 0));
             }
         }

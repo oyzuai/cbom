@@ -6,6 +6,7 @@ use super::super::{
     knowledge::{checked, parsed, Offers},
     Cryptography, File,
 };
+use crate::{mark, turned};
 use aho_corasick::AhoCorasick;
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt, sync::LazyLock};
@@ -66,8 +67,10 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     let Some(version) = version(file.bytes) else {
         return;
     };
+    static THREE: [u8; 10] = turned(b"OpenSSL 3.");
+    static FOUR: [u8; 10] = turned(b"OpenSSL 4.");
     // What has BoringSSL calls that `OpenSSL 1.1.1 (compatible; BoringSSL)`.
-    let has_openssl = AhoCorasick::new(["OpenSSL 3.", "OpenSSL 4."]);
+    let has_openssl = AhoCorasick::new([mark(&THREE), mark(&FOUR)]);
     if has_openssl.is_ok_and(|names| names.is_match(file.bytes)) {
         let path = || file.path.to_owned();
         into.nodes.entry(version).or_insert_with(path);
