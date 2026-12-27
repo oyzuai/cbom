@@ -69,12 +69,6 @@ jobs:
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
       - run: cargo build --release --locked
-      - name: Replay library defaults on published artifacts
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.number == 180 &&
-          github.event.pull_request.head.repo.full_name == github.repository
-        run: bash tests/corpus/replay-library-defaults.sh target/release/oyzu-cbom ed3d3df8315d14d70ec7d1e8249fd679056927fe
       - run: bash action/test.sh target/release/oyzu-cbom
       # One release, the way the watch measures them all.
       - run: sudo sh watch/measure.sh "$RUNNER_TEMP/measured" node=22.24.0
