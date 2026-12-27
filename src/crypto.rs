@@ -59,6 +59,17 @@ fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 
+/// A text with `\n` for each `\r` that stands alone, which ends a line too in some
+/// languages. What is behind it isn't a part of a comment any more. Nothing moves.
+fn ended(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let is_alone = |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n');
+    if !(0..bytes.len()).any(is_alone) {
+        return bytes.into();
+    }
+    let ended = |(at, byte): (usize, &u8)| if is_alone(at) { b'\n' } else { *byte };
+    bytes.iter().enumerate().map(ended).collect()
+}
+
 /// The same for an answer that is read in a terminal.
 fn shown(text: &str) -> String {
     let text = name(text);

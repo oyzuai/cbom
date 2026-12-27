@@ -6382,6 +6382,29 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
             "#define HASH MD5\nint f() { return HASH(d, 1, o); }".into(),
         ),
         ("a.c", "int f(hash *h) { return MD5 == h; }".into()),
+        // A line ends here too.
+        ("a.c", "int f() { // a\rg(EVP_md5()); }".into()),
+        ("a.cpp", "// a\r\r\nint f() { g(EVP_md5()); }".into()),
+        ("a.php", "<?php // a\rmd5('a');".into()),
+        ("a.php", "<?php # a\rmd5('a');\r".into()),
+        ("a.lua", "-- a\rngx.md5('a')".into()),
+        (
+            "a.ps1",
+            "# a\r[System.Security.Cryptography.MD5]::Create()\n".into(),
+        ),
+        ("a.js", "// a\rrequire('crypto').createHash('md5');".into()),
+        (
+            "a.ts",
+            "// a\u{2028}require('crypto').createHash('md5');".into(),
+        ),
+        (
+            "a.js",
+            "// a\u{2029}require('crypto').createHash('md5');".into(),
+        ),
+        (
+            "a.js",
+            "f()\r--> a\rrequire('crypto').createHash('md5');".into(),
+        ),
         // Compilers put lines together before they look at anything.
         ("a.c", "int f() { g(EVP_\\\nmd5()); }".into()),
         ("a.c", "int f() { g(EVP_\\ \r\nmd5()); }".into()),
