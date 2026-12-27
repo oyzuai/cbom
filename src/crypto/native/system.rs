@@ -122,7 +122,7 @@ const TOMCRYPT_STARTS: &[&str] = &[
     "twofish_",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Library {
     TomCrypt,
     CryptoPP,
@@ -805,11 +805,24 @@ fn nss(name: &str) -> Option<Meaning> {
                 "SEC_PKCS5",
                 "SEC_PKCS12",
                 "NSS_CMS",
-                "HASH_",
             ],
         ) || matches!(
             word,
-            "DTLS_ImportFD"
+            // Hash tables have macros such as `HASH_ADD`, so only the names that NSS has.
+            "HASH_Begin"
+                | "HASH_Clone"
+                | "HASH_Destroy"
+                | "HASH_End"
+                | "HASH_GetHMACOidTagByHashOidTag"
+                | "HASH_GetHashOidTagByHMACOidTag"
+                | "HASH_GetHashOidTagByHashType"
+                | "HASH_GetHashTypeByOidTag"
+                | "HASH_GetType"
+                | "HASH_ResultLen"
+                | "HASH_ResultLenByOidTag"
+                | "HASH_ResultLenContext"
+                | "HASH_Update"
+                | "DTLS_ImportFD"
                 | "SSL_BadCertHook"
                 | "SSL_AuthCertificateHook"
                 | "SSL_VersionRangeSet"

@@ -1,7 +1,7 @@
 //! Library information from quoted headers in the same artifact.
 
 use super::{system, Cryptography, File, Kind, Known, Occurrence, Token};
-use crate::Budget;
+use crate::{crypto::algorithms::Algorithm, wire::Label, Budget};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use system::Library;
 
@@ -13,7 +13,7 @@ const SEARCH: usize = 8192;
 const LIMIT: &str = "has an include chain that could not all be read";
 const NO_TOMCRYPT: &str = "has a possible LibTomCrypt call whose header could not be identified";
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Direct(u16);
 
 impl Direct {
@@ -46,21 +46,55 @@ fn library_header(path: &str) -> Option<Library> {
     })
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Header {
     direct: Direct,
+    #[serde(with = "crate::wire::paths")]
     quoted: BTreeSet<String>,
     limited: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
+    #[serde(with = "crate::wire::path_keys")]
     files: BTreeMap<String, Option<Header>>,
+    #[serde(with = "crate::wire::path_keys")]
     pending: BTreeMap<String, Vec<Pending>>,
+    #[serde(with = "crate::wire::path_keys")]
     declared: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Later {
+    /// Adds what another layer of an image has, and gives back what both had.
+    pub(in crate::crypto::native) fn absorb(&mut self, other: Self) -> usize {
+        let Self {
+            files,
+            pending,
+            declared,
+        } = other;
+        for (path, header) in files {
+            self.files
+                .entry(path)
+                .and_modify(|known| *known = None)
+                .or_insert(header);
+        }
+        for (path, calls) in pending {
+            self.pending.entry(path).or_default().extend(calls);
+        }
+        let mut duplicate = 0;
+        for (root, names) in declared {
+            let size = root.len() + 64;
+            let known = self.declared.entry(root).or_default();
+            for name in names {
+                let length = name.len();
+                if !known.insert(name) {
+                    duplicate += size + length;
+                }
+            }
+        }
+        duplicate
+    }
+
     pub(super) fn same_file(&self, other: &Self, path: &str) -> bool {
         if let Some(path) = local_path(path, None) {
             if self.files.get(&path) != other.files.get(&path)
@@ -78,7 +112,7 @@ impl Later {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize)]
 pub(super) struct Pending {
     pub place: Occurrence,
     pub all: Vec<Known>,
@@ -87,10 +121,37 @@ pub(super) struct Pending {
     pub without_header: bool,
 }
 
+impl<'de> serde::Deserialize<'de> for Pending {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            place: Occurrence,
+            all: Vec<(Algorithm, Option<Label>)>,
+            note: Option<Label>,
+            library: Library,
+            without_header: bool,
+        }
+        let saved = Saved::deserialize(deserializer)?;
+        Ok(Self {
+            place: saved.place,
+            all: saved
+                .all
+                .into_iter()
+                .map(|(algorithm, action)| (algorithm, action.map(|one| one.0)))
+                .collect(),
+            note: saved.note.map(|one| one.0),
+            library: saved.library,
+            without_header: saved.without_header,
+        })
+    }
+}
+
 impl Pending {
     pub(super) fn tell(self, into: &mut Cryptography) {
         if let Some(note) = self.note {
-            if note == self.library.unread() {
+            // Nothing of these two is listed, so their names say no more.
+            let is_listed = !matches!(self.library, Library::Ssh | Library::Gss);
+            if is_listed && note == self.library.unread() {
                 into.missed(
                     &self.place.location,
                     format!("{note}: {}", self.place.symbol),

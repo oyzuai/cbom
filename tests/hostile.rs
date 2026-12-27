@@ -6795,6 +6795,24 @@ fn image(layers: &[(&str, &[u8])], names: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn a_header_in_a_layer_says_whose_functions_its_source_calls() {
+    let source =
+        b"#include \"own.h\"\nvoid f(void) { sha256_init(&m); blake2bmac_init(&m, 32, k, 16); }";
+    let layer = tar(&[
+        ("app/a.c", b'0', source),
+        ("app/own.h", b'0', b"#include <tomcrypt.h>\n"),
+    ]);
+    let other = tar(&[("app/b.txt", b'0', b"b")]);
+    let bytes = image(
+        &[("a/layer.tar", &layer), ("b/layer.tar", &other)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    assert_eq!(names(&answer), ["SHA-256"], "{answer}");
+    assert!(answer.to_string().contains("blake2bmac_init"), "{answer}");
+}
+
+#[test]
 fn a_layer_that_is_not_there_is_named() {
     let class = md5();
     let layer = tar(&[("app/A.class", b'0', &class)]);

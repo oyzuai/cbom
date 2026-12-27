@@ -74,9 +74,9 @@ pub(super) struct Later {
 
 impl Later {
     pub(super) fn absorb(&mut self, other: Self) -> usize {
-        let Self { needs, has } = other;
+        let Self { needs, has, source } = other;
         self.has.extend(has);
-        let mut duplicate = 0;
+        let mut duplicate = self.source.absorb(source);
         for (name, path) in needs {
             match self.needs.entry(name) {
                 std::collections::btree_map::Entry::Occupied(known) => {

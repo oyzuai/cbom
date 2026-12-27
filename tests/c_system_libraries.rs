@@ -311,3 +311,12 @@ fn tomcrypt_uses_the_registry_choice() {
     );
     assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
 }
+
+#[test]
+fn macros_of_a_hash_table_are_not_nss() {
+    let table = "#include \"uthash.h\"\nvoid f(void) { HASH_ADD_INT(all, id, s); HASH_FIND_INT(all, &id, s); HASH_DEL(all, s); }";
+    let answer = scan("table.c", table);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let answer = scan("digest.c", "void f(void) { HASH_Update(c, d, 3); }");
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+}
