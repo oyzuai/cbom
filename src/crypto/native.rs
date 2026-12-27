@@ -599,6 +599,17 @@ fn found(
             _ => {}
         }
     }
+    for name in &names.offers {
+        let name_bytes = name.trim_start_matches('_').as_bytes();
+        if name_bytes == crate::mark(const { &crate::turned(b"scrypt") })
+            || name_bytes == crate::mark(const { &crate::turned(b"libscrypt_scrypt") })
+        {
+            if let Some(algorithm) = named("scrypt") {
+                own.push(algorithm);
+                into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
+            }
+        }
+    }
     for name in names.offers.iter().chain(names.has.keys()) {
         if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
@@ -814,8 +825,9 @@ fn by_marks(marks: &[marks::Mark]) -> BTreeSet<Algorithm> {
 fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
     found.retain(|mark| {
         !own.iter().any(|one| {
-            // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
-            let same = one.name.starts_with(mark.name) || one.family == Some(mark.name);
+            let same = one.name.starts_with(mark.name)
+                || one.family == Some(mark.name)
+                || (mark.name == marks::STREAM && marks::stream_family(one.name));
             let curve = one.parameter == mark.parameter;
             if mark.name == "EC" {
                 curve

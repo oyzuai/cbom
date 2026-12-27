@@ -16,6 +16,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm},
     checks::{Checks, MAYBE},
+    marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
     settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
@@ -714,8 +715,8 @@ fn code(
     };
     for (mut found, callers) in found.into_iter().zip(callers) {
         let mut place = place(found.token, std::mem::take(&mut found.symbol));
-        if found.is_present {
-            place.evidence = Evidence::LibraryName;
+        if let Some(evidence) = found.present {
+            place.evidence = evidence;
         }
         let one = size_of::<Waiting>()
             + place.location.len()
@@ -856,7 +857,7 @@ struct Found {
     symbol: String,
     token: u32,
     /// Nothing shows that it is used.
-    is_present: bool,
+    present: Option<Evidence>,
     checks: Checks,
 }
 
@@ -902,12 +903,26 @@ impl Asked<'_> {
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        let mut marks = ScriptMarks::default();
+        let mut rotations = Rotations::default();
+        let mut helpers = BTreeSet::new();
+        for index in 0..self.program.count() {
+            if self.budget.spend(1).is_none() {
+                return;
+            }
+            if self.program.text(index) == b"function" {
+                helpers.extend(self.rotate_helper(index));
+            }
+        }
         for index in 0..self.program.count() {
             if self.budget.spend(1).is_none() {
                 return;
             }
             match self.program.kind(index) {
                 Some(Kind::Name) => {
+                    if self.program.text(index) == b"function" {
+                        rotations.boundary();
+                    }
                     let mut uses = Vec::new();
                     self.program.visit(index, &mut |found| uses.push(found));
                     for found in &uses {
@@ -919,16 +934,29 @@ impl Reader<'_> {
                     self.checks(index);
                 }
                 Some(Kind::Text) => {
+                    let text = self.program.quoted(index);
+                    if text.len() <= 300 {
+                        if self.budget.spend(1 + text.len() / 8).is_none() {
+                            return;
+                        }
+                        marks.literal(text, index);
+                    }
                     self.text(index, &mut numbers);
                     self.key(index);
                     self.checks(index);
                 }
-                Some(Kind::Number) => self.number(index, &mut numbers),
+                Some(Kind::Number) => {
+                    self.number(index, &mut numbers, &mut marks);
+                    if let Some(rotation) = self.rotation(index, &helpers) {
+                        rotations.push(rotation, index);
+                    }
+                }
                 _ => {}
             }
         }
         self.origins.sort_unstable();
         self.constants(&numbers);
+        self.cipher_marks(marks, rotations);
         for (module, token) in std::mem::take(&mut self.asked) {
             if self.used.contains(&module) {
                 continue;
@@ -936,7 +964,7 @@ impl Reader<'_> {
             if TLS.iter().any(|(tls, _)| *tls == module) {
                 self.add(tls(), None, format!("\"{module}\""), token);
                 if let Some(found) = self.found.last_mut() {
-                    found.is_present = true;
+                    found.present = Some(Evidence::LibraryName);
                 }
             } else {
                 let module = shortened(&module, 200);
@@ -961,7 +989,7 @@ impl Reader<'_> {
                 version: None,
                 symbol,
                 token,
-                is_present: false,
+                present: None,
                 checks: Checks::Unseen,
             });
         }
@@ -1064,23 +1092,39 @@ impl Reader<'_> {
         for (name, end) in CURVES {
             if digits.trim_end_matches('n').ends_with(end) {
                 if let Some(curve) = named("EC").map(|curve| curve.with(self::curve(name))) {
-                    self.present(curve, index);
+                    self.present(curve, index, Evidence::LibraryName);
                 }
             }
         }
     }
 
-    fn present(&mut self, algorithm: Algorithm, token: u32) {
-        self.add(algorithm, None, "(its constants)".to_owned(), token);
-        if let Some(found) = self.found.last_mut() {
-            found.is_present = true;
+    fn present(&mut self, algorithm: Algorithm, token: u32, evidence: Evidence) {
+        if self.found.len() < MAX_FOUND {
+            self.add(algorithm, None, "(its constants)".to_owned(), token);
+            if let Some(found) = self.found.last_mut() {
+                found.present = Some(evidence);
+            }
         }
     }
 
-    fn number(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
+    fn number(
+        &mut self,
+        index: u32,
+        numbers: &mut HashMap<u32, (u32, u32)>,
+        marks: &mut ScriptMarks,
+    ) {
         let text = self.program.text(index);
         if let Some(number) = self.program.number(index) {
             count(numbers, number as u64, index);
+            if self.program.before(index) == b"-" {
+                marks.word(number.wrapping_neg(), index);
+                marks.word(i64::from((number as u32).wrapping_neg()), index);
+            } else {
+                marks.word(number, index);
+            }
+            if matches!(number, 101 | 14) {
+                self.mark_list(index, marks);
+            }
             if number == 0 && self.program.number(index + 2) == Some(97) {
                 self.listed(index);
             }
@@ -1091,11 +1135,160 @@ impl Reader<'_> {
                     .zip(rest)
                     .all(|(at, wanted)| self.program.number(index + at * 2) == Some(wanted));
                 if let Some(aes) = named("AES").filter(|_| is_table) {
-                    self.present(aes, index);
+                    self.present(aes, index, Evidence::LibraryName);
                 }
             }
         } else if let Ok(text) = std::str::from_utf8(text) {
             self.order(text, index);
+        }
+    }
+
+    fn mark_list(&self, index: u32, marks: &mut ScriptMarks) {
+        if !matches!(self.program.before(index), b"[" | b",") || self.budget.spend(16).is_none() {
+            return;
+        }
+        let mut bytes = [0; 16];
+        for (offset, byte) in bytes.iter_mut().enumerate() {
+            let at = index + offset as u32 * 2;
+            let Some(value) = self
+                .program
+                .number(at)
+                .and_then(|value| u8::try_from(value).ok())
+            else {
+                return;
+            };
+            if !(offset == 15 && self.program.text(at + 1) == b"]")
+                && self.program.text(at + 1) != b","
+            {
+                return;
+            }
+            *byte = value;
+        }
+        marks.literal(&bytes, index);
+    }
+
+    /// A short helper whose return computes a rotate, including the masked
+    /// form emitted by asm.js. The spelling of its parameters is immaterial.
+    fn rotate_helper(&self, index: u32) -> Option<u32> {
+        let p = &self.program;
+        if p.text(index + 2) != b"("
+            || p.text(index + 4) != b","
+            || p.text(index + 6) != b")"
+            || p.text(index + 7) != b"{"
+            || p.kind(index + 3) != Some(Kind::Name)
+            || p.kind(index + 5) != Some(Kind::Name)
+        {
+            return None;
+        }
+        let (x, n) = (p.text(index + 3), p.text(index + 5));
+        if x == n || self.budget.spend(64 + x.len() + n.len()).is_none() {
+            return None;
+        }
+        let t = p.text(index + 9);
+        let stop = p.pair(index + 7);
+        let bare = "return x << n | x >>> 32 - n";
+        let masked = "var t = 0 ; return ( - 1 >>> ( t = 31 & n ) & x ) << t | ( ( t = x ) & - 1 << ( x = 0 - n & 31 ) ) >>> x";
+        let end = stop - u32::from(p.before(stop) == b";");
+        let matches = |shape: &str| {
+            let words = shape.split_ascii_whitespace();
+            end == index + 8 + words.clone().count() as u32
+                && words.enumerate().all(|(offset, word)| {
+                    let expected = match word {
+                        "x" => x,
+                        "n" => n,
+                        "t" => t,
+                        _ => word.as_bytes(),
+                    };
+                    p.text(index + 8 + offset as u32) == expected
+                })
+        };
+        (matches(bare)
+            || (p.kind(index + 9) == Some(Kind::Name) && t != x && t != n && matches(masked)))
+        .then(|| p.function_binding(index + 1))
+        .flatten()
+    }
+
+    /// The shifts of a minified rotate, or the constant argument to a helper
+    /// whose definition computes one.
+    fn rotation(&self, index: u32, helpers: &BTreeSet<u32>) -> Option<u8> {
+        let program = &self.program;
+        let before = program.before(index);
+        if before != b"<<" && (helpers.is_empty() || before != b",") {
+            return None;
+        }
+        let n = program.number(index).and_then(|n| u8::try_from(n).ok())?;
+        if !matches!(n, 7 | 8 | 9 | 12 | 13 | 16 | 18) {
+            return None;
+        }
+        if before == b"," {
+            let close = index + 1;
+            if program.text(close) != b")" {
+                return None;
+            }
+            let open = program.pair(close);
+            let callee = open.checked_sub(1)?;
+            if program.text(open) != b"(" || open + 1 >= index - 1 {
+                return None;
+            }
+            if !program
+                .function_binding(callee)
+                .is_some_and(|id| helpers.contains(&id))
+            {
+                return None;
+            }
+            return match program.parts(open + 1, close).as_slice() {
+                [_, (start, end)] if *start == index && *end == close => Some(n),
+                _ => None,
+            };
+        }
+        if program.text(index + 1) != b"|"
+            || program.kind(index + 2) != Some(Kind::Name)
+            || program.text(index + 3) != b">>>"
+            || program.number(index + 4) != Some(i64::from(32 - n))
+        {
+            return None;
+        }
+        let left = index.checked_sub(2)?;
+        let variable = if program.text(left) == b")" {
+            let open = program.pair(left);
+            if program.text(open + 2) == b"=" || open + 2 == left {
+                open + 1
+            } else {
+                return None;
+            }
+        } else {
+            left
+        };
+        (program.kind(variable) == Some(Kind::Name)
+            && program.text(variable) == program.text(index + 2))
+        .then_some(n)
+    }
+
+    fn cipher_marks(&mut self, marks: ScriptMarks, rotations: Rotations) {
+        let mut stream = None;
+        let mut shown = BTreeSet::new();
+        for mark in marks.marks() {
+            if mark.name == STREAM {
+                stream.get_or_insert(mark.at as u32);
+            } else if shown.insert(mark.name) {
+                if let Some(algorithm) = named(mark.name) {
+                    self.present(algorithm, mark.at as u32, Evidence::Linked);
+                }
+            }
+        }
+        let Some(at) = stream else { return };
+        if rotations.chacha.is_none() && rotations.salsa.is_none() {
+            self.missed.insert(format!(
+                "has code of its own for {STREAM}, and which is not told"
+            ));
+            if let Some(algorithm) = named(STREAM) {
+                self.present(algorithm, at, Evidence::Linked);
+            }
+        }
+        for (rotation, name) in [(rotations.chacha, "ChaCha20"), (rotations.salsa, "Salsa20")] {
+            if let Some((token, algorithm)) = rotation.zip(named(name)) {
+                self.present(algorithm, token, Evidence::Linked);
+            }
         }
     }
 
@@ -1163,7 +1356,7 @@ impl Reader<'_> {
                 && numbers.contains_key(&0xd728_ae22)
                 && numbers[&wanted[0]].0 < 2;
             if let Some(algorithm) = named(name).filter(|_| !is_half) {
-                self.present(algorithm, token);
+                self.present(algorithm, token, Evidence::LibraryName);
             }
         }
         for (names, wanted) in FAMILIES {

@@ -1218,13 +1218,31 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     for mark in marks::find(&tokens.constants, &[]) {
         let line = tokens.lines.partition_point(|(at, _)| *at <= mark.at);
-        found.push(Use {
-            found: (algorithm(mark.name).expect("marks have known names"), None),
-            line: tokens.lines[line.saturating_sub(1)].1,
-            symbol: format!("the constants of {}", mark.name),
-            caller: String::new(),
-            is_type: false,
-        });
+        let line = tokens.lines[line.saturating_sub(1)].1;
+        let algorithm = algorithm(mark.name).expect("marks have known names");
+        let symbol = format!("the constants of {}", mark.name);
+        if marks::presence_only(mark.name) {
+            into.found(
+                algorithm,
+                None,
+                Occurrence {
+                    evidence: Evidence::Linked,
+                    location: file.path.to_owned(),
+                    line: Some(line),
+                    symbol,
+                    caller: None,
+                    source: None,
+                },
+            );
+        } else {
+            found.push(Use {
+                found: (algorithm, None),
+                line,
+                symbol,
+                caller: String::new(),
+                is_type: false,
+            });
+        }
     }
     if found.len() > MAX_USES {
         found.truncate(MAX_USES);

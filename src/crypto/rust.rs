@@ -522,6 +522,9 @@ impl<'a> Reader<'a> {
             }
             has_names = self.names(program, &mut whole, &mut things, into);
             for mark in &marks {
+                if marks::presence_only(mark.name) {
+                    continue;
+                }
                 let Some(address) = program.address(mark.at) else {
                     continue;
                 };
@@ -882,6 +885,7 @@ fn says_more(one: &Algorithm, other: &Algorithm) -> bool {
                 }
                 "Blowfish" => one.name == "bcrypt",
                 "ChaCha" => one.name.starts_with("ChaCha20"),
+                marks::STREAM => marks::stream_family(one.name),
                 "ChaCha20" => one.name.ends_with("ChaCha20-Poly1305"),
                 "DES" => one.name == "3DES",
                 "ECDSA" => !known && one.name.starts_with("ECDSA"),

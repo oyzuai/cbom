@@ -5842,6 +5842,26 @@ fn cipher_marks_stay_linked_when_code_uses_indirect_calls() {
 }
 
 #[test]
+fn a_rotate_helper_is_followed_only_to_its_own_binding() {
+    let read = |code: &str, expected| {
+        let code = format!("let t=[0x65787061,0x6e642033,0x322d6279,0x7465206b];{code}");
+        let answer = scan("rotates.js", code.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], expected);
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    };
+    read(
+        "function f(x){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20",
+    );
+    read(
+        "function f(x,r){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20 or Salsa20",
+    );
+}
+
+#[test]
 fn repeated_cipher_marks_take_bounded_work() {
     let source = "x=[1634760805,857760878,2036477234,1797285236];".repeat(15_000);
     let started = Instant::now();

@@ -165,6 +165,49 @@ pub(super) fn is_own(class: &str, owner: &str) -> bool {
     owner.starts_with(CODEC) && class.starts_with(CODEC)
 }
 
+/// Classes whose lightweight calls are resolved from the owner and descriptor.
+pub(super) fn lightweight_owner(class: &str) -> Option<&'static str> {
+    let class = class.as_bytes();
+    if class == crate::mark(const { &crate::turned(b"org/bouncycastle/crypto/generators/SCrypt") })
+    {
+        Some("scrypt")
+    } else if class
+        == crate::mark(const { &crate::turned(b"org/bouncycastle/crypto/engines/Salsa20Engine") })
+    {
+        Some("Salsa20")
+    } else {
+        None
+    }
+}
+
+pub(super) fn lightweight(class: &str, method: &str, kind: &str) -> Option<Algorithm> {
+    let algorithm = lightweight_owner(class)?;
+    let method = method.as_bytes();
+    let known = match algorithm {
+        "scrypt" => {
+            kind == "([B[BIIII)[B" && method == crate::mark(const { &crate::turned(b"generate") })
+        }
+        _ => kind == "(I[I[I)V" && method == crate::mark(const { &crate::turned(b"salsaCore") }),
+    };
+    known.then(|| named(algorithm)).flatten()
+}
+
+/// A name that survives shrinking in the descriptor of a key derivation.
+pub(super) fn scrypt_parameters(parameters: &[&str], back: &str) -> bool {
+    let [password, parameters] = parameters else {
+        return false;
+    };
+    matches!(*password, "[B" | "[C")
+        && matches!(
+            back,
+            "Ljavax/crypto/SecretKey;" | "Ljavax/crypto/spec/SecretKeySpec;"
+        )
+        && parameters.starts_with('L')
+        && parameters.as_bytes().ends_with(&crate::mark(
+            const { &crate::turned(b"/SCryptParameters;") },
+        ))
+}
+
 /// What a method uses. `None` for one that isn't known here.
 pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
     let all = |names: &[&str]| Some(names.iter().filter_map(|name| named(name)).collect());

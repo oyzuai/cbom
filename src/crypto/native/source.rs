@@ -2006,7 +2006,12 @@ fn tables(into: &mut Cryptography, file: &File, all: &[Token]) {
         };
         let line = lines[..lines.partition_point(|(start, _)| *start <= mark.at)].last();
         if let (Some(algorithm), Some((_, line))) = (algorithm, line) {
-            let place = place(file, Evidence::Source, *line, "constants", None);
+            let evidence = if marks::presence_only(mark.name) {
+                Evidence::Linked
+            } else {
+                Evidence::Source
+            };
+            let place = place(file, evidence, *line, "constants", None);
             into.found(algorithm, None, place);
         }
     }

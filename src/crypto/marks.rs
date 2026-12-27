@@ -27,6 +27,11 @@ enum Sign {
     Start256,
     Start384,
     Start512,
+    Stream,
+    BlakeSigma,
+    Blake2bName,
+    Scrypt,
+    ScryptShort,
     InnerPad,
     OuterPad,
 }
@@ -55,6 +60,17 @@ enum Numbers {
     Bytes(&'static [u8]),
 }
 use Numbers::*;
+
+const fn sigma<const N: usize>(low: usize) -> [u8; N] {
+    let row = turned(&[14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]);
+    let mut bytes = [!0; N];
+    let mut index = 0;
+    while index < row.len() {
+        bytes[index * (N / row.len()) + low] = row[index];
+        index += 1;
+    }
+    bytes
+}
 
 /// With each bit turned, or this program would be taken for one that has all of them.
 static SIGNS: &[(Sign, Numbers)] = &[
@@ -134,7 +150,31 @@ static SIGNS: &[(Sign, Numbers)] = &[
             NEAR,
         ),
     ),
-    (Is("ChaCha"), Bytes(&turned(b"expand 32-byte k"))),
+    (Stream, Bytes(&turned(b"expand 32-byte k"))),
+    (Stream, Bytes(&turned(b"expand 16-byte k"))),
+    (
+        Stream,
+        Words(
+            &words([0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574]),
+            NEAR,
+        ),
+    ),
+    (
+        Stream,
+        Words(
+            &words([0x6170_7865, 0x3120_646e, 0x7962_2d36, 0x6b20_6574]),
+            NEAR,
+        ),
+    ),
+    // BLAKE2, second row of the message permutation (RFC 7693).
+    (BlakeSigma, Bytes(&sigma::<16>(0))),
+    (BlakeSigma, Bytes(&sigma::<64>(0))),
+    (BlakeSigma, Bytes(&sigma::<64>(3))),
+    // Optimized implementations can unroll the permutation. Require the IV too.
+    (Blake2bName, Bytes(&turned(b"\0blake2b\0"))),
+    // A bare dollar amount isn't the short crypt format.
+    (ScryptShort, Bytes(&turned(b"\0$7$\0"))),
+    (Scrypt, Bytes(&turned(b"$scrypt$"))),
     (
         Is("Poly1305"),
         Longs(&longs([0x0fff_fffc_0fff_ffff, 0x0fff_fffc_0fff_fffc]), NEAR),
@@ -331,15 +371,21 @@ struct Search {
     texts: AhoCorasick,
     parts: Vec<Part>,
     /// For numbers that code puts together from pieces.
-    values: HashMap<u64, Part>,
+    values: HashMap<u64, Vec<Part>>,
 }
 
 static SEARCH: LazyLock<Search> = LazyLock::new(|| {
-    let (mut texts, mut parts, mut values) = (Vec::new(), Vec::new(), HashMap::new());
-    for (sign, (_, numbers)) in std::hint::black_box(&SIGNS).iter().enumerate() {
+    let mut texts = Vec::new();
+    let mut parts = Vec::new();
+    let mut values: HashMap<u64, Vec<Part>> = HashMap::new();
+    for (sign, (name, numbers)) in std::hint::black_box(&SIGNS).iter().enumerate() {
         let mut add = |part: usize, value: u64, little: Vec<u8>| {
-            let big = little.iter().rev().copied().collect();
-            values.insert(value, (sign, part));
+            let big: Vec<_> = little.iter().rev().copied().collect();
+            values.entry(value).or_default().push((sign, part));
+            if *name == Stream {
+                let swapped = u64::from((value as u32).swap_bytes());
+                values.entry(swapped).or_default().push((sign, part));
+            }
             texts.extend([little, big]);
             parts.extend([(sign, part); 2]);
         };
@@ -359,7 +405,10 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
             Bytes(bytes) => {
                 let bytes: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
                 if let Ok(eight) = <[u8; 8]>::try_from(&*bytes) {
-                    values.insert(u64::from_le_bytes(eight), (sign, 0));
+                    values
+                        .entry(u64::from_le_bytes(eight))
+                        .or_default()
+                        .push((sign, 0));
                 }
                 texts.push(bytes);
                 parts.push((sign, 0));
@@ -511,11 +560,50 @@ impl Tracker {
             out.extend(places.iter().map(|at| Mark { name, at: *at }));
         };
         let has = |sign| self.found.contains_key(&sign);
-        // The short and the long digest of each pair differ in how they start.
-        let (short256, long256) = (has(Start224), has(Start256) || !has(Start224));
-        let (short512, long512) = (has(Start384), has(Start512) || !has(Start384));
-        // BLAKE2b starts like SHA-512 and has no such rounds.
-        let blake = !has(Rounds512);
+        let mut blake = [Vec::new(), Vec::new()];
+        if let Some(permutations) = self.found.get(&BlakeSigma) {
+            for &at in permutations {
+                let starts = [Start256, Start512].map(|sign| {
+                    self.found
+                        .get(&sign)
+                        .into_iter()
+                        .flatten()
+                        .min_by_key(|start| start.abs_diff(at))
+                        .copied()
+                        .filter(|start| start.abs_diff(at) <= NEAR)
+                });
+                let distance =
+                    starts.map(|start| start.map_or(usize::MAX, |start| start.abs_diff(at)));
+                // A SHA-2 IV of the other width can be in the same library.
+                for width in 0..2 {
+                    if let Some(start) =
+                        starts[width].filter(|_| distance[width] < distance[1 - width])
+                    {
+                        blake[width].push(start);
+                    }
+                }
+            }
+        }
+        if has(Blake2bName) {
+            blake[1].extend(self.found.get(&Start512).into_iter().flatten().copied());
+        }
+        for (name, starts) in ["BLAKE2s", "BLAKE2b"].into_iter().zip(&mut blake) {
+            starts.sort_unstable();
+            starts.dedup();
+            add(name, starts);
+        }
+        // A nearby BLAKE2 table explains that IV, even when SHA-2 rounds
+        // are elsewhere. The short SHA-2 versions have their own IVs.
+        let sha_start = |sign, blake: &[usize]| {
+            self.found.get(&sign).is_some_and(|starts| {
+                starts
+                    .iter()
+                    .any(|start| blake.binary_search(start).is_err())
+            })
+        };
+        let (short256, short512) = (has(Start224), has(Start384));
+        let long256 = !short256 || sha_start(Start256, &blake[0]);
+        let long512 = !short512 || sha_start(Start512, &blake[1]);
         let hmac = has(InnerPad) && has(OuterPad);
         for (sign, places) in std::mem::take(&mut self.found) {
             match sign {
@@ -530,13 +618,113 @@ impl Tracker {
                         add(name, if is { &places } else { &[] });
                     }
                 }
-                Start512 if blake => add("BLAKE2b", &places),
+                Stream => add(STREAM, &places),
+                Scrypt | ScryptShort => add("scrypt", &places),
                 InnerPad if hmac => add("HMAC", &places),
                 _ => {}
             }
         }
         out.sort_unstable();
         out
+    }
+}
+
+pub(super) const STREAM: &str = "ChaCha20 or Salsa20";
+
+/// A more precise name for one of the shared stream ciphers.
+pub(super) fn stream_family(name: &str) -> bool {
+    name.starts_with("ChaCha20") || name.starts_with("Salsa20") || name.starts_with("XSalsa20")
+}
+
+/// These marks are presence evidence even where another instruction references them.
+pub(super) fn presence_only(name: &str) -> bool {
+    matches!(
+        name,
+        STREAM | "ChaCha20" | "Salsa20" | "BLAKE2b" | "BLAKE2s" | "scrypt"
+    )
+}
+
+/// Only the signatures that the script reader adds to its existing numeric checks.
+/// Place numbers here are token indices. The caller pays for each token and list.
+pub(super) struct ScriptMarks(Tracker);
+
+impl Default for ScriptMarks {
+    fn default() -> Self {
+        let mut tracker = Tracker::new();
+        tracker.pieces = true;
+        Self(tracker)
+    }
+}
+
+impl ScriptMarks {
+    pub(super) fn word(&mut self, value: i64, at: u32) {
+        if let Some(parts) = SEARCH.values.get(&(value as u64)) {
+            for &(sign, part) in parts {
+                if matches!(SIGNS[sign].0, Stream | Start256 | Start512) {
+                    self.0.number((sign, part), at as usize);
+                }
+            }
+        }
+    }
+
+    pub(super) fn literal(&mut self, value: &[u8], at: u32) {
+        // These names are hints about present code, never calls.
+        if value == crate::mark(const { &turned(b"$7$") }) {
+            self.0
+                .found
+                .entry(Scrypt)
+                .or_insert_with(|| vec![at as usize]);
+        }
+        for found in SEARCH.texts.find_overlapping_iter(value) {
+            let (sign, part) = SEARCH.parts[found.pattern().as_usize()];
+            if matches!(SIGNS[sign].0, Stream | BlakeSigma | Scrypt)
+                && matches!(SIGNS[sign].1, Bytes(_))
+            {
+                self.0.number((sign, part), at as usize);
+            }
+        }
+    }
+
+    pub(super) fn marks(self) -> Vec<Mark> {
+        self.0.marks()
+    }
+}
+
+/// The ordered rotations of a quarter round. Keep the two schedules distinct,
+/// even in a bundle that contains both algorithms.
+#[derive(Default)]
+pub(super) struct Rotations {
+    last: [(u8, u32); 4],
+    pub chacha: Option<u32>,
+    chacha_rounds: u8,
+    pub salsa: Option<u32>,
+    pub salsa_rounds: u8,
+}
+
+impl Rotations {
+    pub(super) fn push(&mut self, rotation: u8, at: u32) {
+        self.last.rotate_left(1);
+        self.last[3] = (rotation, at);
+        let first = self.last[0].1;
+        if at - first > 256 {
+            return;
+        }
+        let found = match self.last.map(|(rotation, _)| rotation) {
+            [16, 12, 8, 7] => {
+                self.chacha_rounds = self.chacha_rounds.saturating_add(1);
+                &mut self.chacha
+            }
+            [7, 9, 13, 18] => {
+                self.salsa_rounds = self.salsa_rounds.saturating_add(1);
+                &mut self.salsa
+            }
+            _ => return,
+        };
+        found.get_or_insert(first);
+    }
+
+    pub(super) fn boundary(&mut self) {
+        self.last = [(0, 0); 4];
     }
 }
 
@@ -555,29 +743,71 @@ pub(super) fn find_in_wasm(bytes: &[u8], code: &[Range<usize>]) -> Vec<Mark> {
 fn search(
     bytes: &[u8],
     code: &[Range<usize>],
-    numbers: fn(&[u8], &mut dyn FnMut(usize, u64)),
+    numbers: fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations),
 ) -> Vec<Mark> {
     let mut tracker = Tracker::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
-        tracker.number(SEARCH.parts[found.pattern().as_usize()], found.start());
+        let part = SEARCH.parts[found.pattern().as_usize()];
+        if SIGNS[part.0].0 == ScryptShort && found.len() != bytes.len() {
+            // Three printable neighbours distinguish a C string from e.g. a
+            // little-endian address with the same bytes in an unwind table.
+            let before = &bytes[found.start().saturating_sub(3)..found.start()];
+            let after = bytes.get(found.end()..found.end() + 3).unwrap_or_default();
+            let text = |bytes: &[u8]| bytes.len() == 3 && bytes.iter().all(u8::is_ascii_graphic);
+            if !text(before) && !text(after) {
+                continue;
+            }
+        }
+        tracker.number(part, found.start());
     }
+    let mut rotations = Rotations::default();
     for range in code {
         // Places have to come in order, so the code is followed by itself.
         tracker.last.fill([None; 4]);
         tracker.pieces = true;
+        rotations.boundary();
         let code = bytes.get(range.clone()).unwrap_or_default();
-        numbers(code, &mut |at, value| {
-            if let Some(part) = SEARCH.values.get(&value) {
-                tracker.number(*part, range.start + at);
+        let mut record = |at, value| {
+            if let Some(parts) = SEARCH.values.get(&value) {
+                for &part in parts {
+                    tracker.number(part, range.start + at);
+                }
             }
-        });
+        };
+        numbers(code, &mut record, &mut rotations);
     }
-    tracker.marks()
+    let mut marks = tracker.marks();
+    if let Some(at) = marks
+        .iter()
+        .find(|mark| mark.name == STREAM)
+        .map(|mark| mark.at)
+    {
+        let found = [
+            (
+                "ChaCha20",
+                rotations.chacha.filter(|_| rotations.chacha_rounds >= 2),
+            ),
+            (
+                "Salsa20",
+                rotations.salsa.filter(|_| rotations.salsa_rounds >= 2),
+            ),
+        ];
+        if found.iter().any(|(_, at)| at.is_some()) {
+            marks.retain(|mark| mark.name != STREAM);
+            marks.extend(
+                found
+                    .into_iter()
+                    .filter_map(|(name, rotation)| rotation.map(|_| Mark { name, at })),
+            );
+            marks.sort_unstable();
+        }
+    }
+    marks
 }
 
 /// The numbers in the code of WebAssembly. Any byte that could be the instruction
 /// for one is taken for it: what is wrong by that is never the numbers of a mark.
-fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
+fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64), _: &mut Rotations) {
     for (at, instruction) in code.iter().enumerate() {
         // i32.const and i64.const
         let (bits, most) = match instruction {
@@ -619,10 +849,18 @@ fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
 }
 
 /// The numbers that ARM code puts into its registers, after each piece.
-fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
+fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64), rotations: &mut Rotations) {
     let mut registers = [0_u64; 32];
     for (index, word) in code.as_chunks::<4>().0.iter().enumerate() {
         let word = u32::from_le_bytes(*word);
+        if word & 0xffff_fc1f == 0xd65f_0000 {
+            rotations.boundary();
+        }
+        if let Some(left) = arm_rotation(word) {
+            if let Ok(at) = u32::try_from(index * 4) {
+                rotations.push(left, at);
+            }
+        }
         // movi, which puts one byte into all of a register for vectors.
         if word & 0xbff8_fc00 == 0x0f00_e400 {
             let byte = word >> 11 & 0xe0 | word >> 5 & 0x1f;
@@ -649,6 +887,17 @@ fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
     }
 }
 
+/// A scalar W-register rotate, also where the compiler combines it with XOR.
+fn arm_rotation(word: u32) -> Option<u8> {
+    let extract = word & 0xffe0_0000 == 0x1380_0000 && (word >> 16 & 31) == (word >> 5 & 31);
+    let xor = word & 0xffe0_0000 == 0x4ac0_0000;
+    let right = (word >> 10 & 63) as u8;
+    (extract || xor)
+        .then_some(right)
+        .filter(|right| *right < 32)
+        .map(|right| (32 - right) & 31)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,14 +919,26 @@ mod tests {
         for bytes in [b"expand 32-byte k", b"expand 16-byte k"] {
             assert_eq!(names(bytes), ["ChaCha20 or Salsa20"]);
         }
-        let split = [
-            0x6578_7061, 0x6e64_2031, 0x362d_6279, 0x7465_206b,
-        ];
+        let split = [0x6578_7061, 0x6e64_2031, 0x362d_6279, 0x7465_206b];
         let bytes: Vec<_> = split
             .iter()
             .flat_map(|&word: &u32| word.to_le_bytes().into_iter().chain([0xff]))
             .collect();
         assert_eq!(names(&bytes), ["ChaCha20 or Salsa20"]);
+    }
+
+    #[test]
+    fn scalar_arm_rotations_tell_the_stream_ciphers_apart() {
+        for (round, name) in [([16, 12, 8, 7], "ChaCha20"), ([7, 9, 13, 18], "Salsa20")] {
+            let mut bytes = b"expand 32-byte k".to_vec();
+            // ROR W0, W0, right is EXTR W0, W0, W0, right.
+            let code = round.map(|left| 0x1380_0000 | (32 - left) << 10);
+            bytes.extend(words(&code));
+            assert_eq!(find(&bytes, &[16..32])[0].name, STREAM);
+            bytes.extend(words(&code));
+            assert_eq!(find(&bytes, &[16..48])[0].name, name);
+            assert_eq!(names(&bytes), [STREAM]);
+        }
     }
 
     #[test]
@@ -688,6 +949,8 @@ mod tests {
         assert_eq!(names(&bytes), ["SHA-256"]);
         bytes.extend(sigma);
         assert_eq!(names(&bytes), ["BLAKE2s", "SHA-256"]);
+        bytes.extend(words(&[0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939]));
+        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-224"]);
 
         let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
         let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -701,6 +964,7 @@ mod tests {
         assert_eq!(names(b"\0$7$\0"), ["scrypt"]);
         assert_eq!(names(b"$scrypt$ln=12,r=8,p=1"), ["scrypt"]);
         assert!(names(b"costs $7$10").is_empty());
+        assert!(names(b"\x01\x02\x03\0$7$\0\x04\x05\x06").is_empty());
     }
 
     #[test]

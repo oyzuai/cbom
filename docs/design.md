@@ -202,6 +202,16 @@ Android has is read too:
 - An app has the libraries it uses among its own classes, with nothing that says
   which these are. Well-known ones are told by their names, and others are taken for
   the app's own.
+- Direct static, virtual, interface and special calls, including the Android
+  range forms, go through the bytecode reader with their owner and descriptor.
+  The lightweight Bouncy Castle scrypt and Salsa core calls require both.
+  An unresolved lightweight method reference, including one in an Android
+  method-handle table, is linked and leaves the scan partial. Virtual stream
+  operations whose implementation is unresolved are reported as unread.
+  A full Salsa round schedule made with typed `Integer.rotateLeft` calls is
+  linked evidence even when the shrinker has inlined the core. A key derivation
+  descriptor that still names scrypt parameters is linked evidence for scrypt.
+
 - An app can say how its connections are secured (`network-security-config`). That
   isn't understood yet, and is reported as not read.
 
@@ -215,6 +225,13 @@ reported as not read. There is no full parser: only calls, names and values matt
 so new syntax seldom gets in the way. A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
+
+The shared 16- and 32-byte-key constants for ChaCha20 and Salsa20 can be text,
+byte arrays or four words in either byte order. Inline shifts that rotate the
+same word, and direct calls to a short, locally defined rotate helper, can spell
+out a quarter round. When the reader can't tell which round is there, it lists
+`ChaCha20 or Salsa20` as `linked` and reports partial coverage. This includes
+rotations hidden behind computed calls or helpers whose definitions aren't known.
 
 A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
 the file, line and function it was written in, and tells the program's own calls from
@@ -345,6 +362,15 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
+The shared ChaCha20 and Salsa20 constants are linked evidence. Repeated scalar
+32-bit rotations in ARM64 can tell them apart. Other native instruction forms,
+including vector rounds, can leave the shared mark unresolved. BLAKE2 uses its
+own message permutation table beside an initial state of the corresponding
+width. An unrolled BLAKE2b implementation can also retain its name and initial
+state. SHA-2 round constants are checked independently. Formats such as
+`$7$` and `$scrypt$` and known exports can name scrypt. Its inner Salsa round
+alone only names Salsa.
+
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
