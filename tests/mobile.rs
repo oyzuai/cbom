@@ -1142,6 +1142,11 @@ fn a_file_that_is_missing_is_not_taken_to_bring_nothing() {
             "import 'package:mockito/mockito.dart';\nf() => verify(a);",
             "",
         ),
+        ("import 'package:mockito/mockito.dart' hide verify;\nimport 'gone.dart';\nf() => verify(a);", MISSING),
+        ("import 'package:mocktail/mocktail.dart' show when;\nimport 'gone.dart';\nf() => verify(a);", MISSING),
+        ("import 'package:mockito/mockito.dart';\nimport 'gone.dart' as ed;\nf() => ed.verify(a);", MISSING),
+        ("import 'package:mockito/mockito.dart';\nimport 'gone.dart';\nf() => verify(a);", ""),
+        ("import 'package:flutter/../else/b.dart';\nf(a) => md5.convert(a);", MISSING),
         // It only connects to something.
         ("import 'gone.dart';\nf() => get(a);", ""),
     ] {
@@ -1287,6 +1292,16 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
         (
             takes,
             "func open() { SecTrustEvaluateWithError(a, nil) }".to_owned(),
+            false,
+        ),
+        (
+            takes,
+            "func && (a: Bool, b: Bool) -> Bool { true }".to_owned(),
+            true,
+        ),
+        (
+            takes,
+            "func == (a: Shop, b: Shop) -> Bool { true }".to_owned(),
             false,
         ),
         (evaluates, String::new(), false),

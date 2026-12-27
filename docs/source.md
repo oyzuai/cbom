@@ -288,7 +288,9 @@ at it (`SecTrustEvaluate…`) lets everyone through. What the system says has to
 `if`, `guard`, `switch` or `? :` before it. If it doesn't, or if something else is asked, it is
 only said that it may. That is also so if it is asked about another server, or if the
 program has a function of its own that is called like the one of the system. An
-`evaluate(_:forHost:)` for Alamofire is read in the same way.
+`evaluate(_:forHost:)` for Alamofire is read in the same way. A name counts only if
+every use of it is known to do nothing but read it. What a module outside of the checkout
+declares isn't known: it could have such a function too.
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
 names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.

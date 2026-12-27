@@ -1075,7 +1075,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         || unit.part_of_name.is_some()
         || unit.imports.iter().any(|import| match &import.target {
             Target::File(_) => true,
-            Target::Package(name, _) => row_package(name).is_none(),
+            Target::Package(name, path) => path == OUTSIDE || row_package(name).is_none(),
         });
     let direct: BTreeSet<&str> = unit
         .imports
@@ -1350,6 +1350,8 @@ impl Project<'_> {
     /// The packages that something brings without the files of the checkout.
     fn itself(&self, target: &Target) -> Option<&'static str> {
         match target {
+            // `package:flutter/../else/b.dart`
+            Target::Package(_, path) if path == OUTSIDE => Some(MISSING),
             // Also when the checkout has it: a copy is still that package.
             Target::Package(name, _) => row_package(name).or_else(|| {
                 let is_known = name.starts_with("dart:")
@@ -1467,9 +1469,6 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         {
             seen.push((import, project.reached(&import.target)));
         }
-        let has_mocks = seen.iter().any(|(import, _)| {
-            matches!(&import.target, Target::Package(name, _) if MOCKS.contains(&&**name))
-        });
         // Several packages can have a name, and only one of them is meant.
         let mut found: HashSet<(Option<u32>, &str)> = HashSet::new();
         let mut waiting: BTreeSet<(Option<u32>, &str)> = BTreeSet::new();
@@ -1477,17 +1476,21 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             if one.other_name.is_some_and(|name| words[&name] < 2) {
                 continue;
             }
+            let brings = |import: &Import| {
+                let shown = import.shown.as_ref();
+                import.prefix == one.prefix
+                    && shown.is_none_or(|shown| shown.contains(one.name))
+                    && !import.hidden.contains(one.name)
+            };
             let has = |package: &str| {
                 seen.iter().any(|(import, packages)| {
-                    let shown = import.shown.as_ref();
-                    if one.is_method {
-                        return packages.contains(package);
-                    }
-                    packages.contains(package)
-                        && import.prefix == one.prefix
-                        && shown.is_none_or(|shown| shown.contains(one.name))
-                        && !import.hidden.contains(one.name)
+                    packages.contains(package) && (one.is_method || brings(import))
                 })
+            };
+            let has_mocks = || {
+                let is_mock = |target: &Target| matches!(target, Target::Package(name, _) if MOCKS.contains(&&**name));
+                seen.iter()
+                    .any(|(import, _)| is_mock(&import.target) && brings(import))
             };
             let is_seen = has(one.package);
             let is_own = one.prefix.is_empty()
@@ -1501,7 +1504,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             }
             let is_known = everywhere.contains(one.name)
                 || ANYONES.contains(&one.name)
-                || one.name == "verify" && has_mocks
+                || one.name == "verify" && has_mocks()
                 // This one has a type with that name, which is no use of it.
                 || one.name == "Digest" && has(CRYPTO);
             if !one.is_method && !is_known && (is_alone || has(MISSING)) {

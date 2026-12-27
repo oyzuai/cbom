@@ -1,7 +1,12 @@
-//! The names that a function in Swift declares, and what can change them.
+//! The names that a function in Swift declares, and whether they keep their value.
+//! There are many ways to change one, so a name counts only if each use of it is one
+//! that is known to do nothing but read it.
 
 use super::super::super::{code::Kind, outline::Outline};
 use std::collections::{HashMap, HashSet};
+
+/// From where to where an expression goes.
+type Value = (u32, u32);
 
 /// Where a name is declared.
 #[derive(Clone, Copy)]
@@ -11,6 +16,17 @@ pub(super) struct Declared {
     until: u32,
     /// What it is, if that doesn't come from something else.
     pub value: Option<(u32, u32)>,
+    /// A `let`, or what a closure takes.
+    is_constant: bool,
+    /// It has no value there: `var ok: Bool`.
+    is_bare: bool,
+}
+
+/// A block that is open.
+struct Block {
+    close: u32,
+    /// Where its names end: in a `switch`, at the next `case`.
+    until: u32,
 }
 
 impl Declared {
@@ -25,16 +41,15 @@ impl Declared {
 
 pub(super) struct Names<'a> {
     all: HashMap<&'a str, Vec<Declared>>,
-    /// Changed by something else than `name = …`.
-    changed: HashSet<&'a str>,
-    /// Changed by that.
+    /// Used in a way that isn't known to only read them.
+    odd: HashSet<&'a str>,
+    /// `name = …`
     assigned: HashSet<&'a str>,
-    /// Something is called on it, which can change it too.
-    called: HashSet<&'a str>,
     /// The name at each place, and where the block ends that it is in.
     words: HashMap<u32, (&'a str, u32)>,
-    /// Where the blocks end that are open.
-    ends: Vec<u32>,
+    blocks: Vec<Block>,
+    /// It has a type of its own, whose members can be called like its names.
+    has_types: bool,
     /// Where the block begins and ends that has the names of an `if`, `for` or `func`.
     head: Option<(u32, u32)>,
 }
@@ -44,20 +59,25 @@ impl<'a> Names<'a> {
     pub fn new(outline: &Outline<'a>, within: (u32, u32)) -> Option<Self> {
         let mut names = Self {
             all: HashMap::new(),
-            changed: HashSet::new(),
+            odd: HashSet::new(),
             assigned: HashSet::new(),
-            called: HashSet::new(),
             words: HashMap::new(),
-            ends: vec![within.1],
+            blocks: vec![Block {
+                close: within.1,
+                until: within.1,
+            }],
+            has_types: false,
             head: None,
         };
         for at in within.0..within.1 {
             outline.budget.spend(4)?;
-            if names.ends.last() == Some(&at) {
-                names.ends.pop();
+            if names.blocks.last().is_some_and(|block| block.close == at) {
+                names.blocks.pop();
             }
             if outline.is(at, "{") {
-                names.ends.push(outline.other(at));
+                let close = outline.other(at);
+                let until = close;
+                names.blocks.push(Block { close, until });
             }
             names.look(outline, at, within.1)?;
         }
@@ -74,27 +94,64 @@ impl<'a> Names<'a> {
         }
         if matches!(word, "if" | "while" | "for" | "func" | "catch") {
             self.head = None;
-            let mut open = at + 1;
-            while open < end && !matches!(outline.word(open), "{" | "}" | ";") {
-                outline.budget.spend(1)?;
-                open = outline.next(open);
-            }
-            if outline.is(open, "{") {
-                self.head = Some((open, outline.other(open)));
+            let open = body_of(outline, at + 1, end)?;
+            self.head = open.map(|open| (open, outline.other(open)));
+        }
+        if outline.kind(at) == Some(Kind::Word) {
+            let name = outline.word(at);
+            let is_known = match outline.is(at + 1, "=") {
+                true => {
+                    let before = outline.keyword(at.saturating_sub(1));
+                    if !matches!(before, "let" | "var" | "," | ".") {
+                        self.assigned.insert(name);
+                    }
+                    true
+                }
+                false => {
+                    is_written(outline, at.saturating_sub(1)) || is_read(outline, (at, at + 1))
+                }
+            };
+            if !is_known {
+                self.odd.insert(name);
             }
         }
         match word {
-            "let" | "var" => self.pattern(outline, at + 1, end)?,
+            // `@Wrapped var ok = …` can be anything.
+            "let" | "var" if is_wrapped(outline, at) => {
+                self.odd.insert(outline.word(at + 1));
+                self.pattern(outline, at + 1, end, false)?;
+            }
+            "let" => self.pattern(outline, at + 1, end, true)?,
+            "var" => self.pattern(outline, at + 1, end, false)?,
+            "class" | "struct" | "enum" | "actor" | "extension" => self.has_types = true,
+            // `init(ok: Bool)`, `set(ok) {`
+            "init" | "subscript" | "set" | "willSet" | "didSet" if outline.is(at + 1, "(") => {
+                for name in at + 2..outline.other(at + 1) {
+                    outline.budget.spend(1)?;
+                    self.declare(outline, name, None, false);
+                }
+            }
+            "case" | "default" if is_case(outline, at) => {
+                let mut next = at + 1;
+                let close = self.blocks.last().map_or(end, |block| block.close);
+                while next < close && !is_case(outline, next) {
+                    outline.budget.spend(1)?;
+                    next = outline.next(next);
+                }
+                if let Some(block) = self.blocks.last_mut() {
+                    block.until = next.min(close);
+                }
+            }
             "for" => {
                 let mut name = at + 1;
                 while name < end && !matches!(outline.keyword(name), "in" | "{" | "}" | ";") {
                     outline.budget.spend(1)?;
-                    self.declare(outline, name, None);
+                    self.declare(outline, name, None, false);
                     name += 1;
                 }
             }
             "func" => {
-                self.declare(outline, at + 1, None);
+                self.declare(outline, at + 1, None, false);
                 let mut open = at + 2;
                 while open < end && !matches!(outline.word(open), "(" | "{" | "}") {
                     outline.budget.spend(1)?;
@@ -103,38 +160,34 @@ impl<'a> Names<'a> {
                 if outline.is(open, "(") {
                     for name in open + 1..outline.other(open) {
                         outline.budget.spend(1)?;
-                        self.declare(outline, name, None);
+                        self.declare(outline, name, None, false);
                     }
                 }
             }
             // It has an `error` of its own.
-            "catch" => self.add("error", at, None),
-            "{" => {
-                self.head = None;
-                self.closure(outline, at)?;
+            "catch" => self.add("error", at, None, true),
+            "{" => self.closure(outline, at)?,
+            // `(ok, _) = (true, 0)`
+            "(" if !is_call(outline, at) => {
+                let close = outline.other(at);
+                if outline.is(close + 1, "=") || !is_read(outline, (at, close + 1)) {
+                    for name in at + 1..close {
+                        outline.budget.spend(1)?;
+                        if outline.kind(name) == Some(Kind::Word) {
+                            self.odd.insert(outline.word(name));
+                        }
+                    }
+                }
             }
             // `, ok = …` is more of a `let`.
             "," if outline.is(at + 2, "=") => {
                 let value = (at + 3, outline.value_end(at + 3)?);
-                self.declare(outline, at + 1, Some(value));
+                self.declare(outline, at + 1, Some(value), false);
             }
             "," if outline.is(at + 2, ":")
                 && (at + 4..at + 6).any(|equals| outline.is(equals, "=")) =>
             {
-                self.declare(outline, at + 1, None);
-            }
-            "&" if !is_written(outline, at) => {
-                self.changed.insert(outline.word(at + 1));
-            }
-            "=" | "+=" | "??=" => self.change(outline, at, word)?,
-            // `ok.toggle()`
-            "." | "?." if outline.is(at + 2, "(") => {
-                let mut name = at.saturating_sub(1);
-                while matches!(outline.word(name), "!" | "?") && name > 0 {
-                    outline.budget.spend(1)?;
-                    name -= 1;
-                }
-                self.called.insert(outline.word(name));
+                self.declare(outline, at + 1, None, false);
             }
             _ => {}
         }
@@ -142,7 +195,13 @@ impl<'a> Names<'a> {
     }
 
     /// `let ok = …`, `let (ok, error) = …`, `case let .some(ok)`
-    fn pattern(&mut self, outline: &Outline<'a>, first: u32, end: u32) -> Option<()> {
+    fn pattern(
+        &mut self,
+        outline: &Outline<'a>,
+        first: u32,
+        end: u32,
+        is_constant: bool,
+    ) -> Option<()> {
         let name = outline.word(first);
         let mut equals = first + 1;
         if outline.is(equals, ":") {
@@ -162,7 +221,16 @@ impl<'a> Names<'a> {
             if value.1 == value.0 + 1 && outline.word(value.0) == name {
                 return Some(());
             }
-            self.declare(outline, first, Some(value));
+            self.declare(outline, first, Some(value), is_constant);
+            return Some(());
+        }
+        let is_ended = equals >= end
+            || matches!(outline.word(equals), ";" | "}")
+            || outline.line(equals) > outline.line(equals - 1);
+        if equals > first + 1 && is_ended {
+            self.declare(outline, first, None, is_constant);
+            let all = self.all.get_mut(name).into_iter().flatten();
+            all.for_each(|one| one.is_bare |= one.at == first);
             return Some(());
         }
         // `if let error {`
@@ -180,7 +248,7 @@ impl<'a> Names<'a> {
                 "=" | "in" | "{" | "}" | ";" | "where" => break,
                 ":" | "," if depth == 0 => break,
                 _ if depth == 0 && at > first && outline.line(at) > outline.line(at - 1) => break,
-                _ => self.declare(outline, at, None),
+                _ => self.declare(outline, at, None, is_constant),
             }
             at += 1;
         }
@@ -195,64 +263,46 @@ impl<'a> Names<'a> {
             outline.budget.spend(1)?;
             match outline.keyword(at) {
                 "in" => break,
-                "{" | "}" | ";" | "=" | "let" | "var" | "if" | "guard" | "for" | "while"
-                | "switch" | "return" | "func" | "case" | "do" => return Some(()),
-                _ => at += 1,
+                "{" | ";" | "=" | "let" | "var" | "if" | "guard" | "for" | "while" | "switch"
+                | "return" | "func" | "case" | "do" => return Some(()),
+                // What it brings along can have values: `[count = 1]`.
+                _ => at = outline.next(at),
             }
         }
         if at < end {
             for name in open + 1..at {
                 outline.budget.spend(1)?;
-                self.declare(outline, name, None);
+                self.declare(outline, name, None, true);
             }
         }
         Some(())
     }
 
-    /// What is on the left of a `=`.
-    fn change(&mut self, outline: &Outline<'a>, equals: u32, sign: &str) -> Option<()> {
-        let mut at = equals.saturating_sub(1);
-        if outline.is(at, ")") {
-            // `(ok, _) = (true, 0)`
-            for name in outline.other(at)..at {
-                outline.budget.spend(1)?;
-                self.changed.insert(outline.word(name));
-            }
-            return Some(());
-        }
-        let is_plain = sign == "=" && outline.kind(at) == Some(Kind::Word);
-        // `ok |= true`, `ok! = true`
-        while at > 0 && outline.kind(at) == Some(Kind::Sign) && equals - at < 8 {
-            at -= 1;
-        }
-        // `let error: CFError? = nil`
-        if outline.is(at.saturating_sub(1), ":") {
-            return Some(());
-        }
-        let name = outline.word(at);
-        if !is_plain {
-            self.changed.insert(name);
-        } else if !matches!(outline.keyword(at.saturating_sub(1)), "let" | "var" | ",") {
-            self.assigned.insert(name);
-        }
-        Some(())
-    }
-
-    fn declare(&mut self, outline: &Outline<'a>, at: u32, value: Option<(u32, u32)>) {
+    fn declare(
+        &mut self,
+        outline: &Outline<'a>,
+        at: u32,
+        value: Option<(u32, u32)>,
+        is_constant: bool,
+    ) {
         if outline.kind(at) == Some(Kind::Word) {
-            self.add(outline.word(at), at, value);
+            self.add(outline.word(at), at, value, is_constant);
         }
     }
 
-    fn add(&mut self, name: &'a str, at: u32, value: Option<(u32, u32)>) {
-        let end = self.end();
-        let until = self.head.map_or(end, |(_, close)| close);
-        let all = self.all.entry(name).or_default();
-        all.push(Declared { at, until, value });
+    fn add(&mut self, name: &'a str, at: u32, value: Option<(u32, u32)>, is_constant: bool) {
+        let until = self.head.map_or(self.end(), |(_, close)| close);
+        self.all.entry(name).or_default().push(Declared {
+            at,
+            until,
+            value,
+            is_constant,
+            is_bare: false,
+        });
     }
 
     fn end(&self) -> u32 {
-        self.ends.last().copied().unwrap_or(0)
+        self.blocks.last().map_or(0, |block| block.until)
     }
 
     /// Where the innermost block ends that a word is in.
@@ -266,14 +316,25 @@ impl<'a> Names<'a> {
 
     /// Whether it is declared once, and only `name = …` changes it.
     pub fn is_steady(&self, name: &str) -> bool {
-        self.all.get(name).is_some_and(|all| all.len() == 1)
-            && !self.changed.contains(name)
-            && !self.called.contains(name)
+        let all = self.all.get(name).map_or(&[][..], Vec::as_slice);
+        !self.has_types && matches!(all, [one] if one.is_constant || !self.odd.contains(name))
     }
 
     /// Whether nothing gives it another value.
     pub fn is_constant(&self, name: &str) -> bool {
-        !self.changed.contains(name) && !self.assigned.contains(name)
+        let mut all = self.all.get(name).into_iter().flatten();
+        !self.has_types
+            && !self.assigned.contains(name)
+            && (all.all(|one| one.is_constant) || !self.odd.contains(name))
+    }
+
+    /// The names that are declared once, with their value. No value within if it isn't
+    /// known, and nothing at all if it has none yet.
+    pub fn values(&self) -> impl Iterator<Item = (&'a str, u32, Option<Value>)> + '_ {
+        self.all.iter().filter_map(|(name, all)| match &all[..] {
+            [one] if self.is_steady(name) && !one.is_bare => Some((*name, one.at, one.value)),
+            _ => None,
+        })
     }
 
     /// Gives what a block takes first a value.
@@ -312,12 +373,70 @@ impl<'a> Names<'a> {
     }
 }
 
+/// Whether an attribute is before a `let` or `var`: `@Wrapped(1) var`.
+fn is_wrapped(outline: &Outline, at: u32) -> bool {
+    let mut before = at.saturating_sub(1);
+    if outline.is(before, ")") {
+        before = outline.other(before).saturating_sub(1);
+    }
+    // `@Shop.Wrapped`
+    for _ in 0..8 {
+        if outline.kind(before) != Some(Kind::Word) || before < 2 {
+            return false;
+        }
+        match outline.word(before - 1) {
+            "@" => return true,
+            "." => before -= 2,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether this is a `case` of a `switch`, and not the one in `if case .some(let a) = b`.
+fn is_case(outline: &Outline, at: u32) -> bool {
+    let before = outline.keyword(at.saturating_sub(1));
+    match outline.keyword(at) {
+        "case" => !matches!(before, "if" | "guard" | "while" | "for" | ","),
+        "default" => outline.is(at + 1, ":"),
+        _ => false,
+    }
+}
+
+/// Where the block begins that belongs to an `if`, `for` or `func`. One that comes
+/// before can be a closure in its condition.
+pub(super) fn body_of(outline: &Outline, mut at: u32, end: u32) -> Option<Option<u32>> {
+    while at < end {
+        outline.budget.spend(1)?;
+        match outline.keyword(at) {
+            ";" | "}" => break,
+            "{" => {
+                let next = outline.other(at) + 1;
+                let is_same_line = outline.line(next) == outline.line(next - 1);
+                let goes_on = match outline.kind(next) {
+                    Some(Kind::Sign) => !matches!(outline.word(next), ";" | "@"),
+                    Some(Kind::Open) => is_same_line || outline.is(next, "{"),
+                    Some(Kind::Word) => matches!(outline.keyword(next), "as" | "is" | "where"),
+                    _ => false,
+                };
+                if !goes_on || next >= end {
+                    return Some(Some(at));
+                }
+                at = next;
+            }
+            _ => at = outline.next(at),
+        }
+    }
+    Some(None)
+}
+
 /// Whether `&name` is given to the system to write its answer to.
 fn is_written(outline: &Outline, at: u32) -> bool {
     // `SecTrustEvaluateWithError(trust, &error)`
     let is_part = |at: u32| matches!(outline.kind(at), Some(Kind::Word)) || outline.is(at, ".");
     let mut open = at.saturating_sub(1);
-    if !outline.is(open, ",") {
+    let is_whole = outline.is(at + 2, ")") || outline.is(at + 2, ",");
+    if !outline.is(at, "&") || !outline.is(open, ",") || !is_whole {
         return false;
     }
     for _ in 0..16 {
@@ -333,6 +452,95 @@ fn is_written(outline: &Outline, at: u32) -> bool {
     false
 }
 
+/// Whether this bracket has what a function is given.
+fn is_call(outline: &Outline, open: u32) -> bool {
+    let before = open.saturating_sub(1);
+    let is_function = match outline.kind(before) {
+        Some(Kind::Word) => !CONDITIONS.contains(&outline.keyword(before)),
+        Some(Kind::Close) => true,
+        _ => matches!(outline.word(before), "!" | "?" | ">") && outline.is_joined(before),
+    };
+    is_function && outline.is_joined(open)
+}
+
+/// Whether a use of a name does surely nothing but read it. A function that changes what
+/// it is given needs a `&`, but an operator doesn't.
+fn is_read(outline: &Outline, (mut from, mut to): (u32, u32)) -> bool {
+    // `(ok)`, but not `log(ok)`
+    for _ in 0..8 {
+        let open = from.saturating_sub(1);
+        if !outline.is(open, "(") || outline.other(open) != to {
+            break;
+        }
+        if is_call(outline, open) {
+            return true;
+        }
+        (from, to) = (open, to + 1);
+    }
+    let before = from.saturating_sub(1);
+    let is_sign = |at: u32| outline.kind(at) == Some(Kind::Sign);
+    let is_first = outline.line(before) < outline.line(from);
+    let is_known_before = match outline.kind(before) {
+        Some(Kind::Sign) => {
+            let is_operator = !matches!(outline.word(before), "," | ";" | ":");
+            let is_longer = is_operator && outline.is_joined(before) && is_sign(before - 1);
+            READ_BEFORE.contains(&outline.word(before)) && !is_longer
+        }
+        Some(Kind::Word) => {
+            is_first
+                || CONDITIONS.contains(&outline.keyword(before))
+                || matches!(outline.keyword(before), "let" | "var")
+        }
+        Some(Kind::Open | Kind::Pieces | Kind::Hole) => true,
+        Some(Kind::Close) => is_first,
+        _ => is_first,
+    };
+    // `error!.localizedDescription`
+    let is_member = |at: u32| {
+        SAYS.contains(&outline.word(at)) && !outline.is(at + 1, "(") && !outline.is(at + 1, "=")
+    };
+    let is_last = outline.line(to) > outline.line(to - 1);
+    let is_known_after = match outline.kind(to) {
+        Some(Kind::Sign) => match outline.word(to) {
+            "," | ";" | ":" => true,
+            "." | "?." => is_member(to + 1),
+
+            "!" | "?" if outline.is_joined(to) && outline.is(to + 1, ".") => is_member(to + 2),
+            "!" | "?" if outline.is_joined(to) => {
+                matches!(outline.word(to + 1), ")" | "," | "as" | "==" | "!=" | "}")
+            }
+            sign => {
+                let is_longer = is_sign(to + 1)
+                    && outline.is_joined(to + 1)
+                    && !matches!(outline.word(to + 1), "!" | ".");
+                READ_AFTER.contains(&sign) && !is_longer
+            }
+        },
+        Some(Kind::Open) => outline.is(to, "{") || is_last,
+        Some(Kind::Word) => is_last || matches!(outline.keyword(to), "as" | "else" | "where"),
+        _ => true,
+    };
+    is_known_before && is_known_after
+}
+
+/// What an error or a result says of itself.
+const SAYS: &[&str] = &[
+    "code",
+    "debugDescription",
+    "description",
+    "domain",
+    "localizedDescription",
+    "rawValue",
+    "userInfo",
+];
+/// Words that a value can stand behind.
+const CONDITIONS: &[&str] = &[
+    "await", "case", "guard", "if", "in", "return", "switch", "try", "where", "while",
+];
+/// Signs that a name can stand behind without being changed, and before.
+const READ_BEFORE: &[&str] = &["!", "!=", "&&", ",", ":", ";", "=", "==", "?", "??", "||"];
+const READ_AFTER: &[&str] = &["!=", "&&", "==", "?", "??", "||"];
+
 /// Whether a file has something of its own that is called like what asks the system.
 pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> {
     for at in 1..outline.count() {
@@ -345,12 +553,34 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
             continue;
         }
         let word = outline.word(at);
-        if word.starts_with("SecTrustEvaluate")
-            || word == "SecTrustGetTrustResult"
+        // `func && (a: Bool, b: Bool) -> Bool`
+        if outline.kind(at) == Some(Kind::Sign) {
+            let mut open = at;
+            while open < at + 4 && !outline.is(open, "(") {
+                open += 1;
+            }
+            let end = match outline.is(open, "(") {
+                true => outline.other(open).min(open + 64),
+                false => open,
+            };
+            let mut all = open..end;
+            let is_ours =
+                |at| matches!(outline.word(at), "Bool" | "SecTrustResultType" | "CFError");
+            let is_sign = matches!(word, "&&" | "||" | "!" | "==" | "!=" | "~");
+            if is_sign && all.any(is_ours) {
+                return Some(true);
+            }
+        }
+        let mut open = at + 1;
+        while open < at + 32 && !matches!(outline.word(open), "(" | "{" | "}" | "=") {
+            open += 1;
+        }
+        let is_method = |(name, first): &(&str, &str)| {
+            *name == word && (outline.is(open + 1, first) || name.starts_with("perform"))
+        };
+        if word.starts_with("SecTrust")
             || super::EVALUATORS.contains(&word)
-            || super::VALIDATES.contains(&word) && word.starts_with("perform")
-            || matches!(word, "evaluate" | "validate")
-                && (at + 2..at + 5).any(|at| matches!(outline.word(at), "policies" | "policy"))
+            || super::VALIDATES.iter().any(is_method)
         {
             return Some(true);
         }

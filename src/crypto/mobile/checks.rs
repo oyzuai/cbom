@@ -360,26 +360,18 @@ fn evaluates(
 /// A function that is asked about servers.
 struct Taker<'o, 'a> {
     trust: Trust<'o, 'a>,
-    /// Each time that it says to use what it made, the system trusts the server.
-    is_decided: bool,
     /// What its words say if it doesn't ask the system.
     is_certain: bool,
 }
 
+/// How many names a credential can go through.
+const MAX_NAMES: usize = 8;
+
 impl<'o, 'a> Taker<'o, 'a> {
     fn new(outline: &'o Outline<'a>, within: (u32, u32)) -> Option<Self> {
         let trust = Trust::new(outline, within)?;
-        let (mut has_use, mut is_decided) = (false, true);
-        for at in (within.0..within.1).filter(|_| trust.asks) {
-            outline.budget.spend(1)?;
-            if is_decided && outline.is(at, "useCredential") {
-                has_use = true;
-                is_decided = trust.decides(at)?;
-            }
-        }
         Some(Self {
             is_certain: !trust.asks && has_no_question(outline, within)?,
-            is_decided: has_use && is_decided,
             trust,
         })
     }
@@ -390,7 +382,7 @@ impl<'o, 'a> Taker<'o, 'a> {
         let trust = &self.trust;
         // `URLCredential(trust: trust)`
         let given = (at + 4, trust.outline_end(at + 1));
-        if trust.asks && trust.is_about(given)? && (self.is_decided || trust.decides(at)?) {
+        if trust.asks && trust.is_about(given)? && trust.is_safe(at, MAX_NAMES)? {
             return Some(None);
         }
         Some(Some(self.is_certain))
