@@ -668,6 +668,15 @@ fn apple_slots(
     Some(())
 }
 
+pub(super) fn windows_loader_library(library: &[u8]) -> bool {
+    const API_SET: &[u8] = b"api-ms-win-core-libraryloader-";
+    library.eq_ignore_ascii_case(b"kernel32.dll")
+        || library.eq_ignore_ascii_case(b"kernelbase.dll")
+        || library
+            .get(..API_SET.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(API_SET))
+}
+
 fn windows_slots<Pe: ImageNtHeaders>(
     file: &PeFile<Pe>,
     wanted: &HashMap<String, usize>,
@@ -683,6 +692,8 @@ fn windows_slots<Pe: ImageNtHeaders>(
     let look = 32 + 2 * file.section_table().len();
     while let Ok(Some(descriptor)) = descriptors.next() {
         budget.spend(32)?;
+        let is_loader = text_of_windows(file, descriptor.name.get(object::LittleEndian))
+            .is_some_and(windows_loader_library);
         let first = descriptor.first_thunk.get(object::LittleEndian);
         let named = descriptor.original_first_thunk.get(object::LittleEndian);
         let names = if named == 0 { first } else { named };
@@ -697,7 +708,10 @@ fn windows_slots<Pe: ImageNtHeaders>(
                 if let Some(name) = name.and_then(|name| text_of_windows(file, name)) {
                     budget.spend(name.len())?;
                     let name = std::str::from_utf8(name).unwrap_or_default();
-                    if let Some(wanted) = wanted.get(name) {
+                    let is_lookup = super::WINDOWS_LOADS
+                        .iter()
+                        .any(|(loader, ..)| *loader == name);
+                    if let Some(wanted) = wanted.get(name).filter(|_| !is_lookup || is_loader) {
                         let base = file.relative_address_base();
                         let at = u64::from(first).wrapping_add(index.wrapping_mul(8));
                         slots.insert(base.wrapping_add(at), *wanted);

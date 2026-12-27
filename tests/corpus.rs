@@ -482,6 +482,30 @@ fn reports_paths_with_slashes() {
     assert!(error.contains("source folder/nested/missing.c:"), "{error}");
 }
 
+#[cfg(unix)]
+#[test]
+fn sarif_keeps_the_parent_of_a_non_unicode_path() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("non-unicode-paths");
+    let source = Path::new("outer").join(OsStr::from_bytes(b"odd\xff\\name.c"));
+    fs::create_dir_all(folder.join("outer")).unwrap();
+    fs::write(
+        folder.join(&source),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+    let report = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(folder)
+        .args(["scan", "--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("outer/odd%EF%BF%BD%5Cname.c"), "{report}");
+}
+
 #[test]
 fn a_program_without_cryptography_has_none() {
     for (case, answer) in CORPUS.cases.iter().zip(&*ANSWERS) {

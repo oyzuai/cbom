@@ -346,7 +346,11 @@ itself is known by the names of its functions, or by the numbers and tables that
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
 Libraries that a program needs and that aren't in the artifact are named, and so are
-those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+those that it can load while it runs (`dlopen`, `LoadLibrary`). For PE programs, a
+name must reach a call to a system `LoadLibrary` or `GetProcAddress` import before it
+is used as evidence. The reader follows direct and import-table calls when it can
+read their arguments, including wide library names. It reports unresolved lookups,
+including ones by ordinal or with arguments that it can't follow. A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.

@@ -28,7 +28,7 @@ mod unpack;
 pub mod walk;
 
 use serde_json::Value;
-use std::{borrow::Cow, cell::Cell};
+use std::{borrow::Cow, cell::Cell, path::Path};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
@@ -227,6 +227,29 @@ pub fn printable(text: &str) -> String {
         }
         out
     })
+}
+
+/// A path on this machine, in the spelling used in scan results.
+pub fn path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        windows_path_text(&text)
+    } else {
+        text.into_owned()
+    }
+}
+
+pub(crate) fn windows_path_text(text: &str) -> String {
+    let text = text.replace('\\', "/");
+    if let Some(path) = text.strip_prefix("//?/UNC/") {
+        format!("//{path}")
+    } else if let Some(path) = text.strip_prefix("//?/").filter(
+        |path| matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic()),
+    ) {
+        path.to_owned()
+    } else {
+        text
+    }
 }
 
 /// Letters that nobody sees, or that change how those around them are shown:
