@@ -307,8 +307,10 @@ fn number(text: &str) -> What {
 #[derive(Clone, Copy)]
 enum Block {
     Space,
-    Type(Word),
+    Type(Word, bool, bool),
+    Property(usize),
     Method(usize),
+    Lambda(&'static str),
     Using,
     With(Word),
     Flow(&'static str),
@@ -326,6 +328,7 @@ pub(super) struct Lower<'a> {
     recovering: bool,
     recovered: bool,
     complete: usize,
+    pending_property: Option<usize>,
 }
 
 impl<'a> Lower<'a> {
@@ -342,6 +345,7 @@ impl<'a> Lower<'a> {
             recovering: false,
             recovered: false,
             complete: 0,
+            pending_property: None,
         }
     }
 
@@ -377,11 +381,23 @@ impl<'a> Lower<'a> {
     fn close(&mut self, keyword: &str, line: u32) -> Result<()> {
         let fits = match *self.blocks.last().ok_or(BROKEN)? {
             Block::Space => keyword == "namespace",
-            Block::Type(_) => matches!(
+            Block::Type(..) => matches!(
                 keyword,
                 "class" | "module" | "structure" | "interface" | "enum"
             ),
-            Block::Method(_) => matches!(keyword, "sub" | "function" | "get" | "set" | "operator"),
+            Block::Property(_) => matches!(keyword, "property" | "event"),
+            Block::Method(_) => matches!(
+                keyword,
+                "sub"
+                    | "function"
+                    | "get"
+                    | "set"
+                    | "operator"
+                    | "addhandler"
+                    | "removehandler"
+                    | "raiseevent"
+            ),
+            Block::Lambda(end) => keyword == end,
             Block::Using => keyword == "using",
             Block::With(_) => keyword == "with",
             Block::Flow(flow) => keyword == flow,
@@ -389,10 +405,14 @@ impl<'a> Lower<'a> {
         if !fits {
             return Err(BROKEN);
         }
-        if matches!(self.blocks.pop(), Some(Block::Method(_))) {
+        let closed = self.blocks.pop();
+        if matches!(closed, Some(Block::Method(_))) {
             self.complete += 1;
         }
         self.sign(b'}', line);
+        if matches!(closed, Some(Block::Lambda(_))) {
+            self.sign(b';', line);
+        }
         Ok(())
     }
 
@@ -403,13 +423,19 @@ impl<'a> Lower<'a> {
     }
 
     fn recover(&mut self) {
-        for (index, block) in self.blocks.iter().enumerate().rev() {
-            if let Block::Method(start) = block {
-                self.out.truncate(*start);
-                self.blocks.truncate(index);
-                break;
-            }
+        if let Some((index, start)) =
+            self.blocks
+                .iter()
+                .enumerate()
+                .find_map(|(index, block)| match block {
+                    Block::Property(start) | Block::Method(start) => Some((index, *start)),
+                    _ => None,
+                })
+        {
+            self.out.truncate(start);
+            self.blocks.truncate(index);
         }
+        self.pending_property = None;
         self.gap.get_or_insert(BLOCK);
         self.recovering = true;
         self.recovered = true;
@@ -532,7 +558,7 @@ impl<'a> Lower<'a> {
                     ":" if groups.is_empty()
                         && !statement
                             .first()
-                            .is_some_and(|head: &Part<'_>| head.is("imports")) =>
+                            .is_some_and(|head: &Part<'_>| head.is("imports") || head.is("<")) =>
                     {
                         self.read_statement(&statement, expression, can_recover)?;
                         statement.clear();
@@ -668,8 +694,13 @@ impl<'a> Lower<'a> {
     fn declaration(&mut self, parts: &[Part<'_>]) -> Result<()> {
         let start = self.out.len();
         let line = parts[0].line;
-        let mut rest = parts;
-        let mut declaration_only = false;
+        let mut rest = self.attributes(parts)?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let pending = self.pending_property.take();
+        let mut declaration_only = matches!(self.blocks.last(), Some(Block::Type(_, true, _)));
+        let before_modifiers = self.out.len();
         while let Some(first) = rest.first().copied().filter(|part| part.kind == Kind::Word) {
             let modifier = match first.text.to_ascii_lowercase().as_str() {
                 "public" => PUBLIC,
@@ -688,7 +719,8 @@ impl<'a> Lower<'a> {
                     declaration_only = true;
                     ABSTRACT
                 }
-                "shadows" | "overloads" | "notoverridable" => EMPTY,
+                "shadows" | "overloads" | "notoverridable" | "iterator" | "default"
+                | "writeonly" | "custom" | "widening" | "narrowing" | "withevents" => EMPTY,
                 _ => break,
             };
             if modifier != EMPTY {
@@ -697,7 +729,34 @@ impl<'a> Lower<'a> {
             rest = &rest[1..];
         }
         let first = *rest.first().ok_or(BROKEN)?;
-        match first.text.to_ascii_lowercase().as_str() {
+        let keyword = first.text.to_ascii_lowercase();
+        let accessor = match keyword.as_str() {
+            "get" => Some(GET),
+            "set" => Some(SET),
+            "addhandler" => Some(ADD),
+            "removehandler" => Some(REMOVE),
+            "raiseevent" => Some(RAISE),
+            _ => None,
+        };
+        if let Some(accessor) = accessor {
+            if let Some(property) = pending {
+                let modifiers = self.out.split_off(before_modifiers);
+                if self
+                    .out
+                    .pop()
+                    .is_none_or(|token| token.what != What::Sign(b';'))
+                {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Property(property), line)?;
+                self.out.extend(modifiers);
+            } else if !matches!(self.blocks.last(), Some(Block::Property(_))) {
+                return Err(BROKEN);
+            }
+            self.word(accessor, line);
+            return self.open(Block::Method(start), line);
+        }
+        match keyword.as_str() {
             "module" | "class" | "interface" | "structure" | "enum" => {
                 let form = match first.text.to_ascii_lowercase().as_str() {
                     "interface" => INTERFACE,
@@ -713,35 +772,107 @@ impl<'a> Lower<'a> {
                 let next = *rest.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
                 let word = self.intern(next);
                 self.word(word, next.line);
-                if rest.len() > 2 {
+                if let Some(end) = generic_head(rest, 2) {
+                    self.generic_names(&rest[4..end])?;
+                    if end + 1 != rest.len() {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                } else if rest.len() > 2 {
                     self.gap.get_or_insert(OTHER);
                 }
-                self.open(Block::Type(word), line)
+                self.open(Block::Type(word, form == INTERFACE, false), line)
             }
-            "sub" | "function" => self.method(rest, declaration_only, start),
-            "inherits" | "implements" | "declare" | "operator" | "event" | "delegate" | "<" => {
+            "sub" | "function" | "operator" => self.method(rest, declaration_only, start),
+            "delegate"
+                if rest
+                    .get(1)
+                    .is_some_and(|part| part.is("sub") || part.is("function")) =>
+            {
+                self.word(DELEGATE, line);
+                self.method(&rest[1..], true, start)
+            }
+            "inherits" | "implements" => {
+                let Some(Block::Type(_, _, has_bases)) = self.blocks.last_mut() else {
+                    return Err(BROKEN);
+                };
+                if self
+                    .out
+                    .last()
+                    .is_none_or(|token| token.what != What::Sign(b'{'))
+                {
+                    return Err(BROKEN);
+                }
+                let separator = if *has_bases { b',' } else { b':' };
+                *has_bases = true;
+                self.out.pop();
+                self.sign(separator, line);
+                for (index, of) in split(&rest[1..], ",").enumerate() {
+                    if index > 0 {
+                        self.sign(b',', line);
+                    }
+                    self.type_tokens(of)?;
+                }
+                self.sign(b'{', line);
+                Ok(())
+            }
+            "declare" | "delegate" => {
                 self.gap.get_or_insert(OTHER);
                 Ok(())
             }
-            "property" => {
+            "property" | "event" => {
                 let property = *rest.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
-                let Some(of) = rest.get(3..).filter(|_| rest[2].is("as")) else {
-                    self.gap.get_or_insert(OTHER);
+                let indexer = if rest.get(2).is_some_and(|part| part.is("(")) {
+                    Some(end_group(rest, 2).ok_or(BROKEN)?)
+                } else {
+                    None
+                };
+                let type_at = indexer.map_or(2, |end| end + 1);
+                let of = rest.get(type_at + 1..).filter(|_| rest[type_at].is("as"));
+                if keyword == "event" {
+                    self.word(EVENT, line);
+                }
+                let Some(of) = of else {
+                    if keyword != "event" {
+                        return Err(BROKEN);
+                    }
+                    self.word(OBJECT, line);
+                    let name = self.intern(property);
+                    self.word(name, property.line);
+                    self.sign(b';', line);
                     return Ok(());
                 };
                 let is_new = of.first().is_some_and(|part| part.is("new"));
-                let end = position(of, "=").unwrap_or(of.len());
+                let initializer = position(of, "=");
+                let end = [initializer, position(of, "implements")]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(of.len());
                 if is_new {
                     let limit = of.iter().position(|part| part.is("(")).unwrap_or(of.len());
                     self.type_tokens(&of[1..limit])?;
                 } else {
                     self.type_tokens(&of[..end])?;
                 }
-                let name = self.intern(property);
-                self.word(name, property.line);
-                if is_new || end < of.len() {
+                if let Some(end) = indexer.filter(|_| keyword == "property") {
+                    self.word(THIS, property.line);
+                    self.sign(b'[', line);
+                    self.parameters(&rest[3..end])?;
+                    self.sign(b']', line);
+                } else {
+                    let name = self.intern(property);
+                    self.word(name, property.line);
+                }
+                if is_new || initializer.is_some() {
                     self.sign(b'=', line);
-                    self.expression(if is_new { of } else { &of[end + 1..] }, true)?;
+                    let value = if is_new {
+                        &of[..end]
+                    } else {
+                        &of[initializer.ok_or(BROKEN)? + 1..]
+                    };
+                    self.expression(value, true)?;
+                } else if !declaration_only {
+                    self.pending_property = Some(start);
                 }
                 self.sign(b';', line);
                 Ok(())
@@ -768,13 +899,19 @@ impl<'a> Lower<'a> {
 
     fn method(&mut self, parts: &[Part<'_>], declaration_only: bool, start: usize) -> Result<()> {
         let line = parts[0].line;
-        let method = *parts.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
-        let (parameters, mut after) = match parts.get(2).filter(|part| part.is("(")) {
+        let operator = parts[0].is("operator");
+        let method = *parts
+            .get(1)
+            .filter(|part| part.named() || operator)
+            .ok_or(BROKEN)?;
+        let generic = generic_head(parts, 2);
+        let params_at = generic.map_or(2, |end| end + 1);
+        let (parameters, mut after) = match parts.get(params_at).filter(|part| part.is("(")) {
             Some(_) => {
-                let end = end_group(parts, 2).ok_or(BROKEN)?;
-                (&parts[3..end], &parts[end + 1..])
+                let end = end_group(parts, params_at).ok_or(BROKEN)?;
+                (&parts[params_at + 1..end], &parts[end + 1..])
             }
-            None => (&parts[0..0], &parts[2..]),
+            None => (&parts[0..0], &parts[params_at..]),
         };
         let is_constructor = parts[0].is("sub") && method.is("new");
         if is_constructor {
@@ -783,13 +920,15 @@ impl<'a> Lower<'a> {
                 .iter()
                 .rev()
                 .find_map(|block| match block {
-                    Block::Type(name) => Some(*name),
+                    Block::Type(name, ..) => Some(*name),
                     _ => None,
                 })
                 .ok_or(BROKEN)?;
             self.word(owner, line);
         } else {
-            if parts[0].is("function") && after.first().is_some_and(|part| part.is("as")) {
+            if (parts[0].is("function") || operator)
+                && after.first().is_some_and(|part| part.is("as"))
+            {
                 let end = after
                     .iter()
                     .position(|part| part.is("handles") || part.is("implements"))
@@ -806,17 +945,44 @@ impl<'a> Lower<'a> {
                     line,
                 );
             }
-            let name = self.intern(method);
-            self.word(name, method.line);
+            if operator {
+                self.word(OPERATOR, line);
+                self.sign(b'+', line);
+            } else {
+                let name = self.intern(method);
+                self.word(name, method.line);
+            }
+        }
+        if let Some(end) = generic {
+            self.generic_names(&parts[4..end])?;
         }
         self.sign(b'(', line);
+        self.parameters(parameters)?;
+        self.sign(b')', line);
+        if after
+            .first()
+            .is_some_and(|part| !part.is("handles") && !part.is("implements"))
+        {
+            self.gap.get_or_insert(OTHER);
+        }
+        if declaration_only {
+            self.sign(b';', line);
+            Ok(())
+        } else {
+            self.open(Block::Method(start), line)
+        }
+    }
+
+    fn parameters(&mut self, parameters: &[Part<'_>]) -> Result<()> {
         for (index, mut parameter) in split(parameters, ",")
             .filter(|part| !part.is_empty())
             .enumerate()
         {
+            let line = parameter[0].line;
             if index > 0 {
                 self.sign(b',', line);
             }
+            parameter = self.attributes(parameter)?;
             while let Some(first) = parameter.first() {
                 let prefix = if first.is("byref") {
                     Some(REF)
@@ -854,19 +1020,49 @@ impl<'a> Lower<'a> {
                 self.expression(&parameter[default + 1..], true)?;
             }
         }
-        self.sign(b')', line);
-        if after
-            .first()
-            .is_some_and(|part| !part.is("handles") && !part.is("implements"))
-        {
-            self.gap.get_or_insert(OTHER);
+        Ok(())
+    }
+
+    fn attributes<'b, 'p>(&mut self, mut parts: &'b [Part<'p>]) -> Result<&'b [Part<'p>]> {
+        while parts.first().is_some_and(|part| part.is("<")) {
+            let end = attribute_end(parts).ok_or(BROKEN)?;
+            let line = parts[0].line;
+            self.sign(b'[', line);
+            if parts.get(1).is_some_and(|part| part.is("assembly"))
+                && parts.get(2).is_some_and(|part| part.is(":"))
+            {
+                self.word(ASSEMBLY, line);
+                self.sign(b':', line);
+                self.expression(&parts[3..end], true)?;
+            } else {
+                self.expression(&parts[1..end], true)?;
+            }
+            self.sign(b']', line);
+            parts = &parts[end + 1..];
         }
-        if declaration_only {
-            self.sign(b';', line);
-            Ok(())
-        } else {
-            self.open(Block::Method(start), line)
+        Ok(parts)
+    }
+
+    fn generic_names(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        let line = parts.first().ok_or(BROKEN)?.line;
+        self.sign(b'<', line);
+        for (index, parameter) in split(parts, ",").enumerate() {
+            if index > 0 {
+                self.sign(b',', line);
+            }
+            let name = self.intern(
+                *parameter
+                    .first()
+                    .filter(|part| part.named())
+                    .ok_or(BROKEN)?,
+            );
+            self.word(name, line);
+            if parameter.len() > 1 {
+                self.gap.get_or_insert(OTHER);
+            }
         }
+        self.sign(b'>', line);
+        Ok(())
     }
 
     fn type_tokens(&mut self, parts: &[Part<'_>]) -> Result<()> {
@@ -1013,7 +1209,9 @@ impl<'a> Lower<'a> {
                     } else {
                         self.body(tail)?;
                     }
-                    self.close("if", line)?;
+                    if keyword == "if" {
+                        self.close("if", line)?;
+                    }
                 }
                 return Ok(());
             }
@@ -1028,14 +1226,30 @@ impl<'a> Lower<'a> {
                     },
                     line,
                 );
+                if keyword == "catch" && parts.len() > 1 {
+                    let when = position(parts, "when").unwrap_or(parts.len());
+                    if when > 1 {
+                        let name = *parts.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
+                        self.sign(b'(', line);
+                        if parts.get(2).is_some_and(|part| part.is("as")) {
+                            self.type_tokens(&parts[3..when])?;
+                        } else {
+                            self.word(OBJECT, line);
+                        }
+                        let name = self.intern(name);
+                        self.word(name, line);
+                        self.sign(b')', line);
+                    }
+                    if when < parts.len() {
+                        self.word(WHEN, line);
+                        self.sign(b'(', line);
+                        self.expression(&parts[when + 1..], true)?;
+                        self.sign(b')', line);
+                    }
+                }
                 self.open(Block::Flow(closes), line)?;
                 if keyword == "else" && parts.len() > 1 {
                     self.body(&parts[1..])?;
-                } else if parts.len() > 1 {
-                    // The handler body is still read, without its exception filter.
-                    if parts.iter().any(|part| part.is("when")) {
-                        self.gap.get_or_insert(OTHER);
-                    }
                 }
                 return Ok(());
             }
@@ -1067,23 +1281,94 @@ impl<'a> Lower<'a> {
                 self.sign(b')', line);
                 return self.open(Block::Flow("next"), line);
             }
-            "for" | "do" | "select" | "synclock" => {
-                self.gap.get_or_insert(OTHER);
-                let closing = match keyword.as_str() {
-                    "for" => "next",
-                    "do" => "loop",
-                    "select" => "select",
-                    _ => "synclock",
+            "for" => {
+                let to = position(parts, "to").filter(|to| *to > 1).ok_or(BROKEN)?;
+                let step = position(parts, "step").unwrap_or(parts.len());
+                if step <= to {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Flow("next"), line)?;
+                self.variable(&parts[1..to], true)?;
+                self.expression(&parts[to + 1..step], true)?;
+                self.sign(b';', line);
+                if step < parts.len() {
+                    self.expression(&parts[step + 1..], true)?;
+                    self.sign(b';', line);
+                }
+                return Ok(());
+            }
+            "select" | "synclock" | "do" => {
+                let (word, closing, start) = match keyword.as_str() {
+                    "select" if parts.get(1).is_some_and(|part| part.is("case")) => {
+                        (SWITCH, "select", 2)
+                    }
+                    "select" => return Err(BROKEN),
+                    "synclock" => (LOCK, "synclock", 1),
+                    _ => (
+                        DO,
+                        "loop",
+                        if parts
+                            .get(1)
+                            .is_some_and(|part| part.is("while") || part.is("until"))
+                        {
+                            2
+                        } else {
+                            1
+                        },
+                    ),
                 };
+                self.word(word, line);
+                if parts.len() > start {
+                    self.sign(b'(', line);
+                    self.expression(&parts[start..], true)?;
+                    self.sign(b')', line);
+                }
                 return self.open(Block::Flow(closing), line);
             }
-            "next" | "loop" => return self.close(&keyword, line),
-            "case" | "redim" | "erase" | "on" | "resume" | "addhandler" | "removehandler"
-            | "raiseevent" | "error" => {
+            "next" => {
+                for _ in split(&parts[1..], ",") {
+                    self.close("next", line)?;
+                }
+                return Ok(());
+            }
+            "loop" => {
+                self.close("loop", line)?;
+                if parts
+                    .get(1)
+                    .is_some_and(|part| part.is("while") || part.is("until"))
+                {
+                    self.expression(&parts[2..], true)?;
+                    self.sign(b';', line);
+                }
+                return Ok(());
+            }
+            "case" => {
+                for piece in split(&parts[1..], ",") {
+                    if piece.first().is_some_and(|part| part.is("else")) {
+                        continue;
+                    }
+                    for bound in split(piece, "to") {
+                        let expr = if bound.first().is_some_and(|part| part.is("is")) {
+                            bound.get(2..).ok_or(BROKEN)?
+                        } else {
+                            bound
+                        };
+                        self.expression(expr, true)?;
+                        self.sign(b';', line);
+                    }
+                }
+                return Ok(());
+            }
+            "redim" | "erase" | "on" | "resume" | "error" => {
                 self.gap.get_or_insert(OTHER);
                 return Ok(());
             }
+            "addhandler" | "removehandler" | "raiseevent" => {}
             "return" | "throw" => self.word(if first.is("return") { RETURN } else { THROW }, line),
+            "yield" => {
+                self.word(YIELD, line);
+                self.word(RETURN, line);
+            }
             "exit" | "continue" | "goto" => {
                 self.sign(b';', line);
                 return Ok(());
@@ -1113,6 +1398,14 @@ impl<'a> Lower<'a> {
     }
 
     fn expression(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
+        self.expression_at(parts, value, 0)
+    }
+
+    fn expression_at(&mut self, parts: &[Part<'_>], value: bool, depth: usize) -> Result<()> {
+        if depth == MAX_DEPTH {
+            return Err(SPENT);
+        }
+        self.budget.spend(parts.len() + 4).ok_or(SPENT)?;
         if parts.windows(7).any(|path| {
             path.iter()
                 .zip(["my", ".", "computer", ".", "network", ".", "downloadfile"])
@@ -1138,7 +1431,11 @@ impl<'a> Lower<'a> {
         let mut parens = 0_u32;
         let mut constructing = false;
         let mut assigned = false;
+        let mut resume = 0;
         for (at, &part) in parts.iter().enumerate() {
+            if at < resume {
+                continue;
+            }
             let line = part.line;
             let previous = at.checked_sub(1).and_then(|at| parts.get(at));
             let next = parts.get(at + 1);
@@ -1149,7 +1446,101 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     if !member && part.kind == Kind::Word {
-                        let language = match part.text.to_ascii_lowercase().as_str() {
+                        let keyword = part.text.to_ascii_lowercase();
+                        if next.is_some_and(|part| part.is("(")) {
+                            match keyword.as_str() {
+                                "ctype" | "directcast" | "trycast" | "if" => {
+                                    let end = end_group(parts, at + 1).ok_or(BROKEN)?;
+                                    let mut args = split(&parts[at + 2..end], ",");
+                                    let first = args
+                                        .next()
+                                        .filter(|part| !part.is_empty())
+                                        .ok_or(BROKEN)?;
+                                    let second = args
+                                        .next()
+                                        .filter(|part| !part.is_empty())
+                                        .ok_or(BROKEN)?;
+                                    let third = args.next();
+                                    if args.next().is_some() || keyword != "if" && third.is_some() {
+                                        return Err(BROKEN);
+                                    }
+                                    self.sign(b'(', line);
+                                    if keyword == "if" {
+                                        self.expression_at(first, true, depth + 1)?;
+                                        self.sign(
+                                            if third.is_some() { b'?' } else { OTHERWISE },
+                                            line,
+                                        );
+                                        self.expression_at(second, true, depth + 1)?;
+                                        if let Some(third) = third {
+                                            self.sign(b':', line);
+                                            self.expression_at(third, true, depth + 1)?;
+                                        }
+                                    } else {
+                                        self.sign(b'(', line);
+                                        self.type_tokens(second)?;
+                                        self.sign(b')', line);
+                                        self.sign(b'(', line);
+                                        self.expression_at(first, true, depth + 1)?;
+                                        self.sign(b')', line);
+                                    }
+                                    self.sign(b')', line);
+                                    resume = end + 1;
+                                    continue;
+                                }
+                                "function" | "sub" => {
+                                    let end = end_group(parts, at + 1).ok_or(BROKEN)?;
+                                    self.sign(b'(', line);
+                                    let params = &parts[at + 2..end];
+                                    for (index, param) in split(params, ",")
+                                        .filter(|part| !part.is_empty())
+                                        .enumerate()
+                                    {
+                                        if index > 0 {
+                                            self.sign(b',', line);
+                                        }
+                                        if position(param, "as").is_some() {
+                                            self.parameters(param)?;
+                                        } else {
+                                            let name = *param
+                                                .iter()
+                                                .find(|part| {
+                                                    part.named()
+                                                        && !part.is("byval")
+                                                        && !part.is("byref")
+                                                })
+                                                .ok_or(BROKEN)?;
+                                            let name = self.intern(name);
+                                            self.word(name, line);
+                                        }
+                                    }
+                                    self.sign(b')', line);
+                                    self.sign(ARROW, line);
+                                    let tail = &parts[end + 1..];
+                                    let length = expression_tail(tail);
+                                    if length > 0 {
+                                        self.expression_at(
+                                            &tail[..length],
+                                            keyword == "function",
+                                            depth + 1,
+                                        )?;
+                                    } else if tail.is_empty() && parens == 0 {
+                                        let end = if keyword == "function" {
+                                            "function"
+                                        } else {
+                                            "sub"
+                                        };
+                                        self.open(Block::Lambda(end), line)?;
+                                    } else {
+                                        return Err(BROKEN);
+                                    }
+                                    resume = end + 1 + length;
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                        let language = match keyword.as_str() {
                             "new" => {
                                 constructing = true;
                                 Some(NEW)
@@ -1163,10 +1554,7 @@ impl<'a> Lower<'a> {
                             "nameof" => Some(NAMEOF),
                             "gettype" => Some(TYPEOF),
                             "global" if next.is_some_and(|part| part.is(".")) => Some(GLOBAL),
-                            "addressof" => {
-                                self.gap.get_or_insert(OTHER);
-                                continue;
-                            }
+                            "addressof" => continue,
                             "and" | "or" | "andalso" | "orelse" | "xor" | "not" | "mod" | "is"
                             | "isnot" => {
                                 let sign = match part.text.to_ascii_lowercase().as_str() {
@@ -1325,12 +1713,33 @@ fn member_head(parts: &[Part<'_>]) -> bool {
         "module",
         "enum",
     ];
+    let mut parts = parts;
+    while let Some(end) = attribute_end(parts) {
+        parts = &parts[end + 1..];
+    }
     let mut head = parts
         .iter()
         .skip_while(|part| MODIFIERS.iter().any(|modifier| part.is(modifier)));
     head.next()
         .is_some_and(|part| HEADS.iter().any(|word| part.is(word)))
         && head.next().is_some_and(|part| part.named())
+}
+
+fn attribute_end(parts: &[Part<'_>]) -> Option<usize> {
+    if !parts.first().is_some_and(|part| part.is("<")) {
+        return None;
+    }
+    position(parts, ">")
+}
+
+fn generic_head(parts: &[Part<'_>], at: usize) -> Option<usize> {
+    if parts.get(at).is_some_and(|part| part.is("("))
+        && parts.get(at + 1).is_some_and(|part| part.is("of"))
+    {
+        end_group(parts, at)
+    } else {
+        None
+    }
 }
 
 fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
@@ -1401,6 +1810,19 @@ fn end_group(parts: &[Part<'_>], at: usize) -> Option<usize> {
         }
         None
     })
+}
+
+fn expression_tail(parts: &[Part<'_>]) -> usize {
+    let mut depth = 0;
+    for (at, part) in parts.iter().enumerate() {
+        match part.text {
+            "(" | "{" => depth += 1,
+            ")" | "}" | "," if depth == 0 => return at,
+            ")" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    parts.len()
 }
 
 fn split<'a, 'b>(

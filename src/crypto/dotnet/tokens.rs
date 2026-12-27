@@ -47,7 +47,7 @@ words! {
     UNSAFE "unsafe" USING "using" VAR "var" VIRTUAL "virtual" VOID "void" VOLATILE "volatile"
     WHEN "when" WHERE "where" WHILE "while" WITH "with" YIELD "yield" BREAK "break"
     CONTINUE "continue" AND "and" OR "or" BY "by" JOIN "join" ORDERBY "orderby" GROUP "group"
-    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove"
+    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove" RAISE "raise"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
     LONG "\0"
@@ -89,6 +89,7 @@ fn is_reserved(word: Word) -> bool {
             | SET
             | ADD
             | REMOVE
+            | RAISE
             | INVOKE
             | ALIAS
             | EXTENSION

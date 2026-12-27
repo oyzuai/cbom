@@ -503,11 +503,14 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
     let mut tags = Vec::new();
     let mut flows = Vec::new();
     let mut tag_until = usize::MAX;
+    let mut text_until = usize::MAX;
     while !stream.rest.is_empty() {
         budget.spend(1).ok_or(SPENT)?;
         let line = stream.line;
         let in_tag = stream.rest.len() > tag_until;
-        if !in_tag && flows.last() == Some(&tags.len()) && stream.rest.starts_with('}') {
+        let in_code =
+            !in_tag && stream.rest.len() <= text_until && flows.last() == Some(&tags.len());
+        if in_code && stream.rest.starts_with('}') {
             stream.take(1);
             flows.pop();
             code.render.push(sign(b'}'));
@@ -526,23 +529,28 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
             stream.until("*@").ok_or(RAZOR)?;
         } else if stream.rest.starts_with("@@") {
             stream.take(2);
-        } else if stream.rest.starts_with("@(") || stream.rest.starts_with("@{") {
-            let block = stream.rest.starts_with("@{");
+        } else if stream.rest.starts_with("@:") {
             stream.take(2);
-            let (tokens, gap) = fence(&mut stream, if block { b'}' } else { b')' }, words, budget)?;
-            if block && markup(&tokens) {
-                code.gap.get_or_insert(RAZOR);
-            } else {
-                code.push(
-                    if block {
-                        Form::Statements
-                    } else {
-                        Form::Expression
-                    },
-                    tokens,
-                    gap,
-                )?;
+            let end = stream.rest.find('\n').unwrap_or(stream.rest.len());
+            budget.spend(end).ok_or(SPENT)?;
+            text_until = stream.rest.len() - end;
+        } else if stream.rest.starts_with("@{") {
+            if flows.len() >= 64 {
+                return Err(SPENT);
             }
+            stream.take(2);
+            code.render.push(sign(b'{'));
+            flows.push(tags.len());
+        } else if stream.rest.starts_with("@(") {
+            stream.take(2);
+            let (tokens, gap) = fence(&mut stream, b')', words, budget)?;
+            code.push(Form::Expression, tokens, gap)?;
+        } else if in_code && stream.rest.starts_with("//") {
+            let end = stream.rest.find('\n').unwrap_or(stream.rest.len());
+            stream.take(end);
+        } else if in_code && stream.rest.starts_with("/*") {
+            stream.take(2);
+            stream.until("*/").ok_or(RAZOR)?;
         } else if stream.rest.starts_with('@') {
             stream.take(1);
             let name = &stream.rest[..name_len(stream.rest)];
@@ -689,7 +697,20 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                         }
                     }
                 }
-            } else if !in_tag && flows.last() == Some(&tags.len()) && !c.is_whitespace() {
+            } else if in_code && !c.is_whitespace() {
+                let head = &stream.rest[..name_len(stream.rest)];
+                if matches!(head, "if" | "for" | "foreach" | "while" | "lock")
+                    && stream.rest[head.len()..].trim_start().starts_with('(')
+                {
+                    if flows.len() >= 64 {
+                        return Err(SPENT);
+                    }
+                    stream.take(head.len());
+                    razor_flow(&mut stream, head, line, words, budget, &mut code)?;
+                    flows.push(tags.len());
+                    adjacent = false;
+                    continue;
+                }
                 let (mut tokens, gap) = fence(&mut stream, b';', words, budget)?;
                 if markup(&tokens) {
                     return Err(RAZOR);

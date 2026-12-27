@@ -1230,6 +1230,7 @@ impl Parser<'_> {
                 What::Name(SET | INIT) => "set",
                 What::Name(ADD) => "add",
                 What::Name(REMOVE) => "remove",
+                What::Name(RAISE) => "raise",
                 _ => {
                     self.at += 1;
                     continue;
