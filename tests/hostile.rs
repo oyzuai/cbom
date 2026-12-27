@@ -1,5 +1,31 @@
 //! Artifacts that are broken, or made to break what reads them.
 
+#[test]
+fn compare_rejects_oversized_and_deep_documents() {
+    use std::process::Command;
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join("compare-input-limits.cdx.json");
+    let input = std::fs::File::create(&path).unwrap();
+    input.set_len(1 << 30).unwrap();
+    drop(input);
+    let compare = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("diff")
+            .arg(&path)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(compare().contains("byte limit"));
+    std::fs::write(&path, "[".repeat(100_000)).unwrap();
+    assert!(compare().contains("recursion limit"));
+    std::fs::remove_file(path).unwrap();
+}
+
 mod limit;
 mod made;
 
