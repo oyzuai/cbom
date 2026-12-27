@@ -2947,6 +2947,154 @@ fn imported_library_calls_keep_their_meaning_and_limits() {
 }
 
 #[test]
+fn java_names_uses_of_each_catalogued_library() {
+    let sodium = java_source(
+        "import com.goterl.lazysodium.interfaces.SecretBox.Native;\n\
+         class A { boolean box(Native n, byte[] c, byte[] m, byte[] iv, byte[] k) {\n\
+           return n.cryptoSecretBoxEasy(c, m, m.length, iv, k);\n\
+         } }",
+    );
+    assert_eq!(state(&sodium), "partial", "{sodium}");
+    assert!(
+        unread(&sodium).contains("com.goterl.lazysodium"),
+        "{sodium}"
+    );
+
+    for (owner, library) in [
+        (
+            "com/goterl/lazysodium/interfaces/SecretBox$Native",
+            "com.goterl.lazysodium",
+        ),
+        ("com/google/crypto/tink/Aead", "com.google.crypto.tink"),
+        (
+            "org/bouncycastle/crypto/params/KeyParameter",
+            "org.bouncycastle",
+        ),
+        ("io/jsonwebtoken/JwtParserBuilder", "io.jsonwebtoken"),
+        (
+            "org/jasypt/encryption/pbe/PooledPBEStringEncryptor",
+            "org.jasypt",
+        ),
+        ("org/jose4j/jws/JsonWebSignature", "org.jose4j"),
+        ("com/nimbusds/jwt/SignedJWT", "com.nimbusds.jwt"),
+        ("net/schmizz/sshj/sftp/SFTPClient", "net.schmizz.sshj"),
+        ("com/jcraft/jsch/ChannelSftp", "com.jcraft.jsch"),
+        (
+            "org/apache/sshd/client/session/ClientSession",
+            "org.apache.sshd",
+        ),
+        ("com/password4j/BcryptFunction", "com.password4j"),
+    ] {
+        let import = owner.replace(['/', '$'], ".");
+        let source = java_source(&format!("import {import}; class A {{}}"));
+        assert_eq!(state(&source), "partial", "{import}: {source}");
+        assert!(unread(&source).contains(library), "{import}: {source}");
+        let mut class = Class::default();
+        let code = [class.load_class(owner), vec![0x57, 0xb1]].concat();
+        let answer = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        assert_eq!(state(&answer), "partial", "{owner}: {answer}");
+        assert!(unread(&answer).contains(library), "{owner}: {answer}");
+    }
+}
+
+#[test]
+fn tink_constants_give_one_sized_algorithm_per_cipher() {
+    let owner = "com/google/crypto/tink/aead/PredefinedAeadParameters";
+    for (member, expected) in [
+        ("AES128_EAX", &["AES-EAX-128"][..]),
+        ("AES256_EAX", &["AES-EAX-256"][..]),
+        (
+            "AES128_CTR_HMAC_SHA256",
+            &["AES-CTR-128", "HMAC-SHA-256"][..],
+        ),
+        (
+            "AES256_CTR_HMAC_SHA256",
+            &["AES-CTR-256", "HMAC-SHA-256"][..],
+        ),
+    ] {
+        let source = java_source(&format!(
+            "import {}; class A {{ Object p = PredefinedAeadParameters.{member}; }}",
+            owner.replace('/', "."),
+        ));
+        let mut class = Class::default();
+        let [get, _] = class.field(owner, member);
+        let code = [get, vec![0x57, 0xb1]].concat();
+        let binary = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        for answer in [source, binary] {
+            assert_eq!(used(&answer), expected, "{member}: {answer}");
+            for finding in answer["findings"]["cryptography"].as_array().unwrap() {
+                assert_eq!(
+                    finding["occurrences"].as_array().unwrap().len(),
+                    1,
+                    "{answer}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn qualified_java_and_kotlin_library_types_are_reported() {
+    for (answer, name) in [
+        (
+            java_source("class A { Object f() { return new com.password4j.BcryptFunction(); } }"),
+            "com.password4j",
+        ),
+        (
+            java_source("class A { void f(byte[] b) { example.vendor.crypto.Tool.run(b); } }"),
+            "example.vendor.crypto.Tool",
+        ),
+        (
+            kotlin_source("fun f(b: ByteArray) = example.vendor.crypto.Tool.run(b)"),
+            "example.vendor.crypto.Tool",
+        ),
+    ] {
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains(name), "{answer}");
+    }
+    let ordinary = java_source("class A { void f() { example.vendor.Tool.run(); } }");
+    assert_eq!(state(&ordinary), "covered", "{ordinary}");
+}
+
+#[test]
+fn bouncy_castle_certificate_and_message_types_are_reported() {
+    for (owner, expected) in [
+        ("org/bouncycastle/openssl/PEMParser", "partial"),
+        ("org/bouncycastle/cms/CMSSignedData", "partial"),
+        (
+            "org/bouncycastle/jce/provider/BouncyCastleProvider",
+            "covered",
+        ),
+        ("org/bouncycastle/asn1/ASN1Object", "covered"),
+        ("org/bouncycastle/util/Arrays", "covered"),
+        ("org/bouncycastle/math/ec/ECPoint", "covered"),
+    ] {
+        let source = java_source(&format!("import {}; class A {{}}", owner.replace('/', ".")));
+        let mut class = Class::default();
+        let code = [class.load_class(owner), vec![0x57, 0xb1]].concat();
+        let binary = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        for answer in [source, binary] {
+            assert_eq!(state(&answer), expected, "{owner}: {answer}");
+            assert!(used(&answer).is_empty(), "{owner}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_source_import_names_its_type_in_a_shared_package() {
+    let caller = "import example.vendor.crypto.Tool\nfun f(tool: Tool) = tool";
+    for (declaration, expected) in [("class Other", "partial"), ("class Tool", "covered")] {
+        let source = format!("package example.vendor.crypto\n{declaration}");
+        let answer = two_sources(&format!("java-library-shared-{expected}"), caller, &source);
+        assert_eq!(state(&answer), expected, "{answer}");
+        assert_eq!(
+            unread(&answer).contains("example.vendor.crypto.Tool"),
+            expected == "partial"
+        );
+    }
+}
+
+#[test]
 fn repeated_unlisted_crypto_imports_take_bounded_work() {
     let mut source = "import example.vendor.crypto.Tool;\n".repeat(32_768);
     source.push_str("class A {}\n");

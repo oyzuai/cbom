@@ -9,6 +9,11 @@
       {"name": "Argon2", "kind": "password"},
       {"name": "SHA-512", "kind": "digest"}
     ],
+    "java-library-parameters": [
+      {"name": "AES-EAX-256", "kind": "cipher"},
+      {"name": "AES-CTR-128", "kind": "cipher"},
+      {"name": "HMAC-SHA-256", "kind": "digest"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3649,6 +3654,15 @@
       "shape": "Calls of password and sodium libraries that are elsewhere",
       "planted": ["kotlin-library-calls"],
       "coverage": "covered"
+    },
+    {
+      "artifact": "java-library-parameters.zip",
+      "stack": "Java",
+      "shape": "Source with Tink parameters and a Bouncy Castle parser",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["uses org.bouncycastle"]
     },
     {
       "artifact": "java-library-clean.zip",
