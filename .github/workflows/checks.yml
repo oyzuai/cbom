@@ -1,0 +1,80 @@
+# What has to be right before a change is merged. It runs the code of whoever opened the
+# pull request, so it has no secret, can only read, and leaves no cache for other runs.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The release watch starts it for its own pull requests.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    # GitHub's machines are only free for a public repository.
+    if: github.event.repository.private != true
+    name: Rust (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, tests, hostile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.part == 'lint'
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      # Hostile files have a time limit each, so those tests get a machine to themselves.
+      - if: matrix.part == 'hostile'
+        run: cargo test --locked --test hostile
+      - if: matrix.part == 'tests'
+        run: |
+          tests=()
+          for file in tests/*.rs; do
+            name=$(basename "$file" .rs)
+            [ "$name" = hostile ] || tests+=(--test "$name")
+          done
+          cargo test --locked --lib --bins "${tests[@]}"
+
+  scripts:
+    if: github.event.repository.private != true
+    name: Watch, scoreboard and action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scoreboard/test_scoreboard.py
+      # With gVisor, so that the tests of the box run too.
+      - run: sudo sh watch/machine.sh
+      - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
+      - run: cargo build --release --locked
+      - run: bash action/test.sh target/release/oyzu-cbom
+      # One release, the way the watch measures them all.
+      - run: sudo sh watch/measure.sh "$RUNNER_TEMP/measured" node=22.24.0
+
+  # One name that the rules for main can ask for.
+  all:
+    name: All checks
+    needs: [rust, scripts]
+    if: always() && github.event.repository.private != true
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ]; done

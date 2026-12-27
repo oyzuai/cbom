@@ -3,6 +3,6 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile cbom-watch-runsc /opt/cbom-watch/gvisor/runsc flags=(unconfined) {
+profile cbom-watch-runsc /opt/cbom-watch/runsc flags=(unconfined) {
   userns,
 }

@@ -258,8 +258,9 @@ not counted as used.
 
 Everything that this tool is meant to read. *Started* means that a row in the
 table at the top shows some of it, and for source, that a program was planted
-both as written and as built. What isn't there yet is reported as not
-read. How source is joined to what ships is in [docs/source.md](docs/source.md).
+both as written and as built. Python, Perl and Lua ship as they are written, so
+one planted program shows both. What isn't there yet is reported as not read. How
+source is joined to what ships is in [docs/source.md](docs/source.md).
 
 ### Languages
 
@@ -275,7 +276,7 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | Not yet |
+| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
@@ -285,8 +286,8 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
-| Perl | CPAN packages | **Started** | Not yet |
-| Lua | Rocks, OpenResty apps | **Started** | Not yet |
+| Perl | CPAN packages | **Started** | **Started** |
+| Lua | Rocks, OpenResty apps | **Started** | **Started** |
 | R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules, components, modules packed into JavaScript | **Started** | – |
 | Solidity | Contracts | Not yet | Not yet |
@@ -331,6 +332,36 @@ read. How source is joined to what ships is in [docs/source.md](docs/source.md).
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
 | Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
 
+## Where an answer can look cleaner than it is
+
+An answer says what wasn't read. These are the places that are known where it doesn't,
+so a file is said to be read completely and has cryptography that isn't listed.
+Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
+
+- C and C++ that connect with libcurl, and Rust source that connects with `reqwest`,
+  `ureq` and others that bring TLS themselves, aren't listed as using TLS (#40).
+- That the check of certificates is off isn't told in C, C++ and Rust, and not in the
+  files of nginx, Apache, npm and Git (#46). In Java source it isn't told if the code
+  of the check is in a variable or in another method (#111).
+- nginx that hands requests on to an `https` address, with nothing else of TLS in the
+  file, isn't listed as using TLS (#40).
+- In C and PHP source, a comment can hide the code behind it if its line ends with a
+  carriage return alone (#108).
+- In C and C++ source, a call can be taken for a declaration if the braces of its
+  function come from another file or a macro (#83).
+- Bytes behind the end of a program for Windows that has no code of its own aren't
+  told (#95). For other programs the answer always says that they were read in part.
+- What a gzip file has in its header besides the file, such as a comment, isn't told
+  (#89).
+- Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets
+  and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,
+  #114). So can the times, numbers and marks that a file system keeps of each file
+  (#115).
+- Extended attributes that a tar has of its files aren't told (#49), nor the sums that
+  packages keep of their files (#32).
+- On Windows, a file that someone else changes while it is read, and then gives its
+  old time, can have the digest of other contents than those that were read (#67).
+
 ## Known limits
 
 These go beyond single artifacts, and the answer doesn't name them each time.
@@ -348,11 +379,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
-- That the check of certificates is off is told in Python, JavaScript, PHP, Ruby,
-  Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the like
-  have. In Go, Java, .NET, C and Rust, and in the files of nginx, Apache, npm and
-  Git, it isn't told yet. A library that leaves the check out by itself isn't
-  told either, nor what a Python function hands on with `**options`.
+- That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
+  PHP, Ruby, Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the
+  like have. A library that leaves the check out by itself isn't told, nor what a
+  Python function hands on with `**options`.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
@@ -377,7 +407,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - C# source that uses a library for cryptography, such as `BCrypt.Net`, is
   reported as not read, by a list of libraries. One that isn't in it is not
   looked for yet, and nothing is said.
-- .NET's `HttpClient` with an `https` address is not listed as using TLS.
 - C# source is read as a current .NET builds it, with every other choice of an
   `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app
@@ -421,3 +450,18 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   are the sums of files that Linux keeps in their attributes.
 - Frames that LZ4 and Zstandard tell every reader to skip are skipped without
   saying so.
+- A name of a function, or a path that wasn't read, can have letters in the CycloneDX
+  document that nobody sees or that turn the direction of a text (#59, #112). On the
+  terminal and in SARIF they are written as numbers.
+- A project's own Rust crate with the name of a well-known one, such as `digest`, is
+  taken for that one, so its calls are said to be a library's (#23).
+- A program with very many long names takes 32 bytes of memory for each byte of its
+  own (#60).
+- Archives are opened down to 8 levels, and a program with an archive behind it counts
+  as two of them (#79). What is further down is named as not read.
+- Not opened, and named as not read: files packed with lzip (#33), a large 7z inside
+  of another archive, as in Chrome's installer for Windows (#103), and what comes
+  behind a damaged folder of a 7z (#90).
+- Dart programs for macOS that an older Dart made are read without the library behind
+  them (#94).
+- An extended attribute of ext4 that Linux would refuse is read all the same (#68).
