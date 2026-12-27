@@ -1306,11 +1306,11 @@ fn rustls_and_openssl_in_rust() {
         ),
         (
             "fn f(n: bool) { let mut b = SslConnector::builder(m); b.set_verify(if n { SslVerifyMode::NONE } else { SslVerifyMode::PEER }); }".into(),
-            "maybe tls",
+            "maybe",
         ),
         (
             "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT); }".into(),
-            "tls",
+            "none",
         ),
         (
             "fn f() { let mut b = SslConnector::builder(m); b.set_verify(mode); }".into(),
