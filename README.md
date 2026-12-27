@@ -1,99 +1,177 @@
-# oyzu-cbom
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/oyzu-full-logo-reverse.svg">
+    <img src="docs/brand/oyzu-full-logo-color.svg" width="200" alt="oyzu">
+  </picture>
+</p>
 
-Finds the cryptography inside built software and its settings: which algorithms a
-program, jar, .NET assembly, Rust program, app for Android, iPhone or Mac, Python
-package or container image asks for, with their modes, key sizes and curves, who asks
-for them, and which certificates and keys lie among the files. It writes a
-cryptography bill of materials (CBOM) in CycloneDX 1.7, or SARIF 2.1.0.
+<h1 align="center">oyzu-cbom</h1>
 
+<p align="center"><b>Find the cryptography in the software you ship.</b></p>
+
+<p align="center">
+  <a href="https://github.com/oyzuai/cbom/actions/workflows/checks.yml?query=branch%3Amain"><img alt="Checks" src="https://github.com/oyzuai/cbom/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/oyzuai/cbom"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#what-it-reads">What it reads</a> ·
+  <a href="#in-ci">In CI</a> ·
+  <a href="#how-it-compares">How it compares</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
+
+oyzu-cbom scans a program, jar, package, mobile app or container image and lists the
+cryptography in it: algorithms, modes, key sizes, curves, protocols, certificates and keys,
+each with the place that uses it. The result is a cryptography bill of materials (CBOM) in
+[CycloneDX](https://cyclonedx.org/capabilities/cbom/) 1.7, or SARIF for code scanning.
+
+You need that list to plan a move to post-quantum algorithms, to show an auditor what a
+product uses, or to find the dependency that still calls MD5.
+
+- **It reads what you ship.** Compiled programs, minified bundles and image layers, down to
+  the jar inside the war inside the container. Point it at the source too, and it tells you
+  which finds end up in the build.
+- **It shows who is asking.** Your code, a dependency, a config file, or a library that
+  is there and that nothing seems to use: every find says which, and where.
+- **It works anywhere.** One program with no account, no network access and no build step. It
+  never runs what it scans.
+- **It tells you what it couldn't read.** Every part it couldn't open or make sense of is
+  listed, so that a gap doesn't pass for a clean result.
+
+## Quick start
+
+Install it with [Rust](https://rustup.rs) 1.99 or later:
+
+```sh
+cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
 ```
-oyzu-cbom scan app.jar > cbom.json
-oyzu-cbom scan --format sarif --output crypto.sarif ./server image.tar
-oyzu-cbom scan --source ./checkout ./server > cbom.json
-oyzu-cbom scan --source ./checkout > cbom.json
+
+Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
+
+```console
+$ curl -O https://repo1.maven.org/maven2/com/github/mwiede/jsch/2.28.10/jsch-2.28.10.jar
+$ oyzu-cbom scan jsch-2.28.10.jar > cbom.json
+jsch-2.28.10.jar: read in part, 50 findings
+  not read: jsch-2.28.10.jar!/META-INF/LICENSE.jBCrypt.txt: is text that names cryptography, and what it sets is not read yet
 ```
 
-It needs no account, network, source code or build tool. It only reads what it
-is given and never runs any of it.
+`cbom.json` has all 50. Here are a few of them, old and new:
 
-## What it can and can't read
+```console
+$ jq -r '.components[] | select(.cryptoProperties and (.name | test("MD5|RC4|3DES-CBC|X25519|ML-KEM")))
+    | [.name, .evidence.occurrences[0].additionalContext] | @tsv' cbom.json | expand -t 12
+3DES-CBC    own-call from com.jcraft.jsch.jce.TripleDESCBC.init
+HMAC-MD5    own-call from com.jcraft.jsch.jce.HMACMD5.<init>
+MD5         own-call from com.jcraft.jsch.jce.MD5.init
+ML-KEM      own-call from com.jcraft.jsch.jce.MLKEM.init
+RC4         own-call from com.jcraft.jsch.jce.ARCFOUR.init
+X25519      own-call from com.jcraft.jsch.DH25519.<init>
+```
 
-[COVERAGE.md](COVERAGE.md) is written by the tests, from real artifacts with
-cryptography planted in them. It names every miss.
+More ways to run it:
 
-What can't be read is said each time, on standard error and in the document:
-finding nothing in a file that wasn't read must never look like finding nothing.
-In CycloneDX the artifact is then in a `compositions` entry with the aggregate
-`incomplete` or `unknown`, and each part that wasn't read is a property
-`oyzu-cbom:not-read`. What it looks for at all is one property `oyzu-cbom:covers` for each
-kind, such as `java` or `certificates`.
+```sh
+oyzu-cbom scan ./server                              # a compiled program
+docker save my-app:latest -o image.tar
+oyzu-cbom scan image.tar                             # a container image, layer by layer
+oyzu-cbom scan --source . ./server                   # a build, and the source it came from
+oyzu-cbom scan --source .                            # only the source
+oyzu-cbom scan --format sarif --output crypto.sarif ./server
+```
 
-[SCOREBOARD.md](SCOREBOARD.md) has what it and two other open source tools find in the
-same twelve projects, held against what is really there.
+> [!NOTE]
+> The first release, with programs for Linux, macOS and Windows, is on its way. Until then,
+> oyzu-cbom is built from source as above.
 
-## How sure a finding is
+## What it reads
 
-Each occurrence says how it was seen, first in its `additionalContext`:
-
-| Word | Meaning |
+| | |
 | --- | --- |
-| `own-call` | The program's own code asks for it. |
-| `dependency-call` | Code of a dependency in the artifact asks for it. |
-| `source` | A checkout has it, whether or not it ships. |
-| `config` | A setting chooses it, such as one for nginx, Kubernetes or Terraform. |
-| `linked` | The linker kept it, which it only does for code that can be reached. |
-| `certificate` | A certificate or key uses it. |
-| `library-name` | It is there, and nothing shows that it is used. |
+| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java, .NET and .NET Framework, WebAssembly, Flutter |
+| **Scripts and bundles** | JavaScript and TypeScript, also minified, Electron, Bun and Deno; Python; PHP; Ruby; Perl; Lua; shell; PowerShell; SQL |
+| **Packages** | jar, war, NuGet, npm, wheel, gem, crate, Composer, deb, rpm, apk, Arch, AppImage, Snap, Flatpak, msi and other Windows installers |
+| **Apps and images** | Android (apk, aab, aar), iOS (ipa), Mac apps, Docker and OCI images, iso, qcow2, vmdk |
+| **Settings** | nginx, Apache, HAProxy, Envoy, OpenSSL, OpenSSH, Tomcat, IIS, Kubernetes and Helm, Terraform, CloudFormation, Bicep, Pulumi, Ansible, Puppet, Chef, Dockerfiles |
+| **Certificates and keys** | PEM, DER, PKCS#12, JKS, OpenSSH |
 
-In a container image, the layer follows: `own-call from main, in layer 2 of 5 (base
-image), replaced in layer 4`. Such a file is still in the image that ships, and
-nobody who runs it sees it. The artifact has one `oyzu-cbom:layer` property for each
-layer, with its digest, if the layer really has it, and the kind of instruction that
-made it. Of a command only the program is told, and nothing of what it was given, nor
-the files and addresses of a copy, since passwords end up there.
+How much it finds in each differs. [COVERAGE.md](COVERAGE.md) has the numbers, and they
+aren't typed in by hand: the tests plant known cryptography in a real artifact of each kind,
+scan it, and write down what was found and what was missed.
 
-A find that only the code of a protocol uses has the property `oyzu-cbom:part-of` with
-its name, such as `TLS`. Go programs with TLS have X25519 this way, whether or not they
-offer it. The entry of the protocol lists what it offers.
+## In CI
 
-A find of TLS has the property `oyzu-cbom:certificate-check` where the code or a setting
-turns the check of certificates `off`, so that anyone in between can read along, or only
-that of the host name (`hostname-off`). The occurrence with that place says it too. It
-isn't there where nothing of the kind was seen, which doesn't say that the check is on.
+This shows the cryptography in a repository under *Security › Code scanning* on GitHub:
 
-In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
-there. It never says whether an algorithm is good or bad: that is for the reader.
-
-Each find also says what it is inside of. An image's layers, and the jars and programs
-in them, are components of their own with their SHA-256 digests, which are the ones
-that their own builds and registries know them by.
-
-## Building it
-
-With Rust 1.99 or later:
-
-```
-cargo build --release
-cargo test
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v6
+  - run: cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
+  - run: oyzu-cbom scan --source . --format sarif --output crypto.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    with:
+      sarif_file: crypto.sarif
 ```
 
-`release/build.sh FOLDER` makes the program as one file for each of Linux, macOS and
-Windows, on x86-64 and ARM, all on one Linux machine. The one for Linux needs nothing of
-the system, not even its C library, so it runs in Alpine and in an empty image too. The
-same commit gives the same files, byte for byte. Those for macOS and for Windows on ARM
-have been built and never been started, since no such machine was at hand.
+oyzu-cbom reports and leaves the verdict to you, so a scan that finds MD5 still exits with 0.
+A rule of your own is one `jq` command. This one fails if any code calls MD5, RC4 or 3DES:
 
-`tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
-them were made for these tests and are used nowhere else.
-[docs/design.md](docs/design.md) describes how it works,
-[docs/settings.md](docs/settings.md) how settings and scripts are read, and
-[docs/source.md](docs/source.md) how source is joined to what ships, and
-[docs/tools.md](docs/tools.md) what GitHub and Dependency-Track make of the results.
-[docs/staying-current.md](docs/staying-current.md) proposes how it keeps up with new
-releases of libraries. The part that measures them is in [watch/](watch/README.md), and
-[WATCHED.md](WATCHED.md) has what it found.
+```sh
+oyzu-cbom scan ./server > cbom.json
+jq -e '[.components[]
+  | select(.name | test("^(MD5|RC4|3DES)"))
+  | select(any(.properties[]?; .value == "own-call" or .value == "dependency-call"))
+] == []' cbom.json
+```
 
-oyzu-cbom is under the [Apache License 2.0](LICENSE). A release carries the licences of
-all that is linked into it, which `release/notices.py` gathers from what the build uses.
-All dependencies are under licences that allow any use:
-[docs/dependencies.md](docs/dependencies.md) lists them.
+The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.
+[docs/tools.md](docs/tools.md) has the details for both.
+
+## How it compares
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/scoreboard-dark.svg">
+  <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 7">
+</picture>
+
+We picked seven projects that oyzu-cbom had never been tried on, listed their cryptography
+by reading the source, and ran each tool once. These are the first results, before we fixed
+anything we had missed. We made that list ourselves, so [SCOREBOARD.md](SCOREBOARD.md) shows
+every miss, how to run it again, and where each algorithm is in the source.
+
+The other two are good at things that oyzu-cbom doesn't do.
+[CBOMkit](https://github.com/cbomkit/cbomkit) checks a CBOM against your policies and finds
+passwords and API tokens. [cdxgen](https://github.com/CycloneDX/cdxgen) lists all of your
+dependencies in an SBOM, and works best on a full checkout that it can build.
+
+## Documentation
+
+| | |
+| --- | --- |
+| [Reading the output](docs/output.md) | What each word and property in a CBOM means |
+| [Coverage](COVERAGE.md) | What is found in each kind of artifact, and every known gap |
+| [How it works](docs/design.md) | How artifacts are unpacked and read, and the limits that keep it safe |
+| [Settings and scripts](docs/settings.md) | How configuration files are read |
+| [Source and builds](docs/source.md) | How source is matched to what ships |
+| [GitHub and Dependency-Track](docs/tools.md) | Where the results can go |
+| [Staying current](docs/staying-current.md) | How new releases of crypto libraries are followed |
+| [Building it](docs/building.md) | Programs for every system, and the test artifacts |
+
+## Help and contributing
+
+Did it miss something, or report something that isn't there?
+[Open an issue](https://github.com/oyzuai/cbom/issues/new) with the smallest file that shows
+it. That is the most useful thing you can send us, and questions are welcome there too.
+
+To work on the code, clone the repository and run `cargo test`. The right version of Rust is
+picked for you.
+
+## License
+
+[Apache License 2.0](LICENSE). The oyzu name and logo aren't part of it.
+[docs/dependencies.md](docs/dependencies.md) lists the libraries that are built in, with
+their licenses.
