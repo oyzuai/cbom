@@ -327,3 +327,46 @@ fn declaration_usage_requires_a_completed_source_reader() {
         "{output}"
     );
 }
+
+#[test]
+fn project_manifests_follow_workspace_membership() {
+    let output = report(&[
+        ("package.json", br#"{"workspaces":["packages/*"],"dependencies":{"crypto-js":"4.2.0"}}"#),
+        ("packages/client/package.json", br#"{"dependencies":{"tweetnacl":"1.0.3"}}"#),
+        ("unrelated/package.json", br#"{"dependencies":{"node-forge":"1.3.1"}}"#),
+        ("node_modules/example/package.json", br#"{"name":"example","dependencies":{"bcryptjs":"3.0.3"}}"#),
+        ("pom.xml", b"<project><dependencyManagement><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency></dependencies></dependencyManagement></project>"),
+    ], true);
+    let names: std::collections::BTreeSet<_> = libraries(&output)
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["crypto-js", "tweetnacl"].into_iter().collect(),
+        "{output}"
+    );
+    let output = report(&[
+        ("package.json", br#"{"dependencies":{"crypto-js":"4.2.0"}}"#),
+        ("META-INF/maven/org.jasypt/jasypt/pom.xml", b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency></dependencies></project>"),
+    ], false);
+    assert_eq!(libraries(&output).count(), 0, "{output}");
+}
+
+#[test]
+fn dependency_declarations_have_a_reported_limit() {
+    let requirements: String = (0..1200)
+        .map(|version| format!("cryptography=={version}\n"))
+        .collect();
+    let output = report(&[("requirements.txt", requirements.as_bytes())], true);
+    assert_eq!(libraries(&output).count(), 1024);
+    assert!(output["components"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| {
+            one["name"] == "oyzu-cbom:not-read"
+                && one["value"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("dependency declarations"))
+        }));
+}
