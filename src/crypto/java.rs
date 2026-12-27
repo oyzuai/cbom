@@ -2784,11 +2784,16 @@ impl<'a, 'b> Reading<'a, 'b> {
             .map(|name| Cow::Borrowed(library(name).unwrap_or(name)));
         let all: BTreeSet<_> = own.chain(within).collect();
         for name in all {
-            if self.evidence == Evidence::OwnCall && !libraries::is_told(&name) {
-                if let Some(library) = source::library_of(&name) {
-                    let used = (library, self.file.path.to_owned());
-                    if !into.java.used.contains(&used) && into.keep(used.1.len() + 64) {
-                        into.java.used.insert(used);
+            if self.evidence == Evidence::OwnCall {
+                if let Some(library) = source::unread_library(&name) {
+                    if library == source::BOUNCY_CASTLE {
+                        let class = crate::crypto::name(&name);
+                        self.not_told(into, &class.replace(['/', '$'], "."));
+                    } else {
+                        let used = (library, self.file.path.to_owned());
+                        if !into.java.used.contains(&used) && into.keep(used.1.len() + 64) {
+                            into.java.used.insert(used);
+                        }
                     }
                 }
             }
@@ -2798,21 +2803,33 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
         }
         // Which key is to be made is a field, in Tink and in what uses it.
+        let mut fields = BTreeSet::new();
         for (owner, name) in self.class.constants_used() {
+            if self.file.budget.spend(16).is_none() {
+                return;
+            }
+            if !fields.insert((owner, name)) {
+                continue;
+            }
             let own = self.libraries.and_then(|known| known.field(owner, name));
             let name = own.unwrap_or(name);
             let owner = self.original(owner);
             if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
-                for algorithm in libraries::by_constant(&owner, name) {
+                let algorithms = libraries::by_constant(&owner, name);
+                if !algorithms.is_empty() {
                     let symbol = libraries::symbol(&owner, name);
-                    into.found(algorithm, None, self.seen(&symbol, None));
+                    for algorithm in algorithms {
+                        into.found(algorithm, None, self.seen(&symbol, None));
+                    }
+                    continue;
                 }
             }
-            if !is_of_tink(&owner) {
-                continue;
-            }
-            if let Some(algorithm) = tink_template(name) {
+            if let Some(algorithm) = is_of_tink(&owner).then(|| tink_template(name)).flatten() {
                 into.found(algorithm, None, self.seen(name, None));
+            } else if libraries::constant_is_left(&owner, name)
+                && !libraries::is_same(self.class.name, &owner)
+            {
+                self.not_told(into, &libraries::symbol(&owner, name));
             }
         }
     }
