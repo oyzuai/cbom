@@ -274,7 +274,13 @@ impl Finding {
                         && entry["status"] == knowledge::key_exchange::DEFAULT
                     {
                         let fields = entry.as_object_mut().expect("a default entry");
-                        for field in ["groups", "protocols", "source", "x25519mlkem768"] {
+                        for field in [
+                            "groups",
+                            "protocols",
+                            "source",
+                            "tls13-only",
+                            "x25519mlkem768",
+                        ] {
                             fields.remove(field);
                         }
                         entry["status"] = json!("set by configuration");
@@ -695,6 +701,7 @@ impl Detector for Cryptography {
                 _ => {}
             }
         }
+        native::openssl::package(self, file)?;
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,

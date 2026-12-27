@@ -15,6 +15,7 @@ const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";
 pub(in crate::crypto) const PROGRAM: &str = "set by the program, not followed";
 pub(in crate::crypto) const DEFAULT: &str = "offers by default";
+pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
 
 pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Value> {
     let row = &TABLE[library][version];
@@ -52,6 +53,9 @@ impl Library<'_> {
             out["groups"] = row["groups"].clone();
             out["protocols"] = row["protocols"].clone();
             out["source"] = row["sources"][0].clone();
+            if row["tls13-only"].is_array() {
+                out["tls13-only"] = row["tls13-only"].clone();
+            }
             out["x25519mlkem768"] = json!(list(&row["groups"])
                 .map(text)
                 .any(|group| group == "X25519MLKEM768"));

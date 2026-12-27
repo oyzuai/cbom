@@ -489,6 +489,13 @@ the default out. It does not follow a settings object through calls, reflection,
 or other code at runtime. A program without usable type information does not
 get a Go TLS default.
 
+For ELF programs that name `libssl.so.3`, the native reader looks for the
+library in the same directory. A library can identify its release in its own
+version text or in the control record of the Debian package it came in.
+When no `libssl.so.3` was read, the program uses that of the machine it runs
+on. The reader recognizes the group setter macros when the control code is
+known. It leaves the default out if a program passes an unread group choice.
+
 The TLS or SSH finding names the version and the file that supplied it. For a
 verified release, the record also has the upstream group list and protocol
 versions. Go's hybrid TLS groups in the table are available with TLS 1.3.

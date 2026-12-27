@@ -105,3 +105,20 @@ fn a_clean_go_program_has_no_crypto_findings() {
         "{answer}"
     );
 }
+
+#[test]
+fn openssl_import_without_a_library_names_the_machine() {
+    let answer = scan(
+        include_bytes!("corpus/built/c-linux-amd64.zst"),
+        "c-linux-amd64.zst",
+    );
+    let finding = tls(&answer);
+    let offered = &finding["key_exchange_defaults"][0];
+    assert_eq!(offered["library"], "OpenSSL", "{answer}");
+    assert_eq!(
+        offered["status"], "that of the machine it runs on",
+        "{answer}"
+    );
+    assert!(offered["groups"].is_null(), "{offered}");
+    assert!(offered["version"].is_null(), "{offered}");
+}

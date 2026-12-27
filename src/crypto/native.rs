@@ -11,6 +11,7 @@ mod calls;
 mod lines;
 mod loaded;
 mod names;
+pub(super) mod openssl;
 pub(super) mod source;
 mod swift;
 pub(super) mod wasm;
@@ -66,6 +67,7 @@ pub(super) struct Later {
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+    openssl: openssl::Inventory,
 }
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
@@ -462,6 +464,7 @@ fn found(
     let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
+    let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
@@ -525,6 +528,19 @@ fn found(
                 }
             }
             Meaning::Control => {
+                let sets_groups = calls
+                    .iter()
+                    .any(|call| matches!(call.arguments[1], Some(Argument::Number(91 | 92))));
+                if sets_groups {
+                    group_control = Some(true);
+                } else if group_control != Some(true)
+                    && (calls.is_empty()
+                        || calls
+                            .iter()
+                            .any(|call| !matches!(call.arguments[1], Some(Argument::Number(_)))))
+                {
+                    group_control = None;
+                }
                 if calls.iter().all(|call| call.arguments[1].is_none()) {
                     reasons.insert(VERSIONS);
                 }
@@ -648,6 +664,7 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    openssl::read(into, file, names, group_control);
     if !uses_one {
         super::node::runtime::read(into, file);
     }
@@ -1019,7 +1036,12 @@ impl Cryptography {
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
-    let Later { needs, has } = std::mem::take(&mut into.native);
+    let Later {
+        needs,
+        has,
+        openssl,
+    } = std::mem::take(&mut into.native);
+    openssl.finish(into);
     let missing = |(name, _): &(&String, &String)| !has.contains(&name.to_ascii_lowercase());
     let missing: Vec<_> = needs.iter().filter(missing).collect();
     let Some((_, first)) = missing.first() else {

@@ -27,6 +27,28 @@
       "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"]
     }
   },
+  "OpenSSL": {
+    "3.5.0": {
+      "sources": [
+        "https://github.com/openssl/openssl/blob/openssl-3.5.0/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/openssl-3.5.0/providers/common/capabilities.c",
+        "https://docs.openssl.org/3.5/man3/SSL_CTX_set_min_proto_version/"
+      ],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "secp256r1", "X448", "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    "3.5.10": {
+      "sources": [
+        "https://github.com/openssl/openssl/blob/openssl-3.5.10/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/openssl-3.5.10/providers/common/capabilities.c",
+        "https://docs.openssl.org/3.5/man3/SSL_CTX_set_min_proto_version/"
+      ],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "secp256r1", "X448", "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    }
+  },
   "golang.org/x/crypto": {
     "v0.62.0": {
       "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"],
