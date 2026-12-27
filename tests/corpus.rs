@@ -969,13 +969,26 @@ fn java_and_kotlin_resolve_parameter_fields_where_they_are_used() {
     ] {
         // Check a field as a bare argument and as the value kept in a variable.
         let source = if file.ends_with(".java") {
-            format!("{import}
-class A {{ void use(Object value) {{}} void f() {{ use({expression}); Object held = {expression}; use(held); }} }}")
+            format!(
+                "{import}
+class A {{
+    void use(Object value) {{}}
+    void f() {{
+        use({expression});
+        Object held = {expression};
+        use(held);
+    }}
+}}"
+            )
         } else {
             format!(
                 "{import}
 fun use(value: Any) {{}}
-fun f() {{ use({expression}); val held = {expression}; use(held) }}"
+fun f() {{
+    use({expression})
+    val held = {expression}
+    use(held)
+}}"
             )
         };
         let answer = java_source(&source, file);
@@ -983,9 +996,21 @@ fun f() {{ use({expression}); val held = {expression}; use(held) }}"
         assert_eq!(found.len(), 1, "{source}\n{answer}");
         assert_eq!(found[0]["name"], "Falcon-512", "{source}\n{answer}");
         assert_eq!(
-            answer["detectors"][0]["state"], "covered",
+            found[0]["occurrences"].as_array().unwrap().len(),
+            2,
             "{source}\n{answer}"
         );
+        let record = &answer["detectors"][0];
+        if import.contains(".spec.*") {
+            // The package wildcard already reports the unlisted package at import time.
+            let imports_only = java_source(&format!("{import}\nclass A {{}}"), file);
+            assert_eq!(
+                record["parts"], imports_only["detectors"][0]["parts"],
+                "{source}\n{answer}"
+            );
+        } else {
+            assert_eq!(record["state"], "covered", "{source}\n{answer}");
+        }
     }
 }
 
@@ -1032,11 +1057,27 @@ fn java_and_kotlin_name_unlisted_parameter_fields() {
 }
 
 #[test]
+fn a_published_bouncy_castle_prehash_field_is_named_when_unlisted() {
+    let answer = java_source(
+        "import org.bouncycastle.jcajce.spec.MLDSAParameterSpec as Params
+         val choice = Params.ml_dsa_65_with_sha512",
+        "Choice.kt",
+    );
+    assert!(findings(&answer).is_empty(), "{answer}");
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    let parts = answer["detectors"][0]["parts"].to_string();
+    assert!(
+        parts.contains("MLDSAParameterSpec.ml_dsa_65_with_sha512"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn small_fields_of_local_java_and_kotlin_types_are_ordinary_code() {
     for (file, source) in [
-        ("A.java", r#"import org.bouncycastle.pqc.jcajce.spec.*; class FalconParameterSpec { static int falcon_512 = 1; } class A { int p = FalconParameterSpec.falcon_512; }"#),
+        ("A.java", r#"import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec; class A { static class FalconParameterSpec { static int falcon_512 = 1; } int p = FalconParameterSpec.falcon_512; }"#),
         ("A.java", r#"import static org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.*; class Other { static int small = 1; } class A { int other = 2; int p = Other.small + other + java.lang.Integer.MAX_VALUE; }"#),
-        ("A.kt", "import org.bouncycastle.pqc.jcajce.spec.*\nobject FalconParameterSpec { val falcon_512 = 1 }\nval p = FalconParameterSpec.falcon_512"),
+        ("A.kt", "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec\nclass A { object FalconParameterSpec { val falcon_512 = 1 }; val p = FalconParameterSpec.falcon_512 }"),
         ("A.kt", "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.*\nobject Other { val small = 1 }\nval other = 2\nval p = Other.small + other + java.lang.Integer.MAX_VALUE"),
     ] {
         let answer = java_source(source, file);

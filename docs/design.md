@@ -164,6 +164,12 @@ algorithm evidence.
 
 The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
+For parameter fields it checks the declaring type and field regardless of
+capitalization. It reads qualified references, including fully qualified names,
+and names brought in by single or wildcard member imports. This works whether
+the value is passed directly or saved in a variable. A field on a resolved type
+with an explicit field table is named as unread if the table omits it. A bare
+unlisted name needs a single wildcard member import that can supply the field.
 An explicit import belongs to the checkout when its type, alias or member is
 declared there. A wildcard import can also name a package in the checkout.
 The fallback skips platform namespaces and checks whole words in unlisted
@@ -204,7 +210,9 @@ choice open at that call. The two Kotlin extensions have named JVM facades.
 
 The registry keeps submission names such as `Kyber768` separate from their later
 standards. A finding gives the later name in `standardized_as` when there is a
-successor. The relationship describes the submission and standard. For example,
+successor. The source-to-artifact join can match a bare submission name with
+one of its own parameter sets. The relationship describes the submission and
+standard. For example,
 Bouncy Castle 1.77's `KyberParameterSpec.kyber768` selected Kyber, while 1.82
 retains the deprecated field and backs it with ML-KEM parameters.
 

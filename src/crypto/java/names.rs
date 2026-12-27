@@ -233,7 +233,6 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "AlgorithmParameters" if upper == "CHACHA20-POLY1305" => one("ChaCha20-Poly1305"),
         "KEM" if upper == "DHKEM" => one("HPKE"),
         "KeyAgreement" if matches!(upper.as_str(), "XDH" | "ECDHC") => one("ECDH"),
-        "KeyStore" => Vec::new(),
         _ => match upper.as_str() {
             "AES" => one("AES"),
             "AESCMAC" | "CMAC" => one("CMAC"),
@@ -313,23 +312,6 @@ pub(super) fn is_nothing(on: &str, name: &str) -> bool {
         // They are those of the system.
         "SecureRandom" => name.starts_with("NativePRNG") || name == "Windows-PRNG",
         "EncryptionPadding" => matches!(name, "NoPadding" | "PKCS7Padding"),
-        // Store formats and providers do not select a key algorithm.
-        "KeyStore" => {
-            const STORES: &[&[u8]] = &[
-                &crate::turned(b"ANDROIDKEYSTORE"),
-                &crate::turned(b"JKS"),
-                &crate::turned(b"JCEKS"),
-                &crate::turned(b"PKCS12"),
-                &crate::turned(b"DKS"),
-                &crate::turned(b"PKCS11"),
-                &crate::turned(b"WINDOWS-MY"),
-                &crate::turned(b"WINDOWS-ROOT"),
-                &crate::turned(b"BKS"),
-                &crate::turned(b"BCFKS"),
-                &crate::turned(b"UBER"),
-            ];
-            symbol_matches(STORES, &name.to_ascii_uppercase())
-        }
         _ => false,
     }
 }

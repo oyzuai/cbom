@@ -574,7 +574,6 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "KeyPairGenerator",
             "KeyPairGenerator.getInstance",
         ),
-        ("java/security/KeyStore", "KeyStore", "KeyStore.getInstance"),
         (
             "java/security/MessageDigest",
             "MessageDigest",

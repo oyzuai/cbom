@@ -969,9 +969,18 @@ impl<'a> Follower<'a> {
         let named = program
             .find(first)
             .and_then(|name| imports.named.get(&name));
-        if let Some((one, _)) = named.and_then(|all| all.first()) {
+        if let Some((one, is_member)) = named.and_then(|all| all.first()) {
             let path = program.name(unit.imports[one.at].path).to_owned();
             let found = self.full(program, &path);
+            // A single member import can bind a field, such as a Kotlin alias
+            // for a parameter. Keep it out of the inferred class names.
+            if *is_member
+                && libraries::has_constants(program.name(one.class))
+                && !libraries::is_told(program.name(found))
+                && !self.all.classes.contains_key(&found)
+            {
+                return None;
+            }
             return Some(below(program, found));
         }
         if let Some(found) = is_known(program, &format!("{}{first}", unit.package)) {
@@ -2441,9 +2450,11 @@ impl<'a> Follower<'a> {
             }
             self.call(into, file, call, &mut libraries);
         }
-        for (id, method, line) in &unit.constants {
+        for reference in &unit.references {
             let program = &mut into.java.program;
-            let Some((class, name)) = self.stands_for(program, file, *id) else {
+            let Some((class, name)) =
+                self.stands_for(program, file, reference.id, reference.is_qualifier)
+            else {
                 continue;
             };
             if libraries::constant_is_left(program.name(class), program.name(name)) {
@@ -2452,7 +2463,7 @@ impl<'a> Follower<'a> {
             }
             let (class, name) = (program.name(class), program.name(name));
             let symbol = libraries::symbol(class, name);
-            let spot = spot(*method, Some(*line), None);
+            let spot = spot(reference.method, Some(reference.line), None);
             for algorithm in libraries::by_constant(class, name) {
                 let place = self.seen(&into.java.program, &symbol, spot);
                 into.found(algorithm, None, place);
@@ -3097,7 +3108,7 @@ impl<'a> Follower<'a> {
                     for argument in arguments.iter().take(most) {
                         // `MessageDigestAlgorithms.SHA_256` is told as what it is.
                         if self
-                            .stands_for(&mut into.java.program, file, *argument)
+                            .stands_for(&mut into.java.program, file, *argument, false)
                             .is_some()
                         {
                             continue;
@@ -3553,18 +3564,32 @@ impl<'a> Follower<'a> {
     }
 
     /// The class and name of a constant that is an algorithm of a library.
-    fn stands_for(&self, program: &mut Program, file: usize, id: Id) -> Option<(Name, Name)> {
+    fn stands_for(
+        &self,
+        program: &mut Program,
+        file: usize,
+        id: Id,
+        is_qualifier: bool,
+    ) -> Option<(Name, Name)> {
         self.budget.spend(2)?;
+        let known = &self.known[file];
+        if known.fields[id as usize].is_some() {
+            return None;
+        }
         let (class, name) = match self.unit(file).node(id) {
-            Node::Field(on, name) => match self.known[file].kinds[on as usize] {
+            // A qualified nested type is not a field of its enclosing type.
+            Node::Field(_, _) if matches!(known.kinds[id as usize], Kind::Class(_)) => return None,
+            Node::Field(on, name) => match known.kinds[on as usize] {
                 Kind::Class(class) => (class, name),
                 _ => return None,
             },
             // From `import static …SignatureAlgorithm.HS256`.
-            Node::Name(name) => {
-                let mut classes = self.imported(program, file, name).into_iter();
-                classes.find(|(class, _)| libraries::has_constants(program.name(*class)))?
-            }
+            Node::Name(name) => self.imported_field(
+                program,
+                file,
+                name,
+                !is_qualifier && !matches!(known.kinds[id as usize], Kind::Class(_)),
+            )?,
             _ => return None,
         };
         let is_outside = !self.all.classes.contains_key(&class);
@@ -3572,6 +3597,47 @@ impl<'a> Follower<'a> {
         let is_constant = libraries::constant_is_left(owner, member)
             || !libraries::by_constant(owner, member).is_empty();
         (is_outside && is_constant).then_some((class, name))
+    }
+
+    fn imported_field(
+        &self,
+        program: &mut Program,
+        file: usize,
+        name: Name,
+        can_be_unlisted: bool,
+    ) -> Option<(Name, Name)> {
+        let imports = self.imports(program, file);
+        let has_fields = |class| {
+            !self.all.classes.contains_key(&class) && libraries::has_constants(program.name(class))
+        };
+        if let Some(named) = imports.named.get(&name) {
+            self.budget.spend(named.len())?;
+            let (one, _) = named
+                .iter()
+                .find(|(one, is_member)| *is_member && has_fields(one.class))?;
+            return Some((one.class, one.own?));
+        }
+        self.budget.spend(imports.whole.len())?;
+        let mut unlisted = None;
+        for one in &imports.whole {
+            if !has_fields(one.class) {
+                continue;
+            }
+            let owner = program.name(one.class);
+            let field = program.name(name);
+            if !libraries::by_constant(owner, field).is_empty() {
+                return Some((one.class, name));
+            }
+            // An unqualified name can also be a package prefix or local type.
+            // With several wildcard imports there is no unique owner to name.
+            if can_be_unlisted
+                && imports.whole.len() == 1
+                && libraries::constant_is_left(owner, field)
+            {
+                unlisted = Some((one.class, name));
+            }
+        }
+        unlisted
     }
 
     /// The check of certificates is turned off somewhere, or may be.
