@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/oyzuai/cbom/actions/workflows/checks.yml?query=branch%3Amain"><img alt="Checks" src="https://github.com/oyzuai/cbom/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/oyzuai/cbom/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/oyzuai/cbom"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/oyzuai/cbom"></a>
 </p>
 
@@ -40,12 +41,30 @@ product uses, or to find the dependency that still calls MD5.
 - **It tells you what it couldn't read.** Parts it couldn't open or make sense of are listed
   next to the finds, and [COVERAGE.md](COVERAGE.md) names the gaps we know of.
 
+## Why we care
+
+We live in an unprecedented time, and security is everything. We all share the
+responsibility to make our software safer, and the first step is knowing what cryptography
+your app actually supports.
+
 ## Quick start
 
-Install it with [Rust](https://rustup.rs) 1.99 or later:
+On Linux or macOS, download it and put it on your path:
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
+name=oyzu-cbom-0.1.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
+curl -fL https://github.com/oyzuai/cbom/releases/download/v0.1.0/$name.tar.gz | tar -xz
+sudo mkdir -p /usr/local/bin && sudo install $name/oyzu-cbom /usr/local/bin/
+```
+
+For Windows, take the zip from the
+[latest release](https://github.com/oyzuai/cbom/releases/latest). It is one program with
+nothing else to install. Every release is signed, and
+[one command checks your download](https://github.com/oyzuai/cbom/blob/main/release/README.md#verify-a-download).
+With [Rust](https://rustup.rs) 1.99 or later you can build it yourself instead:
+
+```sh
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.1.0 oyzu-cbom
 ```
 
 Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
@@ -84,12 +103,6 @@ oyzu-cbom scan --source .                            # only the source
 oyzu-cbom scan --format sarif --output crypto.sarif ./server
 ```
 
-> [!NOTE]
-> Without Rust, take the program for Linux, macOS or Windows from the
-> [latest release](https://github.com/oyzuai/cbom/releases/latest). It is one file with
-> nothing to install, and
-> [you can verify what you download](https://github.com/oyzuai/cbom/blob/main/release/README.md#verify-a-download).
-
 ## What it reads
 
 | Kind | Formats |
@@ -115,12 +128,13 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - run: cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
-  - run: oyzu-cbom scan --source . --format sarif --output crypto.sarif
-  - uses: github/codeql-action/upload-sarif@v4
+  - uses: oyzuai/cbom@v0.1.0
     with:
-      sarif_file: crypto.sarif
+      code-scanning: true
 ```
+
+It runs on Linux, macOS and Windows. Add `artifact: dist/server` to scan what the job has
+built. The CBOM is written to `cbom.cdx.json`.
 
 oyzu-cbom reports and leaves the verdict to you, so a scan that finds MD5 still exits with 0.
 A rule of your own is one `jq` command. This one fails if any code calls MD5, RC4 or 3DES:
