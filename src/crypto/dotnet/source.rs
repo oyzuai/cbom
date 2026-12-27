@@ -87,7 +87,7 @@ struct Source {
     path: String,
     unit: Unit,
     basic: bool,
-    is_basic_file: bool,
+    format: DotnetSource,
     razor: Option<Razor>,
 }
 
@@ -193,7 +193,7 @@ pub(in crate::crypto) fn read(
         path: file.path.to_owned(),
         unit,
         basic,
-        is_basic_file: matches!(source, DotnetSource::Basic),
+        format: source,
         razor: matches!(source, DotnetSource::Razor).then_some(
             if file.name().to_ascii_lowercase().ends_with(".razor") {
                 Razor::Component
@@ -627,7 +627,11 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     if all.sources.is_empty() {
         return;
     }
-    for source in all.sources.iter_mut().filter(|source| source.is_basic_file) {
+    for source in all
+        .sources
+        .iter_mut()
+        .filter(|source| matches!(source.format, DotnetSource::Basic))
+    {
         if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
             let size = project.root.len() * size_of::<Word>() * source.unit.kinds.len();
             if !into.keep(size) {
@@ -1282,6 +1286,9 @@ impl<'a> Follower<'a> {
 
     fn algorithm(&self, node: Node) -> Option<Algorithm> {
         let (file, kind) = *self.places[node as usize].kinds.first()?;
+        if !matches!(self.files[file].format, DotnetSource::Csharp) {
+            return None;
+        }
         let kind = &self.unit(file).kinds[kind];
         let is_made = match kind.form {
             Form::Class => true,
@@ -3034,6 +3041,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.field_value(field, owner, name, line);
             }
             let own = Type::of(Is::Own(node));
+            if let Some(value) = self.basic_without_arguments(&own, name, line) {
+                return value;
+            }
             if let Some(known) = self.all.known(&own) {
                 if self.has(known, name) {
                     return self.member_of(&Value::of(own), name, line);
@@ -3057,6 +3067,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             };
             if has {
                 return self.member_of(&Value::kind(of), name, line);
+            }
+            if let Some(value) = self.basic_without_arguments(&of, name, line) {
+                return value;
             }
         }
         Value {
@@ -3330,6 +3343,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.field_value(field, of.clone(), name, line);
             }
         }
+        if let Some(value) = self.basic_without_arguments(of, name, line) {
+            return value;
+        }
         let text = self.all.words.text(name);
         self.basic_late(of, text);
         let Some(known) = self.all.known(of) else {
@@ -3525,6 +3541,32 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 );
             }
         }
+    }
+
+    /// VB permits omission of parentheses for a procedure with no arguments.
+    /// Apply that rule only after looking up the method on its actual owner.
+    fn basic_without_arguments(&mut self, of: &Type, name: Word, line: u32) -> Option<Value> {
+        if !self.all.files[self.file].basic || self.is_set() {
+            return None;
+        }
+        let all = self.all;
+        if let Some((node, methods)) = all.own(of).and_then(|node| all.methods(node, name)) {
+            let called = self.gives_to(methods, None, &Given::default())?;
+            self.makes_cipher(node, name, false);
+            return Some(self.back(Some(called)));
+        }
+        let known = all.known(of)?;
+        let name = all.words.text(name);
+        all.budget.spend(16)?;
+        if API.line(known).any(|at| {
+            API.types[at]
+                .members
+                .get(name)
+                .is_some_and(|overloads| overloads.iter().any(|overload| overload.takes.is_empty()))
+        }) {
+            return Some(Value::of(self.known(known, name, &Given::default(), line)));
+        }
+        None
     }
 
     /// Whether it is of interest what is in something of this type.

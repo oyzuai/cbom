@@ -1,4 +1,5 @@
 Imports Hash = System.Security.Cryptography.SHA256
+Imports System.Security.Cryptography.SHA384
 Imports <xmlns:p="urn:example">
 
 Public Module Seal
@@ -10,6 +11,10 @@ Public Module Seal
             Return hasher.ComputeHash(
                 data)
         End Using
+    End Function
+
+    Private Function Make() As SHA384
+        Return Create
     End Function
 
     Public Sub Cipher()

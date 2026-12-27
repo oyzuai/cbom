@@ -383,6 +383,8 @@
     ],
     "dotnet-pages": [
       {"name": "SHA-256", "kind": "digest", "in": "Seal.vb"},
+      {"name": "SHA-384", "kind": "digest", "in": "Seal.vb"},
+      {"name": "AES", "kind": "cipher", "in": "Seal.vb"},
       {"name": "AES-CBC", "kind": "cipher", "in": "Seal.vb"},
       {"name": "SHA-512", "kind": "digest", "in": "Default.aspx"},
       {"name": "SHA-384", "kind": "digest", "in": "Hash.ascx"},

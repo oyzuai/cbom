@@ -25,12 +25,12 @@ fn pages_keep_the_line_of_each_call() {
     for (name, code, index) in [
         (
             "hash.aspx",
-            include_str!("corpus/src/dotnet/pages/Default.aspx"),
+            include_str!("src/dotnet/pages/Default.aspx"),
             5,
         ),
         (
             "hash.cshtml",
-            include_str!("corpus/src/dotnet/pages/Hash.cshtml"),
+            include_str!("src/dotnet/pages/Hash.cshtml"),
             4,
         ),
     ] {

@@ -425,7 +425,7 @@ pub(super) fn read(
                 lower.render(piece.text, piece.line, piece.form == Form::Expression)?;
             }
         }
-        lower.end_render()?;
+        lower.whole()?;
         code.push(Form::Statements, lower.out, lower.gap)?;
         let imports = lower.imports;
         let mut unit = code.finish(page, words, budget, true).map_err(as_web)?;
@@ -594,9 +594,9 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     let after = remainder
                         .trim_start_matches(is_directive_modifier)
                         .trim_start();
-                    if after.starts_with('=') {
+                    if let Some(after) = after.strip_prefix('=') {
                         // Blazor directive attributes, including event handlers.
-                        let rest = after[1..].trim_start();
+                        let rest = after.trim_start();
                         stream.take(stream.rest.len() - rest.len());
                         let quote = rest
                             .chars()

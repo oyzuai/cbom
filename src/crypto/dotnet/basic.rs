@@ -454,10 +454,6 @@ impl<'a> Lower<'a> {
         self.fragment(text, line, expression)
     }
 
-    pub fn end_render(&self) -> Result<()> {
-        self.whole()
-    }
-
     fn statement(&mut self, parts: &[Part<'_>], expression: bool) -> Result<()> {
         let Some(first) = parts.first().copied() else {
             return Ok(());
@@ -854,7 +850,7 @@ impl<'a> Lower<'a> {
                 }
                 self.word(IF, line);
                 self.sign(b'(', line);
-                self.expression(&parts[1..then], false)?;
+                self.expression(&parts[1..then], true)?;
                 self.sign(b')', line);
                 self.open(Block::Flow("if"), line)?;
                 if then + 1 < parts.len() {
@@ -895,7 +891,7 @@ impl<'a> Lower<'a> {
             "while" => {
                 self.word(WHILE, line);
                 self.sign(b'(', line);
-                self.expression(&parts[1..], false)?;
+                self.expression(&parts[1..], true)?;
                 self.sign(b')', line);
                 return self.open(Block::Flow("while"), line);
             }
@@ -941,7 +937,7 @@ impl<'a> Lower<'a> {
             _ => {
                 let assignment = position(parts, "=");
                 self.expression(parts, assignment.is_none())?;
-                if assignment.is_none() && simple_name(parts) && !self.inserted_call(parts) {
+                if assignment.is_none() && simple_name(parts) {
                     self.empty_call(line);
                 }
                 self.sign(b';', line);
@@ -949,7 +945,7 @@ impl<'a> Lower<'a> {
             }
         }
         self.expression(&parts[1..], true)?;
-        if keyword == "call" && simple_name(&parts[1..]) && !self.inserted_call(&parts[1..]) {
+        if keyword == "call" && simple_name(&parts[1..]) {
             self.empty_call(line);
         }
         self.sign(b';', line);
@@ -961,15 +957,7 @@ impl<'a> Lower<'a> {
         self.sign(b')', line);
     }
 
-    fn inserted_call(&mut self, parts: &[Part<'_>]) -> bool {
-        if parts.len() < 2 || !parts[parts.len() - 2].is(".") {
-            return false;
-        }
-        let word = self.intern(parts[parts.len() - 1]);
-        zero_argument(self.words.text(word))
-    }
-
-    fn expression(&mut self, parts: &[Part<'_>], optional_call: bool) -> Result<()> {
+    fn expression(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
         // An XML literal can contain VB expressions of its own.
         if parts.windows(2).enumerate().any(|(at, pair)| {
             pair[0].is("<")
@@ -986,6 +974,7 @@ impl<'a> Lower<'a> {
         let mut generic = Vec::new();
         let mut parens = 0_u32;
         let mut constructing = false;
+        let mut assigned = false;
         for (at, &part) in parts.iter().enumerate() {
             let line = part.line;
             let previous = at.checked_sub(1).and_then(|at| parts.get(at));
@@ -1049,15 +1038,6 @@ impl<'a> Lower<'a> {
                         self.empty_call(line);
                         constructing = false;
                     }
-                    let no_arguments = next.is_none_or(|part| part.is(")") || part.is(","));
-                    let has_no_parens = optional_call
-                        && at > 0
-                        && member
-                        && no_arguments
-                        && zero_argument(self.words.text(word));
-                    if has_no_parens {
-                        self.empty_call(line);
-                    }
                 }
                 Kind::Text => {
                     self.budget.spend(part.text.len()).ok_or(SPENT)?;
@@ -1112,7 +1092,10 @@ impl<'a> Lower<'a> {
                         }
                         "&" => b'+',
                         "&=" | "+=" | "-=" => CHANGES,
-                        "=" if !optional_call => b'=',
+                        "=" if !value && parens == 0 && !assigned => {
+                            assigned = true;
+                            b'='
+                        }
                         "=" => SAME,
                         ":=" => b':',
                         "<>" => OTHER_SIGN,
@@ -1155,26 +1138,21 @@ fn builtin(part: Part<'_>) -> Option<Word> {
     }
 }
 
-fn zero_argument(name: &str) -> bool {
-    static NAMES: LazyLock<std::collections::BTreeSet<&'static str>> = LazyLock::new(|| {
-        API.types
-            .iter()
-            .flat_map(|of| &of.members)
-            .filter(|(name, overloads)| {
-                !name.starts_with("get_") && overloads.iter().any(|call| call.takes.is_empty())
-            })
-            .map(|(name, _)| *name)
-            .collect()
-    });
-    NAMES.contains(name)
-}
-
 fn simple_name(parts: &[Part<'_>]) -> bool {
+    let parts = if parts.first().is_some_and(|part| part.is(".")) {
+        &parts[1..]
+    } else {
+        parts
+    };
     !parts.is_empty()
         && parts.last().is_some_and(|part| part.named())
-        && parts
-            .iter()
-            .all(|part| part.named() || part.is(".") || part.is("?."))
+        && parts.iter().enumerate().all(|(at, part)| {
+            if at % 2 == 0 {
+                part.named()
+            } else {
+                part.is(".") || part.is("?.")
+            }
+        })
 }
 
 fn end_group(parts: &[Part<'_>], at: usize) -> Option<usize> {
