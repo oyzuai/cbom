@@ -37,7 +37,8 @@ python3 .github/checks/fuzz_find.py --pull 123 --commit SHA found
 ```
 
 `SHA` is the commit that the log of "Fuzzing" says its HEAD is now at. The find comes back
-encrypted in a public log, for a key that is made for this one time.
+encrypted in a public log, for a key that is made for this one time. The job always takes
+about as long, and runs on the pull request's branch, which has to have this job too.
 
 **Found something in a released version or on `main`? Please don't open an issue.** Report
 it [in private](https://github.com/oyzuai/cbom/security/advisories/new).

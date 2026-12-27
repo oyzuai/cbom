@@ -63,16 +63,34 @@ class FuzzFind(unittest.TestCase):
             run = SimpleNamespace(HERE=here, TARGETS={"keys": {}}, quick=quick,
                                   again=lambda *_: SimpleNamespace(returncode=77, stdout=b"panicked at secret"))
             env = {"CERTIFICATE": base64.b64encode(self.certificate).decode()}
-            with (patch.dict(sys.modules, run=run), patch.dict(os.environ, env),
+            waits = []
+            with (patch.dict(sys.modules, run=run), patch.dict(os.environ, env), patch.object(fuzz_find, "sleep", waits.append),
                   redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
                 self.assertEqual(fuzz_find.main(["answer"]), 0)
                 self.assertEqual(sizes, [0, 336, 672])
                 os.environ.update(env)
                 run.again = lambda *_: 1 / 0
                 self.assertEqual(fuzz_find.main(["answer"]), 1)
+        # It takes equally long with a find, without one and when it goes wrong.
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(all(fuzz_find.WHOLE - 60 < wait <= fuzz_find.WHOLE for wait in waits))
         self.assertTrue(out.getvalue().startswith(fuzz_find.BEGIN))
         self.assertNotIn("secret", out.getvalue() + err.getvalue())
         self.assertEqual(fuzz_find.opened(out.getvalue(), self.key), [find()])
+
+    def test_not_even_a_program_that_it_starts_is_heard(self):
+        code = ("import fuzz_find, subprocess, sys\n"
+                "with fuzz_find.silence(): subprocess.run('echo secret; echo secret >&2', shell=True)\nprint('after')")
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(__file__).parent, capture_output=True, text=True)
+        self.assertEqual((done.stdout, done.stderr), ("after\n", ""))
+
+    def test_the_branch_of_the_pull_request_is_used(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            answers = [b'{"head": {"ref": "fix"}}', b'{"workflow_run_id": 7}']
+            with (patch.object(fuzz_find, "gh_api", side_effect=answers) as api,
+                  patch.object(fuzz_find, "job_log"), patch.object(fuzz_find, "opened", return_value=[])):
+                fuzz_find.ask(1, "1" * 40, Path(folder))
+        self.assertEqual(api.call_args.args[1]["ref"], "fix")
 
     def test_what_comes_back_stays_in_the_folder(self):
         with TemporaryDirectory() as folder, redirect_stdout(StringIO()):

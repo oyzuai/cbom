@@ -167,7 +167,7 @@ jobs:
   # found can be missing everywhere else. This does the same once more, and its log has what
   # it found for the one who asked. For everyone else it looks the same with and without.
   repeat:
-    if: github.event.repository.private != true && github.event_name == 'workflow_dispatch' && inputs.certificate
+    if: github.event.repository.private != true && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.certificate
     name: Repeat for one reader
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -182,7 +182,8 @@ jobs:
         run: |
           echo "Not with debug logging: that shows everyone what was found." >&2
           exit 1
-      # Code from a fork doesn't run here, since this can be on main.
+      # Code from a fork doesn't run here. It doesn't run on main either, where it could
+      # leave something in a cache for the next one.
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -191,10 +192,17 @@ jobs:
           [ "$(gh api "repos/$GH_REPO/pulls/$PULL" --jq .head.repo.full_name)" = "$GH_REPO" ]
           head=$(gh api "repos/$GH_REPO/git/commits/$COMMIT" --jq '.parents[1].sha')
           gh api --paginate "repos/$GH_REPO/pulls/$PULL/commits?per_page=100" --jq '.[].sha' | grep -qxF "$head"
+          echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
+      # A commit that only says it's this merge could have anything in it.
+      - run: |
+          base=$(git rev-parse "$COMMIT^1")
+          git merge-base --is-ancestor "$base" origin/main
+          [ "$(git merge-tree --write-tree "$base" "$HEAD_SHA")" = "$(git rev-parse "$COMMIT^{tree}")" ]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ours
