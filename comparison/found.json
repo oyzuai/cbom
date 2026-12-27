@@ -1,0 +1,2673 @@
+{
+ "products": {
+  "cbom-generator": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDSA",
+    "RSA"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "cbom-lens": {
+   "Aegis": [
+    "RSA",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "cbomkit": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [
+    "RSA"
+   ],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2"
+   ],
+   "rustic": []
+  },
+  "cbomkit-theia": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "cdxgen": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "ciphersift": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2",
+    "SHA-1"
+   ],
+   "rustic": []
+  },
+  "cryptoscan": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [
+    "AES",
+    "Argon2",
+    "ChaCha20",
+    "HMAC",
+    "PBKDF2",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "PBKDF2",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "rustic": []
+  },
+  "gerion-cbom": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2"
+   ],
+   "rustic": []
+  },
+  "keylens-cbom": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2",
+    "SHA-1"
+   ],
+   "rustic": []
+  },
+  "kvant": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [
+    "AES",
+    "SHA-256"
+   ],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "AES",
+    "ECDH",
+    "ECDSA",
+    "RSA",
+    "SHA-256"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [
+    "SHA-256"
+   ],
+   "pyzipper": [],
+   "rustic": [
+    "SHA-1",
+    "SHA-256"
+   ]
+  },
+  "oqs-scanner": {
+   "Aegis": [],
+   "KeePass": [
+    "AES",
+    "HMAC",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "ML-KEM",
+    "RSA",
+    "X25519"
+   ],
+   "cryptolib": [
+    "AES",
+    "DH",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "scrypt"
+   ],
+   "dropbear": [
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "filebrowser": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "TLS",
+    "X25519"
+   ],
+   "kdbxweb": [
+    "AES",
+    "Argon2",
+    "ChaCha20",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [
+    "ChaCha20",
+    "SHA-256",
+    "SHA-512",
+    "X25519"
+   ],
+   "pyzipper": [
+    "AES",
+    "PBKDF2",
+    "SHA-1",
+    "SHA-256"
+   ],
+   "rustic": [
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "ML-KEM",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "X25519"
+   ]
+  },
+  "oqs-scanner-alone": {
+   "Aegis": [],
+   "KeePass": [
+    "AES",
+    "HMAC",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "ML-KEM",
+    "RSA",
+    "X25519"
+   ],
+   "cryptolib": [
+    "AES",
+    "DH",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "scrypt"
+   ],
+   "dropbear": [
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "filebrowser": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "TLS",
+    "X25519"
+   ],
+   "kdbxweb": [],
+   "minisign": [
+    "ChaCha20",
+    "SHA-256",
+    "SHA-512",
+    "X25519"
+   ],
+   "pyzipper": [],
+   "rustic": [
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "ML-KEM",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "X25519"
+   ]
+  },
+  "oyzu-cbom": {
+   "Aegis": [
+    "AES",
+    "Argon2",
+    "BLAKE2",
+    "ECDH",
+    "ECDSA",
+    "HMAC",
+    "MD5",
+    "PBKDF2",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "KeePass": [
+    "AES",
+    "Argon2",
+    "BLAKE2",
+    "ChaCha20",
+    "HMAC",
+    "MD5",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "TLS"
+   ],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HKDF",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "PBKDF2",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "X25519",
+    "scrypt"
+   ],
+   "cryptolib": [
+    "AES",
+    "BLAKE2",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HMAC",
+    "MD5",
+    "PBKDF2",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "scrypt"
+   ],
+   "dropbear": [
+    "DH"
+   ],
+   "filebrowser": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HKDF",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "TLS",
+    "X25519",
+    "bcrypt"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [
+    "AES",
+    "ChaCha20",
+    "Ed25519",
+    "HMAC",
+    "Poly1305",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2",
+    "SHA-1"
+   ],
+   "rustic": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "PBKDF2",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "TLS",
+    "scrypt"
+   ]
+  },
+  "pqaudit": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDSA",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "X25519"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2"
+   ],
+   "rustic": [
+    "ML-KEM",
+    "X25519"
+   ]
+  },
+  "pqcensus": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "HMAC"
+   ],
+   "rustic": []
+  },
+  "pqproof": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "SHA-1"
+   ],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [
+    "SHA-1"
+   ],
+   "rustic": []
+  },
+  "pqscan": {
+   "Aegis": [
+    "AES",
+    "RSA",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "KeePass": [
+    "RSA",
+    "SHA-512"
+   ],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "DH",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "X25519"
+   ],
+   "cryptolib": [
+    "ECDH",
+    "ECDSA",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "X25519"
+   ],
+   "dropbear": [
+    "ChaCha20",
+    "DH",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "X25519"
+   ],
+   "filebrowser": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "X25519"
+   ],
+   "kdbxweb": [],
+   "minisign": [
+    "AES",
+    "ChaCha20",
+    "Ed25519",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "X25519"
+   ],
+   "pyzipper": [],
+   "rustic": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "Salsa20",
+    "X25519"
+   ]
+  },
+  "qnsqy-cbom": {
+   "Aegis": [
+    "AES",
+    "Argon2",
+    "BLAKE2",
+    "HMAC",
+    "MD5",
+    "PBKDF2",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "KeePass": [
+    "AES",
+    "HMAC",
+    "MD5",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HKDF",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "PBKDF2",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "X25519",
+    "bcrypt",
+    "scrypt"
+   ],
+   "cryptolib": [
+    "AES",
+    "DH",
+    "ECDH",
+    "ECDSA",
+    "HMAC",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "dropbear": [
+    "DH",
+    "RSA"
+   ],
+   "filebrowser": [
+    "AES",
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "Ed25519",
+    "HKDF",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "TLS",
+    "X25519",
+    "bcrypt"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [
+    "AES",
+    "ChaCha20",
+    "Ed25519",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "pyzipper": [
+    "AES",
+    "HMAC",
+    "PBKDF2",
+    "SHA-1"
+   ],
+   "rustic": [
+    "ChaCha20",
+    "ECDH",
+    "ECDSA",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512"
+   ]
+  },
+  "qscan": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [
+    "ECDSA",
+    "Ed25519",
+    "RSA"
+   ],
+   "filebrowser": [],
+   "kdbxweb": [],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "sqan": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "ECDH",
+    "ECDSA",
+    "RSA"
+   ],
+   "kdbxweb": [
+    "RSA"
+   ],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "torvon": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [],
+   "pyzipper": [],
+   "rustic": []
+  },
+  "xgrep": {
+   "Aegis": [],
+   "KeePass": [],
+   "age": [
+    "AES",
+    "ChaCha20",
+    "HKDF",
+    "HMAC",
+    "MD5",
+    "PBKDF2",
+    "Poly1305",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "scrypt"
+   ],
+   "cryptolib": [],
+   "dropbear": [],
+   "filebrowser": [
+    "AES",
+    "ECDH",
+    "ECDSA",
+    "HMAC",
+    "MD5",
+    "ML-KEM",
+    "RSA",
+    "SHA-1",
+    "SHA-256",
+    "SHA-512",
+    "TLS",
+    "bcrypt"
+   ],
+   "kdbxweb": [
+    "AES",
+    "HMAC",
+    "SHA-256",
+    "SHA-512"
+   ],
+   "minisign": [],
+   "pyzipper": [
+    "AES",
+    "HMAC"
+   ],
+   "rustic": []
+  }
+ },
+ "programs": {
+  "cbom-generator": {
+   "claims_right": 66,
+   "found": 31,
+   "language": {
+    "c": [
+     5,
+     67
+    ],
+    "cpp": [
+     1,
+     23
+    ],
+    "csharp": [
+     2,
+     25
+    ],
+    "go": [
+     4,
+     44
+    ],
+    "java": [
+     1,
+     25
+    ],
+    "javascript": [
+     4,
+     48
+    ],
+    "kotlin": [
+     2,
+     23
+    ],
+    "php": [
+     2,
+     25
+    ],
+    "python": [
+     4,
+     47
+    ],
+    "ruby": [
+     2,
+     26
+    ],
+    "rust": [
+     2,
+     18
+    ],
+    "zig": [
+     2,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     31,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "cbom-lens": {
+   "claims_right": 88,
+   "found": 49,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     3,
+     25
+    ],
+    "go": [
+     6,
+     44
+    ],
+    "java": [
+     1,
+     25
+    ],
+    "javascript": [
+     6,
+     48
+    ],
+    "kotlin": [
+     3,
+     23
+    ],
+    "php": [
+     3,
+     25
+    ],
+    "python": [
+     6,
+     47
+    ],
+    "ruby": [
+     3,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "cbomkit": {
+   "claims_right": 80,
+   "found": 74,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     12,
+     25
+    ],
+    "go": [
+     6,
+     44
+    ],
+    "java": [
+     14,
+     25
+    ],
+    "javascript": [
+     6,
+     48
+    ],
+    "kotlin": [
+     3,
+     23
+    ],
+    "php": [
+     3,
+     25
+    ],
+    "python": [
+     9,
+     47
+    ],
+    "ruby": [
+     3,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     22,
+     157
+    ],
+    "L2": [
+     3,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 9,
+   "of": 393
+  },
+  "cbomkit-theia": {
+   "claims_right": 87,
+   "found": 50,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     3,
+     25
+    ],
+    "go": [
+     6,
+     44
+    ],
+    "java": [
+     2,
+     25
+    ],
+    "javascript": [
+     6,
+     48
+    ],
+    "kotlin": [
+     3,
+     23
+    ],
+    "php": [
+     3,
+     25
+    ],
+    "python": [
+     6,
+     47
+    ],
+    "ruby": [
+     3,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     50,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "cdxgen": {
+   "claims_right": 61,
+   "found": 113,
+   "language": {
+    "c": [
+     16,
+     67
+    ],
+    "cpp": [
+     7,
+     23
+    ],
+    "csharp": [
+     4,
+     25
+    ],
+    "go": [
+     23,
+     44
+    ],
+    "java": [
+     9,
+     25
+    ],
+    "javascript": [
+     25,
+     48
+    ],
+    "kotlin": [
+     3,
+     23
+    ],
+    "php": [
+     3,
+     25
+    ],
+    "python": [
+     12,
+     47
+    ],
+    "ruby": [
+     5,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     41,
+     157
+    ],
+    "L2": [
+     8,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     9,
+     118
+    ],
+    "L5": [
+     4,
+     20
+    ],
+    "L6": [
+     50,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "ciphersift": {
+   "claims_right": 60,
+   "found": 58,
+   "language": {
+    "c": [
+     0,
+     67
+    ],
+    "cpp": [
+     0,
+     23
+    ],
+    "csharp": [
+     0,
+     25
+    ],
+    "go": [
+     24,
+     44
+    ],
+    "java": [
+     12,
+     25
+    ],
+    "javascript": [
+     0,
+     48
+    ],
+    "kotlin": [
+     1,
+     23
+    ],
+    "php": [
+     0,
+     25
+    ],
+    "python": [
+     21,
+     47
+    ],
+    "ruby": [
+     0,
+     26
+    ],
+    "rust": [
+     0,
+     18
+    ],
+    "zig": [
+     0,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     38,
+     157
+    ],
+    "L2": [
+     8,
+     29
+    ],
+    "L3": [
+     4,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     8,
+     20
+    ],
+    "L6": [
+     0,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "cryptoscan": {
+   "claims_right": 38,
+   "found": 196,
+   "language": {
+    "c": [
+     26,
+     67
+    ],
+    "cpp": [
+     11,
+     23
+    ],
+    "csharp": [
+     16,
+     25
+    ],
+    "go": [
+     23,
+     44
+    ],
+    "java": [
+     16,
+     25
+    ],
+    "javascript": [
+     25,
+     48
+    ],
+    "kotlin": [
+     12,
+     23
+    ],
+    "php": [
+     8,
+     25
+    ],
+    "python": [
+     24,
+     47
+    ],
+    "ruby": [
+     14,
+     26
+    ],
+    "rust": [
+     10,
+     18
+    ],
+    "zig": [
+     11,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     82,
+     157
+    ],
+    "L2": [
+     20,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     90,
+     118
+    ],
+    "L5": [
+     1,
+     20
+    ],
+    "L6": [
+     2,
+     50
+    ]
+   },
+   "nowhere": 47,
+   "of": 393
+  },
+  "gerion-cbom": {
+   "claims_right": 75,
+   "found": 93,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     3,
+     25
+    ],
+    "go": [
+     7,
+     44
+    ],
+    "java": [
+     13,
+     25
+    ],
+    "javascript": [
+     7,
+     48
+    ],
+    "kotlin": [
+     13,
+     23
+    ],
+    "php": [
+     4,
+     25
+    ],
+    "python": [
+     24,
+     47
+    ],
+    "ruby": [
+     4,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     33,
+     157
+    ],
+    "L2": [
+     6,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     4,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     50,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "keylens-cbom": {
+   "claims_right": 20,
+   "found": 40,
+   "language": {
+    "c": [
+     1,
+     67
+    ],
+    "cpp": [
+     1,
+     23
+    ],
+    "csharp": [
+     3,
+     25
+    ],
+    "go": [
+     15,
+     44
+    ],
+    "java": [
+     11,
+     25
+    ],
+    "javascript": [
+     1,
+     48
+    ],
+    "kotlin": [
+     0,
+     23
+    ],
+    "php": [
+     0,
+     25
+    ],
+    "python": [
+     8,
+     47
+    ],
+    "ruby": [
+     0,
+     26
+    ],
+    "rust": [
+     0,
+     18
+    ],
+    "zig": [
+     0,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     34,
+     157
+    ],
+    "L2": [
+     3,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     2,
+     20
+    ],
+    "L6": [
+     0,
+     50
+    ]
+   },
+   "nowhere": 2,
+   "of": 393
+  },
+  "kvant": {
+   "claims_right": 78,
+   "found": 116,
+   "language": {
+    "c": [
+     14,
+     67
+    ],
+    "cpp": [
+     4,
+     23
+    ],
+    "csharp": [
+     8,
+     25
+    ],
+    "go": [
+     17,
+     44
+    ],
+    "java": [
+     9,
+     25
+    ],
+    "javascript": [
+     23,
+     48
+    ],
+    "kotlin": [
+     7,
+     23
+    ],
+    "php": [
+     7,
+     25
+    ],
+    "python": [
+     11,
+     47
+    ],
+    "ruby": [
+     9,
+     26
+    ],
+    "rust": [
+     4,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     61,
+     157
+    ],
+    "L2": [
+     4,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     4,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     47,
+     50
+    ]
+   },
+   "nowhere": 1,
+   "of": 393
+  },
+  "oqs-scanner": {
+   "claims_right": 35,
+   "found": 312,
+   "language": {
+    "c": [
+     43,
+     67
+    ],
+    "cpp": [
+     19,
+     23
+    ],
+    "csharp": [
+     21,
+     25
+    ],
+    "go": [
+     38,
+     44
+    ],
+    "java": [
+     21,
+     25
+    ],
+    "javascript": [
+     41,
+     48
+    ],
+    "kotlin": [
+     17,
+     23
+    ],
+    "php": [
+     18,
+     25
+    ],
+    "python": [
+     37,
+     47
+    ],
+    "ruby": [
+     22,
+     26
+    ],
+    "rust": [
+     17,
+     18
+    ],
+    "zig": [
+     18,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     118,
+     157
+    ],
+    "L2": [
+     22,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     112,
+     118
+    ],
+    "L5": [
+     10,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 69,
+   "of": 393
+  },
+  "oqs-scanner-alone": {
+   "claims_right": 94,
+   "found": 99,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     6,
+     25
+    ],
+    "go": [
+     14,
+     44
+    ],
+    "java": [
+     4,
+     25
+    ],
+    "javascript": [
+     16,
+     48
+    ],
+    "kotlin": [
+     8,
+     23
+    ],
+    "php": [
+     6,
+     25
+    ],
+    "python": [
+     14,
+     47
+    ],
+    "ruby": [
+     9,
+     26
+    ],
+    "rust": [
+     7,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     50,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 1,
+   "of": 393
+  },
+  "oyzu-cbom": {
+   "claims_right": 74,
+   "found": 250,
+   "language": {
+    "c": [
+     23,
+     67
+    ],
+    "cpp": [
+     7,
+     23
+    ],
+    "csharp": [
+     21,
+     25
+    ],
+    "go": [
+     36,
+     44
+    ],
+    "java": [
+     16,
+     25
+    ],
+    "javascript": [
+     40,
+     48
+    ],
+    "kotlin": [
+     16,
+     23
+    ],
+    "php": [
+     20,
+     25
+    ],
+    "python": [
+     38,
+     47
+    ],
+    "ruby": [
+     20,
+     26
+    ],
+    "rust": [
+     10,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     106,
+     157
+    ],
+    "L2": [
+     24,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     70,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "pqaudit": {
+   "claims_right": 83,
+   "found": 185,
+   "language": {
+    "c": [
+     29,
+     67
+    ],
+    "cpp": [
+     9,
+     23
+    ],
+    "csharp": [
+     15,
+     25
+    ],
+    "go": [
+     20,
+     44
+    ],
+    "java": [
+     12,
+     25
+    ],
+    "javascript": [
+     28,
+     48
+    ],
+    "kotlin": [
+     14,
+     23
+    ],
+    "php": [
+     13,
+     25
+    ],
+    "python": [
+     20,
+     47
+    ],
+    "ruby": [
+     14,
+     26
+    ],
+    "rust": [
+     8,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     118,
+     157
+    ],
+    "L2": [
+     18,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     5,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     43,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "pqcensus": {
+   "claims_right": 0,
+   "found": 0,
+   "language": {
+    "c": [
+     0,
+     67
+    ],
+    "cpp": [
+     0,
+     23
+    ],
+    "csharp": [
+     0,
+     25
+    ],
+    "go": [
+     0,
+     44
+    ],
+    "java": [
+     0,
+     25
+    ],
+    "javascript": [
+     0,
+     48
+    ],
+    "kotlin": [
+     0,
+     23
+    ],
+    "php": [
+     0,
+     25
+    ],
+    "python": [
+     0,
+     47
+    ],
+    "ruby": [
+     0,
+     26
+    ],
+    "rust": [
+     0,
+     18
+    ],
+    "zig": [
+     0,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     0,
+     50
+    ]
+   },
+   "nowhere": 9,
+   "of": 393
+  },
+  "pqproof": {
+   "claims_right": 62,
+   "found": 201,
+   "language": {
+    "c": [
+     26,
+     67
+    ],
+    "cpp": [
+     10,
+     23
+    ],
+    "csharp": [
+     12,
+     25
+    ],
+    "go": [
+     24,
+     44
+    ],
+    "java": [
+     18,
+     25
+    ],
+    "javascript": [
+     33,
+     48
+    ],
+    "kotlin": [
+     10,
+     23
+    ],
+    "php": [
+     10,
+     25
+    ],
+    "python": [
+     26,
+     47
+    ],
+    "ruby": [
+     15,
+     26
+    ],
+    "rust": [
+     10,
+     18
+    ],
+    "zig": [
+     7,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     78,
+     157
+    ],
+    "L2": [
+     4,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     60,
+     118
+    ],
+    "L5": [
+     10,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 48,
+   "of": 393
+  },
+  "pqscan": {
+   "claims_right": 63,
+   "found": 49,
+   "language": {
+    "c": [
+     9,
+     67
+    ],
+    "cpp": [
+     3,
+     23
+    ],
+    "csharp": [
+     3,
+     25
+    ],
+    "go": [
+     6,
+     44
+    ],
+    "java": [
+     1,
+     25
+    ],
+    "javascript": [
+     6,
+     48
+    ],
+    "kotlin": [
+     3,
+     23
+    ],
+    "php": [
+     3,
+     25
+    ],
+    "python": [
+     6,
+     47
+    ],
+    "ruby": [
+     3,
+     26
+    ],
+    "rust": [
+     3,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     0,
+     157
+    ],
+    "L2": [
+     0,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     49,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "qnsqy-cbom": {
+   "claims_right": 82,
+   "found": 221,
+   "language": {
+    "c": [
+     35,
+     67
+    ],
+    "cpp": [
+     11,
+     23
+    ],
+    "csharp": [
+     15,
+     25
+    ],
+    "go": [
+     30,
+     44
+    ],
+    "java": [
+     18,
+     25
+    ],
+    "javascript": [
+     32,
+     48
+    ],
+    "kotlin": [
+     11,
+     23
+    ],
+    "php": [
+     13,
+     25
+    ],
+    "python": [
+     29,
+     47
+    ],
+    "ruby": [
+     11,
+     26
+    ],
+    "rust": [
+     11,
+     18
+    ],
+    "zig": [
+     5,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     115,
+     157
+    ],
+    "L2": [
+     21,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     16,
+     118
+    ],
+    "L5": [
+     18,
+     20
+    ],
+    "L6": [
+     50,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "qscan": {
+   "claims_right": 27,
+   "found": 40,
+   "language": {
+    "c": [
+     3,
+     67
+    ],
+    "cpp": [
+     1,
+     23
+    ],
+    "csharp": [
+     6,
+     25
+    ],
+    "go": [
+     11,
+     44
+    ],
+    "java": [
+     3,
+     25
+    ],
+    "javascript": [
+     8,
+     48
+    ],
+    "kotlin": [
+     1,
+     23
+    ],
+    "php": [
+     2,
+     25
+    ],
+    "python": [
+     2,
+     47
+    ],
+    "ruby": [
+     1,
+     26
+    ],
+    "rust": [
+     2,
+     18
+    ],
+    "zig": [
+     0,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     33,
+     157
+    ],
+    "L2": [
+     1,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     2,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     4,
+     50
+    ]
+   },
+   "nowhere": 6,
+   "of": 393
+  },
+  "sqan": {
+   "claims_right": 44,
+   "found": 114,
+   "language": {
+    "c": [
+     16,
+     67
+    ],
+    "cpp": [
+     5,
+     23
+    ],
+    "csharp": [
+     8,
+     25
+    ],
+    "go": [
+     11,
+     44
+    ],
+    "java": [
+     6,
+     25
+    ],
+    "javascript": [
+     19,
+     48
+    ],
+    "kotlin": [
+     6,
+     23
+    ],
+    "php": [
+     9,
+     25
+    ],
+    "python": [
+     16,
+     47
+    ],
+    "ruby": [
+     7,
+     26
+    ],
+    "rust": [
+     7,
+     18
+    ],
+    "zig": [
+     4,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     50,
+     157
+    ],
+    "L2": [
+     1,
+     29
+    ],
+    "L3": [
+     1,
+     19
+    ],
+    "L4": [
+     21,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     41,
+     50
+    ]
+   },
+   "nowhere": 4,
+   "of": 393
+  },
+  "torvon": {
+   "claims_right": 55,
+   "found": 36,
+   "language": {
+    "c": [
+     0,
+     67
+    ],
+    "cpp": [
+     0,
+     23
+    ],
+    "csharp": [
+     6,
+     25
+    ],
+    "go": [
+     0,
+     44
+    ],
+    "java": [
+     11,
+     25
+    ],
+    "javascript": [
+     19,
+     48
+    ],
+    "kotlin": [
+     0,
+     23
+    ],
+    "php": [
+     0,
+     25
+    ],
+    "python": [
+     0,
+     47
+    ],
+    "ruby": [
+     0,
+     26
+    ],
+    "rust": [
+     0,
+     18
+    ],
+    "zig": [
+     0,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     30,
+     157
+    ],
+    "L2": [
+     2,
+     29
+    ],
+    "L3": [
+     0,
+     19
+    ],
+    "L4": [
+     0,
+     118
+    ],
+    "L5": [
+     4,
+     20
+    ],
+    "L6": [
+     0,
+     50
+    ]
+   },
+   "nowhere": 0,
+   "of": 393
+  },
+  "xgrep": {
+   "claims_right": 63,
+   "found": 172,
+   "language": {
+    "c": [
+     29,
+     67
+    ],
+    "cpp": [
+     6,
+     23
+    ],
+    "csharp": [
+     10,
+     25
+    ],
+    "go": [
+     30,
+     44
+    ],
+    "java": [
+     11,
+     25
+    ],
+    "javascript": [
+     26,
+     48
+    ],
+    "kotlin": [
+     8,
+     23
+    ],
+    "php": [
+     10,
+     25
+    ],
+    "python": [
+     21,
+     47
+    ],
+    "ruby": [
+     10,
+     26
+    ],
+    "rust": [
+     8,
+     18
+    ],
+    "zig": [
+     3,
+     22
+    ]
+   },
+   "layer": {
+    "L1": [
+     96,
+     157
+    ],
+    "L2": [
+     14,
+     29
+    ],
+    "L3": [
+     5,
+     19
+    ],
+    "L4": [
+     9,
+     118
+    ],
+    "L5": [
+     0,
+     20
+    ],
+    "L6": [
+     48,
+     50
+    ]
+   },
+   "nowhere": 1,
+   "of": 393
+  }
+ }
+}

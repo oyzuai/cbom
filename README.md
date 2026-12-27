@@ -154,13 +154,19 @@ The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scoreboard-dark.svg">
-  <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 7">
+  <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 16">
 </picture>
 
 We picked seven projects that oyzu-cbom had never been tried on, listed their cryptography
 by reading the source, and ran each tool once. These are the first results, before we fixed
 anything we had missed. We made that list ourselves, so [SCOREBOARD.md](SCOREBOARD.md) shows
 every miss, how to run it again, and where each algorithm is in the source.
+
+Two newer tests cover more tools and more languages. In ten finished products, from an Android
+app to a container image, oyzu-cbom found the most of 21 tools. In the source code of 17 test
+programs that somebody else made, OQS Scanner with its helpers found more than we did. [How
+oyzu-cbom compares](docs/comparison.md) has the numbers, what we miss, and when another tool
+is the better choice.
 
 The other two are good at things that oyzu-cbom doesn't do.
 [CBOMkit](https://github.com/cbomkit/cbomkit) checks a CBOM against your policies and finds
@@ -171,6 +177,7 @@ dependencies in an SBOM, and works best on a full checkout that it can build.
 
 | Page | What is in it |
 | --- | --- |
+| [How it compares](docs/comparison.md) | What 21 tools find in the same programs, and which one fits your need |
 | [Reading the output](docs/output.md) | What each word and property in a CBOM means |
 | [Coverage](COVERAGE.md) | What is found in each kind of artifact, and where the gaps are |
 | [How it works](docs/design.md) | How artifacts are unpacked and read, and the limits that keep it safe |
