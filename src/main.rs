@@ -200,12 +200,14 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if format == Format::Text {
             detector = detector.shortening_coverage_paths();
         }
-        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        let mut answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
         }
-        if format != Format::Text {
+        if format == Format::Text {
+            answer["detectors"][0]["notes"] = detector.coverage_notes().into();
+        } else {
             summary(&name, &answer);
         }
         scanned.push(Scanned {

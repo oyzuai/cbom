@@ -24,10 +24,9 @@ and locations. Keys show their kinds and locations. A scan with `--source` also
 lists findings with source places that the comparison could not find in what ships.
 
 The report gives details for up to five findings per kind and lists up to 100 more
-names for algorithms, protocols, and keys. It shows up to eight unread reasons.
-Long lines and lists show how much was omitted. Names are escaped for an 80-column
-display. Windows consoles use plain text. Set `NO_COLOR` to disable styling in other
-terminals.
+names for algorithms, protocols, and keys. Long lines and lists show how much was
+omitted. Names are escaped for an 80-column display. Windows consoles use plain
+text. Set `NO_COLOR` to disable styling in other terminals.
 
 This example scans a shell script containing one hash command. The script is only read.
 

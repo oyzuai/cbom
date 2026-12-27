@@ -10,7 +10,6 @@ use std::borrow::Cow;
 const COLUMNS: usize = 80;
 const MAX_ROWS: usize = 5;
 const MAX_MORE_NAMES: usize = 100;
-const MAX_REASONS: usize = 8;
 const MAX_REASON_WIDTH: usize = 600;
 const OMISSION: &str = "... ( chars omitted) ...";
 const UNREAD_PREFIX: &str = "  Not read: ";
@@ -58,20 +57,22 @@ impl Report {
             _ => "not read",
         };
         self.line(&format!("{}: {state}", artifact.name), true);
-        for part in parts.iter().take(MAX_REASONS).filter_map(Value::as_str) {
+        for part in parts.iter().filter_map(Value::as_str) {
             self.coverage(UNREAD_PREFIX, part);
-        }
-        if parts.len() > MAX_REASONS {
-            self.line(
-                &format!("  {} more reasons", parts.len() - MAX_REASONS),
-                false,
-            );
         }
         if let Some(reason) = record["reason"]
             .as_str()
             .filter(|reason| !reason.is_empty())
         {
             self.coverage("  Note: ", reason);
+        }
+        for note in record["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            self.coverage("  Note: ", note);
         }
 
         let tls = findings(answer).find(|finding| finding["name"] == "TLS");

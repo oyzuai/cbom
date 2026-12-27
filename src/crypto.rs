@@ -417,6 +417,10 @@ impl Cryptography {
         }
     }
 
+    pub fn coverage_notes(&self) -> Vec<String> {
+        lines(&self.notes, self.short_coverage_paths)
+    }
+
     fn found(
         &mut self,
         algorithm: Algorithm,
@@ -852,8 +856,10 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
-        let notes = lines(&self.notes, self.short_coverage_paths).join(". ");
-        let reason = reason.or((!notes.is_empty()).then_some(notes));
+        let reason = reason.or_else(|| {
+            (!self.short_coverage_paths && !self.notes.is_empty())
+                .then(|| self.coverage_notes().join(". "))
+        });
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,

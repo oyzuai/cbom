@@ -292,7 +292,7 @@ fn coverage_reasons_and_notes_wrap_within_the_report_budget() {
                 .any(|line| line.starts_with("            ") && line.contains("names in the file")),
         "{said}"
     );
-    assert!(said.contains("1992 more reasons"), "{said}");
+    assert_eq!(said.matches("  Not read: ").count(), reasons.len());
     assert!(said.lines().all(|line| line.len() <= 80));
 
     let long_note = format!("{}{}", "a word ".repeat(110), "outside the note budget");
