@@ -792,14 +792,24 @@ impl<'a> Reader<'a> {
         if self.kept > MAX_NAMES {
             into.missed(self.file.path, MORE_PLACES);
         }
-        let all: Vec<_> = self.out.keys().copied().collect();
-        // ChaCha20 is only used with Poly1305, or by itself.
-        let has = |name: &str| all.iter().any(|a| a.name == name);
-        if has("ChaCha") && has("Poly1305") && !has("XSalsa20-Poly1305") {
-            let aead = named("ChaCha20-Poly1305").expect("it has a row");
+        let has = |name: &str| self.out.keys().any(|algorithm| algorithm.name == name);
+        if let Some(aead) = marks::stream_with_poly1305(
+            has("ChaCha"),
+            has("Poly1305"),
+            has("Salsa20") || has("XSalsa20-Poly1305"),
+        )
+        .and_then(named)
+        {
             if !self.out.contains_key(&aead) {
-                let places = self.out.remove(&named("Poly1305").expect("it has a row"));
-                self.out.insert(aead, places.unwrap_or_default());
+                let mut places = self
+                    .out
+                    .remove(&named("Poly1305").expect("it has a row"))
+                    .unwrap_or_default();
+                for (function, place) in &mut places {
+                    *function = None;
+                    place.evidence = Evidence::Linked;
+                }
+                self.out.insert(aead, places);
             }
         }
         let mut less = Vec::new();

@@ -27,7 +27,12 @@ enum Sign {
     Start256,
     Start384,
     Start512,
+    Start512Weak,
+    Start512Low,
     Stream,
+    ChaChaName,
+    SalsaName,
+    ScryptName,
     BlakeSigma,
     Blake2bName,
     Scrypt,
@@ -172,6 +177,18 @@ static SIGNS: &[(Sign, Numbers)] = &[
     (BlakeSigma, Bytes(&sigma::<64>(3))),
     // Optimized implementations can unroll the permutation. Require the IV too.
     (Blake2bName, Bytes(&turned(b"\0blake2b\0"))),
+    (Blake2bName, Bytes(&turned(b"\0BLAKE2b\0"))),
+    (ChaChaName, Bytes(&turned(b"ChaCha20"))),
+    (ChaChaName, Bytes(&turned(b"chacha20"))),
+    (ChaChaName, Bytes(&turned(b"CHACHA20"))),
+    (SalsaName, Bytes(&turned(b"crypto_stream_salsa20"))),
+    (SalsaName, Bytes(&turned(b"crypto_core_salsa20"))),
+    (SalsaName, Bytes(&turned(b"\0Salsa20"))),
+    (SalsaName, Bytes(&turned(b"xsalsa20"))),
+    (ScryptName, Bytes(&turned(b"EVP_PBE_scrypt"))),
+    (ScryptName, Bytes(&turned(b"\0scrypt\0"))),
+    (ScryptName, Bytes(&turned(b"libscrypt_scrypt"))),
+    (ScryptName, Bytes(&turned(b"crypto_pwhash_scrypt"))),
     // A bare dollar amount isn't the short crypt format.
     (ScryptShort, Bytes(&turned(b"\0$7$\0"))),
     (Scrypt, Bytes(&turned(b"$scrypt$"))),
@@ -233,6 +250,13 @@ static SIGNS: &[(Sign, Numbers)] = &[
     (
         Start512,
         Longs(&longs([0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b]), NEAR),
+    ),
+    (
+        Start512Low,
+        Words(
+            &words([0xf3bc_c908, 0x84ca_a73b, 0xfe94_f82b, 0x5f1d_36f1]),
+            NEAR,
+        ),
     ),
     // GB/T 32905: how SM3 starts.
     (
@@ -505,7 +529,7 @@ impl Table {
 /// Follows the numbers as they come up, from the first to the last.
 struct Tracker {
     /// Where each number of each sign was last.
-    last: Vec<[Option<usize>; 4]>,
+    last: Vec<[Option<(usize, bool)>; 4]>,
     /// Whether these are numbers that code puts together.
     pieces: bool,
     found: BTreeMap<Sign, Vec<usize>>,
@@ -523,19 +547,24 @@ impl Tracker {
         }
     }
 
-    fn number(&mut self, (sign, part): Part, at: usize) {
+    fn number(&mut self, part: Part, at: usize) {
+        self.observed(part, at, false);
+    }
+
+    fn observed(&mut self, (sign, part): Part, at: usize, weak: bool) {
         let (name, numbers) = &SIGNS[sign];
+        let name = *name;
         let (count, near) = match numbers {
             Words(words, near) => (words.len(), *near),
             Longs(longs, near) => (longs.len(), *near),
             Bytes(_) => (1, 0),
         };
         let last = &mut self.last[sign];
-        last[part] = Some(at);
+        last[part] = Some((at, weak));
         let mut places = [0; 4];
         for (place, last) in places.iter_mut().zip(&last[..count]) {
             match last {
-                Some(last) if at - last <= near => *place = *last,
+                Some((last, _)) if at - last <= near => *place = *last,
                 _ => return,
             }
         }
@@ -548,79 +577,124 @@ impl Tracker {
         if !self.pieces && halves && matches!(name, Rounds256 | Start224 | Start256) {
             return;
         }
-        let found = self.found.entry(*name).or_default();
+        let name = if name == Start512 && last[..count].iter().flatten().any(|(_, weak)| *weak) {
+            Start512Weak
+        } else {
+            name
+        };
+        let found = self.found.entry(name).or_default();
         if found.len() < MAX_PLACES && found.last() != Some(&places[0]) {
             found.push(places[0]);
         }
     }
 
-    fn marks(mut self) -> Vec<Mark> {
+    fn marks(
+        &self,
+        rotations: Rotations,
+        script: bool,
+        known: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<Mark> {
         let mut out = Vec::new();
         let mut add = |name: &'static str, places: &[usize]| {
             out.extend(places.iter().map(|at| Mark { name, at: *at }));
         };
         let has = |sign| self.found.contains_key(&sign);
+        let places = |sign| self.found.get(&sign).into_iter().flatten().copied();
+        let (mut chacha_name, mut salsa_name, mut scrypt_name, mut sha512) = (
+            has(ChaChaName),
+            has(SalsaName),
+            has(ScryptName) || has(Scrypt) || has(ScryptShort),
+            has(Rounds512),
+        );
+        for name in known {
+            chacha_name |= name.starts_with("ChaCha") || name.starts_with("XChaCha");
+            salsa_name |= name.starts_with("Salsa20") || name.starts_with("XSalsa20");
+            scrypt_name |= name == "scrypt";
+            sha512 |= name == "SHA-512";
+        }
+
+        let (split, initial256): (Vec<_>, Vec<_>) = places(Start256)
+            .partition(|start| script && places(Start512Low).any(|at| at.abs_diff(*start) <= 64));
+        let initial512: Vec<_> = places(Start512)
+            .chain(places(Start512Weak))
+            .chain(split)
+            .collect();
         let mut blake = [Vec::new(), Vec::new()];
-        if let Some(permutations) = self.found.get(&BlakeSigma) {
-            for &at in permutations {
-                let starts = [Start256, Start512].map(|sign| {
-                    self.found
-                        .get(&sign)
-                        .into_iter()
-                        .flatten()
-                        .min_by_key(|start| start.abs_diff(at))
-                        .copied()
-                        .filter(|start| start.abs_diff(at) <= NEAR)
-                });
-                let distance =
-                    starts.map(|start| start.map_or(usize::MAX, |start| start.abs_diff(at)));
-                // A SHA-2 IV of the other width can be in the same library.
-                for width in 0..2 {
-                    if let Some(start) =
-                        starts[width].filter(|_| distance[width] < distance[1 - width])
-                    {
-                        blake[width].push(start);
-                    }
+        for at in places(BlakeSigma) {
+            let starts = [&initial256, &initial512].map(|starts| {
+                starts
+                    .iter()
+                    .copied()
+                    .filter(|start| start.abs_diff(at) <= NEAR)
+                    .min_by_key(|start| start.abs_diff(at))
+            });
+            let distance = starts.map(|start| start.map_or(usize::MAX, |start| start.abs_diff(at)));
+            for width in 0..2 {
+                if let Some(start) = starts[width].filter(|_| distance[width] < distance[1 - width])
+                {
+                    blake[width].push(start);
                 }
             }
         }
         if has(Blake2bName) {
-            blake[1].extend(self.found.get(&Start512).into_iter().flatten().copied());
+            blake[1].extend(&initial512);
+        } else if !sha512 {
+            blake[1].extend(places(Start512));
         }
         for (name, starts) in ["BLAKE2s", "BLAKE2b"].into_iter().zip(&mut blake) {
             starts.sort_unstable();
             starts.dedup();
             add(name, starts);
         }
-        // A nearby BLAKE2 table explains that IV, even when SHA-2 rounds
-        // are elsewhere. The short SHA-2 versions have their own IVs.
-        let sha_start = |sign, blake: &[usize]| {
-            self.found.get(&sign).is_some_and(|starts| {
-                starts
-                    .iter()
-                    .any(|start| blake.binary_search(start).is_err())
-            })
-        };
-        let (short256, short512) = (has(Start224), has(Start384));
-        let long256 = !short256 || sha_start(Start256, &blake[0]);
-        let long512 = !short512 || sha_start(Start512, &blake[1]);
+
+        let poly = has(Is("Poly1305"));
+        let chacha = rotations
+            .chacha
+            .filter(|_| script || rotations.chacha_rounds >= 2);
+        let salsa = rotations.salsa.filter(|_| {
+            (script || rotations.salsa_rounds >= 2)
+                && (chacha.is_some() && (script || salsa_name)
+                    || chacha.is_none() && !chacha_name && !scrypt_name && !poly)
+        });
+        let aead = stream_with_poly1305(has(Stream), poly, salsa.is_some() || salsa_name);
+        if let Some(stream) = self.found.get(&Stream) {
+            if let Some(aead) = aead {
+                add(aead, stream);
+            } else if chacha.is_none() && salsa.is_none() {
+                add(STREAM, stream);
+            } else {
+                for (name, rotation) in [("ChaCha20", chacha), ("Salsa20", salsa)] {
+                    if let Some(at) = rotation {
+                        let at = if script { at as usize } else { stream[0] };
+                        add(name, &[at]);
+                    }
+                }
+            }
+        }
+
         let hmac = has(InnerPad) && has(OuterPad);
-        for (sign, places) in std::mem::take(&mut self.found) {
+        for (&sign, places) in &self.found {
             match sign {
-                Is(name) => add(name, &places),
+                Is("Poly1305") if aead.is_some() => {}
+                Is(name) => add(name, places),
                 Rounds256 => {
-                    for (is, name) in [(short256, "SHA-224"), (long256, "SHA-256")] {
-                        add(name, if is { &places } else { &[] });
+                    if has(Start224) {
+                        add("SHA-224", places);
+                    }
+                    if has(Start256) || !has(Start224) {
+                        add("SHA-256", places);
                     }
                 }
                 Rounds512 => {
-                    for (is, name) in [(short512, "SHA-384"), (long512, "SHA-512")] {
-                        add(name, if is { &places } else { &[] });
+                    if has(Start384) {
+                        add("SHA-384", places);
+                    }
+                    if !initial512.is_empty() || !has(Start384) {
+                        add("SHA-512", places);
                     }
                 }
-                Stream => add(STREAM, &places),
-                Scrypt | ScryptShort => add("scrypt", &places),
-                InnerPad if hmac => add("HMAC", &places),
+                Scrypt | ScryptShort => add("scrypt", places),
+                InnerPad if hmac => add("HMAC", places),
                 _ => {}
             }
         }
@@ -631,16 +705,23 @@ impl Tracker {
 
 pub(super) const STREAM: &str = "ChaCha20 or Salsa20";
 
+/// The shared stream evidence and Poly1305 can name the construction.
+pub(super) fn stream_with_poly1305(shared: bool, poly: bool, salsa: bool) -> Option<&'static str> {
+    (shared && poly && !salsa).then_some("ChaCha20-Poly1305")
+}
+
 /// A more precise name for one of the shared stream ciphers.
 pub(super) fn stream_family(name: &str) -> bool {
-    name.starts_with("ChaCha20") || name.starts_with("Salsa20") || name.starts_with("XSalsa20")
+    ["ChaCha20", "XChaCha20", "Salsa20", "XSalsa20"]
+        .into_iter()
+        .any(|start| name.starts_with(start))
 }
 
 /// These marks are presence evidence even where another instruction references them.
 pub(super) fn presence_only(name: &str) -> bool {
     matches!(
         name,
-        STREAM | "ChaCha20" | "Salsa20" | "BLAKE2b" | "BLAKE2s" | "scrypt"
+        STREAM | "ChaCha20" | "ChaCha20-Poly1305" | "Salsa20" | "BLAKE2b" | "BLAKE2s" | "scrypt"
     )
 }
 
@@ -660,7 +741,10 @@ impl ScriptMarks {
     pub(super) fn word(&mut self, value: i64, at: u32) {
         if let Some(parts) = SEARCH.values.get(&(value as u64)) {
             for &(sign, part) in parts {
-                if matches!(SIGNS[sign].0, Stream | Start256 | Start512) {
+                if matches!(
+                    SIGNS[sign].0,
+                    Stream | Start256 | Start512 | Start512Low | Rounds512 | Is("Poly1305")
+                ) {
                     self.0.number((sign, part), at as usize);
                 }
             }
@@ -668,25 +752,39 @@ impl ScriptMarks {
     }
 
     pub(super) fn literal(&mut self, value: &[u8], at: u32) {
-        // These names are hints about present code, never calls.
-        if value == crate::mark(const { &turned(b"$7$") }) {
+        let sign = if value == crate::mark(const { &turned(b"$7$") }) {
+            Some(Scrypt)
+        } else if value.eq_ignore_ascii_case(&crate::mark(const { &turned(b"blake2b") })) {
+            Some(Blake2bName)
+        } else {
+            None
+        };
+        if let Some(sign) = sign {
             self.0
                 .found
-                .entry(Scrypt)
+                .entry(sign)
                 .or_insert_with(|| vec![at as usize]);
         }
         for found in SEARCH.texts.find_overlapping_iter(value) {
             let (sign, part) = SEARCH.parts[found.pattern().as_usize()];
-            if matches!(SIGNS[sign].0, Stream | BlakeSigma | Scrypt)
-                && matches!(SIGNS[sign].1, Bytes(_))
+            if matches!(
+                SIGNS[sign].0,
+                Stream | ChaChaName | SalsaName | ScryptName | BlakeSigma | Scrypt
+            ) && matches!(SIGNS[sign].1, Bytes(_))
             {
                 self.0.number((sign, part), at as usize);
             }
         }
     }
 
-    pub(super) fn marks(self) -> Vec<Mark> {
-        self.0.marks()
+    pub(super) fn marks(
+        self,
+        rotations: Rotations,
+        known: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<Mark> {
+        let mut marks = self.0.marks(rotations, true, known);
+        marks.retain(|mark| presence_only(mark.name));
+        marks
     }
 }
 
@@ -731,18 +829,27 @@ impl Rotations {
 /// The marks in a whole file, by name and then by place. `arm64` is where it has
 /// code for 64-bit ARM, whose instructions hold a number only in pieces.
 pub(super) fn find(bytes: &[u8], arm64: &[Range<usize>]) -> Vec<Mark> {
-    search(bytes, arm64, pieces)
+    search(bytes, arm64, Instructions::Arm64)
 }
 
 /// The same for WebAssembly, whose code writes numbers in groups of seven bits.
 pub(super) fn find_in_wasm(bytes: &[u8], code: &[Range<usize>]) -> Vec<Mark> {
-    search(bytes, code, groups)
+    search(bytes, code, Instructions::Wasm)
 }
 
 type NumberReader = fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations);
 
-/// `numbers` says which numbers the code has, and where.
-fn search(bytes: &[u8], code: &[Range<usize>], numbers: NumberReader) -> Vec<Mark> {
+#[derive(Clone, Copy)]
+enum Instructions {
+    Arm64,
+    Wasm,
+}
+
+fn search(bytes: &[u8], code: &[Range<usize>], instructions: Instructions) -> Vec<Mark> {
+    let numbers: NumberReader = match instructions {
+        Instructions::Arm64 => pieces,
+        Instructions::Wasm => groups,
+    };
     let mut tracker = Tracker::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
         let part = SEARCH.parts[found.pattern().as_usize()];
@@ -756,7 +863,16 @@ fn search(bytes: &[u8], code: &[Range<usize>], numbers: NumberReader) -> Vec<Mar
                 continue;
             }
         }
-        tracker.number(part, found.start());
+        // The high significand of a binary128 square root can contain the
+        // same bits as a digest's initial word.
+        let at = found.start();
+        let weak = SIGNS[part.0].0 == Start512
+            && at % 16 == 6
+            && matches!(
+                bytes.get(found.end()..found.end() + 2),
+                Some([0xfd..=0xff, 0x3f | 0xbf])
+            );
+        tracker.observed(part, at, weak);
     }
     let mut rotations = Rotations::default();
     for range in code {
@@ -768,39 +884,14 @@ fn search(bytes: &[u8], code: &[Range<usize>], numbers: NumberReader) -> Vec<Mar
         let mut record = |at, value| {
             if let Some(parts) = SEARCH.values.get(&value) {
                 for &part in parts {
-                    tracker.number(part, range.start + at);
+                    let weak = matches!(instructions, Instructions::Arm64);
+                    tracker.observed(part, range.start + at, weak);
                 }
             }
         };
         numbers(code, &mut record, &mut rotations);
     }
-    let mut marks = tracker.marks();
-    if let Some(at) = marks
-        .iter()
-        .find(|mark| mark.name == STREAM)
-        .map(|mark| mark.at)
-    {
-        let found = [
-            (
-                "ChaCha20",
-                rotations.chacha.filter(|_| rotations.chacha_rounds >= 2),
-            ),
-            (
-                "Salsa20",
-                rotations.salsa.filter(|_| rotations.salsa_rounds >= 2),
-            ),
-        ];
-        if found.iter().any(|(_, at)| at.is_some()) {
-            marks.retain(|mark| mark.name != STREAM);
-            marks.extend(
-                found
-                    .into_iter()
-                    .filter_map(|(name, rotation)| rotation.map(|_| Mark { name, at })),
-            );
-            marks.sort_unstable();
-        }
-    }
-    marks
+    tracker.marks(rotations, false, [])
 }
 
 /// The numbers in the code of WebAssembly. Any byte that could be the instruction

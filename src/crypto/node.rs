@@ -1187,6 +1187,7 @@ impl Reader<'_> {
         let t = p.text(index + 9);
         let stop = p.pair(index + 7);
         let bare = "return x << n | x >>> 32 - n";
+        let grouped = "return x << n | x >>> ( 32 - n )";
         let masked = "var t = 0 ; return ( - 1 >>> ( t = 31 & n ) & x ) << t | ( ( t = x ) & - 1 << ( x = 0 - n & 31 ) ) >>> x";
         let end = stop - u32::from(p.before(stop) == b";");
         let matches = |shape: &str| {
@@ -1203,6 +1204,7 @@ impl Reader<'_> {
                 })
         };
         (matches(bare)
+            || matches(grouped)
             || (p.kind(index + 9) == Some(Kind::Name) && t != x && t != n && matches(masked)))
         .then(|| p.function_binding(index + 1))
         .flatten()
@@ -1244,8 +1246,21 @@ impl Reader<'_> {
         if program.text(index + 1) != b"|"
             || program.kind(index + 2) != Some(Kind::Name)
             || program.text(index + 3) != b">>>"
-            || program.number(index + 4) != Some(i64::from(32 - n))
         {
+            return None;
+        }
+        let right = index + 4;
+        let distance = if program.text(right) == b"("
+            && program.pair(right) == right + 4
+            && program.text(right + 2) == b"-"
+        {
+            program
+                .number(right + 1)?
+                .checked_sub(program.number(right + 3)?)
+        } else {
+            program.number(right)
+        };
+        if distance != Some(i64::from(32 - n)) {
             return None;
         }
         let left = index.checked_sub(2)?;
@@ -1265,29 +1280,22 @@ impl Reader<'_> {
     }
 
     fn cipher_marks(&mut self, marks: ScriptMarks, rotations: Rotations) {
-        let mut stream = None;
+        if self.budget.spend(self.found.len()).is_none() {
+            return;
+        }
+        let known = self.found.iter().map(|found| found.algorithm.name);
         let mut shown = BTreeSet::new();
-        for mark in marks.marks() {
+        for mark in marks.marks(rotations, known) {
+            if !shown.insert(mark.name) {
+                continue;
+            }
             if mark.name == STREAM {
-                stream.get_or_insert(mark.at as u32);
-            } else if shown.insert(mark.name) {
-                if let Some(algorithm) = named(mark.name) {
-                    self.present(algorithm, mark.at as u32, Evidence::Linked);
-                }
+                self.missed.insert(format!(
+                    "has code of its own for {STREAM}, and which is not told"
+                ));
             }
-        }
-        let Some(at) = stream else { return };
-        if rotations.chacha.is_none() && rotations.salsa.is_none() {
-            self.missed.insert(format!(
-                "has code of its own for {STREAM}, and which is not told"
-            ));
-            if let Some(algorithm) = named(STREAM) {
-                self.present(algorithm, at, Evidence::Linked);
-            }
-        }
-        for (rotation, name) in [(rotations.chacha, "ChaCha20"), (rotations.salsa, "Salsa20")] {
-            if let Some((token, algorithm)) = rotation.zip(named(name)) {
-                self.present(algorithm, token, Evidence::Linked);
+            if let Some(algorithm) = named(mark.name) {
+                self.present(algorithm, mark.at as u32, Evidence::Linked);
             }
         }
     }

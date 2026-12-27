@@ -250,7 +250,7 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program for Windows, without its names).
-- ChaCha20-Poly1305 is reported as ChaCha20 or Salsa20. The shared constants do not distinguish the stream ciphers or show how Poly1305 is used.
+- ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Its constants show that it is linked, without telling who uses it.
   In: Rust (Program made as small as it can be, without its names).
 - HKDF is reported as HKDF. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program made as small as it can be, without its names).

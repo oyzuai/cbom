@@ -5619,8 +5619,8 @@
           "Only that it is there, and not in which size or mode, since no names are left"
         ],
         "ChaCha20-Poly1305": [
-          "ChaCha20 or Salsa20",
-          "The shared constants do not distinguish the stream ciphers or show how Poly1305 is used"
+          "ChaCha20-Poly1305",
+          "Its constants show that it is linked, without telling who uses it"
         ],
         "3DES-CBC": [
           "DES",
@@ -5688,7 +5688,6 @@
       },
       "also": {
         "EC-P-256": "The curve of ECDSA",
-        "Poly1305": "The code for Poly1305 is linked",
         "SHA-512": "Ed25519 uses it"
       }
     },

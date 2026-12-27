@@ -17,9 +17,9 @@
   <text class="small" x="345" y="68" text-anchor="middle">EVP_sha256, BCryptHash,</text>
   <text class="small" x="345" y="85" text-anchor="middle">aes_encrypt_block</text>
   <rect x="230" y="130" width="230" height="80" rx="6"/>
-  <text x="345" y="158" text-anchor="middle">Fixed tables in it</text>
-  <text class="small" x="345" y="178" text-anchor="middle">the S-box of AES, the rounds</text>
-  <text class="small" x="345" y="195" text-anchor="middle">of SHA-256, orders of curves</text>
+  <text x="345" y="158" text-anchor="middle">Cipher and hash marks</text>
+  <text class="small" x="345" y="178" text-anchor="middle">rounds, initial words and</text>
+  <text class="small" x="345" y="195" text-anchor="middle">permutation tables</text>
   <rect class="open" x="230" y="240" width="230" height="80" rx="6"/>
   <text x="345" y="268" text-anchor="middle">What is left</text>
   <text class="small" x="345" y="288" text-anchor="middle">no names, no tables:</text>

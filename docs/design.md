@@ -226,12 +226,11 @@ so new syntax seldom gets in the way. A library bundled into an app loses its na
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 
-The shared 16- and 32-byte-key constants for ChaCha20 and Salsa20 can be text,
-byte arrays or four words in either byte order. Inline shifts that rotate the
-same word, and direct calls to a short, locally defined rotate helper, can spell
-out a quarter round. When the reader can't tell which round is there, it lists
-`ChaCha20 or Salsa20` as `linked` and reports partial coverage. This includes
-rotations hidden behind computed calls or helpers whose definitions aren't known.
+[Cipher and hash marks](#cipher-and-hash-marks) also recognize common inline
+integer rotations and direct calls to short, locally defined helpers. JavaScript
+can write the complementary distance as a literal or as a subtraction in
+parentheses. A computed call or an unresolved helper can leave the shared cipher
+mark open. The reader reports partial coverage in that case.
 
 A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
 the file, line and function it was written in, and tells the program's own calls from
@@ -362,14 +361,9 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
-The shared ChaCha20 and Salsa20 constants are linked evidence. Repeated scalar
-32-bit rotations in ARM64 can tell them apart. Other native instruction forms,
-including vector rounds, can leave the shared mark unresolved. BLAKE2 uses its
-own message permutation table beside an initial state of the corresponding
-width. An unrolled BLAKE2b implementation can also retain its name and initial
-state. SHA-2 round constants are checked independently. Formats such as
-`$7$` and `$scrypt$` and known exports can name scrypt. Its inner Salsa round
-alone only names Salsa.
+Native programs use the same [cipher and hash marks](#cipher-and-hash-marks)
+as JavaScript. Repeated scalar 32-bit rotations in ARM64 can give the quarter
+round. Other instruction forms, including vector rounds, can leave it open.
 
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
@@ -439,6 +433,33 @@ Many packages for JavaScript have the module inside a script: in base64, hex, a 
 of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
 a find names the script and its line. A script that runs a module and says nothing of
 where it comes from is reported.
+
+### Cipher and hash marks
+
+Programs and JavaScript use the same rules in `crypto/marks.rs`. A resolved call
+or an implementation name can identify an algorithm. Numbers and tables show
+what is linked, with the following order of evidence.
+
+1. SHA-2 rounds identify the SHA-2 family. Its initial words distinguish the
+   digest widths. SHA-512 rounds and SHA-512 initial words together identify
+   SHA-512 even when the same words also support BLAKE2b. The shorter SHA-2
+   digests have their own initial words.
+2. A BLAKE2 message permutation can identify BLAKE2 with a nearby initial
+   state. The word width gives BLAKE2b or BLAKE2s. In JavaScript, upper words
+   with the corresponding lower words count as a 64-bit initial state.
+   BLAKE2b can also be identified by its name and initial words. A full
+   integer initial state can name BLAKE2b as a fallback when SHA-512 rounds
+   are absent. Words assembled from ARM64 instruction pieces and words in
+   binary128 significands need the permutation or the name as well.
+3. A quarter-round rotation schedule can identify ChaCha20 or Salsa20.
+   The 16- and 32-byte-key constants are shared and can be text, byte arrays
+   or four words in either byte order. A Salsa schedule alone resolves that
+   mark only when there is no ChaCha20 or scrypt evidence. Separate
+   implementations can have both complete schedules. With Poly1305's
+   numbers and no separate Salsa evidence, the shared constant can name
+   ChaCha20-Poly1305. Otherwise the unresolved constant is linked as
+   `ChaCha20 or Salsa20`. Known exports and formats such as `$7$` and
+   `$scrypt$` can identify scrypt. Its inner Salsa rotations alone do not.
 
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each
