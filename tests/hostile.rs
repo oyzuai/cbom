@@ -5862,6 +5862,31 @@ fn a_rotate_helper_is_followed_only_to_its_own_binding() {
 }
 
 #[test]
+fn javascript_cipher_marks_read_parenthesized_distances() {
+    for source in [
+        "let t='expand 32-byte k';function f(u){u=u<<7|u>>>(32-7);u=u<<9|u>>>(32-9);u=u<<13|u>>>(32-13);return u<<18|u>>>(32-18)}",
+        "let t='expand 32-byte k';function f(u){return r(u,7)^r(u,9)^r(u,13)^r(u,18)}function r(v,c){return v<<c|v>>>(32-c)}",
+    ] {
+        let answer = scan("rotates.js", source.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], "Salsa20", "{answer}");
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn javascript_blake_marks_read_both_halves_of_initial_words() {
+    let source = "let v=[0xf3bcc908,0x6a09e667,0x84caa73b,0xbb67ae85,0xfe94f82b,0x3c6ef372,0x5f1d36f1,0xa54ff53a];let s=[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3];";
+    let answer = scan("permutations.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "BLAKE2b", "{answer}");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+}
+
+#[test]
 fn repeated_cipher_marks_take_bounded_work() {
     let source = "x=[1634760805,857760878,2036477234,1797285236];".repeat(15_000);
     let started = Instant::now();

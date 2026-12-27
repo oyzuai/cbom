@@ -951,13 +951,70 @@ mod tests {
         bytes.extend(sigma);
         assert_eq!(names(&bytes), ["BLAKE2s", "SHA-256"]);
         bytes.extend(words(&[0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939]));
-        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-224"]);
+        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-224", "SHA-256"]);
 
         let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
         let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
-        assert!(names(&bytes).is_empty());
         bytes.extend(sigma);
         assert_eq!(names(&bytes), ["BLAKE2b"]);
+    }
+
+    #[test]
+    fn an_initial_state_without_sha_rounds_can_name_blake2b() {
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(names(&bytes), ["BLAKE2b"]);
+    }
+
+    #[test]
+    fn floating_point_significands_are_not_an_initial_state() {
+        let mut bytes = Vec::new();
+        for word in [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b] {
+            bytes.extend([0; 6]);
+            bytes.extend(word.to_le_bytes());
+            bytes.extend([0xfe, 0x3f]);
+        }
+        assert!(names(&bytes).is_empty());
+    }
+
+    #[test]
+    fn digest_marks_use_rounds_and_initial_words() {
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        bytes.extend([14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]);
+        for word in [
+            0xcbbb_9d5d_c105_9ed8_u64,
+            0x629a_292a_367c_d507,
+            0x428a_2f98_d728_ae22,
+            0x7137_4491_23ef_65cd,
+        ] {
+            bytes.extend(word.to_le_bytes());
+        }
+        assert_eq!(names(&bytes), ["BLAKE2b", "SHA-384", "SHA-512"]);
+    }
+
+    #[test]
+    fn stream_marks_consider_poly1305_and_named_algorithms() {
+        let mut bytes = b"expand 32-byte k".to_vec();
+        for word in [0x0fff_fffc_0fff_ffff_u64, 0x0fff_fffc_0fff_fffc] {
+            bytes.extend(word.to_le_bytes());
+        }
+        assert_eq!(names(&bytes), ["ChaCha20-Poly1305"]);
+    }
+
+    #[test]
+    fn a_scrypt_round_does_not_name_the_shared_stream_constant() {
+        let mut bytes = b"expand 32-byte k\0EVP_PBE_scrypt\0".to_vec();
+        let code = [7, 9, 13, 18].map(|left| 0x1380_0000 | (32 - left) << 10);
+        let start = bytes.len();
+        bytes.extend(words(&code));
+        bytes.extend(words(&code));
+        let code = start..bytes.len();
+        let found: Vec<_> = find(&bytes, std::slice::from_ref(&code))
+            .into_iter()
+            .map(|mark| mark.name)
+            .collect();
+        assert_eq!(found, [STREAM]);
     }
 
     #[test]
