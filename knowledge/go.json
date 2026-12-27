@@ -131,6 +131,7 @@
   ["golang.org/x/crypto/chacha20poly1305.NewX", "XChaCha20-Poly1305"],
   ["golang.org/x/crypto/curve25519.X25519", "X25519", "keyderive"],
   ["golang.org/x/crypto/hkdf.New", "HKDF"],
+  ["golang.org/x/crypto/hkdf.Extract", "HKDF"],
   ["golang.org/x/crypto/hkdf.Expand", "HKDF"],
   ["golang.org/x/crypto/md4.New", "MD4"],
   ["golang.org/x/crypto/pbkdf2.Key", "PBKDF2"],

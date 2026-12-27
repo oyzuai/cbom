@@ -58,6 +58,141 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut artifact = b"Cr24\x03\0\0\0".to_vec();
+    artifact.extend((header.len() as u32).to_le_bytes());
+    artifact.extend(header);
+    artifact.extend(zip(files));
+    artifact
+}
+
+#[test]
+fn extension_payload_is_read_after_a_damaged_signature_header() {
+    let script = br#"const c=globalThis.crypto.subtle;c["digest"]("SHA-256",new Uint8Array(1));"#;
+    let bytes = crx3(&[0x12, 0x04, 0x0a], &[("background.min.js", script)]);
+    let answer = scan("extension.crx", &bytes, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("extension.crx!/(signature)"));
+    assert!(unread(&answer).contains("CRX3"));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().any(|finding| {
+        finding["name"] == "SHA-256"
+            && finding["occurrences"][0]["location"] == "extension.crx!/background.min.js"
+    }));
+}
+
+#[test]
+fn repeated_extension_header_fields_pay_for_work() {
+    let planted = built("extension-v3.crx");
+    let length = u32::from_le_bytes(planted[8..12].try_into().unwrap()) as usize;
+    let mut header = planted[12..12 + length].to_vec();
+    header.extend([0x28, 0].repeat(30_000));
+    let bytes = crx3(&header, &[("manifest.json", b"{}")]);
+    let limits = Limits {
+        work: 10_000,
+        ..Limits::default()
+    };
+    let answer = scan("extension.crx", &bytes, limits);
+    assert_eq!(state(&answer), "partial");
+    let unread = unread(&answer);
+    assert!(unread.contains("extension.crx!/(signature)"));
+    assert!(unread.contains(oyzu_cbom::SPENT));
+}
+
+#[test]
+fn pem_at_extension_signature_paths_is_read_once() {
+    let mut fixture = zip::ZipArchive::new(Cursor::new(built("extension.vsix"))).unwrap();
+    let mut der = Vec::new();
+    fixture
+        .by_name(".signature.p7s")
+        .unwrap()
+        .read_to_end(&mut der)
+        .unwrap();
+    let pem = format!("-----BEGIN CMS-----\n{}\n-----END CMS-----\n", base64(&der));
+    for (package, entry) in [
+        ("extension.xpi", "META-INF/mozilla.rsa"),
+        ("extension.vsix", ".signature.p7s"),
+    ] {
+        let artifact = zip(&[(entry, pem.as_bytes())]);
+        let answer = scan(package, &artifact, Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(findings.len(), 4, "{package}: {answer}");
+        for name in [
+            "CN=Extension fixture",
+            "RSA-2048",
+            "RSASSA-PKCS1",
+            "SHA-256",
+        ] {
+            let finding = findings.iter().find(|found| found["name"] == name).unwrap();
+            let places = finding["occurrences"].as_array().unwrap();
+            assert_eq!(places.len(), 1, "{package}: {finding}");
+            assert_eq!(places[0]["location"], format!("{package}!/{entry}"));
+        }
+        assert_eq!(state(&answer), "covered", "{package}: {answer}");
+    }
+}
+
+#[test]
+fn a_program_at_an_extension_signature_path_is_read() {
+    let module = built("wasm-named.wasm");
+    for (package, entry) in [
+        ("extension.xpi", "META-INF/cose.sig"),
+        ("extension.vsix", ".signature.p7s"),
+    ] {
+        let answer = scan(package, &zip(&[(entry, &module)]), Limits::default());
+        assert!(
+            wasm_names(&answer).contains(&"SHA-256"),
+            "{package}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_file_at_an_extension_signature_path_is_reported() {
+    let bytes = zip(&[(".signature.p7s", b"\0\x01\x02\x03\x04\xff")]);
+    let answer = scan("extension.vsix", &bytes, Limits::default());
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains("extension.vsix!/.signature.p7s"));
+    assert!(unread(&answer).contains("its format is not known"));
+}
+
+#[test]
+fn unread_extension_signatures_are_named() {
+    let xpi = zip(&[
+        ("META-INF/cose.sig", b"\xd8\x62\x84"),
+        ("manifest.json", b"{}"),
+    ]);
+    let answer = scan("extension.xpi", &xpi, Limits::default());
+    assert!(unread(&answer).contains("extension.xpi!/META-INF/cose.sig"));
+    assert!(unread(&answer).contains("COSE"));
+
+    let vsix = zip(&[
+        (
+            ".signature.p7s",
+            b"\x30\x0b\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02",
+        ),
+        ("extension/index.js", b"0;"),
+    ]);
+    let answer = scan("extension.vsix", &vsix, Limits::default());
+    assert!(unread(&answer).contains("extension.vsix!/.signature.p7s"));
+    assert!(unread(&answer).contains("PKCS #7"));
+}
+
+#[test]
+fn a_damaged_extension_signature_keeps_the_findings_read_so_far() {
+    let mut cose = b"\xd8\x62\x84\x40\xa0\xf6\x82\x83\x43\xa1\x01\x26\xa0\x58\x40".to_vec();
+    cose.extend([0; 64]);
+    cose.push(0x80);
+    let answer = scan(
+        "extension.xpi",
+        &zip(&[("META-INF/cose.sig", &cose)]),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("COSE"));
+    assert!(wasm_names(&answer).contains(&"ECDSA-P-256"));
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 
@@ -4124,6 +4259,270 @@ fn calls_in_calls_end_somewhere() {
 }
 
 #[test]
+fn go_wrapper_cycles_keep_the_known_digest_and_report_the_open_argument() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+func first(h func() hash.Hash, key []byte) hash.Hash {
+    if len(key) > 0 { return second(h, key[1:]) }
+    return hmac.New(h, key)
+}
+func second(h func() hash.Hash, key []byte) hash.Hash { return first(h, key) }
+func Seal(key []byte) hash.Hash { return second(sha256.New, key) }
+"#,
+    );
+    assert!(names(&answer).iter().any(|name| name == "HMAC-SHA-256"));
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
+fn go_open_digest_calls_report_incomplete_coverage() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "hash")
+type Factory interface { Hash() hash.Hash }
+func Seal(f Factory, key []byte) hash.Hash { return hmac.New(f.Hash, key) }
+"#,
+    );
+    assert_eq!(names(&answer), ["HMAC"]);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
+fn go_key_derivation_reads_only_the_hash_argument() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hkdf"; "crypto/sha256"; "crypto/sha512"; "hash"; "golang.org/x/crypto/pbkdf2")
+func archive(h func() hash.Hash, salt []byte) []byte {
+    return pbkdf2.Key([]byte("test"), salt, 1, 32, h)
+}
+func seal(h func() hash.Hash, salt []byte) ([]byte, error) {
+    return hkdf.Key[hash.Hash](h, []byte("test"), salt, "", 32)
+}
+func Derive() {
+    _ = archive(sha512.New384, nil)
+    _, _ = seal(sha256.New, nil)
+}
+"#,
+    );
+    assert_eq!(
+        names(&answer),
+        ["HKDF-SHA-256", "PBKDF2-SHA-384", "SHA-256", "SHA-384"]
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn a_go_wrapper_name_needs_its_library_binding() {
+    let clean = go_source(
+        r#"package p
+import (mac "crypto/hmac"; "hash")
+type builder struct{}
+func (builder) New(func() hash.Hash, []byte) string { return "label" }
+func label(mac builder, key []byte) string { return mac.New(nil, key) }
+var _ = mac.Equal
+"#,
+    );
+    assert!(names(&clean).is_empty(), "{clean}");
+    assert_eq!(state(&clean), "covered", "{clean}");
+}
+
+#[test]
+fn go_reports_callers_in_other_files_of_the_package() {
+    let first = br#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+func tag(h func() hash.Hash) hash.Hash { return hmac.New(h, nil) }
+func Stamp() hash.Hash { return tag(sha256.New) }
+"#;
+    let next = br#"package p
+import "crypto/sha512"
+var _ = tag(sha512.New384)
+"#;
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let answer = walk::bytes(
+        &zip(&[("stamp.go", first), ("archive.go", next)]),
+        "p.zip",
+        detectors,
+        Limits::default(),
+    );
+    assert!(names(&answer).iter().any(|name| name == "HMAC-SHA-256"));
+    assert!(
+        unread(&answer).contains("calls from other Go files"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn go_hash_new_uses_the_digest_given_to_its_wrapper() {
+    let answer = go_source(
+        r#"package p
+import ("crypto"; _ "crypto/sha512"; "hash")
+func stamp(id crypto.Hash) hash.Hash { return id.New() }
+func Stamp() hash.Hash { return stamp(crypto.SHA384) }
+"#,
+    );
+    assert_eq!(names(&answer), ["SHA-384"], "{answer}");
+    let places = answer["findings"]["cryptography"][0]["occurrences"].to_string();
+    assert!(places.contains("crypto.Hash.New"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn go_digest_factory_expressions_have_their_digest() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash"; "golang.org/x/crypto/sha3"; simd "github.com/minio/sha256-simd")
+type Factory func() hash.Hash
+func macs(key []byte) {
+    _ = hmac.New(func() hash.Hash { return sha256.New() }, key)
+    _ = hmac.New((sha256.New), key)
+    _ = hmac.New(Factory(sha256.New), key)
+    _ = hmac.New((func() hash.Hash)(sha256.New), key)
+    _ = hmac.New(simd.New, key)
+    _ = hmac.New(sha3.New256, key)
+}
+"#,
+    );
+    let mac = &answer["findings"]["cryptography"];
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let count = |name: &str| {
+        mac.as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["name"] == name)
+            .unwrap()["occurrences"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count("HMAC-SHA-256"), 5, "{answer}");
+    assert_eq!(count("HMAC-SHA3-256"), 1, "{answer}");
+
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+func Factory(func() hash.Hash) func() hash.Hash { return nil }
+func mac(key []byte) { _ = hmac.New(Factory(sha256.New), key) }
+"#,
+    );
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+
+    let answer = go_source(
+        r#"package p
+type factory func() int
+type builder struct{}
+func (builder) New(factory, []byte) int { return 0 }
+func piece() int { return 0 }
+func read(b builder) { _ = b.New(factory(piece), nil) }
+"#,
+    );
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn go_hkdf_extract_uses_the_first_argument() {
+    let answer = go_source(
+        r#"package p
+import ("crypto/hkdf"; "crypto/sha256"; x "golang.org/x/crypto/hkdf"; "golang.org/x/crypto/pbkdf2"; "golang.org/x/crypto/sha3")
+func derive(secret []byte) {
+    _, _ = hkdf.Extract(sha256.New, secret, nil)
+    _, _ = hkdf.Expand(sha256.New, secret, "", 32)
+    _ = x.Extract(sha256.New, secret, nil)
+    _ = pbkdf2.Key(secret, nil, 1, 32, sha3.New256)
+}
+"#,
+    );
+    assert_eq!(
+        names(&answer),
+        ["HKDF-SHA-256", "PBKDF2-SHA3-256", "SHA-256", "SHA3-256"]
+    );
+    let occurrences = &answer["findings"]["cryptography"][0]["occurrences"];
+    assert!(
+        occurrences
+            .to_string()
+            .contains("golang.org/x/crypto/hkdf.Extract"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn go_reuses_a_digest_forwarded_to_many_calls() {
+    let source = format!(
+        "package p\nimport (\"crypto/hmac\"; \"crypto/sha256\"; \"hash\")\n\
+         func tag(h func() hash.Hash) {{ {} }}\nfunc tags() {{ {} }}",
+        "hmac.New(h, nil);".repeat(1_000),
+        "tag(sha256.New);".repeat(1_000),
+    );
+    let answer = go_source(&source);
+    assert_eq!(names(&answer), ["HMAC-SHA-256", "SHA-256"], "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn go_limits_digest_work_without_discarding_plain_findings() {
+    use std::fmt::Write as _;
+    let mut source =
+        String::from("package p\nimport (\"crypto/hmac\"; \"crypto/sha256\")\nfunc tag() {\n");
+    for index in 0..140_000 {
+        writeln!(source, "const n{index} = {index}").unwrap();
+    }
+    source.push_str("_ = hmac.New(sha256.New, nil)\n}\n");
+    let answer = go_source(&source);
+    assert_eq!(names(&answer), ["HMAC-SHA-256", "SHA-256"], "{answer}");
+    assert!(
+        unread(&answer).contains("digest arguments were not all followed"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn go_reports_one_reason_for_an_open_digest_in_a_package() {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    let one = br#"package p
+import ("crypto/hmac"; "hash")
+func Tag(h func() hash.Hash) hash.Hash { return hmac.New(h, nil) }
+"#;
+    let two = b"package p\n";
+    let answer = walk::bytes(
+        &zip(&[("tag.go", one), ("p.go", two)]),
+        "p.zip",
+        detectors,
+        Limits::default(),
+    );
+    assert_eq!(
+        unread(&answer).matches("chosen when it runs").count(),
+        1,
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_large_go_wrapper_graph_takes_bounded_work() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        "package p\nimport (\"crypto/hmac\"; \"crypto/sha256\"; \"hash\")\n\
+         func f0(h func() hash.Hash) { _ = hmac.New(h, nil) }\n",
+    );
+    for index in 1..=10_000 {
+        let before = index - 1;
+        writeln!(
+            source,
+            "func f{index}(h func() hash.Hash) {{ f{before}(h) }}"
+        )
+        .unwrap();
+    }
+    source.push_str("func Stamp() { f10000(sha256.New) }\n");
+    let start = Instant::now();
+    let answer = go_source(&source);
+    assert!(start.elapsed() < limit::seconds(20));
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+}
+
+#[test]
 fn an_import_that_is_not_followed_is_named() {
     let answer = |import: &str| go_source(&format!("\u{feff}package main\nimport {import}\n"));
     for import in [
@@ -4330,6 +4729,60 @@ fn a_name_cannot_act_on_the_terminal() {
     let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.swift";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
+    assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[test]
+fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
+    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let file = folder.join("many.zip");
+    let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
+    let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
+    let hash = b"#!/bin/sh\ncurl -k https://example.org\nmd5sum f\nsha1sum f\nsha224sum f\nsha256sum f\nsha384sum f\nsha512sum f\nb2sum f\n";
+    let files: Vec<_> = [
+        (long.as_str(), &b"x"[..]),
+        ("a\x1b[2K\n\u{202e}.sh", &hash[..]),
+    ]
+    .into_iter()
+    .chain(names.iter().map(|name| (name.as_str(), &b"x"[..])))
+    .collect();
+    fs::write(&file, zip(&files)).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "text"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(
+        said.starts_with("many.zip: not read completely\n"),
+        "{said}"
+    );
+    let (coverage, rest) = said.split_once("TLS certificate check is off").unwrap();
+    assert!(coverage.lines().count() <= 3, "{said}");
+    let coverage = coverage.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        coverage.matches("Cython is not read yet").count(),
+        1,
+        "{said}"
+    );
+    assert!(coverage.contains("2001 times"), "{said}");
+    assert!(
+        rest.contains("Hashes\n") && rest.contains("Protocols\n"),
+        "{said}"
+    );
+    assert!(
+        rest.contains(r"many.zip!/a\u{1b}[2K\u{a}\u{202e}.sh:2"),
+        "{said}"
+    );
+    assert!(said.contains("Also there: SHA-384, SHA-512"), "{said}");
+    assert!(coverage.contains("chars omitted"), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
 }
 
@@ -8444,5 +8897,155 @@ fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
         let source = format!("{start}{names}x; /*{}*/", " ".repeat(padding));
         let said = is_cheap_as("a.cpp", source.as_bytes(), false);
         assert!(!said.contains("too much work"), "{count}: {said}");
+    }
+}
+
+#[test]
+fn headers_without_an_end_take_no_long_time() {
+    for part in [
+        "__has_include<",
+        "__has_include(((((((((",
+        "__has_embed /* */ <",
+    ] {
+        for end in ["\n", ">\n", "*/\n"] {
+            let source = part.repeat(limit::size(4_000_000) / part.len()) + end;
+            let said = is_cheap_as("a.c", source.as_bytes(), false);
+            assert!(!said.contains("too much work"), "{part}: {said}");
+        }
+    }
+}
+
+/// Compilers see a call here, and it is found or the file isn't read completely. What is
+/// fine for all of them stays read completely.
+#[test]
+fn quotes_that_start_elsewhere_hide_nothing() {
+    let call = "const void *m = EVP_md5();";
+    let text = "const char *t = \")\";";
+    let unbuilt = |start: &str| format!("#if 0\n{start}\n#endif\n{call}\n#if 0\n*/\n#endif");
+    for (name, source, expected) in [
+        ("a.c", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.h", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.cpp", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.cpp", format!("DROP(0x1'-') {call} DROP(')')"), "found"),
+        ("a.c", format!("DROP(1'a') {call} DROP('b')"), "part"),
+        ("a.cpp", format!("DROP(1'a') {call} DROP('b')"), "part"),
+        ("a.cpp", format!("DROP(1e+R\"(\") {call} {text}"), "found"),
+        (
+            "a.cpp",
+            format!("DROP(0x1p-u8R\"(\") {call} {text}"),
+            "found",
+        ),
+        (
+            "a.cpp",
+            format!("DROP(0x1p+R\"(\")\") {call} char c = '\"'; //'"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("const char *s = R\"(\"; {call} {text}"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("const char *s = R\"(\\\"(\"; {call} {text}"),
+            "part",
+        ),
+        ("a.cpp", format!("DROP('a'R\"(\") {call} {text}"), "part"),
+        ("a.cpp", format!("DROP(\"a\"R\"(\") {call} {text}"), "part"),
+        (
+            "a.cpp",
+            format!("DROP(R\"(a)\"R\"(\") {call} {text}"),
+            "part",
+        ),
+        ("a.cpp", format!("#include <a/*b>\n{call} /**/"), "part"),
+        ("a.c", format!("#include /**/ <a/*b>\n{call} /**/"), "part"),
+        (
+            "a.c",
+            format!("#if __has_include(<a/*b>)\n{call} /**/\n#endif"),
+            "part",
+        ),
+        (
+            "a.cpp",
+            "int a = 1'000'000;\nint b = 5'000;\nint c = 'x';".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            "int a = 1'000; double b = 1e+5, c = 0x1p-3;".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            "const char *s = R\"(a)\", *t = R\"(\n\"a\")\";".into(),
+            "all",
+        ),
+        // What older compilers of C skip or drop goes on in the next line.
+        (
+            "a.h",
+            format!("#if 0\nR\"(\n#endif\n{call}\n#if 0\n)\"\n#endif"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("DROP(R\"(\n) {call} DROP((\n)\")\n)"),
+            "part",
+        ),
+        ("a.h", format!("DROP(R\"(\n)\" \") {call} \");"), "part"),
+        (
+            "a.h",
+            "const char *s = R\"(\nvoid main() { it's = \"x; }\n/* a */ )\";".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            format!("{call}\nconst char *s = R\"(\nvoid main() {{ color = 1.0; }}\n)\";"),
+            "found",
+        ),
+        (
+            "a.c",
+            "#include <a/b.h> /* <a/*b> */\nchar c = 'a';".into(),
+            "all",
+        ),
+        (
+            "a.cpp",
+            format!("DROP(1'e+R\"(\")\") {call} // \""),
+            "found",
+        ),
+        ("a.cpp", unbuilt("1'e+'a /*"), "found"),
+        ("a.c", unbuilt("0x1'p-'a /*"), "found"),
+        ("a.c", unbuilt("1'a /*"), "part"),
+        ("a.cpp", unbuilt("1'a /*"), "part"),
+        ("a.c", unbuilt("0x1'p-1 /*"), "part"),
+        ("a.cpp", unbuilt("1'$ /*"), "found"),
+        ("a.cpp", unbuilt("1'\u{e9} /*"), "found"),
+        ("a.c", format!("#warning 1'a /*\n{call}\n// */"), "part"),
+        (
+            "a.h",
+            format!(
+                "#define R\n#if 1\nconst char *s = R\"(\";\n#endif\n{call}\n#if 0\n1'a /* )\";\n#endif"
+            ),
+            "part",
+        ),
+        (
+            "a.cpp",
+            format!("#define R\nconst char *s = R\"(\"; {call} {text}"),
+            "part",
+        ),
+        (
+            "a.cpp",
+            "auto a = b ^ 0x8000'0000u + 0x8000'0000u;".into(),
+            "all",
+        ),
+    ] {
+        let source = format!("#define DROP(...)\n{source}\n");
+        let answer = scan(name, source.as_bytes(), Limits::default());
+        let said = if answer.to_string().contains("MD5") {
+            "found"
+        } else if state(&answer) != "covered" {
+            "part"
+        } else {
+            "all"
+        };
+        assert_eq!(said, expected, "{name}: {source}: {answer}");
     }
 }

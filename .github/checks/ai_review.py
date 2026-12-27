@@ -801,9 +801,13 @@ def main(stage):
         try:
             api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
             (show_alerts if stage == "show" else settle_review)(api)
-        except Exception:
-            print("The AI review alerts could not be shown." if stage == "show" else "The AI review could not be settled.",
-                  file=sys.stderr)
+        except Exception as error:
+            if stage == "show":
+                print("The AI review alerts could not be shown.", file=sys.stderr)
+            else:
+                # A problem's own words are fixed. Anything else can hold private text.
+                reason = str(error) if isinstance(error, Problem) else ""
+                print(f"The AI review could not be settled. {reason}".rstrip(), file=sys.stderr)
             return 1
         return 0
     api = GitHub(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
