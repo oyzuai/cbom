@@ -16,20 +16,10 @@ oyzu-cbom scan --source ./checkout > cbom.json
 It needs no account, network, source code or build tool. It only reads what it
 is given and never runs any of it.
 
-## Getting it
-
-A [release](https://github.com/oyzuai/cbom/releases) has the program as one file for each of
-Linux, macOS and Windows, on x86-64 and ARM, with their digests in `SHA256SUMS`. Nothing
-else has to be installed. In GitHub Actions, `uses: oyzuai/cbom@` with the name of a release
-does it all: [docs/tools.md](docs/tools.md) shows how.
-
-The programs aren't signed, so macOS and Windows warn about one that a browser fetched.
-
 ## What it can and can't read
 
 [COVERAGE.md](COVERAGE.md) is written by the tests, from real artifacts with
-cryptography planted in them. It names every miss, and the places that are known where an
-answer looks cleaner than it is.
+cryptography planted in them. It names every miss.
 
 What can't be read is said each time, on standard error and in the document:
 finding nothing in a file that wasn't read must never look like finding nothing.
@@ -90,8 +80,8 @@ cargo test
 `release/build.sh FOLDER` makes the program as one file for each of Linux, macOS and
 Windows, on x86-64 and ARM, all on one Linux machine. The one for Linux needs nothing of
 the system, not even its C library, so it runs in Alpine and in an empty image too. The
-same commit gives the same files, byte for byte. [release/](release/README.md) has how a
-release is made, and how each program is tried on its own system before that.
+same commit gives the same files, byte for byte. Those for macOS and for Windows on ARM
+have been built and never been started, since no such machine was at hand.
 
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
