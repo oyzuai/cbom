@@ -66,13 +66,9 @@ pub(crate) fn of(finding: &Value) -> Details {
             details(classical, Some(0), None)
         }
         (_, Some("3DES")) => {
-            // FIPS 46-3, Triple Data Encryption Algorithm, p. 16; SP 800-57 Part 1 Rev. 5 Table 2.
-            let classical = match parameter {
-                Some("2-key" | "112") => Some(80),
-                Some("3-key" | "168") => Some(112),
-                _ => None,
-            };
-            details(classical, Some(0), None)
+            // SP 800-57 Part 1 Rev. 5 Table 2 gives values that hold only within the limit
+            // on 64-bit blocks for each key (SP 800-67 Rev. 2 §3.3).
+            details(None, Some(0), None)
         }
         (_, Some("RC2" | "RC4")) if parameter == Some("40") => {
             // RFC 2246 Appendix C gives the 40-bit effective key bounds.

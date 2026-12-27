@@ -1,0 +1,372 @@
+//! Signing metadata in Chrome, Firefox and VS Code extension packages.
+
+use super::{
+    hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
+    Certificate, Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
+};
+use crate::{archive, archive::Crx, Budget};
+
+pub(in crate::crypto) enum Format {
+    Crx,
+    Pkcs7,
+    Cose,
+}
+
+pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
+    if archive::crx(file.bytes).is_some() {
+        return Some(Format::Crx);
+    }
+    let name = file.name().to_ascii_lowercase();
+    if name.ends_with(".signature.p7s") {
+        return is_pkcs7(file.bytes).then_some(Format::Pkcs7);
+    }
+    let (package, entry) = file.path.rsplit_once("!/")?;
+    let (folder, _) = entry.split_once('/')?;
+    let package = package.as_bytes();
+    if !package.last_chunk::<4>()?.eq_ignore_ascii_case(b".xpi")
+        || !folder.eq_ignore_ascii_case("META-INF")
+        || entry[folder.len() + 1..].contains('/')
+    {
+        return None;
+    }
+    match name.as_str() {
+        "cose.sig" if cbor::is_cose(file) => Some(Format::Cose),
+        _ if [".rsa", ".dsa", ".ec", ".p7s"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+            && is_pkcs7(file.bytes) =>
+        {
+            Some(Format::Pkcs7)
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::crypto) fn read(
+    into: &mut Cryptography,
+    file: &File,
+    format: Format,
+) -> Result<(), &'static str> {
+    if file.bytes.len() > MAX_BLOCK {
+        return Err("has extension signing metadata that is too large to be read");
+    }
+    match format {
+        Format::Crx => crx(into, file),
+        Format::Pkcs7 => pkcs7(into, file).ok_or("has a PKCS #7 signature that could not be read"),
+        Format::Cose => cose(into, file).ok_or("has a COSE signature that could not be read"),
+    }
+}
+
+fn signed(into: &mut Cryptography, file: &File, algorithm: Algorithm, symbol: &str) {
+    into.found(algorithm, None, place(file, symbol));
+}
+
+fn crx(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let (header, rest) =
+        archive::crx(file.bytes).ok_or("has a CRX header that could not be read")?;
+    match header {
+        Crx::V2 { key, signature } => {
+            crx_proof(into, file, key, signature, true, "SHA1", "CRX2 signature")
+                .ok_or("has a CRX2 signature or key that could not be read")?;
+        }
+        Crx::V3(bytes) => crx3(into, file, bytes)?,
+    }
+    rest.is_empty()
+        .then_some(())
+        .ok_or("has data behind the CRX header that could not be read")
+}
+
+fn crx_proof(
+    into: &mut Cryptography,
+    file: &File,
+    key: &[u8],
+    signature: &[u8],
+    rsa: bool,
+    digest: &str,
+    symbol: &str,
+) -> Option<()> {
+    file.budget.spend(key.len())?;
+    let key = public_key(one(key, SEQUENCE)?)?.ok()?;
+    let (family, scheme) = if rsa {
+        ("RSA", "RSASSA-PKCS1")
+    } else {
+        ("EC", "ECDSA")
+    };
+    if signature.is_empty() || key.name != family {
+        return None;
+    }
+    known_key(into, file, Ok(key), "public-key");
+    let scheme = named(scheme)?.with(if rsa { None } else { key.parameter });
+    signed(into, file, scheme, symbol);
+    signed(into, file, hash(digest)?, symbol);
+    if !crx_signature_size(key, signature, rsa) {
+        into.missed(file.path, "has a CRX signature of an unexpected size");
+    }
+    Some(())
+}
+
+fn crx_signature_size(key: Algorithm, signature: &[u8], rsa: bool) -> bool {
+    let size = key.parameter.and_then(|name| {
+        let bits = if rsa { name } else { name.strip_prefix("P-")? };
+        bits.parse::<usize>().ok().map(|bits| bits.div_ceil(8))
+    });
+    let Some(size) = size else {
+        return false;
+    };
+    if rsa {
+        return signature.len() == size;
+    }
+    one(signature, SEQUENCE).is_some_and(|mut pair| {
+        let fits = |number: &[u8]| !number.is_empty() && number.len() <= size + 1;
+        pair.of(INTEGER).is_some_and(fits)
+            && pair.of(INTEGER).is_some_and(fits)
+            && pair.0.is_empty()
+    })
+}
+
+/// The protobuf fields of CrxFileHeader, AsymmetricKeyProof and SignedData.
+struct Proto<'a>(&'a [u8]);
+
+impl<'a> Proto<'a> {
+    fn field(&mut self, budget: &Budget) -> Option<(u64, Option<&'a [u8]>)> {
+        budget.spend(8)?;
+        let tag = self.varint()?;
+        let number = tag >> 3;
+        if !(1..1 << 29).contains(&number) {
+            return None;
+        }
+        let value = match tag & 7 {
+            2 => {
+                let length = usize::try_from(self.varint()?).ok()?;
+                Some(self.take(length)?)
+            }
+            0 => {
+                self.varint()?;
+                None
+            }
+            1 => {
+                self.take(8)?;
+                None
+            }
+            5 => {
+                self.take(4)?;
+                None
+            }
+            _ => return None,
+        };
+        Some((number, value))
+    }
+
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (value, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(value)
+    }
+
+    fn varint(&mut self) -> Option<u64> {
+        let mut result = 0;
+        for shift in (0..64).step_by(7) {
+            let byte = self.take(1)?[0];
+            if shift == 63 && byte > 1 {
+                return None;
+            }
+            result |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(result);
+            }
+        }
+        None
+    }
+}
+
+fn proof<'a>(file: &File, bytes: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let mut fields = Proto(bytes);
+    let (mut key, mut signature) = (None, None);
+    while !fields.0.is_empty() {
+        let (number, value) = fields.field(file.budget)?;
+        match (number, value) {
+            (1, Some(bytes)) if key.is_none() => key = Some(bytes),
+            (2, Some(bytes)) if signature.is_none() => signature = Some(bytes),
+            _ => return None,
+        }
+    }
+    Some((key?, signature?))
+}
+
+fn crx3(into: &mut Cryptography, file: &File, bytes: &[u8]) -> Result<(), &'static str> {
+    let mut fields = Proto(bytes);
+    let (mut proofs, mut signed_data, mut unknown) = (false, false, false);
+    while !fields.0.is_empty() {
+        let field = fields
+            .field(file.budget)
+            .ok_or("has a CRX3 header that could not be read")?;
+        match field {
+            (number @ (2 | 3), Some(bytes)) => {
+                proofs = true;
+                let read = proof(file, bytes).and_then(|(key, signature)| {
+                    crx_proof(
+                        into,
+                        file,
+                        key,
+                        signature,
+                        number == 2,
+                        "SHA256",
+                        "CRX3 proof",
+                    )
+                });
+                if read.is_none() {
+                    into.missed(
+                        file.path,
+                        "has a CRX3 proof with a signature or key that could not be read",
+                    );
+                }
+            }
+            (10000, Some(bytes)) if !signed_data => {
+                let mut data = Proto(bytes);
+                signed_data = matches!(data.field(file.budget), Some((1, Some(id))) if id.len() == 16)
+                    && data.0.is_empty();
+                unknown |= !signed_data;
+            }
+            _ => unknown = true,
+        }
+    }
+    if unknown || !signed_data {
+        into.missed(file.path, "has CRX3 header fields that could not be read");
+    }
+    proofs
+        .then_some(())
+        .ok_or("has a CRX3 header without signature proofs")
+}
+
+const SET: u8 = 0x31;
+const SIGNED_DATA: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+
+fn is_pkcs7(bytes: &[u8]) -> bool {
+    // Read the content type even if the outer length extends past the file.
+    bytes.first() == Some(&SEQUENCE)
+        && Der::start(bytes)
+            .is_some_and(|(start, _)| Der(&bytes[start..]).of(OID) == Some(SIGNED_DATA))
+}
+
+fn one(bytes: &[u8], tag: u8) -> Option<Der<'_>> {
+    let mut der = Der(bytes);
+    let content = der.of(tag)?;
+    der.0.is_empty().then_some(Der(content))
+}
+
+fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
+    message(into, file, file.bytes);
+    let der = plain(file.budget, file.bytes)?;
+    let mut outer = one(&der, SEQUENCE)?;
+    if outer.of(OID)? != SIGNED_DATA {
+        return None;
+    }
+    let mut message = one(outer.of(0xa0)?, SEQUENCE)?;
+    if !outer.0.is_empty() {
+        return None;
+    }
+    message.of(INTEGER)?;
+    let mut digests = Der(message.of(SET)?);
+    let mut content = message.sequence()?;
+    content.of(OID)?;
+    if !content.0.is_empty() {
+        into.missed(
+            file.path,
+            "has a PKCS #7 signature with embedded content that was not read",
+        );
+    }
+    if message.0.starts_with(&[0xa0]) {
+        let mut certificates = Der(message.of(0xa0)?);
+        while !certificates.0.is_empty() {
+            let item = certificates.item()?;
+            file.budget.spend(item.whole.len())?;
+            if item.tag != SEQUENCE || Certificate::read(item.whole).is_none() {
+                into.missed(
+                    file.path,
+                    "has a PKCS #7 certificate that could not be read",
+                );
+            }
+        }
+    }
+    if message.0.starts_with(&[0xa1]) {
+        message.of(0xa1)?;
+        into.missed(
+            file.path,
+            "has PKCS #7 revocation information that was not read",
+        );
+    }
+    let mut signers = Der(message.of(SET)?);
+    if !message.0.is_empty() || signers.0.is_empty() {
+        return None;
+    }
+    while !digests.0.is_empty() {
+        file.budget.spend(8)?;
+        if digest(&identifier(&mut digests)?).is_none() {
+            into.missed(
+                file.path,
+                "has a PKCS #7 digest algorithm that is not known",
+            );
+        }
+    }
+    while !signers.0.is_empty() {
+        file.budget.spend(8)?;
+        let signer = signers.sequence()?;
+        if pkcs7_signer(into, file, signer).is_none() {
+            into.missed(file.path, "has a PKCS #7 signer that could not be read");
+        }
+    }
+    Some(())
+}
+
+fn identifier(der: &mut Der<'_>) -> Option<String> {
+    oid(der.sequence()?.of(OID)?)
+}
+
+fn digest(id: &str) -> Option<Algorithm> {
+    hash(match id {
+        "1.3.14.3.2.26" => "SHA1",
+        "2.16.840.1.101.3.4.2.4" => "SHA224",
+        "2.16.840.1.101.3.4.2.1" => "SHA256",
+        "2.16.840.1.101.3.4.2.2" => "SHA384",
+        "2.16.840.1.101.3.4.2.3" => "SHA512",
+        "1.2.840.113549.2.5" => "MD5",
+        _ => return None,
+    })
+}
+
+fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Option<()> {
+    signer.of(INTEGER)?;
+    if !matches!(signer.item()?.tag, SEQUENCE | 0x80) {
+        return None;
+    }
+    let hash = digest(&identifier(&mut signer)?);
+    if signer.0.starts_with(&[0xa0]) {
+        signer.of(0xa0)?;
+    }
+    let id = identifier(&mut signer)?;
+    if signer.of(OCTETS)?.is_empty() {
+        return None;
+    }
+    if signer.0.starts_with(&[0xa1]) {
+        signer.of(0xa1)?;
+        into.missed(
+            file.path,
+            "has PKCS #7 unsigned attributes that were not read",
+        );
+    }
+    if !signer.0.is_empty() {
+        return None;
+    }
+    let algorithms = match id.as_str() {
+        "1.2.840.113549.1.1.1" => named("RSASSA-PKCS1").into_iter().collect(),
+        "1.2.840.10040.4.1" => named("DSA").into_iter().collect(),
+        _ => signature(&id).ok()?,
+    };
+    for algorithm in algorithms.into_iter().chain(hash) {
+        signed(into, file, algorithm, "PKCS #7 signer");
+    }
+    hash.map(|_| ())
+}
+
+mod cbor;
+use cbor::cose;

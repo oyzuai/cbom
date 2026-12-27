@@ -97,8 +97,8 @@ uses the upper end of NIST's supported range. RSA uses NIST's estimates for the
 identified modulus. [NIST SP 800-56A Rev. 3, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3)
 and [NIST SP 800-56B Rev. 2, Table 2](https://doi.org/10.6028/NIST.SP.800-56Br2).
 
-DES has a 56-bit key. Triple DES needs its keying option for a classical level,
-even though either option is below the first NIST quantum category.
+DES has a 56-bit key. Triple DES has no classical level with either keying option.
+Both options are below the first NIST quantum category.
 [FIPS 46-3, §3 and p. 16](https://csrc.nist.gov/CSRC/media/Publications/fips/46/3/archive/1999-10-25/documents/fips46-3.pdf) and
 [NIST SP 800-57 Part 1, Tables 2 and 3](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
 
@@ -115,6 +115,7 @@ Some findings have no published value at the precision shown.
 
 | Finding | Why a level is absent |
 | --- | --- |
+| 3DES | It encrypts blocks of 64 bits. The published strength holds only for a limited number of blocks under one key, which the finding lacks. The quantum level is `0`. [NIST SP 800-67 Rev. 2, §3.3](https://doi.org/10.6028/NIST.SP.800-67r2). |
 | RC2 | The finding lacks the effective key length. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 2268, §2](https://www.rfc-editor.org/rfc/rfc2268.html#section-2) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
 | RC4 | The generic finding gives no comparable strength in bits. An explicitly named 40-bit variant gives a quantum level of `0`. [RFC 7465, §1](https://www.rfc-editor.org/rfc/rfc7465.html#section-1) and [RFC 2246, Appendix C](https://www.rfc-editor.org/rfc/rfc2246.html#appendix-C). |
 | SHAKE128 or SHAKE256 | Collision strength depends on the requested output length, which the finding lacks. [FIPS 202, Table 4](https://doi.org/10.6028/NIST.FIPS.202). |

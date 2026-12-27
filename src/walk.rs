@@ -637,8 +637,17 @@ impl Walk<'_, '_> {
     }
 
     fn whole(&mut self, path: &str, bytes: &[u8], depth: usize) {
-        let ends = archive::ends(bytes);
         let starts = [&b"PK\x03\x04"[..], b"PK\x05\x06"];
+        if let Some((_, zip)) = archive::crx(bytes) {
+            if starts.iter().any(|start| zip.starts_with(start)) {
+                let header = within(path, "(signature)");
+                self.show(&header, &bytes[..bytes.len() - zip.len()]);
+                self.whole(path, zip, depth);
+                return;
+            }
+            self.unread(path, "has a CRX payload that could not be opened as a ZIP");
+        }
+        let ends = archive::ends(bytes);
         let is_zip = starts.iter().any(|start| bytes.starts_with(start))
             || ends.last().is_some_and(|end| archive::is_last(bytes, *end));
         if is_zip {
