@@ -124,3 +124,49 @@ fn visual_basic_joins_its_compiled_assembly() {
         "{source}"
     );
 }
+
+#[test]
+fn visual_basic_resumes_at_a_member_with_its_own_location() {
+    let source = concat!(
+        "Imports System.Security.Cryptography\n",
+        "Class Sample\n",
+        "Sub Broken()\n",
+        "Dim text = \"documentation\n",
+        "Sub InTheText()\n",
+        "SHA1.Create()\n",
+        "End Sub\"\n",
+        "Open(\n",
+        "Public Sub Readable()\n",
+        "    SHA256.Create()\n",
+        "End Sub\n",
+        "End Class\n",
+    );
+    let answer = read("Sample.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    let findings = findings(&answer);
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "SHA-256", "{answer}");
+    assert_eq!(findings[0]["occurrences"][0]["line"], 10, "{answer}");
+    assert_eq!(
+        findings[0]["occurrences"][0]["caller"], "Sample.Readable",
+        "{answer}"
+    );
+}
+
+#[test]
+fn visual_basic_recovers_across_many_members() {
+    let mut source = String::from("Imports System.Security.Cryptography\nClass Sample\n");
+    for index in 0..4000 {
+        use std::fmt::Write as _;
+        writeln!(source, "Sub Member{index}()\nOpen(\nEnd Sub").unwrap();
+    }
+    source.push_str("Sub Last()\nSHA384.Create()\nEnd Sub\nEnd Class\n");
+    let answer = read("Sample.vb", &source);
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert_eq!(findings(&answer)[0]["name"], "SHA-384", "{answer}");
+    assert_eq!(
+        findings(&answer)[0]["occurrences"][0]["caller"],
+        "Sample.Last",
+        "{answer}"
+    );
+}
