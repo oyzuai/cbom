@@ -217,8 +217,9 @@ builders and external server script bodies are reported as unread.
 
 In `.cshtml` and `.razor`, C# expressions use `@name` or `@(expression)`,
 render code uses `@{ }`, and members use `@code` or `@functions`. The reader
-also reads `@using` directives and directive attribute expressions such as
-`@onclick`. Razor comments and literal markup are skipped. Unclear transitions
+also reads `@using` directives, including folder imports, and directive
+attribute expressions such as `@onclick`. It reads balanced `@if`, `@for` and
+`@foreach` blocks with markup. Razor comments and literal markup are skipped. Unclear transitions
 between markup and code, unsupported directives, and component attributes
 whose binding requires a compiler are reported as unread. Findings keep the
 page path and original line. A generated page whose source name cannot be

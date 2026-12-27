@@ -175,7 +175,7 @@ fn tag_end(text: &str, budget: &Budget) -> Result<Option<usize>> {
     Ok(None)
 }
 
-fn web(text: &str, handler: bool, budget: &Budget) -> Result<Web<'_>> {
+fn web<'a>(text: &'a str, handler: bool, budget: &Budget) -> Result<Web<'a>> {
     let mut stream = Text::new(text);
     let mut code = Web::default();
     while !stream.rest.is_empty() {

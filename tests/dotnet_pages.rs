@@ -66,6 +66,12 @@ fn dotnet_source_names_the_parts_it_cannot_read() {
             "partial",
         ),
         (
+            "conditional.vb",
+            "Module M\n#If TRACE Then\nSub F()\nCall Test()\nEnd Sub\n#End If\nEnd Module",
+            "conditional compilation",
+            "partial",
+        ),
+        (
             "later.fs",
             "module Later\nlet value = 1",
             "F#",
