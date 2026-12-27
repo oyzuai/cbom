@@ -199,7 +199,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         "ssl_certificate" | "ssl_certificate_key" => {
             reader.tls(name, line);
         }
-        "ssl" if value == "on" => {
+        "ssl" if value.eq_ignore_ascii_case("on") => {
             reader.tls(name, line);
         }
         "ssl_dhparam" => {
@@ -223,7 +223,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         {
             reader.tls(name, line);
         }
-        "ssl_verify" if own.is_some() && value == "off" => {
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
         "secure_link_md5" => {

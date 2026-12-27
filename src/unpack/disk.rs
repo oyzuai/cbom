@@ -180,6 +180,30 @@ impl Runs {
         Ok(())
     }
 
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Every piece that has a place.
+    pub fn each(&self, each: &mut dyn FnMut(u64, u64) -> io::Result<()>) -> io::Result<()> {
+        let mut pieces = self.0.iter();
+        pieces.try_for_each(|(at, size)| at.map_or(Ok(()), |at| each(at, *size)))
+    }
+
+    /// The pieces from here on that have a place.
+    pub fn behind(&self, size: u64) -> Self {
+        let mut skip = size;
+        let mut rest = Vec::new();
+        for (at, length) in &self.0 {
+            let skipped = skip.min(*length);
+            skip -= skipped;
+            if let Some(at) = at.filter(|_| skipped < *length) {
+                rest.push((Some(at.saturating_add(skipped)), length - skipped));
+            }
+        }
+        Self(rest)
+    }
+
     pub fn one(at: u64, size: u64) -> Self {
         Self(vec![(Some(at), size)])
     }
@@ -247,5 +271,60 @@ impl Read for Pieces<'_> {
         self.done += most;
         self.left -= most;
         Ok(into.len())
+    }
+}
+
+/// The same pieces, to be read here and there.
+#[derive(Clone)]
+pub struct Spread<'a> {
+    disk: &'a dyn Disk,
+    /// Where each starts in the file, and where it is.
+    runs: Vec<(u64, Option<u64>)>,
+    size: u64,
+}
+
+impl<'a> Spread<'a> {
+    pub fn new(disk: &'a dyn Disk, pieces: Runs, size: u64) -> Self {
+        let mut at = 0_u64;
+        let mut runs = Vec::with_capacity(pieces.0.len());
+        for (place, size) in pieces.0 {
+            runs.push((at, place));
+            at = at.saturating_add(size);
+        }
+        Self {
+            disk,
+            runs,
+            size: size.min(at),
+        }
+    }
+}
+
+impl Disk for Spread<'_> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, mut at: u64, mut into: &mut [u8]) -> io::Result<()> {
+        let end = at.checked_add(into.len() as u64);
+        if end.is_none_or(|end| end > self.size) {
+            return Err(damaged());
+        }
+        while !into.is_empty() {
+            let run = self.runs.partition_point(|(start, _)| *start <= at) - 1;
+            let (start, place) = self.runs[run];
+            let next = self.runs.get(run + 1).map_or(self.size, |next| next.0);
+            let count = (next.min(self.size) - at).min(into.len() as u64);
+            let (now, rest) = into.split_at_mut(count as usize);
+            match place {
+                Some(place) => {
+                    let place = place.checked_add(at - start).ok_or_else(damaged)?;
+                    self.disk.read_at(place, now)?;
+                }
+                None => now.fill(0),
+            }
+            at += count;
+            into = rest;
+        }
+        Ok(())
     }
 }

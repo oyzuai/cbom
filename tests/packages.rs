@@ -7,12 +7,14 @@ mod made;
 mod packs;
 
 use lzma_rust2::{LzmaOptions, LzmaWriter, XzOptions, XzWriter};
-use made::{entry, md5, END};
+use made::{entry, frame, gzip, md5, END};
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
 };
-use packs::{built, is_cheap, is_covered, is_found, is_reported, survives};
+use packs::{
+    built, has_certificate, is_cheap, is_covered, is_found, is_reported, scan, survives, unread,
+};
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
@@ -219,6 +221,159 @@ fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
         is_reported("a.tar.x", &more, "(behind the end)");
         is_covered("a.tar.x", &whole);
         is_reported("a.tar.x", &whole[..whole.len() - 3], "damaged");
+    }
+}
+
+/// Every unpacker skips it, so nobody would know that it is there.
+#[test]
+fn a_packed_file_cannot_hide_what_it_says_besides() {
+    let content = tar(&[("c.txt", b"hello")]);
+    let certificate = include_bytes!("corpus/cert.pem");
+    let header = |header: flate2::GzBuilder| {
+        let mut out = header.write(Vec::new(), flate2::Compression::fast());
+        out.write_all(&content).unwrap();
+        out.finish().unwrap()
+    };
+    let new = flate2::GzBuilder::new;
+    let place = "!/(aside)/1";
+    for bytes in [
+        header(new().comment(&certificate[..])),
+        header(new().extra(&certificate[..])),
+        // In the second of two.
+        [gzip(&content), header(new().comment(&certificate[..]))].concat(),
+    ] {
+        has_certificate("a.tar.gz", &bytes, place);
+    }
+    let packed = gzip(certificate);
+    has_certificate("a.tar.gz", &header(new().extra(&packed[..])), place);
+    // However short it is.
+    for size in [1, 48, 90] {
+        is_reported("a.tar.gz", &header(new().comment(vec![7; size])), place);
+        is_reported("a.tar.gz", &header(new().extra(vec![7; size])), place);
+    }
+    // Frames that only fill up, but for how many zeros they have and which of the 16 marks.
+    let filled = |mark: u8, size: u8| {
+        let head = [mark, 0x2a, 0x4d, 0x18, size, 0, 0, 0];
+        [&head[..], &vec![0; size.into()]].concat()
+    };
+    let one = [frame(&content), filled(0x50, 9)].concat();
+    is_covered("a.tar.zst", &one);
+    let twice = [&one[..], &filled(0x50, 7)].concat();
+    is_reported("a.tar.zst", &twice, place);
+    is_reported(
+        "a.tar.zst",
+        &[frame(&content), filled(0x57, 9)].concat(),
+        place,
+    );
+    let usual = new().filename("a.tar").comment("made by hand");
+    is_covered("a.tar.gz", &header(usual.extra([0; 90])));
+    is_covered("a.tar.gz", &header(new().filename("made by hand.tar")));
+    let name = "!/(aside)/name";
+    has_certificate("a.tar.gz", &header(new().filename(&certificate[..])), name);
+    is_reported("a.tar.gz", &header(new().filename([0x87; 90])), name);
+    // In pieces, one for each of the parts that were packed.
+    let pieces = certificate.chunks(48).map(|piece| {
+        let piece: Vec<u8> = piece.iter().map(|byte| (*byte).max(1)).collect();
+        header(new().comment(piece))
+    });
+    let pieces: Vec<Vec<u8>> = pieces.collect();
+    has_certificate("a.tar.gz", &pieces.concat(), "!/(aside)/all");
+
+    let skipped = |bytes: &[u8]| {
+        let size = (bytes.len() as u32).to_le_bytes();
+        [&[0x5f, 0x2a, 0x4d, 0x18][..], &size, bytes].concat()
+    };
+    for pack in [frame as Pack, |bytes| lz4(&[bytes])] {
+        let packed = pack(&content);
+        for bytes in [
+            [&skipped(certificate)[..], &packed].concat(),
+            [&packed[..], &skipped(certificate)].concat(),
+        ] {
+            has_certificate("a.tar.x", &bytes, place);
+        }
+        is_reported("a.tar.x", &[&skipped(&[7; 4])[..], &packed].concat(), place);
+        let long = [&packed[..], &skipped(&vec![0; 600 << 10])].concat();
+        is_reported("a.tar.x", &long, "(aside)");
+    }
+}
+
+/// Programs that pack in parts say where each part ends. That is only skipped if it is right.
+#[test]
+fn where_a_part_ends_is_checked() {
+    let content = tar(&[("c.txt", b"hello")]);
+    let place = "(aside)/";
+    let gz = |extra: &[u8]| {
+        let header = flate2::GzBuilder::new().extra(extra);
+        let mut out = header.write(Vec::new(), flate2::Compression::fast());
+        out.write_all(&content).unwrap();
+        out.finish().unwrap()
+    };
+    let sized = |more: usize| {
+        let size = gz(b"BC\x02\0\0\0").len() - 1 + more;
+        gz(&[b"BC\x02\0", &(size as u16).to_le_bytes()[..]].concat())
+    };
+    // Where the list of all files is, in the last part that has something.
+    let first = gzip(&content);
+    let stargz = |at: usize| {
+        let end = format!("SG\x16\0{at:016x}STARGZ");
+        flate2::GzBuilder::new()
+            .extra(end)
+            .write(Vec::new(), flate2::Compression::fast())
+            .finish()
+            .unwrap()
+    };
+    let listed = |at: usize| [&first[..], &first, &stargz(at)].concat();
+
+    let packed = frame(&content);
+    let skipped = |mark: u8, bytes: &[u8]| {
+        let size = (bytes.len() as u32).to_le_bytes();
+        [&[mark, 0x2a, 0x4d, 0x18][..], &size, bytes].concat()
+    };
+    let size = |more: usize| ((packed.len() + more) as u32).to_le_bytes();
+    let part = |more: usize| [&skipped(0x50, &size(more))[..], &packed].concat();
+    let table = |more: usize| {
+        let row = [size(more), (content.len() as u32).to_le_bytes()].concat();
+        let end = [2, 0, 0, 0, 0, 0xb1, 0xea, 0x92, 0x8f];
+        let table = skipped(0x5e, &[&row[..], &row, &end].concat());
+        [&packed[..], &packed, &table].concat()
+    };
+    // Two lists in frames that are skipped, and where they are.
+    let list = frame(b"{\"version\":1}");
+    let chunked = |at: u64, size: u64| {
+        let start = (packed.len() + 8) as u64;
+        let long = list.len() as u64;
+        let second = [start + long + 8, long, 13];
+        let numbers = [start + at, long, size, 1, second[0], second[1], second[2]];
+        let numbers = numbers.map(u64::to_le_bytes);
+        let end = skipped(0x50, &[numbers.as_flattened(), b"GNUlInUx"].concat());
+        let list = skipped(0x50, &list);
+        [&packed[..], &list, &list, &end].concat()
+    };
+    for (right, wrong) in [
+        ([sized(0), sized(0)].concat(), [sized(0), sized(1)].concat()),
+        (listed(first.len()), listed(0)),
+        // Only the last one can be the end of everything.
+        (
+            listed(first.len()),
+            [listed(first.len()), stargz(2 * first.len())].concat(),
+        ),
+        (
+            table(0),
+            [
+                &table(0)[..],
+                &skipped(0x5e, &table(0)[2 * packed.len() + 8..]),
+            ]
+            .concat(),
+        ),
+        (chunked(0, 13), chunked(1, 13)),
+        (chunked(0, 13), chunked(0, 12)),
+        (chunked(0, 13), chunked(0, 1 << 40)),
+        (table(0), [&table(0)[..], &packed].concat()),
+        ([part(0), part(0)].concat(), [part(0), part(1)].concat()),
+        (table(0), table(1)),
+    ] {
+        assert!(!unread(&scan("a.x", &right)).contains(place));
+        is_reported("a.x", &wrong, place);
     }
 }
 
