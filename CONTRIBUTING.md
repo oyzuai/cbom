@@ -49,7 +49,8 @@ only, so use cargo on ARM machines such as a Mac with Apple silicon.
 
 ```sh
 oyzu config set --global plugins.preview true   # once: oyzu 0.4.0 has Rust as a preview
-oyzu build
+oyzu build         # the program
+oyzu build --full  # with the format, lint and tests
 ```
 
 While you work, run only the tests for your part, such as `cargo test --test python`. If you
