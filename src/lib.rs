@@ -230,6 +230,10 @@ pub fn printable(text: &str) -> String {
     })
 }
 
+pub fn terminal_name(text: &str) -> String {
+    printable(&text.replace('\\', "\\\\"))
+}
+
 /// Letters that nobody sees, or that change how those around them are shown:
 /// Unicode's formats (Cf), what separates lines, and fillers. Those from U+E0000
 /// on can write a whole text that is hidden.

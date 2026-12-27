@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, printable, sarif, text,
+    join, printable, sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -197,6 +197,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if options.source.is_some() {
             detector = detector.naming_all();
         }
+        if format == Format::Text {
+            detector = detector.shortening_coverage_paths();
+        }
         let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
@@ -263,14 +266,14 @@ fn summary(name: &str, answer: &Value) {
         _ => "NOT READ, so finding nothing here means nothing",
     };
     let count = findings.map_or(0, Vec::len);
-    eprintln!("{}: {state}, {count} findings", printable(name));
+    eprintln!("{}: {state}, {count} findings", terminal_name(name));
     if let Some(reason) = record["reason"].as_str() {
-        eprintln!("  note: {}", printable(reason));
+        eprintln!("  note: {}", terminal_name(reason));
     }
     for part in record["parts"].as_array().into_iter().flatten() {
         eprintln!(
             "  not read: {}",
-            printable(part.as_str().unwrap_or_default())
+            terminal_name(part.as_str().unwrap_or_default())
         );
     }
 }

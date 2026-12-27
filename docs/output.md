@@ -8,16 +8,26 @@ or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 ## Reading the text report
 
 For each artifact, the first line says how much was read. Each reason that kept
-parts from being read appears once with its count. A TLS certificate or host name
-check that is off comes next. Algorithms are grouped by kind. The evidence describes
-the first listed place, and the count includes every place the detector recorded.
-Protocols, certificate end dates and key kinds follow. A private key is listed by
-its kind alone.
+parts from being read appears once with its count. Reasons and notes wrap with a
+hanging indent. For a long entry the path is shortened first, with a limit of 600
+display characters per reason or note. A TLS certificate or host name check that
+is off comes next.
 
-The report shows up to eight unread reasons and five findings per kind. Long lines
-and lists show how much was omitted. Names are escaped for a plain 80-column
-display. Windows consoles use plain text. Set `NO_COLOR` to disable styling in
-other terminals.
+Algorithms are grouped by kind. Calls in the artifact's own code or its dependencies,
+and choices in settings, come first. Within each group, MD2, MD4, MD5, SHA-1, DES,
+3DES, RC2, RC4, ECB modes, and RSA and DSA below 2048 bits appear before the other
+names. Ties are ordered by name. The evidence describes the first listed place,
+and the count includes every place the detector recorded.
+
+Protocols show the versions the artifact names. Certificates show their end dates
+and locations. Keys show their kinds and locations. A scan with `--source` also
+lists findings with source places that the comparison could not find in what ships.
+
+The report gives details for up to five findings per kind and lists up to 100 more
+names for algorithms, protocols, and keys. It shows up to eight unread reasons.
+Long lines and lists show how much was omitted. Names are escaped for an 80-column
+display. Windows consoles use plain text. Set `NO_COLOR` to disable styling in other
+terminals.
 
 This example scans a shell script containing one hash command. The script is only read.
 
@@ -34,6 +44,9 @@ Hashes
 
 For the full CycloneDX document, run the scan with --format cyclonedx.
 ```
+
+A scan of a script that uses more than five hashes continues the section with a
+line such as `Also there: SHA-384, SHA-512`.
 
 ## How sure a finding is
 

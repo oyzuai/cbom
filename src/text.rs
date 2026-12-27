@@ -2,13 +2,17 @@
 
 use crate::{
     cyclonedx::{findings, record, Artifact},
-    printable,
+    terminal_name,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 
 const COLUMNS: usize = 80;
 const MAX_ROWS: usize = 5;
+const MAX_MORE_NAMES: usize = 100;
 const MAX_REASONS: usize = 8;
+const MAX_REASON_WIDTH: usize = 600;
+const OMISSION: &str = "... ( chars omitted) ...";
 
 const ALGORITHMS: &[(&str, &[&str])] = &[
     ("Hashes", &["hash", "xof"]),
@@ -54,7 +58,7 @@ impl Report {
         };
         self.line(&format!("{}: {state}", artifact.name), true);
         for part in parts.iter().take(MAX_REASONS).filter_map(Value::as_str) {
-            self.line(&format!("  Not read: {part}"), false);
+            self.coverage("  Not read: ", part);
         }
         if parts.len() > MAX_REASONS {
             self.line(
@@ -62,8 +66,11 @@ impl Report {
                 false,
             );
         }
-        if let Some(reason) = record["reason"].as_str() {
-            self.line(&format!("  Note: {reason}"), false);
+        if let Some(reason) = record["reason"]
+            .as_str()
+            .filter(|reason| !reason.is_empty())
+        {
+            self.coverage("  Note: ", reason);
         }
 
         let tls = findings(answer).find(|finding| finding["name"] == "TLS");
@@ -90,7 +97,7 @@ impl Report {
             let rows = algorithms().filter(|finding| {
                 primitives.contains(&finding["primitive"].as_str().unwrap_or_default())
             });
-            self.section(title, rows);
+            self.section(title, rows, Self::finding, true);
         }
         self.section(
             "Other algorithms",
@@ -100,6 +107,8 @@ impl Report {
                     .iter()
                     .any(|(_, known)| known.contains(&primitive))
             }),
+            Self::finding,
+            true,
         );
         for (kind, title) in [
             ("protocol", "Protocols"),
@@ -109,6 +118,16 @@ impl Report {
             self.section(
                 title,
                 findings(answer).filter(|finding| finding["kind"] == kind),
+                Self::finding,
+                kind != "certificate",
+            );
+        }
+        if artifact.is_source {
+            self.section(
+                "Not found in what ships",
+                findings(answer).filter(|finding| missing_places(finding) > 0),
+                Self::not_shipped,
+                true,
             );
         }
         if state == "read completely" && findings(answer).next().is_none() {
@@ -116,34 +135,68 @@ impl Report {
         }
     }
 
-    fn section<'a>(&mut self, title: &str, rows: impl Iterator<Item = &'a Value>) {
-        let mut rows = rows.peekable();
-        if rows.peek().is_none() {
+    fn section<'a>(
+        &mut self,
+        title: &str,
+        rows: impl Iterator<Item = &'a Value>,
+        detail: fn(&mut Self, &Value),
+        show_more_names: bool,
+    ) {
+        let mut rows: Vec<_> = rows.collect();
+        if rows.is_empty() {
             return;
         }
+        rows.sort_by_cached_key(|&finding| order(finding));
         self.line(title, true);
-        for finding in rows.by_ref().take(MAX_ROWS) {
-            let name = finding["name"].as_str().unwrap_or("unknown");
-            match finding["kind"].as_str() {
-                // The detector's key name tells its kind.
-                Some("key") => self.line(&format!("  {name}"), false),
-                Some("certificate") => {
-                    let end = finding["not_after"]
-                        .as_str()
-                        .and_then(|date| date.split_once('T'));
-                    match end {
-                        Some((day, _)) => self.line(&format!("  {name} | ends {day}"), false),
-                        None => self.line(&format!("  {name} | end date unknown"), false),
-                    }
-                }
-                _ => self.uses(finding, name),
+        let (detailed, more) = rows.split_at(rows.len().min(MAX_ROWS));
+        for finding in detailed {
+            detail(self, finding);
+        }
+        if more.is_empty() {
+            return;
+        }
+        if show_more_names {
+            let names: Vec<_> = more
+                .iter()
+                .take(MAX_MORE_NAMES)
+                .map(|finding| middle(&ascii(&label(finding)), COLUMNS).into_owned())
+                .collect();
+            self.wrap("  Also there: ", &names.join(", "));
+            let left = more.len() - names.len();
+            if left > 0 {
+                self.line(
+                    &format!("  {left} more {}", plural(left as u64, "name", "names")),
+                    false,
+                );
             }
+        } else {
+            self.line(
+                &format!(
+                    "  {} more {}",
+                    more.len(),
+                    plural(more.len() as u64, "finding", "findings")
+                ),
+                false,
+            );
         }
-        let more = rows.count();
-        if more > 0 {
-            let word = if more == 1 { "finding" } else { "findings" };
-            self.line(&format!("  {more} more {word}"), false);
+    }
+
+    fn finding(&mut self, finding: &Value) {
+        let name = label(finding);
+        match finding["kind"].as_str() {
+            Some("key") => self.line(&format!("  {name}"), false),
+            Some("certificate") => {
+                let end = finding["not_after"]
+                    .as_str()
+                    .and_then(|date| date.split_once('T'));
+                match end {
+                    Some((day, _)) => self.line(&format!("  {name} | ends {day}"), false),
+                    None => self.line(&format!("  {name} | end date unknown"), false),
+                }
+            }
+            _ => return self.uses(finding, &name),
         }
+        self.place(&finding["occurrences"][0]);
     }
 
     fn uses(&mut self, finding: &Value, name: &str) {
@@ -159,9 +212,18 @@ impl Report {
             _ => "evidence unknown",
         };
         let count = finding["seen"].as_u64().unwrap_or_default();
-        let word = if count == 1 { "place" } else { "places" };
+        let word = plural(count, "place", "places");
         self.line(&format!("  {name} | {evidence} | {count} {word}"), false);
         self.place(first);
+    }
+
+    fn not_shipped(&mut self, finding: &Value) {
+        let count = missing_places(finding);
+        let word = plural(count, "place", "places");
+        self.line(&format!("  {} | {count} {word}", label(finding)), false);
+        if let Some(place) = places(finding).find(|place| place["ships"] == "not-found") {
+            self.place(place);
+        }
     }
 
     fn place(&mut self, place: &Value) {
@@ -178,36 +240,188 @@ impl Report {
     }
 
     fn line(&mut self, text: &str, heading: bool) {
-        let mut line = String::new();
-        // ASCII escapes give each visible column the same width on any terminal.
-        for letter in printable(&text.replace('\\', "\\\\")).chars() {
-            if letter.is_ascii() {
-                line.push(letter);
-            } else {
-                line.extend(letter.escape_unicode());
-            }
-        }
+        let line = ascii(text);
         if heading && self.colour {
             self.out.push_str("\x1b[1;36m");
         }
-        if line.len() <= COLUMNS {
-            self.out.push_str(&line);
-        } else {
-            // Keep the start and end, so a long path leaves room for the reason.
-            let digits = line.len().ilog10() as usize + 1;
-            let kept = COLUMNS - "... ( chars omitted) ...".len() - digits;
-            let head = kept.div_ceil(2);
-            let tail = line.len() - (kept - head);
-            self.out.push_str(&format!(
-                "{}... ({} chars omitted) ...{}",
-                &line[..head],
-                line.len() - kept,
-                &line[tail..]
-            ));
-        }
+        self.out.push_str(&middle(&line, COLUMNS));
         if heading && self.colour {
             self.out.push_str("\x1b[0m");
         }
         self.out.push('\n');
     }
+
+    fn coverage(&mut self, prefix: &str, reason: &str) {
+        let reason = ascii(reason);
+        if reason.len() <= MAX_REASON_WIDTH {
+            self.wrap(prefix, &reason);
+        } else {
+            let kept = MAX_REASON_WIDTH - omission_width(reason.len());
+            self.wrap(
+                prefix,
+                &format!(
+                    "{} ... ({} chars omitted)",
+                    &reason[..kept],
+                    reason.len() - kept
+                ),
+            );
+        }
+    }
+
+    fn wrap(&mut self, prefix: &str, mut rest: &str) {
+        let width = COLUMNS - prefix.len();
+        self.out.push_str(prefix);
+        while rest.len() > width {
+            let end = rest[..=width]
+                .rfind(' ')
+                .filter(|end| *end > 0)
+                .unwrap_or(width);
+            self.out.push_str(rest[..end].trim_end());
+            self.out.push('\n');
+            self.out.extend(std::iter::repeat_n(' ', prefix.len()));
+            rest = rest[end..].trim_start_matches(' ');
+        }
+        self.out.push_str(rest);
+        self.out.push('\n');
+    }
+}
+
+fn plural(count: u64, one: &'static str, many: &'static str) -> &'static str {
+    if count == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+fn places(finding: &Value) -> impl Iterator<Item = &Value> {
+    finding["occurrences"].as_array().into_iter().flatten()
+}
+
+fn missing_places(finding: &Value) -> u64 {
+    finding["ships"]["not-found"].as_u64().unwrap_or_default()
+}
+
+fn name(finding: &Value) -> &str {
+    finding["name"].as_str().unwrap_or("unknown")
+}
+
+fn label(finding: &Value) -> Cow<'_, str> {
+    let name = name(finding);
+    if finding["kind"] == "protocol" {
+        let versions: Vec<_> = finding["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !versions.is_empty() {
+            return format!("{name} ({})", versions.join(", ")).into();
+        }
+    }
+    name.into()
+}
+
+fn order(finding: &Value) -> (bool, bool, &str) {
+    let direct = places(finding).any(|place| {
+        matches!(
+            place["evidence"].as_str(),
+            Some("own-call" | "dependency-call" | "config")
+        )
+    });
+    let name = name(finding);
+    let mut words = name.split('-');
+    let algorithm = words.next().unwrap_or_default();
+    let bits = finding["parameter"]
+        .as_str()
+        .or_else(|| name.rsplit_once('-').map(|(_, last)| last));
+    let small_key = matches!(algorithm, "RSA" | "DSA" | "RSAES" | "RSASSA")
+        && bits
+            .and_then(|bits| bits.parse::<u32>().ok())
+            .is_some_and(|bits| bits < 2048);
+    let focus = matches!(name, "MD2" | "MD4" | "MD5" | "SHA-1")
+        || matches!(algorithm, "DES" | "3DES" | "RC2" | "RC4")
+        || finding["mode"]
+            .as_str()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("ecb"))
+        || words.any(|word| word == "ECB")
+        || small_key;
+    (!direct, !focus, name)
+}
+
+/// ASCII escapes give each visible column the same width on any terminal.
+fn ascii(text: &str) -> String {
+    let mut out = String::new();
+    for letter in terminal_name(text).chars() {
+        if letter.is_ascii() {
+            out.push(letter);
+        } else {
+            out.extend(letter.escape_unicode());
+        }
+    }
+    out
+}
+
+fn omission_width(width: usize) -> usize {
+    OMISSION.len() + width.ilog10() as usize + 1
+}
+
+fn middle(line: &str, width: usize) -> Cow<'_, str> {
+    if line.len() <= width {
+        return line.into();
+    }
+    let kept = width - omission_width(line.len());
+    let head = kept.div_ceil(2);
+    let tail = line.len() - (kept - head);
+    format!(
+        "{}... ({} chars omitted) ...{}",
+        &line[..head],
+        line.len() - kept,
+        &line[tail..]
+    )
+    .into()
+}
+
+/// The detector still has the path and reason separately at this point.
+pub(crate) fn coverage_path<'a>(path: &'a str, prefix: &str, reason: &str) -> Cow<'a, str> {
+    let room = MAX_REASON_WIDTH
+        .saturating_sub(prefix.len() + 2 + reason.chars().map(columns).sum::<usize>());
+    let width = path.chars().map(columns).sum::<usize>();
+    if width <= room {
+        return path.into();
+    }
+    let Some(kept) = room.checked_sub(omission_width(width)) else {
+        return "".into();
+    };
+    let head_room = kept.div_ceil(2);
+    let (head, front) = edge(path.chars(), head_room);
+    let (tail, back) = edge(path.chars().rev(), kept - head_room);
+    format!(
+        "{}... ({} chars omitted) ...{}",
+        &path[..head],
+        width - front - back,
+        &path[path.len() - tail..]
+    )
+    .into()
+}
+
+fn columns(letter: char) -> usize {
+    match letter {
+        '\\' => 2,
+        ' '..='~' => 1,
+        _ => letter.escape_unicode().count(),
+    }
+}
+
+fn edge(letters: impl Iterator<Item = char>, room: usize) -> (usize, usize) {
+    let (mut bytes, mut width) = (0, 0);
+    for letter in letters {
+        let columns = columns(letter);
+        if width + columns > room {
+            break;
+        }
+        bytes += letter.len_utf8();
+        width += columns;
+    }
+    (bytes, width)
 }

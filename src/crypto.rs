@@ -310,6 +310,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
+    short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
     /// The same for C#.
@@ -404,6 +405,14 @@ impl Cryptography {
     pub fn naming_all(self) -> Self {
         Self {
             names_all: true,
+            ..self
+        }
+    }
+
+    /// Save room for the reason when coverage is written as terminal text.
+    pub fn shortening_coverage_paths(self) -> Self {
+        Self {
+            short_coverage_paths: true,
             ..self
         }
     }
@@ -558,10 +567,24 @@ fn add(reasons: &mut Reasons, path: &str, reason: &str) {
     entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
 }
 
-fn lines(reasons: &Reasons) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| match count {
-        1 => format!("{first}: {reason}"),
-        _ => format!("{count} times, such as in {first}: {reason}"),
+fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
+    let lines = reasons.iter().map(|(reason, (count, first))| {
+        let prefix = if *count == 1 {
+            String::new()
+        } else {
+            format!("{count} times, such as in ")
+        };
+        if short_paths {
+            let path = crate::text::coverage_path(first, &prefix, reason);
+            if path.is_empty() {
+                return match count {
+                    1 => reason.clone(),
+                    _ => format!("{count} times: {reason}"),
+                };
+            }
+            return format!("{prefix}{path}: {reason}");
+        }
+        format!("{prefix}{first}: {reason}")
     });
     lines.collect()
 }
@@ -617,6 +640,7 @@ impl Detector for Cryptography {
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
+            short_coverage_paths: self.short_coverage_paths,
             ..Self::default()
         };
     }
@@ -778,7 +802,7 @@ impl Detector for Cryptography {
                 self.missed(&launcher, LAUNCHES);
             }
         }
-        let parts = lines(&self.unread);
+        let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
                 State::Covered,
@@ -788,7 +812,7 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
-        let notes = lines(&self.notes).join(". ");
+        let notes = lines(&self.notes, self.short_coverage_paths).join(". ");
         let reason = reason.or((!notes.is_empty()).then_some(notes));
         let named = match self.names_all {
             true => MAX_SEEN,
