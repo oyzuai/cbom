@@ -934,20 +934,54 @@ impl Found {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize)]
 struct Found {
     algorithm: Algorithm,
-    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
-    #[serde(deserialize_with = "crate::wire::maybe_label")]
     padding: Option<&'static str>,
-    #[serde(deserialize_with = "crate::wire::maybe_label")]
     version: Option<&'static str>,
     symbol: String,
     token: u32,
     /// Nothing shows that it is used.
     is_present: bool,
     checks: Checks,
+}
+
+impl<'de> serde::Deserialize<'de> for Found {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<Label>,
+            padding: Option<Label>,
+            version: Option<Label>,
+            symbol: String,
+            token: u32,
+            is_present: bool,
+            checks: Checks,
+        }
+        let Saved {
+            algorithm,
+            function,
+            padding,
+            version,
+            symbol,
+            token,
+            is_present,
+            checks,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            padding: padding.map(|one| one.0),
+            version: version.map(|one| one.0),
+            symbol,
+            token,
+            is_present,
+            checks,
+        })
+    }
 }
 
 struct Reader<'a> {

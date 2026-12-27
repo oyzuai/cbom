@@ -18,12 +18,6 @@ impl<'de> Deserialize<'de> for Label {
     }
 }
 
-pub(crate) fn maybe_label<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<&'static str>, D::Error> {
-    Ok(Option::<Label>::deserialize(deserializer)?.map(|label| label.0))
-}
-
 pub(crate) fn labels<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<&'static str>, D::Error> {

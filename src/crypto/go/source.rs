@@ -155,15 +155,41 @@ impl Later {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize)]
 struct Pending {
     algorithm: Algorithm,
-    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
     checks: Checks,
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for Pending {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<crate::wire::Label>,
+            checks: Checks,
+            place: Occurrence,
+            is_main: bool,
+        }
+        let Saved {
+            algorithm,
+            function,
+            checks,
+            place,
+            is_main,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            checks,
+            place,
+            is_main,
+        })
+    }
 }
 
 fn folder(path: &str) -> &str {

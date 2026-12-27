@@ -310,14 +310,40 @@ impl Later {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize)]
 struct Waiting {
     language: Language,
     what: What,
     name: String,
-    #[serde(deserialize_with = "crate::wire::maybe_label")]
     function: Option<&'static str>,
     place: Occurrence,
+}
+
+impl<'de> serde::Deserialize<'de> for Waiting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            language: Language,
+            what: What,
+            name: String,
+            function: Option<crate::wire::Label>,
+            place: Occurrence,
+        }
+        let Saved {
+            language,
+            what,
+            name,
+            function,
+            place,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            language,
+            what,
+            name,
+            function: function.map(|one| one.0),
+            place,
+        })
+    }
 }
 
 mod strange_paths {

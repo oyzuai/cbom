@@ -157,3 +157,25 @@ fn a_shared_layer_uses_the_current_images_locations() {
         serde_json::to_vec(&without_reuse(&scan(&second, None).stdout)).unwrap()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_writable_by_other_users_is_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/image.tar.zst");
+    let folder = scratch.0.join("shared");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o770)).unwrap();
+    let old = scan(&path, None);
+    let kept = scan(&path, Some(&folder));
+    assert_eq!(old.stdout, kept.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&kept.stderr)
+            .matches("ignoring --kept")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+}

@@ -1262,14 +1262,18 @@ impl LayerJob {
             detector.context(),
         );
         let cached = cache
-            .read::<layers::Snapshot>(&key, path)
-            .and_then(|layer| {
+            .read::<layers::Snapshot>(&key, path, &self.held)
+            .and_then(|(layer, file)| {
                 catch_unwind(AssertUnwindSafe(|| layer.open(&self.links)))
                     .ok()
                     .flatten()
+                    .map(|layer| (layer, file))
             });
-        if let Some(layer) = cached {
+        if let Some((layer, file)) = cached {
             self.charge(&layer);
+            if !self.retry.load(Ordering::Relaxed) {
+                kept::used(&file);
+            }
             return layer;
         }
         detector.prepare_cache();

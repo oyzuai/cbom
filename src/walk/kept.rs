@@ -1,12 +1,12 @@
 //! Trusted-user storage for finished layer reads, before artifact-wide analysis.
 
-use super::Limits;
+use super::{layers::Held, Limits};
 use crate::{contents, wire, WALKER};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, FileTimes, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::SystemTime,
@@ -37,6 +37,7 @@ pub(super) struct Key {
     depth: usize,
     path_bytes: usize,
     context: serde_json::Value,
+    scope: String,
 }
 
 impl Kept {
@@ -94,6 +95,7 @@ impl Kept {
             depth,
             path_bytes: path.len(),
             context,
+            scope: scope(path),
         }
     }
 
@@ -133,7 +135,12 @@ impl Kept {
         Some(())
     }
 
-    pub(super) fn read<T: DeserializeOwned>(&self, key: &Key, prefix: &str) -> Option<T> {
+    pub(super) fn read<T: DeserializeOwned>(
+        &self,
+        key: &Key,
+        prefix: &str,
+        held: &Held,
+    ) -> Option<(T, File)> {
         let path = self.entry(key)?;
         self.plain(&path.symlink_metadata().ok()?)?;
         let mut open = OpenOptions::new();
@@ -149,6 +156,7 @@ impl Kept {
         if meta.len() > MAX_ENTRY || meta.len() <= DIGEST as u64 {
             return None;
         }
+        let _room = held.reserve(meta.len() + 1)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(meta.len() as usize + 1).ok()?;
         (&mut file)
@@ -168,8 +176,7 @@ impl Kept {
             return None;
         }
         let layer = wire::within(prefix, || serde_json::from_str(layer.get())).ok()?;
-        let _ = file.set_times(FileTimes::new().set_modified(SystemTime::now()));
-        Some(layer)
+        Some((layer, file))
     }
 
     pub(super) fn write(&self, key: &Key, prefix: &str, layer: &impl Serialize) -> Option<()> {
@@ -177,10 +184,6 @@ impl Kept {
         if let Ok(meta) = path.symlink_metadata() {
             self.plain(&meta)?;
         }
-        let mut body = Bounded(Vec::new());
-        wire::within(prefix, || serde_json::to_writer(&mut body, &(key, layer))).ok()?;
-        let Bounded(body) = body;
-        let digest = Sha256::digest(&body);
         let suffix = TEMP.fetch_add(1, Ordering::Relaxed);
         let temp = self
             .folder
@@ -193,7 +196,21 @@ impl Kept {
             open.mode(0o600);
         }
         let mut file = open.open(&temp).ok()?;
-        let written = file.write_all(&digest).and_then(|()| file.write_all(&body));
+        let written = (|| -> io::Result<()> {
+            file.write_all(&[0; DIGEST])?;
+            let mut body = Bounded {
+                stream: BufWriter::new(&mut file),
+                digest: Sha256::new(),
+                bytes: DIGEST as u64,
+            };
+            wire::within(prefix, || serde_json::to_writer(&mut body, &(key, layer)))
+                .map_err(io::Error::other)?;
+            body.flush()?;
+            let Bounded { digest, stream, .. } = body;
+            drop(stream);
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&digest.finalize())
+        })();
         drop(file);
         let wrote = written.and_then(|()| fs::rename(&temp, path));
         if wrote.is_err() {
@@ -203,25 +220,42 @@ impl Kept {
     }
 }
 
-struct Bounded(Vec<u8>);
+pub(super) fn used(file: &File) {
+    let _ = file.set_times(FileTimes::new().set_modified(SystemTime::now()));
+}
 
-impl Write for Bounded {
+fn scope(path: &str) -> String {
+    // Readers see the archive's suffix and layout as well as the layer bytes.
+    let shape = path.split_once("!/").and_then(|(root, rest)| {
+        let (stem, suffix) = root.split_once(".tar")?;
+        let is_tar = matches!(suffix, "" | ".gz" | ".zst" | ".xz" | ".bz2" | ".lz4");
+        let plain = stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+        (is_tar && plain).then(|| format!(".tar{suffix}!/{rest}"))
+    });
+    contents::sha256(shape.as_deref().unwrap_or(path).as_bytes())
+}
+
+struct Bounded<W> {
+    stream: W,
+    digest: Sha256,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Bounded<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self
-            .0
-            .len()
-            .saturating_add(bytes.len())
-            .saturating_add(DIGEST) as u64
-            > MAX_ENTRY
-        {
+        if self.bytes.saturating_add(bytes.len() as u64) > MAX_ENTRY {
             return Err(io::Error::other("layer entry is too large"));
         }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+        let written = self.stream.write(bytes)?;
+        self.digest.update(&bytes[..written]);
+        self.bytes += written as u64;
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        self.stream.flush()
     }
 }
 
