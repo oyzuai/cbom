@@ -10,7 +10,7 @@ use super::{
     checks, cipher,
     commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    derives, implements, numbers,
+    derives, implements, numbers, password_work,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -1247,6 +1247,7 @@ struct Given {
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
+    iterations: Option<usize>,
 }
 
 /// Goes through some code in the order that it runs.
@@ -2670,6 +2671,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let before = self.at;
             // `size: 2048`
             if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
+                if self
+                    .code
+                    .name(self.at)
+                    .is_some_and(|word| self.all.words.text(word) == "iterations")
+                {
+                    given.iterations = Some(given.values.len());
+                }
                 self.at += 2;
                 given.is_named = true;
             }
@@ -3515,7 +3523,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let text = given.values.iter().rev().find_map(|value| value.text);
             let text = text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
-            reader.member(&member, number, bits, text.as_deref());
+            let iterations = given.iterations.or_else(|| {
+                (!given.is_named).then_some(
+                    if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
+                        2
+                    } else {
+                        3
+                    },
+                )
+            });
+            let iterations = iterations
+                .and_then(|at| given.values.get(at))
+                .filter(|value| !value.is_choice)
+                .and_then(|value| value.number);
+            let work = password_work(&member, iterations, None);
+            reader.member(&member, number, bits, text.as_deref(), work);
         }
         given_back(overload.gives)
     }

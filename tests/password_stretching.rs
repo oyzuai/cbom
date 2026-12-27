@@ -169,3 +169,34 @@ fn java_reads_iterations_at_the_secret_factory_use() {
     assert_eq!(clean["detectors"][0]["state"], "covered");
     assert_eq!(clean["findings"]["cryptography"], json!([]));
 }
+
+#[test]
+fn csharp_distinguishes_explicit_runtime_and_default_iterations() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/stretch-csharp-source.zip"),
+        "stretch-csharp-source.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let work: Vec<_> = occurrences(&answer, "PBKDF2-SHA-1")
+        .iter()
+        .filter_map(|place| place.get("password_stretching"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        work,
+        [
+            json!({"iterations": 10000}),
+            json!({"iterations": "chosen when it runs"}),
+            json!({"iterations": "default applies"}),
+        ]
+    );
+    let clean = walk::bytes(
+        include_bytes!("corpus/built/stretch-csharp-clean-source.zip"),
+        "stretch-csharp-clean-source.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    assert_eq!(clean["detectors"][0]["state"], "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}

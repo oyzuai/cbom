@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – |
+| C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – |
 | Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
 | Java | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – |
 | Node.js | Source with PBKDF2 iterations and scrypt and Argon2 options | Yes | – | 1 of 1 | – | – | 3 of 3 | – | – | – |

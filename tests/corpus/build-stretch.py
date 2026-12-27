@@ -73,3 +73,17 @@ class Derive {
 """
 archive("stretch-java-source", {"Derive.java": JAVA})
 archive("stretch-java-clean-source", {"Derive.java": JAVA_CLEAN})
+
+CSHARP = """\
+using System.Security.Cryptography;
+
+class Derive {
+    public static void Keys(string word, byte[] material, int configured) {
+        var a = new Rfc2898DeriveBytes(word, material, 10_000);
+        var b = new Rfc2898DeriveBytes(word, material, configured);
+        var c = new Rfc2898DeriveBytes(word, material);
+    }
+}
+"""
+archive("stretch-csharp-source", {"Derive.cs": CSHARP})
+archive("stretch-csharp-clean-source", {"Derive.cs": "class Derive { int Count() { return 10000; } }\n"})

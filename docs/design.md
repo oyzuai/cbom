@@ -119,7 +119,11 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher. The addresses that it connects to are followed through all of the
-  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  assembly (`crypto/dotnet/addresses.rs`). The instruction reader uses the call
+  stack to read PBKDF2 iteration arguments. The C# reader uses the resolved
+  overload and the argument expression. A legacy two-argument constructor uses
+  the default, which is only numbered for a documented .NET target.
+  Only `https:` in an address says that
   `HttpClient` uses TLS. Algorithms that a type does itself are told by its numbers
   (`crypto/dotnet/numbers.rs`), and HKDF and its like as in Java
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put

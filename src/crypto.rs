@@ -143,6 +143,7 @@ enum WorkValue {
     Number(u64),
     AtRuntime,
     Default,
+    DocumentedDefault(u64, &'static str),
 }
 
 impl WorkValue {
@@ -157,6 +158,7 @@ impl WorkValue {
             Self::Number(number) => json!(number),
             Self::AtRuntime => json!("chosen when it runs"),
             Self::Default => json!("default applies"),
+            Self::DocumentedDefault(number, manual) => json!({"default": number, "source": manual}),
         }
     }
 }

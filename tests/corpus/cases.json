@@ -10,6 +10,9 @@
       {"name": "PBKDF2", "kind": "password", "evidence": "source"},
       {"name": "HMAC-SHA-256", "kind": "digest", "evidence": "source"}
     ],
+    "stretch-csharp-source": [
+      {"name": "PBKDF2-SHA-1", "kind": "password", "evidence": "source"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3470,6 +3473,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-csharp-source.zip",
+      "stack": "C#",
+      "shape": "Source with PBKDF2 constructors",
+      "planted": ["stretch-csharp-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-csharp-clean-source.zip",
+      "stack": "C#",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-java-source.zip",
       "stack": "Java",
