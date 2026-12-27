@@ -55,15 +55,16 @@ fn ambiguous(name: &str) -> bool {
     matches!(name, "Falcon" | "HSS" | "LMS")
 }
 
-pub(super) fn in_signature_context(shown: &str) -> bool {
+fn in_signature_context(shown: &str) -> bool {
     shown.split(['.', '/', ':']).any(|part| {
         let part = low(part);
         part.contains("signature")
             || part.contains("signing")
+            || part == "signer"
             || part.starts_with("sigalg")
             || matches!(
                 part.as_str(),
-                "key" | "keys" | "keyalg" | "keytype" | "keyalgorithm"
+                "key" | "keys" | "keyalg" | "keytype" | "keyalgorithm" | "keyspec" | "kty"
             )
             || part.starts_with("publickey")
             || part.starts_with("privatekey")
@@ -85,19 +86,25 @@ fn has_prefix(value: &str, head: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(head))
 }
 
+fn bare_parameter(value: &str) -> bool {
+    ["sha2-", "sha2_", "shake-", "shake_", "haraka-", "haraka_"]
+        .iter()
+        .any(|prefix| has_prefix(value, prefix))
+}
+
 /// A scalar with an unambiguous algorithm prefix needs interpretation even
 /// when its setting does not describe its purpose.
-pub(super) fn mentions(value: &str) -> bool {
-    prefixed(value).is_some_and(|(name, rest)| !ambiguous(name) || is_parameter(name, rest))
+pub(super) fn mentions(value: &str, context: impl FnOnce() -> String) -> bool {
+    if let Some((name, rest)) = prefixed(value) {
+        return !ambiguous(name) || is_parameter(name, rest) || in_signature_context(&context());
+    }
+    bare_parameter(value) && lookup(value, &context()).is_some()
 }
 
 pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> {
     let (name, rest) = prefixed(value).or_else(|| {
         // Bouncy Castle also spells these parameters without the family name.
-        if !["sha2-", "sha2_", "shake-", "shake_", "haraka-", "haraka_"]
-            .iter()
-            .any(|prefix| has_prefix(value, prefix))
-        {
+        if !bare_parameter(value) {
             return None;
         }
         let shown = low(shown);
@@ -114,19 +121,19 @@ pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> 
     }
     let complete = !value.ends_with(['-', '_', ' ']);
     Some(if rest.is_empty() && complete {
-        Ok(algorithm(name, None))
+        Ok(algorithm(name, name, None))
     } else {
         named_parameter(name, rest).ok_or(())
     })
 }
 
-fn algorithm(name: &'static str, parameter: Option<&'static str>) -> Algorithm {
-    let family = match name {
+fn algorithm(kind: &'static str, name: &'static str, parameter: Option<&'static str>) -> Algorithm {
+    let family = match kind {
         "HashSLH-DSA" => Some(SLH),
         "XMSSMT" => Some("XMSS"),
         "HSS" => Some("LMS"),
         SPHINCS | "FN-DSA" => None,
-        _ => Some(name),
+        _ => Some(kind),
     };
     Algorithm {
         name,
@@ -139,7 +146,15 @@ fn algorithm(name: &'static str, parameter: Option<&'static str>) -> Algorithm {
 
 // Match case-insensitively and let hyphens and underscores mark the same
 // boundary. XMSSMT's slash has a meaning and must stay in place.
-fn parameter(value: &str, choices: &[&'static str]) -> Option<&'static str> {
+type Parameter = (&'static str, &'static str);
+
+macro_rules! parameters {
+    ($family:literal; $($set:literal),+ $(,)?) => {
+        &[$((concat!($family, "-", $set), $set)),+]
+    };
+}
+
+fn matches_parameter(value: &str, name: &str) -> bool {
     let normal = |b: u8| {
         if b == b'_' {
             b'-'
@@ -147,13 +162,18 @@ fn parameter(value: &str, choices: &[&'static str]) -> Option<&'static str> {
             b.to_ascii_lowercase()
         }
     };
-    choices.iter().copied().find(|name| {
-        name.len() == value.len() && name.bytes().map(normal).eq(value.bytes().map(normal))
-    })
+    name.len() == value.len() && name.bytes().map(normal).eq(value.bytes().map(normal))
+}
+
+fn parameter(value: &str, choices: &[Parameter]) -> Option<Parameter> {
+    choices
+        .iter()
+        .copied()
+        .find(|&(_, set)| matches_parameter(value, set))
 }
 
 fn named_parameter(name: &'static str, value: &str) -> Option<Algorithm> {
-    const SLH_SETS: &[&str] = &[
+    const SLH_SETS: &[Parameter] = parameters!["SLH-DSA";
         "SHA2-128s",
         "SHA2-128f",
         "SHA2-192s",
@@ -167,37 +187,44 @@ fn named_parameter(name: &'static str, value: &str) -> Option<Algorithm> {
         "SHAKE-256s",
         "SHAKE-256f",
     ];
-    let set = match name {
+    const PREHASH_SETS: &[Parameter] = parameters!["HashSLH-DSA";
+        "SHA2-128s", "SHA2-128f", "SHA2-192s", "SHA2-192f", "SHA2-256s", "SHA2-256f",
+        "SHAKE-128s", "SHAKE-128f", "SHAKE-192s", "SHAKE-192f", "SHAKE-256s", "SHAKE-256f",
+    ];
+    let (full, set) = match name {
         SLH | "HashSLH-DSA" => {
             if value.len() > 40 {
                 return None;
             }
-            let prehash_value = value.to_ascii_uppercase().replace('_', "-");
-            if let Some((base, digest)) = prehash_value.split_once("-WITH-") {
-                let base = parameter(base, SLH_SETS)?;
-                let prehash = match (base.starts_with("SHA2"), base.contains("128")) {
+            let normalized = value.to_ascii_uppercase().replace('_', "-");
+            if let Some((base, digest)) = normalized.split_once("-WITH-") {
+                let (full, set) = parameter(base, PREHASH_SETS)?;
+                let prehash = match (set.starts_with("SHA2"), set.contains("128")) {
                     (true, true) => "SHA256",
                     (true, false) => "SHA512",
                     (false, true) => "SHAKE128",
                     (false, false) => "SHAKE256",
                 };
-                return (digest == prehash).then(|| algorithm("HashSLH-DSA", Some(base)));
+                return (digest == prehash).then(|| algorithm("HashSLH-DSA", full, Some(set)));
             }
-            parameter(value, SLH_SETS)?
+            parameter(value, if name == SLH { SLH_SETS } else { PREHASH_SETS })?
         }
         SPHINCS => sphincs(value)?,
         "XMSS" => parameter(value, XMSS)?,
         "XMSSMT" => parameter(value, XMSSMT)?,
         "LMS" => parameter(value, LMS)?,
-        "HSS" if value.eq_ignore_ascii_case("LMS") => return Some(algorithm("HSS", None)),
-        "Falcon" => parameter(value, &["512", "1024", "padded-512", "padded-1024"])?,
-        "FN-DSA" => parameter(value, &["512", "1024"])?,
+        "HSS" if value.eq_ignore_ascii_case("LMS") => return Some(algorithm("HSS", "HSS", None)),
+        "Falcon" => parameter(
+            value,
+            parameters!["Falcon"; "512", "1024", "padded-512", "padded-1024"],
+        )?,
+        "FN-DSA" => parameter(value, parameters!["FN-DSA"; "512", "1024"])?,
         _ => return None,
     };
-    Some(algorithm(name, Some(set)))
+    Some(algorithm(name, full, Some(set)))
 }
 
-const XMSS: &[&str] = &[
+const XMSS: &[Parameter] = parameters!["XMSS";
     "SHA2_10_256",
     "SHA2_16_256",
     "SHA2_20_256",
@@ -221,7 +248,7 @@ const XMSS: &[&str] = &[
     "SHAKE256_20_256",
 ];
 
-const XMSSMT: &[&str] = &[
+const XMSSMT: &[Parameter] = parameters!["XMSSMT";
     "SHA2_20/2_256",
     "SHA2_20/4_256",
     "SHA2_40/2_256",
@@ -254,9 +281,33 @@ const XMSSMT: &[&str] = &[
     "SHAKE_60/3_512",
     "SHAKE_60/6_512",
     "SHAKE_60/12_512",
+    "SHA2_20/2_192",
+    "SHA2_20/4_192",
+    "SHA2_40/2_192",
+    "SHA2_40/4_192",
+    "SHA2_40/8_192",
+    "SHA2_60/3_192",
+    "SHA2_60/6_192",
+    "SHA2_60/12_192",
+    "SHAKE256_20/2_256",
+    "SHAKE256_20/4_256",
+    "SHAKE256_40/2_256",
+    "SHAKE256_40/4_256",
+    "SHAKE256_40/8_256",
+    "SHAKE256_60/3_256",
+    "SHAKE256_60/6_256",
+    "SHAKE256_60/12_256",
+    "SHAKE256_20/2_192",
+    "SHAKE256_20/4_192",
+    "SHAKE256_40/2_192",
+    "SHAKE256_40/4_192",
+    "SHAKE256_40/8_192",
+    "SHAKE256_60/3_192",
+    "SHAKE256_60/6_192",
+    "SHAKE256_60/12_192",
 ];
 
-const LMS: &[&str] = &[
+const LMS: &[Parameter] = parameters!["LMS";
     "SHA256_M32_H5",
     "SHA256_M32_H10",
     "SHA256_M32_H15",
@@ -312,7 +363,7 @@ const LMS: &[&str] = &[
     "SHA256_H20_W8_H20_W8",
 ];
 
-const SPHINCS_SETS: &[&str] = &[
+const SPHINCS_SETS: &[Parameter] = parameters!["SPHINCS+";
     "SHA2-128s-simple",
     "SHA2-128s-robust",
     "SHA2-128f-simple",
@@ -351,12 +402,41 @@ const SPHINCS_SETS: &[&str] = &[
     "Haraka-256f-robust",
 ];
 
-fn sphincs(value: &str) -> Option<&'static str> {
+fn sphincs(value: &str) -> Option<Parameter> {
     parameter(value, SPHINCS_SETS).or_else(|| {
         // Provider parameter names may omit the default simple variant.
-        SPHINCS_SETS.iter().copied().find(|name| {
-            name.strip_suffix("-simple")
-                .is_some_and(|base| parameter(value, &[base]).is_some())
+        SPHINCS_SETS.iter().copied().find(|&(_, set)| {
+            set.strip_suffix("-simple")
+                .is_some_and(|base| matches_parameter(value, base))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lookup;
+
+    #[test]
+    fn settings_keep_the_canonical_algorithm_identity() {
+        for (alias, full, family, set) in [
+            (
+                "slh_dsa_shake_128s",
+                "SLH-DSA-SHAKE-128s",
+                "SLH-DSA",
+                "SHAKE-128s",
+            ),
+            (
+                "xmss^mt-SHA2_20/4_256",
+                "XMSSMT-SHA2_20/4_256",
+                "XMSS",
+                "SHA2_20/4_256",
+            ),
+            ("falcon-512", "Falcon-512", "Falcon", "512"),
+        ] {
+            let found = lookup(alias, "a").unwrap().unwrap();
+            assert_eq!(found.name, full);
+            assert_eq!(found.family, Some(family));
+            assert_eq!(found.parameter, Some(set));
+        }
+    }
 }

@@ -238,7 +238,9 @@ fn newer_signature_names_need_full_names_or_signature_context() {
         ),
         ("XMSS-SHA2_10_256", "XMSS-SHA2_10_256"),
         ("xmssmt-shake_60/12_512", "XMSSMT-SHAKE_60/12_512"),
+        ("xmssmt-shake256_40/8_192", "XMSSMT-SHAKE256_40/8_192"),
         ("LMS_SHA256_M32_H10", "LMS-SHA256_M32_H10"),
+        ("lms-shake-m24-h25", "LMS-SHAKE_M24_H25"),
         ("Falcon-512", "Falcon-512"),
         ("falcon-padded-1024", "Falcon-padded-1024"),
         ("fn_dsa", "FN-DSA"),
@@ -250,6 +252,12 @@ fn newer_signature_names_need_full_names_or_signature_context() {
             &[],
         );
     }
+    setting_result(
+        "providers.yaml",
+        "slh_dsa:\n  parameter_set: SHAKE_128S\nsphincsplus:\n  variant: sha2-192f\n",
+        &["SLH-DSA-SHAKE-128s", "SPHINCS+-SHA2-192f-simple"],
+        &[],
+    );
     for name in ["LMS", "HSS", "Falcon"] {
         setting_result(
             "ordinary.properties",

@@ -381,7 +381,7 @@ impl Reader<'_, '_> {
                         | "curves"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
-        let signature = !list && super::signature_names::mentions(value);
+        let signature = !list && super::signature_names::mentions(value, || path.shown(name));
         if !purpose
             && !signature
             && (list
@@ -447,7 +447,7 @@ impl Reader<'_, '_> {
         let work = value.len().saturating_mul(16);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
             if generic
-                || super::signature_names::mentions(value)
+                || super::signature_names::mentions(value, || setting.shown.to_owned())
                 || names_any(setting.name)
                 || names_any(value)
             {
