@@ -1,6 +1,10 @@
 //! What a target begins with: the artifacts of the tests, and every file in them.
 
-use oyzu_cbom::{walk, Detector, File, Look, Outcome, State};
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    walk, Detector, File, Look, Outcome, State,
+};
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -132,6 +136,21 @@ pub fn write(folder: &Path) {
     for pattern in texts(&target["seeds"]) {
         for file in files.iter().filter(|file| is_like(file, &pattern)) {
             let bytes = fs::read(format!("{root}{file}")).unwrap();
+            if target["name"] == "compare" {
+                let name = file.rsplit('/').next().unwrap();
+                let mut reader = Cryptography::new([]).tracking_paths();
+                let mut answer =
+                    walk::bytes(&bytes, name, &mut [&mut reader], walk::Limits::default());
+                answer["read_paths"] = reader.read_paths();
+                let bill = cyclonedx::bill(&[Artifact {
+                    name,
+                    sha256: None,
+                    answer: &answer,
+                    is_source: false,
+                }]);
+                add(&[0], bill.to_string().as_bytes());
+                continue;
+            }
             let mut keep = Keep::default();
             walk::bytes(&bytes, file, &mut [&mut keep], walk::Limits::default());
             // It is there as a whole too, without the compression that is only ours.

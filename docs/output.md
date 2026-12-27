@@ -3,6 +3,43 @@
 oyzu-cbom writes CycloneDX 1.7 by default, and SARIF 2.1.0 with `--format sarif`. This page
 explains what it adds to them.
 
+## Comparing scans
+
+```sh
+oyzu-cbom scan --output old.cdx.json app-1.2.jar
+oyzu-cbom scan --output new.cdx.json app-1.3.jar
+oyzu-cbom diff old.cdx.json new.cdx.json --format markdown
+oyzu-cbom scan --baseline old.cdx.json --format sarif app-1.3.jar
+```
+
+`diff` defaults to text. It also writes JSON, Markdown or SARIF with `--format`.
+`scan --baseline` compares a fresh scan with an earlier oyzu-cbom CycloneDX file.
+It keeps the usual CycloneDX default and also accepts the comparison formats.
+
+A finding keeps its identity when the asset name, artifact, caller and symbol
+stay the same. Line numbers and artifact hashes are ignored. Versioned packages
+and scripts with build hashes in their names can still match. A second call or
+a call in another file can be a new place of the same finding.
+
+Diff reports gaps before changes. `Gone` requires a record that the new scan
+read the old location. A missing file or artifact is reported as `Not read this
+time`. A different scanner version, ambiguous paths, or a listing that only
+contains a sample of occurrences can leave changes uncertain. For older bills,
+coverage of a whole standalone file can prove that the file was read. A bill
+from another tool only supports asset-name matches, with unmatched names listed
+on each side. JSON puts these warnings in `warnings` and gives each reported
+place a `state` in `changes`.
+
+With a baseline, SARIF uses `baselineState` of `new`, `updated`, and `unchanged`
+for new findings, new places of known findings, and stayed places. SARIF from
+`diff` also uses `absent` for gone places. Uncertain comparisons have no
+`baselineState`. CycloneDX uses `oyzu-cbom:baseline-state` on each asset to link
+a state to its occurrence by `bom-ref`, and puts comparison warnings in metadata.
+
+Findings and incomplete comparisons leave the exit status at zero. An unreadable
+or invalid input document is an error. The reader accepts CycloneDX JSON files
+up to 32 MiB and also limits nesting, the number of JSON items and comparison work.
+
 ## How sure a finding is
 
 Each occurrence says how it was seen, first in its `additionalContext`:

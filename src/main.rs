@@ -1,4 +1,5 @@
 use oyzu_cbom::{
+    compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
     join, printable, sarif,
@@ -15,17 +16,32 @@ use std::{
 };
 
 struct Options {
+    diff: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
-    sarif: bool,
+    baseline: Option<PathBuf>,
+    format: Option<Format>,
     output: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy)]
+enum Format {
+    CycloneDx,
+    Sarif,
+    Text,
+    Json,
+    Markdown,
 }
 
 fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
+       {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
+
+Scan writes cyclonedx or sarif. With --baseline it can also write a comparison
+as text, json or markdown. Diff reads CycloneDX JSON and defaults to text.
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -39,15 +55,10 @@ ends with 0 then as well."
 
 /// `None` asks for the usage.
 fn options() -> Result<Option<Options>, String> {
-    let mut options = Options {
-        paths: Vec::new(),
-        source: None,
-        sarif: false,
-        output: None,
-    };
     let mut arguments = std::env::args_os().skip(1);
-    match arguments.next() {
-        Some(command) if command == "scan" => {}
+    let diff = match arguments.next() {
+        Some(command) if command == "scan" => false,
+        Some(command) if command == "diff" => true,
         Some(asks) if asks == "--help" || asks == "-h" => return Ok(None),
         Some(version) if version == "--version" => {
             println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
@@ -55,7 +66,15 @@ fn options() -> Result<Option<Options>, String> {
         }
         Some(other) => return Err(format!("{} is not a command", other.display())),
         None => return Err("say what to do".to_owned()),
-    }
+    };
+    let mut options = Options {
+        diff,
+        paths: Vec::new(),
+        source: None,
+        baseline: None,
+        format: None,
+        output: None,
+    };
     let mut only_paths = false;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -64,19 +83,28 @@ fn options() -> Result<Option<Options>, String> {
             Some("--help" | "-h") => return Ok(None),
             Some("--format") => {
                 let format = arguments.next();
-                options.sarif = match format.as_deref().and_then(|format| format.to_str()) {
-                    Some("cyclonedx") => false,
-                    Some("sarif") => true,
-                    _ => return Err("--format takes cyclonedx or sarif".to_owned()),
-                };
+                options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
+                    Some("cyclonedx") if !diff => Format::CycloneDx,
+                    Some("sarif") => Format::Sarif,
+                    Some("text") => Format::Text,
+                    Some("json") => Format::Json,
+                    Some("markdown") => Format::Markdown,
+                    _ => return Err("unknown output format".to_owned()),
+                });
             }
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
                 options.output = Some(file.into());
             }
-            Some("--source") => {
+            Some("--source") if !diff => {
                 let folder = arguments.next().ok_or("--source takes a folder")?;
                 options.source = Some(folder.into());
+            }
+            Some("--baseline") if !diff => {
+                let file = arguments
+                    .next()
+                    .ok_or("--baseline takes a CycloneDX file")?;
+                options.baseline = Some(file.into());
             }
             Some(unknown) if unknown.starts_with('-') => {
                 return Err(format!("{unknown} is not an option"));
@@ -84,8 +112,20 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
-    if options.paths.is_empty() && options.source.is_none() {
+    if diff && options.paths.len() != 2 {
+        return Err("diff takes two CycloneDX files, OLD and NEW".to_owned());
+    }
+    if !diff && options.paths.is_empty() && options.source.is_none() {
         return Err("name at least one artifact, or --source with a folder".to_owned());
+    }
+    if !diff
+        && options.baseline.is_none()
+        && matches!(
+            options.format,
+            Some(Format::Text | Format::Json | Format::Markdown)
+        )
+    {
+        return Err("this scan format requires --baseline".to_owned());
     }
     Ok(Some(options))
 }
@@ -117,6 +157,27 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<(), String> {
+    let read =
+        |path: &Path| compare::read(path).map_err(|error| format!("{}: {error}", path.display()));
+    if options.diff {
+        let old = read(&options.paths[0])?;
+        let new = read(&options.paths[1])?;
+        let report = compare::compare(&old, &new)?;
+        let out = match options.format.unwrap_or(Format::Text) {
+            Format::Sarif => json_bytes(&sarif::diff(&report))?,
+            Format::CycloneDx | Format::Json => json_bytes(&report.json())?,
+            Format::Text => report.text(false).into_bytes(),
+            Format::Markdown => report.text(true).into_bytes(),
+        };
+        return write(options, &out);
+    }
+    let baseline = options.baseline.as_deref().map(read).transpose()?;
+    if baseline
+        .as_ref()
+        .is_some_and(|bill| !compare::is_native(bill))
+    {
+        return Err("--baseline requires a CycloneDX scan written by oyzu-cbom".to_owned());
+    }
     // A file that breaks a detector is reported as not read, like any other.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -132,20 +193,58 @@ fn run(options: &Options) -> Result<(), String> {
             is_source: scanned.is_source,
         })
         .collect();
-    let out = if options.sarif {
-        let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-        sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
-    } else {
+    let format = options.format.unwrap_or(Format::CycloneDx);
+    let mut bill = if baseline.is_some() || matches!(format, Format::CycloneDx) {
         cyclonedx::bill(&artifacts)
+    } else {
+        Value::Null
     };
-    let mut text = serde_json::to_vec_pretty(&out).map_err(|error| error.to_string())?;
+    let report = baseline
+        .as_ref()
+        .map(|old| compare::compare(old, &bill))
+        .transpose()?;
+    if let Some(report) = &report {
+        for warning in &report.warnings {
+            eprintln!("Cannot fully compare: {}", printable(warning));
+        }
+        for scan in &scanned {
+            summary(&scan.name, &scan.answer);
+        }
+    }
+    let out = match format {
+        Format::CycloneDx => {
+            if let Some(report) = report {
+                report.annotate(&mut bill);
+            }
+            json_bytes(&bill)?
+        }
+        Format::Sarif => {
+            let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
+            let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
+            json_bytes(&sarif::log_with_baseline(&paths, report.as_ref()))?
+        }
+        Format::Json => json_bytes(&report.ok_or("this scan format requires --baseline")?.json())?,
+        Format::Text | Format::Markdown => report
+            .ok_or("this scan format requires --baseline")?
+            .text(matches!(format, Format::Markdown))
+            .into_bytes(),
+    };
+    write(options, &out)
+}
+
+fn json_bytes(out: &Value) -> Result<Vec<u8>, String> {
+    let mut text = serde_json::to_vec_pretty(out).map_err(|error| error.to_string())?;
     text.push(b'\n');
+    Ok(text)
+}
+
+fn write(options: &Options, text: &[u8]) -> Result<(), String> {
     match &options.output {
         Some(file) => {
             std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
         }
         None => io::stdout()
-            .write_all(&text)
+            .write_all(text)
             .map_err(|error| error.to_string()),
     }
 }
@@ -167,15 +266,24 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
+        let track = options.baseline.is_some() || !matches!(options.format, Some(Format::Sarif));
+        if track {
+            detector = detector.tracking_paths();
+        }
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        let mut answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        if track {
+            answer["read_paths"] = detector.read_paths();
+        }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
         }
-        summary(&name, &answer);
+        if options.baseline.is_none() {
+            summary(&name, &answer);
+        }
         scanned.push(Scanned {
             is_source,
             path: from_here(&path),

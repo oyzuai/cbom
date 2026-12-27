@@ -55,7 +55,7 @@ const MAX_NAME: usize = 1 << 10;
 
 /// The name of a function, class or file, to be kept with a place. Shortened
 /// before it is copied, since a program can use one long name everywhere.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 
@@ -310,6 +310,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
+    read_paths: Option<ReadPaths>,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
     /// The same for C#.
@@ -323,6 +324,54 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+}
+
+/// Path evidence for comparing scans. If it fills, no absence rests on this list.
+struct ReadPaths {
+    paths: BTreeMap<String, bool>,
+    left: usize,
+}
+
+impl ReadPaths {
+    fn new() -> Self {
+        Self {
+            paths: BTreeMap::new(),
+            left: 2 << 20,
+        }
+    }
+
+    fn mark(&mut self, path: &str, read: bool) {
+        if self.left == 0 {
+            return;
+        }
+        if let Some(previous) = self.paths.get_mut(path) {
+            *previous = false;
+            return;
+        }
+        let kept = name(path);
+        if kept != path {
+            self.left = 0;
+        } else {
+            let depth = kept.bytes().filter(|&byte| byte == b'/').count();
+            self.left = self
+                .left
+                .saturating_sub(kept.len() + 64 + depth * kept.len());
+            if self.left != 0 {
+                self.paths.insert(kept, read);
+            }
+        }
+    }
+
+    fn complete(&self, path: &str) -> bool {
+        let unread = |part: &str| self.paths.get(part) == Some(&false);
+        for (at, character) in path.char_indices() {
+            if character == '/' && (unread(&path[..at]) || unread(path[..at].trim_end_matches('!')))
+            {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// What a file is to this detector.
@@ -406,6 +455,25 @@ impl Cryptography {
             names_all: true,
             ..self
         }
+    }
+
+    pub fn tracking_paths(mut self) -> Self {
+        self.read_paths = Some(ReadPaths::new());
+        self
+    }
+
+    /// The detector has finished, including the readers that needed other files.
+    /// Null means that the path list could not be kept.
+    pub fn read_paths(&self) -> Value {
+        let Some(paths) = self.read_paths.as_ref().filter(|paths| paths.left > 0) else {
+            return Value::Null;
+        };
+        let read = paths
+            .paths
+            .iter()
+            .filter(|(path, read)| **read && paths.complete(path))
+            .map(|(path, _)| path);
+        json!(read.collect::<Vec<_>>())
     }
 
     fn found(
@@ -566,6 +634,15 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+        if let Some(paths) = &mut self.read_paths {
+            let file = path.rsplit_once(':').filter(|(_, tail)| {
+                !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            paths.mark(path, false);
+            if let Some((file, _)) = file {
+                paths.mark(file, false);
+            }
+        }
         add(&mut self.unread, path, reason.as_ref());
     }
 
@@ -647,11 +724,35 @@ impl Detector for Cryptography {
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
+            read_paths: self.read_paths.as_ref().map(|_| ReadPaths::new()),
             ..Self::default()
         };
     }
 
     fn file(&mut self, file: &File) -> Look {
+        let read = self.read_file(file);
+        if let Some(paths) = &mut self.read_paths {
+            if paths.left > 0 && file.budget.spend(file.path.len() + 64).is_none() {
+                paths.left = 0;
+            }
+            if read.is_ok() {
+                paths.mark(file.path, true);
+            }
+        }
+        read
+    }
+
+    fn unread(&mut self, path: &str, reason: &str) {
+        self.missed(path, reason);
+    }
+
+    fn finish(&mut self) -> Outcome {
+        self.finish_reading()
+    }
+}
+
+impl Cryptography {
+    fn read_file(&mut self, file: &File) -> Look {
         if self.is_source {
             // What a version control system keeps is no part of a checkout.
             let mut folders = file.path.split('/').skip(1);
@@ -797,11 +898,7 @@ impl Detector for Cryptography {
         Ok(())
     }
 
-    fn unread(&mut self, path: &str, reason: &str) {
-        self.missed(path, reason);
-    }
-
-    fn finish(&mut self) -> Outcome {
+    fn finish_reading(&mut self) -> Outcome {
         java::finish(self);
         native::finish(self);
         go::finish(self);

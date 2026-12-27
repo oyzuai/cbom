@@ -493,6 +493,27 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
+## Comparing scans
+
+![Two bills are compared by call identity and by the files read in the newer scan](compare.svg)
+
+`src/compare.rs` reads bounded CycloneDX JSON. Both `diff` and `scan --baseline`
+use the same comparison. Each CLI scan records a bounded list of fully read file
+paths as `oyzu-cbom:read-path` properties on the artifact. An unread file or
+parent path rules out its part of the list. When the path list fills, the bill
+marks that evidence as limited. The scan records the reader version and puts the
+artifact and caller into each occurrence reference, leaving the human description
+in `additionalContext`.
+
+The comparison first groups occurrences by asset name and type, artifact and
+archive ancestry, caller and symbol. Within a group it pairs occurrences by
+normalized file path and counts repeated occurrences. Lines and artifact digests
+are display data. A missing occurrence is only gone when the current scan can
+show that its location was read. For older oyzu-cbom bills it uses the available
+coverage and caller text. For other tools it reads nested cryptographic assets
+by name and reports the limits of that comparison. See [Reading the output](output.md#comparing-scans)
+for the result states.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they
