@@ -6,16 +6,19 @@ name: Contribution
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
 
 permissions: {}
 
 concurrency:
-  group: contribution-${{ github.event.pull_request.number }}
+  group: contribution-${{ github.event_name }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   contribution:
-    name: Contribution
+    if: github.event_name == 'pull_request' && github.event.repository.private != true
+    name: ${{ github.event_name == 'pull_request_review' && 'Review notification' || 'Contribution' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
