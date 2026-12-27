@@ -21,9 +21,9 @@ steps:
 
 It needs nothing else: it fetches the one program for the system it runs on and compares
 it with the digest in `action/release.txt`, which is a part of the action itself. A job
-that names the action by its commit gets the very same program each time. There is no
-release yet, so for now it has to be given a program with `program`.
-`action/test.sh PROGRAM` runs its script the way GitHub does.
+that names the action by its commit gets the very same program each time. With `program` it
+takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
+does.
 
 What GitHub's code scanning wants of SARIF, and gets:
 
