@@ -1173,45 +1173,115 @@ impl<'a> Reader<'a, '_> {
     /// What libcurl is told, which brings TLS by itself.
     fn curl(&mut self, at: usize, caller: Option<&str>) -> Option<()> {
         let options = self.argument(at + 1, 1)?;
+        let is_one = self.is_one(at + 1, 1)?;
+        let is_part = self.all[at].kind == Word("curl_url_set");
         let line = self.all[at].line;
-        for option in options {
-            let Value::Name(option) = option else {
-                continue;
+        let groups = options.split(|value| matches!(value, Value::Or));
+        for option in groups.filter(|group| !group.is_empty()) {
+            let (option, name) = match option {
+                [Value::Name(name)] if is_one => (curl_option(name), *name),
+                [Value::Number(number)] if is_one && !is_part => curl_number(*number),
+                _ => (Curl::Unknown, "curl_easy_setopt"),
             };
-            let is_address = matches!(option, "CURLOPT_URL" | "CURLUPART_URL" | "CURLUPART_SCHEME");
-            let checks = match option {
-                "CURLOPT_SSL_VERIFYPEER" => Checks::Off,
-                "CURLOPT_SSL_VERIFYHOST" => Checks::HostnameOff,
-                _ => Checks::Unseen,
-            };
-            if !is_address && checks == Checks::Unseen {
+            if option == Curl::Other {
                 continue;
             }
-            let place = place(self.file, Evidence::Source, line, option, caller);
+            let place = place(self.file, Evidence::Source, line, name, caller);
             let values = self.argument(at + 1, 2)?;
-            // Of what is written one behind another, the first says how it begins.
-            let values = values.split(|value| matches!(value, Value::Or));
-            for value in values.filter_map(<[_]>::first) {
-                let known = match value {
-                    Value::Text(text) if is_address => {
-                        address::is_tls(text.as_bytes()) || text.eq_ignore_ascii_case("https")
+            let is_one = self.is_one(at + 1, 2)?;
+            let groups = values.split(|value| matches!(value, Value::Or));
+            let mut groups = groups.filter(|group| !group.is_empty()).peekable();
+            // It has nothing in it whose value is known, such as `1.0`.
+            if groups.peek().is_none() && option != Curl::Address {
+                self.reasons.insert(MAYBE);
+            }
+            for value in groups {
+                match option {
+                    Curl::Address => self.address(value, &place),
+                    // Such a function has the last word on every certificate.
+                    Curl::Callback if is_zero(value) == Some(true) => {}
+                    Curl::Checks(off) if is_one => match is_zero(value) {
+                        Some(true) => drop(self.into.found_checked(off, place.clone())),
+                        Some(false) => {}
+                        None => drop(self.reasons.insert(MAYBE)),
+                    },
+                    // One that is certain to be no zero turns nothing off.
+                    Curl::Unknown if is_one && is_zero(value) == Some(false) => {}
+                    Curl::Unknown if matches!(value, [Value::Text(_), ..]) => {
+                        self.address(value, &place);
                     }
-                    Value::Number(number) if !is_address => *number == 0,
-                    Value::Name("false" | "FALSE") if !is_address => true,
-                    Value::Name("true" | "TRUE" | "NULL" | "nullptr") => false,
-                    Value::Number(0) => false,
-                    _ => {
-                        let reason = if is_address { ADDRESS } else { MAYBE };
-                        self.reasons.insert(reason);
-                        false
-                    }
-                };
-                if known {
-                    self.into.found_checked(checks, place.clone());
+                    _ => drop(self.reasons.insert(MAYBE)),
                 }
             }
         }
         Some(())
+    }
+
+    /// Of what is written one behind another, the first says how it begins.
+    fn address(&mut self, value: &[Value], place: &Occurrence) {
+        match value.first() {
+            Some(Value::Text(text)) => {
+                if address::is_tls(text.as_bytes()) || text.eq_ignore_ascii_case("https") {
+                    self.into.found_checked(Checks::Unseen, place.clone());
+                }
+            }
+            Some(Value::Number(0) | Value::Name("NULL" | "nullptr")) => {}
+            _ => drop(self.reasons.insert(ADDRESS)),
+        }
+    }
+
+    /// Whether an argument is one word, number or text and nothing else, and so is
+    /// all that this file gives for it. `!1`, `1 - 1` and `(long)x` aren't.
+    fn is_one(&self, open: usize, wanted: usize) -> Option<bool> {
+        let (mut depth, mut index, mut start) = (0_usize, 0, open + 1);
+        let mut end = self.all.len();
+        for (at, token) in self.all.iter().enumerate().skip(open) {
+            self.file.budget.spend(8)?;
+            match token.kind {
+                Sign(b'(' | b'[' | b'{') => depth += 1,
+                Sign(b')' | b']' | b'}') => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = at;
+                        break;
+                    }
+                }
+                Sign(b',') if depth == 1 && index == wanted => {
+                    end = at;
+                    break;
+                }
+                Sign(b',') if depth == 1 => (index, start) = (index + 1, at + 1),
+                Sign(b';') => return Some(false),
+                _ => {}
+            }
+        }
+        self.is_single(self.all.get(start..end).unwrap_or_default(), 0)
+    }
+
+    fn is_single(&self, mut tokens: &[Token], depth: usize) -> Option<bool> {
+        self.file.budget.spend(8)?;
+        while let [Token {
+            kind: Sign(b'('), ..
+        }, inside @ .., Token {
+            kind: Sign(b')'), ..
+        }] = tokens
+        {
+            self.file.budget.spend(1)?;
+            tokens = inside;
+        }
+        let [Token { kind, .. }] = tokens else {
+            return Some(false);
+        };
+        let Word(word) = kind else {
+            return Some(!matches!(kind, Sign(_)));
+        };
+        for given in self.values.get(word).into_iter().flatten() {
+            // One without a value is given by each caller.
+            if !given.is_empty() && (depth >= MAX_DEPTH || !self.is_single(given, depth + 1)?) {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     /// The values that an argument of a call can have, as far as this file tells.
@@ -1278,6 +1348,61 @@ enum Value<'a> {
     Name(&'a str),
     /// What follows is given somewhere else, and takes the place of the others.
     Or,
+}
+
+/// What an option of libcurl is about.
+#[derive(Clone, Copy, PartialEq)]
+enum Curl {
+    Address,
+    /// What is off with a zero.
+    Checks(Checks),
+    Callback,
+    Other,
+    /// It isn't written as one of the names of libcurl.
+    Unknown,
+}
+
+fn curl_option(name: &str) -> Curl {
+    match name {
+        "CURLOPT_URL" | "CURLUPART_URL" | "CURLUPART_SCHEME" => Curl::Address,
+        "CURLOPT_SSL_VERIFYPEER"
+        | "CURLOPT_PROXY_SSL_VERIFYPEER"
+        | "CURLOPT_DOH_SSL_VERIFYPEER" => Curl::Checks(Checks::Off),
+        "CURLOPT_SSL_VERIFYHOST"
+        | "CURLOPT_PROXY_SSL_VERIFYHOST"
+        | "CURLOPT_DOH_SSL_VERIFYHOST" => Curl::Checks(Checks::HostnameOff),
+        "CURLOPT_SSL_CTX_FUNCTION" => Curl::Callback,
+        // `CURLOPT_##name`
+        "CURLOPT_" | "CURLUPART_" => Curl::Unknown,
+        _ if name.starts_with("CURLOPT_") || name.starts_with("CURLUPART_") => Curl::Other,
+        _ => Curl::Unknown,
+    }
+}
+
+/// The same by the numbers in its header.
+fn curl_number(number: i64) -> (Curl, &'static str) {
+    let name = match number {
+        64 => "CURLOPT_SSL_VERIFYPEER",
+        81 => "CURLOPT_SSL_VERIFYHOST",
+        248 => "CURLOPT_PROXY_SSL_VERIFYPEER",
+        249 => "CURLOPT_PROXY_SSL_VERIFYHOST",
+        306 => "CURLOPT_DOH_SSL_VERIFYPEER",
+        307 => "CURLOPT_DOH_SSL_VERIFYHOST",
+        10_002 => "CURLOPT_URL",
+        20_108 => "CURLOPT_SSL_CTX_FUNCTION",
+        _ => return (Curl::Other, ""),
+    };
+    (curl_option(name), name)
+}
+
+/// Whether a value is zero, if this can be told.
+fn is_zero(value: &[Value]) -> Option<bool> {
+    match value {
+        [Value::Number(number)] => Some(*number == 0),
+        [Value::Name("false" | "FALSE" | "NULL" | "nullptr")] => Some(true),
+        [Value::Name("true" | "TRUE")] => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether a word that isn't called looks like the name of a function: not all

@@ -1253,6 +1253,63 @@ const CLIENTS: &[&str] = &[
     "ureq",
 ];
 
+/// Whether the path that begins here is called, and makes or asks for a connection:
+/// `ureq::get(…)`, `reqwest::blocking::Client::new()`. `start` is what its first word
+/// stands for.
+fn connects(source: &Source, at: usize, start: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "Agent",
+        "AgentBuilder",
+        "Client",
+        "ClientBuilder",
+        "HttpClient",
+        "HttpClientBuilder",
+        "Request",
+        "RequestBuilder",
+        "Session",
+    ];
+    let mut path: Vec<&str> = start.split("::").collect();
+    let mut at = at + 1;
+    while path.len() < 16 && source.kind(at) == Some(Kind::Path) {
+        // `Client::<A>::new()` and the like are no names.
+        if let Some(Kind::Word(word)) = source.kind(at + 1) {
+            path.push(word);
+        }
+        at += 2;
+    }
+    let is_lower = |name: &&str| name.starts_with(|c: char| c.is_ascii_lowercase());
+    let Some((last, before)) = path.split_last() else {
+        return false;
+    };
+    source.kind(at) == Some(Kind::Sign(b'('))
+        && is_lower(last)
+        && match before.last() {
+            Some(of) => is_lower(of) || TYPES.contains(of),
+            None => false,
+        }
+}
+
+/// Whether an argument of the call that opens here is `true` or `false`, and nothing
+/// else.
+fn given(source: &Source, open: usize, wanted: usize) -> Option<bool> {
+    let (mut depth, mut index, mut at) = (0_usize, 0, open + 1);
+    while index < wanted {
+        source.budget.spend(1)?;
+        match source.kind(at)? {
+            Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+            Kind::Sign(b')' | b']' | b'}') => depth = depth.checked_sub(1)?,
+            Kind::Sign(b',') if depth == 0 => index += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    match (source.kind(at)?, source.kind(at + 1)?) {
+        (Kind::Word("true"), Kind::Sign(b')' | b',')) => Some(true),
+        (Kind::Word("false"), Kind::Sign(b')' | b',')) => Some(false),
+        _ => None,
+    }
+}
+
 /// The connections of a file that sends something with one of the [`CLIENTS`]. An address
 /// isn't followed to where it is used: that one stands in the same file is enough.
 fn connections(
@@ -1273,18 +1330,33 @@ fn connections(
             continue;
         };
         let after = |by: usize| source.kind(at + by);
-        let is_method = at > 0 && source.kind(at - 1) == Some(Kind::Sign(b'.'));
-        if !is_method && is_client(word) && after(1) == Some(Kind::Path) {
-            client = client.or(Some(word));
-            // `ureq::get(…)`
-            let is_lower = |name: &str| name.starts_with(|c: char| c.is_ascii_lowercase());
-            sends |= matches!(after(2), Some(Kind::Word(name)) if is_lower(name))
-                && after(3) == Some(Kind::Sign(b'('));
+        let before = at.checked_sub(1).and_then(|at| source.kind(at));
+        let is_method = before == Some(Kind::Sign(b'.'));
+        let in_path = before == Some(Kind::Path);
+        if !is_method && !in_path {
+            let imported = source.imports.get(word).into_iter().flatten();
+            let imported = imported.map(|import| &*import.target);
+            for start in imported.chain(is_client(word).then_some(word)) {
+                file.budget.spend(start.len() + 8).ok_or(crate::SPENT)?;
+                let first = start.split("::").next().unwrap_or_default();
+                if let Some(known) = CLIENTS.iter().find(|name| **name == first) {
+                    let connects = is_client(first) && connects(source, at, start);
+                    sends |= connects;
+                    client = client.or(connects.then_some(known));
+                }
+            }
         }
-        if !is_method || after(1) != Some(Kind::Sign(b'(')) {
-            continue;
+        let is_option = match word {
+            "DANGER_ACCEPT_INVALID_CERTS" => Some(Checks::Off),
+            "DANGER_ACCEPT_INVALID_HOSTS" => Some(Checks::HostnameOff),
+            _ => None,
+        };
+        // `SslOption::DANGER_ACCEPT_INVALID_CERTS` of isahc.
+        if let Some(off) = is_option.filter(|_| in_path && client.is_some()) {
+            checks.push((off, token.line, word));
         }
-        sends |= matches!(word, "send" | "execute" | "call");
+        let is_call = after(1) == Some(Kind::Sign(b'('));
+        sends |= is_method && is_call && matches!(word, "send" | "execute" | "call");
         let off = match word {
             "danger_accept_invalid_certs" | "tls_danger_accept_invalid_certs"
             // Of ureq 3.
@@ -1294,10 +1366,19 @@ fn connections(
             }
             _ => continue,
         };
-        match after(2) {
-            Some(Kind::Word("true")) => checks.push((off, token.line, word)),
-            Some(Kind::Word("false")) => {}
-            _ => into.missed(file.path, MAYBE),
+        // `ClientBuilder::danger_accept_invalid_certs(builder, true)`
+        let value = match (is_method, in_path) {
+            (true, _) if is_call => given(source, at + 1, 0),
+            (_, true) if is_call => given(source, at + 1, 1),
+            // Handed on for others to call, or with types before what it is given.
+            (_, true) => None,
+            (true, _) if after(1) == Some(Kind::Path) => None,
+            _ => continue,
+        };
+        match value {
+            Some(true) => checks.push((off, token.line, word)),
+            Some(false) => {}
+            None => into.missed(file.path, MAYBE),
         }
     }
     let place = |line: u32, symbol: &str| Occurrence {

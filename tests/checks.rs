@@ -948,6 +948,11 @@ fn nginx_in_front_of_another_server() {
             ),
             ("location / {\n grpc_pass grpcs://b.example;\n}\n", "tls"),
             ("location / {\n proxy_pass http://b.example;\n}\n", "none"),
+            // It doesn't look at how large the letters are.
+            (
+                "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify OFF;\n}\n",
+                "off tls",
+            ),
         ],
     );
 }
@@ -995,6 +1000,143 @@ fn libcurl_in_c() {
 }
 
 #[test]
+fn every_way_to_say_no_to_libcurl() {
+    let check = |before: &str, line: &str, expected: &str| {
+        let url = "curl_easy_setopt(c, CURLOPT_URL, \"https://a.b\");";
+        let program = format!("{before}\nvoid f(CURL *c, long n) {{ {url} {line} }}");
+        check("a.c", &[(&program, expected)]);
+    };
+    for (value, expected) in [
+        ("0L", "off tls"),
+        ("(0L)", "off tls"),
+        ("0x0L", "off tls"),
+        ("NULL", "off tls"),
+        ("nullptr", "off tls"),
+        ("false", "off tls"),
+        ("1L", "tls"),
+        ("(1)", "tls"),
+        ("true", "tls"),
+        // What comes out of these isn't worked out.
+        ("1-1", "maybe tls"),
+        ("1L - 1L", "maybe tls"),
+        ("!1L", "maybe tls"),
+        ("~-1L", "maybe tls"),
+        ("1 & 0", "maybe tls"),
+        ("1L >> 1", "maybe tls"),
+        ("(long)0", "maybe tls"),
+        ("n ? 1L : 0L", "maybe tls"),
+        ("0.0", "maybe tls"),
+        ("'\\0'", "maybe tls"),
+        ("ON", "maybe tls"),
+    ] {
+        let line = format!("curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, {value});");
+        check("#define ON 1 - 1", &line, expected);
+    }
+    for (option, value, expected) in [
+        ("CURLOPT_PROXY_SSL_VERIFYPEER", "0L", "off tls"),
+        ("CURLOPT_PROXY_SSL_VERIFYHOST", "0L", "hostname-off tls"),
+        ("CURLOPT_DOH_SSL_VERIFYPEER", "0L", "off tls"),
+        ("CURLOPT_DOH_SSL_VERIFYHOST", "0L", "hostname-off tls"),
+        ("CURLOPT_SSL_CTX_FUNCTION", "callback", "maybe tls"),
+        ("CURLOPT_SSL_CTX_FUNCTION", "NULL", "tls"),
+        ("64", "0L", "off tls"),
+        ("(CURLoption)64", "0L", "maybe tls"),
+        ("81", "0L", "hostname-off tls"),
+        ("13", "0L", "tls"),
+        // Only a header that isn't here says what it is.
+        ("OPTION", "0L", "maybe tls"),
+        ("OPTION", "1L", "tls"),
+        ("OPTION", "n", "maybe tls"),
+        ("CURLOPT_TIMEOUT", "0L", "tls"),
+    ] {
+        check(
+            "",
+            &format!("curl_easy_setopt(c, {option}, {value});"),
+            expected,
+        );
+    }
+    let set = "#define SET(o, v) curl_easy_setopt(c, o, v)";
+    check(set, "SET(CURLOPT_SSL_VERIFYPEER, 0L);", "maybe tls");
+    let set = "#define SET(o, v) curl_easy_setopt(c, CURLOPT_##o, v)";
+    check(set, "SET(SSL_VERIFYPEER, 0L);", "maybe tls");
+}
+
+#[test]
+fn every_way_to_say_yes_in_rust() {
+    let send = "c.get(\"https://a.b\").send();";
+    for (value, expected) in [
+        ("true", "off tls"),
+        ("true,", "off tls"),
+        ("false", "tls"),
+        ("false || true", "maybe tls"),
+        ("false | true", "maybe tls"),
+        ("false == false", "maybe tls"),
+        ("true != true", "maybe tls"),
+        ("!false", "maybe tls"),
+        ("SKIP", "maybe tls"),
+    ] {
+        for start in [
+            "Client::builder().danger_accept_invalid_certs(",
+            "reqwest::ClientBuilder::danger_accept_invalid_certs(g(1, 2), ",
+        ] {
+            let program = format!(
+                "use reqwest::Client; fn f() {{ let c = {start}{value}).build(); {send} }}"
+            );
+            check("a.rs", &[(&program, expected)]);
+        }
+    }
+    check(
+        "a.rs",
+        &[
+            (
+                "fn f(b: reqwest::ClientBuilder) { let c = reqwest::ClientBuilder::danger_accept_invalid_hostnames(b, true).build(); c.get(\"https://a.b\").send(); }",
+                "hostname-off tls",
+            ),
+            (
+                "fn f(b: reqwest::ClientBuilder) { let g = reqwest::ClientBuilder::danger_accept_invalid_certs; g(b, true); }",
+                "maybe",
+            ),
+            (
+                "fn f(b: reqwest::ClientBuilder) { b.danger_accept_invalid_certs::<>(true); }",
+                "maybe",
+            ),
+            (
+                "use isahc::{config::SslOption, HttpClient}; fn f() { let c = HttpClient::builder().ssl_options(SslOption::DANGER_ACCEPT_INVALID_CERTS).build(); c.get(\"https://a.b\"); }",
+                "off tls",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_client_in_rust_can_be_used_in_another_file() {
+    let is_open = |program: &str| {
+        let answer = scan("a.rs", program);
+        let unread = answer["detectors"][0]["parts"].to_string();
+        unread.contains("only known when it runs, maybe with TLS")
+    };
+    for program in [
+        "fn f() { let c = reqwest::Client::new(); g(&c); }",
+        "fn f() { let c = reqwest::blocking::Client::builder().build(); g(&c); }",
+        "use reqwest::Client; fn f() -> Client { Client::new() }",
+        "use reqwest::Client as Web; fn f() -> Web { Web::default() }",
+        "use reqwest as web; fn f(u: &str) { web::get(u); }",
+        "use reqwest::get; fn f(u: &str) { get(u); }",
+        "use ureq::Agent; fn f() -> Agent { Agent::new_with_defaults() }",
+    ] {
+        assert!(is_open(program), "{program}");
+    }
+    for program in [
+        "use reqwest::Url; fn f(u: &str) { Url::parse(u); }",
+        "fn f() { reqwest::header::HeaderValue::from_static(\"a\"); }",
+        "use reqwest::Error; fn f() { other::Client::new(); }",
+        "mod reqwest; fn f() { reqwest::Client::new(); }",
+    ] {
+        assert!(!is_open(program), "{program}");
+    }
+}
+
+#[test]
 fn clients_in_rust() {
     check(
         "a.rs",
@@ -1027,4 +1169,14 @@ fn clients_in_rust() {
         unread.contains("only known when it runs, maybe with TLS"),
         "{answer}"
     );
+}
+
+/// Java ends a line at a carriage return too, and with it a comment.
+#[test]
+fn no_comment_hides_java_behind_a_carriage_return() {
+    let program = "// a\rclass A { void f() throws Exception { java.security.MessageDigest.getInstance(\"MD5\"); } }";
+    let answer = scan("a.java", program);
+    let found = &answer["findings"]["cryptography"][0];
+    assert_eq!(found["name"], "MD5", "{answer}");
+    assert_eq!(found["occurrences"][0]["line"], 2, "{answer}");
 }
