@@ -105,6 +105,36 @@ fn a_named_groovy_method_with_no_known_receiver_is_reported() {
 }
 
 #[test]
+fn a_legacy_groovy_url_text_property_is_reported_as_unread() {
+    let name = "groovy25-url.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(
+        unread(&answer).contains("Groovy call-site arrays"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn unusual_groovy_property_names_do_not_leave_a_gap() {
+    for property in ["", "öl", "größe"] {
+        let mut class = Class::default();
+        let mut code = vec![0x01, 0x01, 0x01];
+        code.extend(class.load(property));
+        code.extend(class.call(
+            "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "setProperty",
+            "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;)V",
+        ));
+        code.push(0xb1);
+        let bytes = class.build("GroovyProperty", &[code]);
+        let answer = scan("GroovyProperty.class", &bytes, Limits::default());
+        assert_eq!(state(&answer), "covered", "{property:?}: {answer}");
+        assert_eq!(answer["findings"]["cryptography"], json!([]));
+    }
+}
+
+#[test]
 fn compiled_dynamic_calls_and_ordinary_groovy_are_told_apart() {
     for name in ["groovy25-get.jar", "groovy30-get.jar"] {
         let answer = scan(name, &built(name), Limits::default());

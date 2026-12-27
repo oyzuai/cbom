@@ -36,6 +36,7 @@ for fixture in get new ext gstr prop clean; do
   groovy "$GROOVY30_GROOVYC" groovy30 "$fixture"
   groovy "$GROOVY40_GROOVYC" groovy40 "$fixture"
 done
+groovy "$GROOVY25_GROOVYC" groovy25 url
 groovy "$GROOVY30_GROOVYC" groovy30-indy get --indy
 for fixture in digest dyn exec propuntyped ref url url2 with; do
   groovy "$GROOVY40_GROOVYC" groovy40 "$fixture"

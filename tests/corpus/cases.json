@@ -3943,6 +3943,14 @@
       "coverage": "covered"
     },
     {
+      "artifact": "groovy25-url.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 URL text property",
+      "planted": ["tls"],
+      "coverage": "partial",
+      "unread": ["uses Groovy call-site arrays whose calls are not read"]
+    },
+    {
       "artifact": "groovy30-get.jar",
       "stack": "Groovy",
       "shape": "Groovy 3.0.22 JCA factory",

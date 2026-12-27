@@ -7,7 +7,7 @@ uses Python 3 to put the classes into ZIP archives in a fixed order.
 
 | Fixture prefix | Compiler | Executable selected by | Options |
 | --- | --- | --- | --- |
-| `groovy25-` | Groovy 2.5.23 | `GROOVY25_GROOVYC` | Default call sites |
+| `groovy25-` | Groovy 2.5.23 | `GROOVY25_GROOVYC` | Default call sites, including `groovy25-url.jar` |
 | `groovy30-` | Groovy 3.0.22 | `GROOVY30_GROOVYC` | Default call sites, with `--indy` for `groovy30-indy-get.jar` |
 | `groovy40-` | Groovy 4.0.24 | `GROOVY40_GROOVYC` | Default `invokedynamic` |
 | `clojure112-` | Clojure 1.12.0 | `clojure` on `PATH` | Ahead-of-time `compile` |
