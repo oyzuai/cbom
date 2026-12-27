@@ -1257,7 +1257,6 @@ fn swift_that_asks_the_system() {
         format!("_ = {asks}\nif e == nil {{ {take} }}"),
         format!("_ = {asks}\nif let e = e {{ print(e); return }}\n{take}"),
         format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c) }}"),
-        format!("completionHandler({asks} ? .useCredential : .cancelAuthenticationChallenge, URLCredential(trust: t))"),
         format!("let ok = {asks}\ncompletionHandler(ok ? .useCredential : .rejectProtectionSpace, ok ? URLCredential(trust: t) : nil)"),
         format!("{old}\nif s == errSecSuccess && (r == .unspecified || r == .proceed) {{ {take} }}"),
         format!("{old}\nif [.unspecified, .proceed].contains(r) {{ {take} }}"),
@@ -1268,9 +1267,8 @@ fn swift_that_asks_the_system() {
         "SecTrustEvaluateAsyncWithError(t, q) { trust, ok, _ in\nif ok { completionHandler(.useCredential, URLCredential(trust: trust)) }\n}".to_owned(),
         format!("let ok = {asks}\nDispatchQueue.main.async {{ [weak self] in\nif ok {{ {take} }}\n}}"),
         format!("#if DEBUG\nif {asks} {{ {take} }}\n#endif"),
-        format!("var d = URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge\nif {asks} {{ d = .useCredential }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nvar c: URLCredential?\nif {asks} {{ d = .useCredential; c = URLCredential(trust: t) }}\ncompletionHandler(d, c)"),
         format!("var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nvar c: URLCredential?\nif {asks} {{ d = .useCredential\nc = URLCredential(trust: t) }}\ncompletionHandler(d, c)"),
-        format!("guard {asks} else {{ completionHandler(.performDefaultHandling, URLCredential(trust: t)); return }}\n{take}"),
         format!("var ok = {asks}\nprint(\"a \\(ok)\", ok, [ok])\nlog(ok: ok, (ok))\nguard (ok), !(ok) == false else {{ return }}\n{take}"),
         format!("_ = {asks}\nif let e = e {{ log(e.localizedDescription) }}\nlog(e?.localizedDescription ?? a, e! as Error)\nguard e == nil else {{ return }}\n{take}"),
         format!("{old}\nlog(r.rawValue)\nguard r == .proceed else {{ return }}\n{take}"),
@@ -1373,6 +1371,12 @@ fn swift_that_asks_the_system() {
         format!("let ok = {asks}\nif ok && b ^^ c {{ {take} }}"),
         format!("let ok = {asks}\nif ok && b ||| c {{ {take} }}"),
         format!("let ok = {asks}\n_ = a ||\nok ? {take} : nil"),
+        // The credential is there for anyone who calls this with a handler of their own.
+        format!("completionHandler({asks} ? .useCredential : .cancelAuthenticationChallenge, URLCredential(trust: t))"),
+        format!("let ok = {asks}\nlet c = URLCredential(trust: t)\ncompletionHandler(ok ? .useCredential : .cancelAuthenticationChallenge, c)"),
+        format!("_ = {asks}\ncompletionHandler(.performDefaultHandling, URLCredential(trust: t))"),
+        format!("var d = URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge\nif {asks} {{ d = .useCredential }}\ncompletionHandler(d, URLCredential(trust: t))"),
+        format!("guard {asks} else {{ completionHandler(.performDefaultHandling, URLCredential(trust: t)); return }}\n{take}"),
         // Another way to say that it is to be used.
         format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c); return }}\ncompletionHandler(d, c)"),
         format!("let c = URLCredential(trust: t)\nlet d = URLSession.AuthChallengeDisposition(rawValue: 0)!\nif {asks} {{ log(.useCredential) }}\ncompletionHandler(d, c)"),
@@ -1440,48 +1444,36 @@ fn swift_that_gives_its_answer_back() {
     let kept = format!("return (.performDefaultHandling, {made})");
     let ternary =
         format!("{is_ok}\nreturn (ok ? .useCredential : .performDefaultHandling, {made})");
-    for (code, name, expected) in [
+    for (code, expected) in [
         (
             format!("{is_ok}\nif ok {{ return (.useCredential, {made}) }}"),
-            "urlSession",
             "none",
         ),
-        (ternary.clone(), "urlSession", "none"),
+        (ternary, "maybe"),
         (
             format!("{ask}\nif a {{ print(1) }} else {{ {kept} }}"),
-            "urlSession",
-            "none",
-        ),
-        (
-            format!("{ask}\nreturn (.useCredential, {made})"),
-            "urlSession",
             "maybe",
         ),
+        (format!("{ask}\nreturn (.useCredential, {made})"), "maybe"),
         (
             format!("{ask}\nreturn (.useCredential, (.performDefaultHandling, {made}).1)"),
-            "urlSession",
             "maybe",
         ),
         (
             format!("{ask}\nlet f = {{ {kept} }}\nreturn (.useCredential, f().1)"),
-            "urlSession",
             "maybe",
         ),
         (
             format!("{ask}\nlet f = a.map {{ if $0 {{ {kept} }} }}\nreturn (.useCredential, f.1)"),
-            "urlSession",
             "maybe",
         ),
         (
             format!("{ask}\nfunc f() -> D {{ {kept} }}\nreturn (.useCredential, f().1)"),
-            "urlSession",
             "off",
         ),
-        // The program calls this one.
-        (ternary, "decide", "maybe"),
     ] {
         let text = format!(
-            "import Foundation\nclass A {{\nfunc {name}(_ s: B, didReceive challenge: C) async -> {answer} {{\n\
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C) async -> {answer} {{\n\
              let t = challenge.protectionSpace.serverTrust!\n{code}\nreturn (.cancelAuthenticationChallenge, nil)\n}}\n}}\n"
         );
         check("a.swift", &[(&text, expected)]);

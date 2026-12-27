@@ -19,7 +19,7 @@ pub(super) struct Declared {
     /// A `let`, or what a closure takes.
     is_constant: bool,
     /// It has no value there: `var ok: Bool`.
-    pub is_bare: bool,
+    is_bare: bool,
 }
 
 /// A block that is open.
@@ -314,11 +314,6 @@ impl<'a> Names<'a> {
         self.all.contains_key(name)
     }
 
-    /// Whether a name surely is that of something outside of the function.
-    pub fn is_outside(&self, name: &str) -> bool {
-        !self.has_types && !self.has(name)
-    }
-
     /// Whether it is declared once, and only `name = …` changes it.
     pub fn is_steady(&self, name: &str) -> bool {
         let all = self.all.get(name).map_or(&[][..], Vec::as_slice);
@@ -608,7 +603,7 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         if word.starts_with("SecTrust")
             || super::EVALUATORS.contains(&word)
             || super::VALIDATES.iter().any(is_method)
-            || is_type && (OURS.contains(&word) || word == super::DISPOSITION)
+            || is_type && OURS.contains(&word)
         {
             return Some(true);
         }
@@ -691,35 +686,6 @@ fn is_own_operator(
             name => types.contains(name) || is_simple && outline.kind(at + 1) == Some(Kind::Word),
         };
         if !is_known || outline.is(name, "Optional") {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
-/// Whether a file uses a method that is there for the system to call, by a call or in any
-/// other way: `let ask = delegate.urlSession`. What it says goes to the program then.
-/// Most have something with the same name, such as a session.
-pub(in crate::crypto::mobile) fn is_called(outline: &Outline) -> Option<bool> {
-    for at in 1..outline.count() {
-        outline.budget.spend(1)?;
-        let is_name = outline.kind(at) == Some(Kind::Word);
-        if !is_name || !super::DELEGATES.contains(&outline.word(at)) {
-            continue;
-        }
-        let is_declared = matches!(outline.keyword(at - 1), "func" | "let" | "var");
-        // `urlSession: URLSession`, `with urlSession: URLSession`
-        let is_label = outline.is(at + 1, ":")
-            && (matches!(outline.word(at - 1), "(" | ",")
-                || outline.kind(at - 1) == Some(Kind::Word));
-        let is_set = outline.is(at + 1, "=");
-        // `webView?.load(request)`
-        let point = match outline.word(at + 1) {
-            "!" | "?" => at + 2,
-            _ => at + 1,
-        };
-        let is_asked = matches!(outline.word(point), "." | "?.") && !outline.is(point + 1, "self");
-        if !is_declared && !is_label && !is_set && !is_asked {
             return Some(true);
         }
     }

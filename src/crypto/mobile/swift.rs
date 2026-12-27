@@ -750,8 +750,8 @@ struct Unit {
     uses: Vec<Pending>,
     /// What turns the check of certificates off.
     checks: Vec<(Off, Occurrence)>,
-    /// What it has that can be in the way of a check.
-    own: checks::Own,
+    /// It has something that is called like what asks the system about a server.
+    is_replaced: bool,
 }
 
 struct Pending {
@@ -815,10 +815,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         size += place.size() + size_of::<(Off, Occurrence)>();
         unit.checks.push((off, place));
     }
-    unit.own = checks::Own {
-        is_replaced: checks::is_replaced(&outline).ok_or(SPENT)?,
-        is_called: checks::is_called(&outline).ok_or(SPENT)?,
-    };
+    unit.is_replaced = checks::is_replaced(&outline).ok_or(SPENT)?;
     let mut connects = false;
     let has_session = (0..outline.count()).any(|at| outline.is(at, "URLSession"));
     // What a session connects to is told by its calls, if there are any here.
@@ -1019,10 +1016,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         methods.entry(module).or_default().extend(&unit.methods);
     }
     let words = count_words(later.units.iter().map(|unit| &unit.words));
-    let own_checks = checks::Own {
-        is_replaced: later.units.iter().any(|unit| unit.own.is_replaced),
-        is_called: later.units.iter().any(|unit| unit.own.is_called),
-    };
+    let is_replaced = later.units.iter().any(|unit| unit.is_replaced);
     let own: HashSet<&str> = modules.iter().flatten().map(String::as_str).collect();
     let mut unknown: BTreeMap<&str, &str> = BTreeMap::new();
     for (unit, module) in later.units.iter().zip(&modules) {
@@ -1042,7 +1036,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             place
         };
         for (off, place) in &unit.checks {
-            off.tell(into, own_checks, within(place.clone()));
+            off.tell(into, is_replaced, within(place.clone()));
         }
         for one in &unit.uses {
             let is_seen = FROM_C.contains(&one.package)

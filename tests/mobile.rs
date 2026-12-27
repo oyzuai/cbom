@@ -1351,10 +1351,6 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
             true,
         ),
         ("typealias Answer = Swift.Bool", true),
-        (
-            "enum URLCredential {}\nenum AuthChallengeDisposition { case a }",
-            true,
-        ),
         ("func ?? (l: String?, r: Int) -> String { a }", false),
         (
             "struct Shop: Equatable { static func == (l: Self, r: Self) -> Bool { true } }",
@@ -1378,30 +1374,22 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
         let has = said.contains("may turn the check of certificates off");
         assert_eq!(has, is_told, "{other}: {said}");
     }
-    // What the system is told by its handler only goes there if nothing else calls the
-    // method, with another end for the credential.
+    // A credential that is there before anyone was asked can be used by who calls the
+    // method, whatever is said with it, and there is no end to the ways to call one.
     let tells = "import Security\nclass A {\n\
         func urlSession(_ s: B, didReceive c: C, completionHandler: @escaping \
         (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {\n\
         let t = c.protectionSpace.serverTrust!\n\
         let ok = SecTrustEvaluateWithError(t, nil)\n\
         completionHandler(ok ? .useCredential : .performDefaultHandling, URLCredential(trust: t))\n}\n}\n";
-    for (other, is_told) in [
-        ("func a() { b.urlSession(s, didReceive: c) { _, d in e(.useCredential, d) } }", true),
-        ("func a() async { let r = await b.urlSession(s, didReceive: c); e(r.1) }", true),
-        ("func a() { b.urlSession?(s, didReceive: c, completionHandler: completionHandler) }", true),
-        ("func a() { (b as D).urlSession!(s, didReceive: c, completionHandler: e) }", true),
-        ("func a() { let f = b.urlSession\nf(s, c) { _, d in e(.useCredential, d) } }", true),
-        ("func a() { let f = A.urlSession(b); f(s, c, e) }", true),
-        ("func a() { call(b.urlSession, s, c, e) }", true),
-        ("func a() { let f = b.`urlSession` as D; f(s, c, e) }", true),
-        ("func a() { let f = x ? b.urlSession : g; f(s, c, e) }", true),
-        ("func a() { let f = b.urlSession.self; f(s, c, e) }", true),
-        ("func a() { let f = b.webView; f(s, c, e) }", true),
-        ("class S { let urlSession: URLSession\nfunc a() { self.urlSession.invalidateAndCancel() } }", false),
-        ("func a(with urlSession: URLSession) { urlSession?.a(); b(urlSession: c); d.urlSession = e }", false),
+    for other in [
+        "func a() { b.urlSession(s, didReceive: c) { _, d in e(.useCredential, d) } }",
+        "func a() { let f = x ? try b.urlSession : g; f(s, c, e) }",
+        "@objc protocol P { @objc(URLSession:didReceiveChallenge:completionHandler:) optional func go(_ s: B, _ c: C, _ h: D) }",
+        "func a() { f(b.method(for: Selector((\"URLSession:\" + c)))) }",
+        "",
     ] {
-        for (text, is_told) in [(tells, is_told), (takes, false)] {
+        for (text, is_told) in [(tells, true), (takes, false)] {
             let files = [
                 ("a/Sources/App/A.swift", text),
                 ("a/Sources/App/B.swift", other),

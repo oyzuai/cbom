@@ -1110,7 +1110,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             symbol: off.symbol.to_owned(),
             ..place("", "", off.at)
         };
-        off.tell(into, checks::Own::default(), place);
+        off.tell(into, false, place);
     }
     let mut parts = Vec::new();
     // The first part of the addresses that `dio` is given, once for all.
