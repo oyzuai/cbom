@@ -396,7 +396,12 @@ pub(super) fn own_source(path: &str) -> bool {
 }
 
 fn language(path: &str) -> Option<Kind> {
-    if !own_source(path) {
+    if !own_source(path)
+        || matches!(
+            path.rsplit('/').next(),
+            Some("build.gradle.kts" | "settings.gradle.kts")
+        )
+    {
         return None;
     }
     Some(match path.rsplit_once('.')?.1 {
