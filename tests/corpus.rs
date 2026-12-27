@@ -1724,10 +1724,10 @@ the lists under the table say what is known to go wrong.
          \x20 is not seen.\n\
          - A Java method that is looked up by its name is reported if it can be one that\n\
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
-         - Java and Kotlin source use a table of library methods and constants. Calls\n\
-         \x20 whose meaning is unknown are reported. Other imports are reported when a\n\
-         \x20 whole word such as `crypto` or `jwt` suggests cryptography. Imports without\n\
-         \x20 a word on that list can go unreported.\n\
+         - Java and Kotlin source report unexplained uses of known libraries. For\n\
+         \x20 unlisted libraries they look for whole words such as `crypto` or `jwt`\n\
+         \x20 in imports and resolved type names. Unlisted names without a word on\n\
+         \x20 that list can go unreported.\n\
          - Source and assemblies share a table of third-party .NET APIs. Calls of a\n\
          \x20 known library whose cryptography isn't known are reported. C# also reports\n\
          \x20 unresolved external names with a word such as `Crypto` or `Jwt`. A name\n\

@@ -11,6 +11,7 @@ for fixture, files in {
     "java-library-calls": ("Calls.java", "External.java"),
     "kotlin-library-calls": ("Calls.kt", "External.kt"),
     "java-library-clean": ("Clean.java", "CipherStore.kt"),
+    "java-library-parameters": ("Parameters.java",),
 }.items():
     with ZipFile(here / "built" / f"{fixture}.zip", "w") as archive:
         for file in files:

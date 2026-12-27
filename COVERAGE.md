@@ -30,6 +30,8 @@ the lists under the table say what is known to go wrong.
 | Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
 | Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – |
 | Kotlin | Calls of password and sodium libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| Java | Source with Tink parameters and a Bouncy Castle parser | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
+| Java | Tink parameters and a Bouncy Castle parser that are elsewhere | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Java | Java and Kotlin source with a class from the same project | Yes | – | – | – | – | – | – | – | – |
 | Java | Jar that leaves it to libraries beside it | In part, and it says so | 1 of 1 | 8 of 8 | 1 of 1 | – | – | – | – | – |
 | Java | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
@@ -414,10 +416,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
-- Java and Kotlin source use a table of library methods and constants. Calls
-  whose meaning is unknown are reported. Other imports are reported when a
-  whole word such as `crypto` or `jwt` suggests cryptography. Imports without
-  a word on that list can go unreported.
+- Java and Kotlin source report unexplained uses of known libraries. For
+  unlisted libraries they look for whole words such as `crypto` or `jwt`
+  in imports and resolved type names. Unlisted names without a word on
+  that list can go unreported.
 - Source and assemblies share a table of third-party .NET APIs. Calls of a
   known library whose cryptography isn't known are reported. C# also reports
   unresolved external names with a word such as `Crypto` or `Jwt`. A name

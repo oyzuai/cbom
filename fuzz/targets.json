@@ -113,7 +113,7 @@
   {
     "name": "java",
     "runs": 12000,
-    "reads": ["crypto/java", "crypto/checks", "crypto/derivations"],
+    "reads": ["crypto/java", "crypto/library_meanings", "crypto/checks", "crypto/derivations"],
     "names": ["A.class", "a.jar", "release", "META-INF/MANIFEST.MF"],
     "source": ["A.java", "A.kt", "A.kts", "pom.xml"],
     "seeds": ["tests/corpus/built/*.jar", "tests/corpus/built/*.war"],

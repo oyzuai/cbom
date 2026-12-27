@@ -12,6 +12,11 @@
       {"name": "Argon2", "kind": "password"},
       {"name": "SHA-512", "kind": "digest"}
     ],
+    "java-library-parameters": [
+      {"name": "AES-EAX-256", "kind": "cipher"},
+      {"name": "AES-CTR-128", "kind": "cipher"},
+      {"name": "HMAC-SHA-256", "kind": "digest"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3682,6 +3687,23 @@
       "coverage": "covered"
     },
     {
+      "artifact": "java-library-parameters.zip",
+      "stack": "Java",
+      "shape": "Source with Tink parameters and a Bouncy Castle parser",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["uses org.bouncycastle"]
+    },
+    {
+      "artifact": "java-library-parameters.jar",
+      "stack": "Java",
+      "shape": "Tink parameters and a Bouncy Castle parser that are elsewhere",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "unread": ["uses org.bouncycastle"]
+    },
+    {
       "artifact": "java-library-clean.zip",
       "stack": "Java",
       "shape": "Java and Kotlin source with a class from the same project",
@@ -5445,7 +5467,10 @@
       "unread": [
         "is a cryptography library",
         "an algorithm is chosen when it runs",
-        "looks up a method by a name that is chosen when it runs"
+        "looks up a method by a name that is chosen when it runs",
+        "uses org.bouncycastle.crypto.CryptoServicesRegistrar",
+        "uses org.bouncycastle.crypto.digests.GeneralDigest",
+        "uses org.bouncycastle.crypto.params.KeyParameter"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -5992,7 +6017,9 @@
       },
       "unread": [
         "an algorithm is chosen when it runs",
-        "connects to an address that is only known when it runs"
+        "connects to an address that is only known when it runs",
+        "uses org.bouncycastle.jsse.BCSSLParameters",
+        "uses org.bouncycastle.jsse.BCSSLSocket"
       ]
     },
     {

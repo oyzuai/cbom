@@ -151,7 +151,7 @@ it is, and has a reader for each:
 
 ### Java and Kotlin library calls
 
-![Source and compiled calls meet at the same library table. The source reader also reports imports from unlisted libraries.](java-library-meanings.svg)
+![Source and compiled calls meet at the same library table. Imports and resolved source types also go through the external library check.](java-library-meanings.svg)
 
 The source reader resolves a call's owner before looking up the method or constant.
 It follows qualified calls, static imports, Kotlin import and type aliases, explicit
@@ -168,12 +168,17 @@ chosen by the peers. Reflection on a known library and unresolved members of
 tracked library types give unread evidence. A callable name alone provides no
 algorithm evidence.
 
-The fallback examines Java and Kotlin imports, including wildcard and alias
-imports. It checks whole words in package or class names, with boundaries for
-camel case, acronyms and separators. Packages in the checkout and platform
-namespaces are excluded. A matching import only reports an unread library. The
-fallback cannot identify an import whose name has no word on the list or obtain
-types that require loading a compiler's classpath or running generated code.
+The fallback examines wildcard and alias imports as well as the resolved types
+of source expressions, including fully qualified receivers and constructors.
+An explicit import belongs to the checkout when its type, alias or member is
+declared there. A wildcard import can also name a package in the checkout.
+The fallback skips platform namespaces and checks whole words in unlisted
+package or class names, with boundaries for camel case, acronyms and separators.
+Unexplained types from listed libraries give an unread reason in source and
+compiled files. Bouncy Castle's ASN.1, utility and math packages, its exceptions and
+its provider registration types are excluded from that rule. Unlisted names without a
+recognized word and types that require external classpath resolution remain
+outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
 
