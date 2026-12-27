@@ -4706,6 +4706,16 @@ fn a_name_cannot_act_on_the_terminal() {
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn terminal_names_distinguish_literal_text_from_controls() {
+    let control = is_cheap("unit\x1b.pyx", b"x");
+    let literal = is_cheap(r"unit\u{1b}.pyx", b"x");
+    assert!(control.starts_with(r"unit\u{1b}.pyx:"));
+    assert!(literal.starts_with(r"unit\\u{1b}.pyx:"));
+    assert_ne!(control, literal);
+}
+
 #[test]
 fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
     let folder = folder(&format!("text-names-{}", std::process::id()));
