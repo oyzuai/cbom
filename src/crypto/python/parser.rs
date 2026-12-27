@@ -77,6 +77,7 @@ pub(super) struct Def {
     pub decorators: Vec<Expr>,
     pub returns: Option<Expr>,
     pub body: Vec<Stmt>,
+    pub line: u32,
 }
 
 pub(super) enum Stmt {
@@ -103,6 +104,7 @@ pub(super) enum Stmt {
         bases: Vec<Expr>,
         decorators: Vec<Expr>,
         body: Vec<Stmt>,
+        line: u32,
     },
     Return(Expr),
     Global(Vec<Sym>),
@@ -393,6 +395,7 @@ impl<'s> Parser<'s, '_> {
 
     fn def(&mut self, decorators: Vec<Expr>, out: &mut Vec<Stmt>) -> Got<()> {
         self.need("def")?;
+        let line = self.line();
         let name = self.name()?;
         self.type_params()?;
         self.need("(")?;
@@ -411,6 +414,7 @@ impl<'s> Parser<'s, '_> {
             decorators,
             returns,
             body,
+            line,
         })));
         Ok(())
     }
@@ -480,6 +484,7 @@ impl<'s> Parser<'s, '_> {
 
     fn class(&mut self, decorators: Vec<Expr>, out: &mut Vec<Stmt>) -> Got<()> {
         self.need("class")?;
+        let line = self.line();
         let name = self.name()?;
         self.type_params()?;
         let mut bases = Vec::new();
@@ -497,6 +502,7 @@ impl<'s> Parser<'s, '_> {
             bases,
             decorators,
             body,
+            line,
         });
         Ok(())
     }
@@ -755,6 +761,7 @@ impl<'s> Parser<'s, '_> {
     }
 
     fn conditional(&mut self) -> Got<Expr> {
+        let line = self.line();
         if self.eat("lambda") {
             let params = self.params(":", false)?;
             self.need(":")?;
@@ -765,6 +772,7 @@ impl<'s> Parser<'s, '_> {
                 decorators: Vec::new(),
                 returns: None,
                 body: vec![Stmt::Return(value)],
+                line,
             })));
         }
         let mut value = self.either()?;

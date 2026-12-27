@@ -5,15 +5,17 @@ use super::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
+        derivations,
         settings::{self, Place, Start},
         shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
     connections,
+    derives::Derives,
     flow::{is_table, Program, Term, Terms},
     libraries::{self, Arg, Means},
-    module::{Asks, At, Module, Node},
+    module::{Asks, At, Module, Node, ScopeKind},
     parser::Pass,
 };
 use crate::Budget;
@@ -47,6 +49,8 @@ pub(super) struct Asker<'a, 'p> {
     said: HashSet<(u32, String)>,
     /// The file is one of a library that is reported as a whole.
     in_library: bool,
+    /// Key derivations that the program does itself.
+    derives: Derives,
     /// For the commands that are read.
     budget: Budget,
 }
@@ -78,6 +82,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         partly: HashSet::new(),
         said: HashSet::new(),
         in_library: false,
+        derives: Derives::default(),
         budget: Budget::of(MAX_COMMANDS),
     };
     for (number, module) in modules.iter().enumerate() {
@@ -92,6 +97,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             asker.into.missed(&module.path, super::FULL);
         }
     }
+    asker.derived();
     for ((kind, library), (path, names)) in std::mem::take(&mut asker.unknown) {
         let shown: Vec<_> = names.iter().take(MAX_SHOWN).cloned().collect();
         let more = match names.len().saturating_sub(MAX_SHOWN) {
@@ -124,11 +130,7 @@ impl Asker<'_, '_> {
             self.line = line;
             self.missed(NAMES);
         }
-        // Nothing shows that anything uses them, but a checkout has them.
-        let evidence = match self.into.is_source {
-            true => Evidence::Source,
-            false => Evidence::LibraryName,
-        };
+        let evidence = self.unused();
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
@@ -166,6 +168,10 @@ impl Asker<'_, '_> {
             (self.line, self.scope) = (call.line, call.scope);
             for term in self.program.terms(self.module, call.function).iter() {
                 match term {
+                    Term::Function { module, scope, .. } | Term::Class(module, scope) => {
+                        self.derives
+                            .calls((self.module, self.scope), (*module, *scope));
+                    }
                     Term::Library { path, from } => {
                         let path = self.program.names.text(*path).to_owned();
                         let here = (self.module, number as u32);
@@ -210,6 +216,64 @@ impl Asker<'_, '_> {
                     self.imported(&path);
                 }
             }
+        }
+    }
+
+    /// The key derivations that the program does itself.
+    fn derived(&mut self) {
+        let modules = self.program.modules;
+        for (number, module) in modules.iter().enumerate() {
+            for (scope, one) in module.scopes.iter().enumerate() {
+                let ScopeKind::Class { bases } = &one.kind else {
+                    continue;
+                };
+                let class = (number as u32, scope as u32);
+                for base in bases {
+                    for term in self.program.terms(number as u32, *base).iter() {
+                        match term {
+                            Term::Class(module, scope) => {
+                                self.derives.calls(class, (*module, *scope));
+                            }
+                            Term::Library { path, .. } => {
+                                let path = self.program.names.text(*path);
+                                let name = match libraries::look_up(path) {
+                                    Some((Means::Kdf(name, ..) | Means::Is(name), _)) => name,
+                                    _ => continue,
+                                };
+                                if let Some(algorithm) = named(name) {
+                                    self.derives.uses(class, &algorithm);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        let derives = std::mem::take(&mut self.derives);
+        let (found, cut) = derives.found(modules, self.program.names);
+        for number in cut {
+            self.into
+                .missed(&modules[number as usize].path, super::FULL);
+        }
+        let evidence = self.unused();
+        for ((module, scope), name) in found {
+            if self.module != module {
+                self.around = None;
+            }
+            (self.module, self.scope) = (module, scope);
+            self.line = self.here().scopes[scope as usize].line;
+            if let Some(algorithm) = named(name) {
+                self.found(algorithm, None, &derivations::symbol(name), evidence);
+            }
+        }
+    }
+
+    /// Nothing shows that anything uses what is found so, but a checkout has it.
+    fn unused(&self) -> Evidence {
+        match self.into.is_source {
+            true => Evidence::Source,
+            false => Evidence::LibraryName,
         }
     }
 
@@ -263,6 +327,9 @@ impl Asker<'_, '_> {
         evidence: Evidence,
         version: Option<&'static str>,
     ) {
+        if evidence == Evidence::OwnCall {
+            self.derives.uses((self.module, self.scope), &algorithm);
+        }
         let place = self.occurrence(symbol, evidence);
         let finding = self.into.found(algorithm, function, place);
         finding.versions.extend(version);
@@ -711,6 +778,16 @@ impl Asker<'_, '_> {
             true => Evidence::LibraryName,
             false => Evidence::OwnCall,
         };
+        // Also where the hash in it can't be told.
+        let name = match means {
+            Means::Hash(..) => "SHA-256",
+            Means::Hmac(..) => "HMAC",
+            Means::Kdf(name, ..) => name,
+            _ => "",
+        };
+        if let Some(algorithm) = named(name) {
+            self.derives.uses((self.module, self.scope), &algorithm);
+        }
         match means {
             Means::Quiet => {}
             Means::Is(name) => {

@@ -1005,3 +1005,95 @@ fn a_function_has_the_name_that_others_import_it_by() {
         "a.b.A.f"
     );
 }
+
+#[test]
+fn a_key_derivation_of_its_own_is_known_by_its_name() {
+    let start = "import hashlib, hmac\nfrom hashlib import sha256, pbkdf2_hmac\n\
+         from cryptography.hazmat.primitives.kdf.hkdf import HKDF as Known\n\
+         def mac(k, d): return hmac.new(k, d, sha256).digest()\n";
+    for (program, expected) in [
+        ("def hkdf(k): return mac(k, b'')", "hkdf 5 HKDF"),
+        ("def hkdf_expand(k): return hmac.new(k, b'', sha256)", "hkdf_expand 5 HKDF"),
+        // The hash is only known by who calls it.
+        ("def hkdf_expand(k, h): return hmac.new(k, b'', h)", "hkdf_expand 5 HKDF"),
+        ("def hkdf(k, h): return hashlib.new(h, k)", "hkdf 5 HKDF"),
+        ("async def pbkdf2(k): return sha256(k)", "pbkdf2 5 PBKDF2"),
+        // Once for all that is in it, and at the one that does it.
+        (
+            "class Hkdf:\n def hkdf_extract(self, k): return mac(k, b'')\n def b(self): pass",
+            "Hkdf 5 HKDF",
+        ),
+        (
+            "def hkdf(k): return hkdf_a(k)\ndef hkdf_a(k): return mac(k, b'')",
+            "hkdf_a 6 HKDF",
+        ),
+        (
+            "class HKDF:\n def a(self, k): return mac(k, b'')\nclass HkdfMore(HKDF):\n h = sha256()",
+            "HKDF 5 HKDF",
+        ),
+        (
+            "class Steps:\n def extract(self, k): return mac(k, b'')\n def expand(self): pass",
+            "Steps 5 HKDF",
+        ),
+        (
+            "def extract(k): return mac(k, b'')\ndef expand(k): return mac(k, b'')",
+            "expand 6 HKDF",
+        ),
+        (
+            "def scrypt(k): return pbkdf2_hmac('sha256', k, k, 1)",
+            "scrypt 5 scrypt",
+        ),
+        (
+            "def a(k): return mac(k, b'')\ndef b(k): return a(k)\ndef hkdf(k): return b(k)",
+            "hkdf 7 HKDF",
+        ),
+        // A library does it.
+        ("def pbkdf2(k): return pbkdf2_hmac('sha256', k, k, 1)", ""),
+        ("def scrypt(k): return hashlib.scrypt(k, salt=sha256(k).digest())", ""),
+        ("def hkdf(k): return Known(sha256(k), 32, None, None)", ""),
+        ("class MyHkdf(Known):\n def a(self, k): return sha256(k)", ""),
+        (
+            "def ask(k): return pbkdf2_hmac('sha256', k, k, 1)\n\
+             def check_a_pbkdf2(k): return ask(k) == sha256(k)",
+            "",
+        ),
+        // Nothing takes a hash, or it isn't about doing it.
+        ("def hkdf(k): return k", ""),
+        ("def test_hkdf(k): return mac(k, b'')", ""),
+        ("def extract(k): return sha256(k)\ndef expand(k): return sha256(k)", ""),
+        ("def extract(k): return mac(k, b'')", ""),
+        ("def aescrypt(k): return mac(k, b'')", ""),
+    ] {
+        let program = format!("{start}{program}\n");
+        let answer = scan("a.py", program.as_bytes());
+        let mut found = Vec::new();
+        for finding in findings(&answer) {
+            for place in finding["occurrences"].as_array().unwrap() {
+                if text(&place["symbol"]).starts_with("the code of ") {
+                    assert_eq!(place["evidence"], "library-name", "{program}");
+                    let caller = text(&place["caller"]).trim_start_matches("a.");
+                    let name = text(&finding["name"]);
+                    found.push(format!("{caller} {} {name}", place["line"]));
+                }
+            }
+        }
+        assert_eq!(found.join(", "), expected, "{program}\n{answer}");
+    }
+}
+
+#[test]
+fn more_than_is_followed_is_cut_at_the_same_place_each_time() {
+    let mut program = String::from("import hashlib\nclass A:\n def a(self): hashlib.new(self.b)\n");
+    let names = ["md5", "sha1", "sha224", "sha256", "sha384", "sha512"];
+    for number in 0..60 {
+        program += &format!("class A{number}(A): pass\n");
+        program += &format!("setattr(A{number}, k, '{}')\n", names[number / 10]);
+        for value in 0..15 {
+            program += &format!("setattr(A{number}, k, '{number} {value}')\n");
+        }
+    }
+    let answer = scan("a.py", program.as_bytes());
+    for _ in 0..20 {
+        assert_eq!(scan("a.py", program.as_bytes()), answer);
+    }
+}

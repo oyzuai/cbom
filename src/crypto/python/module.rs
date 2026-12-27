@@ -79,6 +79,7 @@ pub(super) struct Scope {
     pub around: u32,
     pub name: Sym,
     pub kind: ScopeKind,
+    pub line: u32,
 }
 
 /// A value that is mentioned, and not only to call it.
@@ -204,6 +205,7 @@ impl<'n> Builder<'n> {
             around: 0,
             name,
             kind: ScopeKind::File,
+            line: 1,
         });
         self.body(body);
         self.hand_out();
@@ -326,6 +328,7 @@ impl<'n> Builder<'n> {
                 bases,
                 decorators,
                 body,
+                line,
             } => {
                 for decorator in decorators {
                     self.value(decorator);
@@ -336,6 +339,7 @@ impl<'n> Builder<'n> {
                     around: self.scope,
                     name,
                     kind: ScopeKind::Class { bases },
+                    line,
                 });
                 let around = std::mem::replace(&mut self.scope, scope);
                 self.body(body);
@@ -582,6 +586,7 @@ impl<'n> Builder<'n> {
                 returns: Vec::new(),
                 how,
             },
+            line: def.line,
         });
         for (index, param) in def.params.into_iter().enumerate() {
             let default = param.default.map(|default| self.value(default));
