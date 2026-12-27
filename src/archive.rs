@@ -10,8 +10,37 @@ use std::{
 
 pub const BLOCK: usize = 512;
 pub const AR: &[u8] = b"!<arch>\n";
+pub(crate) const CRX: &[u8] = b"Cr24";
 /// Names and attributes are kept in memory. Real ones are far smaller.
 const MAX_ATTRIBUTES: u64 = 1 << 20;
+
+pub(crate) enum Crx<'a> {
+    V2 { key: &'a [u8], signature: &'a [u8] },
+    V3(&'a [u8]),
+}
+
+/// The signing header and the bytes after it, normally a ZIP.
+pub(crate) fn crx(bytes: &[u8]) -> Option<(Crx<'_>, &[u8])> {
+    fn word(bytes: &[u8]) -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize)
+    }
+
+    let bytes = bytes.strip_prefix(CRX)?;
+    let length = word(bytes.get(4..)?)?;
+    match word(bytes)? {
+        2 => {
+            let signature_length = word(bytes.get(8..)?)?;
+            let (key, rest) = bytes.get(12..)?.split_at_checked(length)?;
+            let (signature, payload) = rest.split_at_checked(signature_length)?;
+            Some((Crx::V2 { key, signature }, payload))
+        }
+        3 => {
+            let (header, payload) = bytes.get(8..)?.split_at_checked(length)?;
+            Some((Crx::V3(header), payload))
+        }
+        _ => None,
+    }
+}
 
 fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged archive")

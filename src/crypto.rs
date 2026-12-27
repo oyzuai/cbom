@@ -633,6 +633,11 @@ impl Detector for Cryptography {
                 _ => {}
             }
         }
+        if let Some(signature) = material::extension::format(file) {
+            material::extension::read(self, file, signature)?;
+            self.read += 1;
+            return Ok(());
+        }
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
