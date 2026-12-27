@@ -70,6 +70,141 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut artifact = b"Cr24\x03\0\0\0".to_vec();
+    artifact.extend((header.len() as u32).to_le_bytes());
+    artifact.extend(header);
+    artifact.extend(zip(files));
+    artifact
+}
+
+#[test]
+fn extension_payload_is_read_after_a_damaged_signature_header() {
+    let script = br#"const c=globalThis.crypto.subtle;c["digest"]("SHA-256",new Uint8Array(1));"#;
+    let bytes = crx3(&[0x12, 0x04, 0x0a], &[("background.min.js", script)]);
+    let answer = scan("extension.crx", &bytes, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("extension.crx!/(signature)"));
+    assert!(unread(&answer).contains("CRX3"));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().any(|finding| {
+        finding["name"] == "SHA-256"
+            && finding["occurrences"][0]["location"] == "extension.crx!/background.min.js"
+    }));
+}
+
+#[test]
+fn repeated_extension_header_fields_pay_for_work() {
+    let planted = built("extension-v3.crx");
+    let length = u32::from_le_bytes(planted[8..12].try_into().unwrap()) as usize;
+    let mut header = planted[12..12 + length].to_vec();
+    header.extend([0x28, 0].repeat(30_000));
+    let bytes = crx3(&header, &[("manifest.json", b"{}")]);
+    let limits = Limits {
+        work: 10_000,
+        ..Limits::default()
+    };
+    let answer = scan("extension.crx", &bytes, limits);
+    assert_eq!(state(&answer), "partial");
+    let unread = unread(&answer);
+    assert!(unread.contains("extension.crx!/(signature)"));
+    assert!(unread.contains(oyzu_cbom::SPENT));
+}
+
+#[test]
+fn pem_at_extension_signature_paths_is_read_once() {
+    let mut fixture = zip::ZipArchive::new(Cursor::new(built("extension.vsix"))).unwrap();
+    let mut der = Vec::new();
+    fixture
+        .by_name(".signature.p7s")
+        .unwrap()
+        .read_to_end(&mut der)
+        .unwrap();
+    let pem = format!("-----BEGIN CMS-----\n{}\n-----END CMS-----\n", base64(&der));
+    for (package, entry) in [
+        ("extension.xpi", "META-INF/mozilla.rsa"),
+        ("extension.vsix", ".signature.p7s"),
+    ] {
+        let artifact = zip(&[(entry, pem.as_bytes())]);
+        let answer = scan(package, &artifact, Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(findings.len(), 4, "{package}: {answer}");
+        for name in [
+            "CN=Extension fixture",
+            "RSA-2048",
+            "RSASSA-PKCS1",
+            "SHA-256",
+        ] {
+            let finding = findings.iter().find(|found| found["name"] == name).unwrap();
+            let places = finding["occurrences"].as_array().unwrap();
+            assert_eq!(places.len(), 1, "{package}: {finding}");
+            assert_eq!(places[0]["location"], format!("{package}!/{entry}"));
+        }
+        assert_eq!(state(&answer), "covered", "{package}: {answer}");
+    }
+}
+
+#[test]
+fn a_program_at_an_extension_signature_path_is_read() {
+    let module = built("wasm-named.wasm");
+    for (package, entry) in [
+        ("extension.xpi", "META-INF/cose.sig"),
+        ("extension.vsix", ".signature.p7s"),
+    ] {
+        let answer = scan(package, &zip(&[(entry, &module)]), Limits::default());
+        assert!(
+            wasm_names(&answer).contains(&"SHA-256"),
+            "{package}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_file_at_an_extension_signature_path_is_reported() {
+    let bytes = zip(&[(".signature.p7s", b"\0\x01\x02\x03\x04\xff")]);
+    let answer = scan("extension.vsix", &bytes, Limits::default());
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains("extension.vsix!/.signature.p7s"));
+    assert!(unread(&answer).contains("its format is not known"));
+}
+
+#[test]
+fn unread_extension_signatures_are_named() {
+    let xpi = zip(&[
+        ("META-INF/cose.sig", b"\xd8\x62\x84"),
+        ("manifest.json", b"{}"),
+    ]);
+    let answer = scan("extension.xpi", &xpi, Limits::default());
+    assert!(unread(&answer).contains("extension.xpi!/META-INF/cose.sig"));
+    assert!(unread(&answer).contains("COSE"));
+
+    let vsix = zip(&[
+        (
+            ".signature.p7s",
+            b"\x30\x0b\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02",
+        ),
+        ("extension/index.js", b"0;"),
+    ]);
+    let answer = scan("extension.vsix", &vsix, Limits::default());
+    assert!(unread(&answer).contains("extension.vsix!/.signature.p7s"));
+    assert!(unread(&answer).contains("PKCS #7"));
+}
+
+#[test]
+fn a_damaged_extension_signature_keeps_the_findings_read_so_far() {
+    let mut cose = b"\xd8\x62\x84\x40\xa0\xf6\x82\x83\x43\xa1\x01\x26\xa0\x58\x40".to_vec();
+    cose.extend([0; 64]);
+    cose.push(0x80);
+    let answer = scan(
+        "extension.xpi",
+        &zip(&[("META-INF/cose.sig", &cose)]),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("COSE"));
+    assert!(wasm_names(&answer).contains(&"ECDSA-P-256"));
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 
