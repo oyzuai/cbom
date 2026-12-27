@@ -1,5 +1,9 @@
 {
   "planted": {
+    "beam": [
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "TLS", "kind": "protocol"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -5914,6 +5918,35 @@
         "an algorithm is chosen when it runs",
         "connects to an address that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "cbom_planted.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "BEAM module",
+      "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_clean.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "BEAM module without calls to cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_planted.ez",
+      "stack": "Elixir and Erlang",
+      "shape": "OTP application archive",
+      "planted": ["beam@cbom_planted.beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_planted-hex.tar",
+      "stack": "Elixir and Erlang",
+      "shape": "Hex package with a BEAM module and source",
+      "planted": ["beam@cbom_planted.beam"],
+      "coverage": "partial",
+      "unread": ["source code is not read yet"]
     },
     {
       "artifact": "joined-kotlin.jar",

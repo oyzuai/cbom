@@ -120,6 +120,31 @@ fn damaged_rust_programs() {
 }
 
 #[test]
+fn beam_code_version_and_opcode_are_not_guessed() {
+    let bytes = built("cbom_planted.beam");
+    let header = bytes.windows(4).position(|word| word == b"Code").unwrap() + 8;
+    for (at, reason) in [(header + 7, "instruction set"), (header + 20, "opcode")] {
+        let mut bad = bytes.clone();
+        bad[at] = 255;
+        let answer = scan("module.beam", &bad, Limits::default());
+        assert_ne!(state(&answer), "covered");
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+}
+
+#[test]
+fn beam_counts_cannot_request_unbounded_memory() {
+    let mut bytes = built("cbom_clean.beam");
+    let count = bytes.windows(4).position(|word| word == b"AtU8").unwrap() + 8;
+    bytes[count..count + 4].copy_from_slice(&0x7fff_ffff_u32.to_be_bytes());
+    let start = Instant::now();
+    let answer = scan("module.beam", &bytes, Limits::default());
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("atom table"), "{answer}");
+    assert!(start.elapsed() < limit::seconds(2));
+}
+
+#[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
     survives("own.dll", 3000);

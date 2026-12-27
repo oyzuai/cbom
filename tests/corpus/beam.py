@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Make byte fixtures with no compiler, or package locally compiled equivalents.
+
+For OTP 27.3.4 with the Oyzu-provided Erlang tools on PATH, run from the root:
+  erlc +deterministic -o tests/corpus/built tests/corpus/src/beam/cbom_planted.erl tests/corpus/src/beam/cbom_clean.erl
+  python3 tests/corpus/beam.py --compiled
+
+The checked-in fixtures use the byte construction below. Running this script
+without --compiled reproduces those bytes. Neither mode loads a BEAM file.
+"""
+
+import argparse
+import gzip
+import hashlib
+import io
+from pathlib import Path
+import struct
+import tarfile
+import zipfile
+
+
+def words(*numbers):
+    return struct.pack(f">{len(numbers)}I", *numbers)
+
+
+def chunk(tag, data):
+    return tag + words(len(data)) + data + bytes(-len(data) % 4)
+
+
+def term(tag, value):
+    assert 0 <= value < 16
+    return bytes([value * 16 + tag])
+
+
+def atom(value):
+    return term(2, value)
+
+
+def u(value):
+    return term(0, value)
+
+
+def x(value):
+    return term(3, value)
+
+
+def op(code, *args):
+    return bytes([code]) + b"".join(args)
+
+
+def etf_atom(name):
+    return bytes([119, len(name)]) + name
+
+
+def etf_list(*items):
+    return b"l" + words(len(items)) + b"".join(items) + b"j"
+
+
+def etf_pair(key, value):
+    return b"h\x02" + etf_atom(key) + value
+
+
+def module(names, imports, functions, literal):
+    code = b""
+    exports = b""
+    for index, (function, arity, body) in enumerate(functions):
+        label = 2 * index + 1
+        code += op(1, term(5, label))
+        code += op(2, atom(1), atom(function), u(arity))
+        code += op(1, term(5, label + 1)) + body
+        exports += words(function, arity, label + 1)
+    chunks = [
+        chunk(b"AtU8", words(len(names)) + b"".join(bytes([len(n)]) + n for n in names)),
+        chunk(b"Code", words(16, 0, 78, 2 * len(functions) + 1, len(functions)) + code + op(3)),
+        chunk(b"StrT", b""),
+        chunk(b"ImpT", words(len(imports)) + b"".join(words(*entry) for entry in imports)),
+        chunk(b"ExpT", words(len(functions)) + exports),
+        chunk(b"LitT", words(0, 1, len(literal) + 1) + b"\x83" + literal),
+    ]
+    form = b"BEAM" + b"".join(chunks)
+    return b"FOR1" + words(len(form)) + form
+
+
+def planted():
+    names = [b"cbom_planted", b"digest", b"crypto", b"hash", b"sha256", b"connect", b"ssl"]
+    digest = op(64, x(0), x(1)) + op(64, atom(5), x(0)) + op(78, u(2), u(0))
+    connect = op(64, b"\x47" + u(0), x(1)) + op(78, u(2), u(1))
+    tls = etf_list(
+        etf_pair(b"verify", etf_atom(b"verify_none")),
+        etf_pair(b"versions", etf_list(etf_atom(b"tlsv1.2"))),
+    )
+    return module(names, [(3, 4, 2), (7, 6, 2)], [(2, 1, digest), (6, 1, connect)], tls)
+
+
+def clean():
+    names = [b"cbom_clean", b"value"]
+    value = op(64, b"\x47" + u(0), x(0)) + op(19)
+    atoms = [b"crypto", b"hash", b"sha256", b"verify_none"]
+    literal = b"h\x04" + b"".join(map(etf_atom, atoms))
+    return module(names, [], [(2, 0, value)], literal)
+
+
+def tar(files):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, data in files:
+            entry = tarfile.TarInfo(name)
+            entry.mode = 0o644
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    return output.getvalue()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiled", action="store_true")
+    args = parser.parse_args()
+    here = Path(__file__).resolve().parent
+    built = here / "built"
+    if not args.compiled:
+        (built / "cbom_planted.beam").write_bytes(planted())
+        (built / "cbom_clean.beam").write_bytes(clean())
+    beam = (built / "cbom_planted.beam").read_bytes()
+    with zipfile.ZipFile(built / "cbom_planted.ez", "w") as archive:
+        archive.writestr(zipfile.ZipInfo("cbom_planted-1.0/ebin/cbom_planted.beam"), beam)
+    source = (here / "src/beam/cbom_planted.erl").read_bytes()
+    version = b"3"
+    metadata = b'{<<"name">>,<<"cbom_planted">>}.\n{<<"version">>,<<"1.0.0">>}.\n'
+    contents = gzip.compress(tar([("ebin/cbom_planted.beam", beam), ("src/cbom_planted.erl", source)]), mtime=0)
+    checksum = hashlib.sha256(version + metadata + contents).hexdigest().upper().encode()
+    (built / "cbom_planted-hex.tar").write_bytes(tar([
+        ("VERSION", version), ("CHECKSUM", checksum), ("metadata.config", metadata), ("contents.tar.gz", contents),
+    ]))
+
+
+if __name__ == "__main__":
+    main()
