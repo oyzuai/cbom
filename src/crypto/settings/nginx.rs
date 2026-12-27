@@ -1,7 +1,7 @@
 //! The settings of nginx: a name, values, and `;` or a block in braces.
 
 use super::{
-    super::Evidence,
+    super::{checks::Checks, Evidence},
     meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
     names,
 };
@@ -199,7 +199,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         "ssl_certificate" | "ssl_certificate_key" => {
             reader.tls(name, line);
         }
-        "ssl" if value == "on" => {
+        "ssl" if value.eq_ignore_ascii_case("on") => {
             reader.tls(name, line);
         }
         "ssl_dhparam" => {
@@ -214,6 +214,17 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 // There is no other version for it.
                 reader.tls("listen quic", line).versions.insert("1.3");
             }
+        }
+        // To another server, whose certificate nginx only looks at if it is told to.
+        "proxy_pass" | "grpc_pass" | "uwsgi_pass"
+            if ["https://", "grpcs://", "suwsgi://"]
+                .iter()
+                .any(|start| value.to_ascii_lowercase().starts_with(start)) =>
+        {
+            reader.tls(name, line);
+        }
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
+            reader.checked(Checks::Off, name, line, Evidence::Config);
         }
         "secure_link_md5" => {
             for md5 in names::algorithms("MD5").unwrap_or_default() {

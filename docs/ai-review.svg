@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" role="img" aria-labelledby="title desc">
+  <title id="title">Fork AI review data flow</title>
+  <desc id="desc">Read jobs queue, check the status for the head and base, and use the latest reservation. Ask reviews main-bound pull requests and accepts up to 20 findings. Private delivery polls for the encrypted report and submits it to Code Scanning. Say publishes a status for the head and base.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#35586d"/>
+    </marker>
+  </defs>
+  <rect width="920" height="400" fill="#f6f9fa"/>
+  <g fill="#fff" stroke="#35586d" stroke-width="1.5">
+    <rect x="45" y="62" width="195" height="83" rx="8"/>
+    <rect x="355" y="62" width="210" height="83" rx="8"/>
+    <rect x="675" y="62" width="200" height="83" rx="8"/>
+    <rect x="355" y="261" width="210" height="83" rx="8"/>
+    <rect x="675" y="261" width="200" height="83" rx="8"/>
+  </g>
+  <g fill="none" stroke="#35586d" stroke-width="1.5" marker-end="url(#arrow)">
+    <path d="M240 104H355"/>
+    <path d="M565 104H675"/>
+    <path d="M418 145V261"/>
+    <path d="M502 261V145"/>
+    <path d="M565 304H675"/>
+    <path d="M565 133H630V205H773V261"/>
+    <path d="M142 145V371H773V344"/>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#152d3b">
+    <g text-anchor="middle" font-weight="700" font-size="19">
+      <text x="142" y="94">Read</text>
+      <text x="460" y="94">Ask</text>
+      <text x="775" y="94">Claude or OpenAI</text>
+      <text x="460" y="293">Private delivery</text>
+      <text x="775" y="293">Say</text>
+    </g>
+    <g text-anchor="middle" font-size="14">
+      <text x="142" y="117">GitHub API, read only</text>
+      <text x="142" y="135">Latest reservation and receipt</text>
+      <text x="142" y="46">Queued admission</text>
+      <text x="460" y="117">OIDC and GitHub read only</text>
+      <text x="775" y="117">One request, one answer</text>
+      <text x="775" y="135">Up to 20 findings</text>
+      <text x="460" y="316">Writes to Code Scanning</text>
+      <text x="460" y="334">Polls every 30 seconds</text>
+      <text x="775" y="316">Writes the commit status</text>
+      <text x="775" y="334">Head and base</text>
+      <text x="297" y="92">Bounded JSON</text>
+      <text x="620" y="92">Text input</text>
+    </g>
+    <g font-size="14">
+      <text x="407" y="192" text-anchor="end">Encrypted details</text>
+      <text x="512" y="224">Public certificate</text>
+      <text x="647" y="195">Checked verdict</text>
+      <text x="620" y="295" text-anchor="middle">Delivery result</text>
+      <text x="430" y="362" text-anchor="middle">Pending status when a review does not start</text>
+    </g>
+  </g>
+</svg>
