@@ -60,9 +60,11 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scoreboard/test_scoreboard.py
+      - run: python3 comparison/test_compare.py
+      - run: python3 fuzz/test_run.py
       - run: python3 .github/checks/test_contribution.py
       - run: python3 .github/checks/test_guard.py
-      - run: python3 .github/checks/test_ai_review.py Providers Pipeline PrivateTransport
+      - run: python3 .github/checks/test_ai_review.py
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
