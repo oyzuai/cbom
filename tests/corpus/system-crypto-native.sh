@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ubuntu 24.04 amd64, GCC/G++ 13.2.0, with pkg-config.
+# Ubuntu 24.04 amd64, GCC/G++ 13.3.0, with pkg-config.
 # Use the Noble development packages for LibTomCrypt 1.18.2,
 # Crypto++ 8.9.0, Botan 2.19.3 and NSS 3.98.
 # The output is for inspection only. Do not execute or load these libraries.
@@ -7,6 +7,7 @@ set -eu
 cd "$(dirname "$0")"
 src=src/system-crypto
 out=../../target/system-crypto-fixtures
+built=built
 mkdir -p "$out"
 export LC_ALL=C
 
@@ -26,4 +27,9 @@ gcc-13 -O0 -fPIC -shared -Wl,-z,defs "$src/clean.c" -o "$out/clean.so"
 
 for artifact in "$out"/*.so "$out/tomcrypt-copy"; do
     readelf -dW -sW -rW "$artifact"
+done
+
+# These go into the tests as they are, with their names and their dependencies.
+for name in tomcrypt.so tomcrypt-copy cryptopp.so botan.so nss.so clean.so; do
+    zstd -q -f -19 "$out/$name" -o "$built/system-$name.zst"
 done

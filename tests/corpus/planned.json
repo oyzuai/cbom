@@ -31,7 +31,7 @@
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "System libraries": [
-    {"name": "LibTomCrypt, Crypto++, Botan, NSS", "forms": "Native imports, C and C++ source", "artifact": null, "source": "System cryptography libraries"},
+    {"name": "LibTomCrypt, Crypto++, Botan, NSS", "forms": "Native imports, C and C++ source", "artifact": "System cryptography libraries", "source": "System cryptography libraries"},
     {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
   ],
   "Packages and apps": [
