@@ -1,0 +1,142 @@
+//! Library attribution through the scanner and the CycloneDX report.
+
+#![allow(dead_code)]
+mod made;
+
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{bill, Artifact},
+    walk::{self, Limits},
+};
+use serde_json::Value;
+
+fn report(files: &[(&str, &[u8])], source: bool) -> Value {
+    let mut detector = if source {
+        Cryptography::of_source([])
+    } else {
+        Cryptography::new([])
+    };
+    let answer = walk::bytes(
+        &made::zip(files),
+        "example.zip",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    bill(&[Artifact {
+        name: "example.zip",
+        sha256: None,
+        is_source: source,
+        answer: &answer,
+    }])
+}
+
+fn libraries(report: &Value) -> impl Iterator<Item = &Value> {
+    report["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|part| part["type"] == "library")
+}
+
+fn dependency<'a>(report: &'a Value, reference: &Value) -> &'a Value {
+    report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| &one["ref"] == reference)
+        .unwrap()
+}
+
+#[test]
+fn installed_copies_keep_their_versions_and_provide_their_own_findings() {
+    let files: &[(&str, &[u8])] = &[
+        (
+            "one/node_modules/crypto-js/package.json",
+            br#"{"name":"crypto-js","version":"4.1.1"}"#,
+        ),
+        (
+            "one/node_modules/crypto-js/index.js",
+            b"require('node:crypto').createHash('sha256')",
+        ),
+        (
+            "two/node_modules/crypto-js/package.json",
+            br#"{"name":"crypto-js","version":"4.2.0"}"#,
+        ),
+        (
+            "two/node_modules/crypto-js/index.js",
+            b"require('node:crypto').createHash('sha512')",
+        ),
+        (
+            "three/node_modules/tweetnacl/package.json",
+            br#"{"name":"tweetnacl","version":"1.0.3"}"#,
+        ),
+    ];
+    let output = report(files, false);
+    assert_eq!(output.to_string(), report(files, false).to_string());
+    let libraries: Vec<_> = libraries(&output).collect();
+    assert_eq!(libraries.len(), 2, "{output}");
+    let artifact = &output["dependencies"][0];
+    for (version, algorithm) in [
+        ("4.1.1", "crypto:algorithm:sha-256"),
+        ("4.2.0", "crypto:algorithm:sha-512"),
+    ] {
+        let library = libraries
+            .iter()
+            .find(|one| one["version"] == version)
+            .unwrap();
+        assert_eq!(library["purl"], format!("pkg:npm/crypto-js@{version}"));
+        assert!(artifact["dependsOn"]
+            .as_array()
+            .unwrap()
+            .contains(&library["bom-ref"]));
+        assert_eq!(
+            dependency(&output, &library["bom-ref"])["provides"],
+            serde_json::json!([algorithm])
+        );
+        assert!(artifact["dependsOn"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from(algorithm)));
+    }
+}
+
+#[test]
+fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
+    for (file, bytes, name, version) in [
+        ("package.json", &br#"{"dependencies":{"crypto-js":"^4.2.0","react":"19.2.0"}}"#[..], "crypto-js", "^4.2.0"),
+        ("requirements.txt", &b"cryptography>=44.0.0\nrequests==2.32.3\n"[..], "cryptography", ">=44.0.0"),
+        ("pyproject.toml", &b"[project]\ndependencies = ['cryptography==44.0.0']\n"[..], "cryptography", "==44.0.0"),
+        ("pom.xml", &b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78</version></dependency></dependencies></project>"[..], "bcprov-jdk18on", "1.78"),
+        ("build.gradle.kts", &b"dependencies { implementation(\"org.bouncycastle:bcprov-jdk18on:1.78\") }\n"[..], "bcprov-jdk18on", "1.78"),
+        ("go.mod", &b"module example.org/app\n\ngo 1.24.0\n\nrequire golang.org/x/crypto v0.31.0\n"[..], "golang.org/x/crypto", "v0.31.0"),
+        ("Cargo.toml", &b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\naes = '0.8'\n"[..], "aes", "0.8"),
+        ("App.csproj", &b"<Project><ItemGroup><PackageReference Include=\"BouncyCastle.Cryptography\" Version=\"2.5.1\" /></ItemGroup></Project>"[..], "BouncyCastle.Cryptography", "2.5.1"),
+        ("packages.config", &b"<packages><package id=\"BouncyCastle.Cryptography\" version=\"2.5.1\" /></packages>"[..], "BouncyCastle.Cryptography", "2.5.1"),
+        ("composer.json", &br#"{"require":{"phpseclib/phpseclib":"^3.0"}}"#[..], "phpseclib/phpseclib", "^3.0"),
+        ("Gemfile", &b"source 'https://rubygems.org'\ngem 'rbnacl', '~> 7.1'\n"[..], "rbnacl", "~> 7.1"),
+        ("pubspec.yaml", &b"name: example\ndependencies:\n  pointycastle: ^3.9.1\n"[..], "pointycastle", "^3.9.1"),
+    ] {
+        let output = report(&[(file, bytes)], true);
+        let found: Vec<_> = libraries(&output).collect();
+        assert_eq!(found.len(), 1, "{file}: {output}");
+        let library = found[0];
+        assert_eq!(library["name"], name, "{file}");
+        assert_eq!(library["version"], version, "{file}");
+        assert!(library["properties"].as_array().unwrap().iter().any(|one| one["name"] == "oyzu-cbom:usage" && one["value"] == "declared-no-use-seen"), "{file}");
+        assert!(dependency(&output, &library["bom-ref"])["provides"].is_null(), "{file}");
+        assert!(!output["components"].as_array().unwrap().iter().any(|one| one["type"] == "cryptographic-asset"), "{file}");
+    }
+}
+
+#[test]
+fn a_range_in_a_declaration_is_not_a_package_url_version() {
+    let output = report(
+        &[(
+            "package.json",
+            br#"{"dependencies":{"crypto-js":"^4.2.0"}}"#,
+        )],
+        true,
+    );
+    let library = libraries(&output).next().unwrap();
+    assert!(library["purl"].is_null());
+}
