@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="272" viewBox="0 0 880 272" role="img" aria-labelledby="title desc">
+  <title id="title">Java and Kotlin library calls</title>
+  <desc id="desc">Resolved source names and JVM references feed one library table. Source imports from unlisted libraries can report an unread library.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="880" height="272" rx="14" fill="#f8fafc"/>
+  <g fill="#fff" stroke="#94a3b8">
+    <rect x="22" y="32" width="208" height="72" rx="8"/>
+    <rect x="22" y="128" width="208" height="56" rx="8"/>
+    <rect x="306" y="60" width="240" height="90" rx="8"/>
+    <rect x="306" y="203" width="240" height="48" rx="8"/>
+    <rect x="630" y="60" width="228" height="90" rx="8"/>
+    <rect x="630" y="203" width="228" height="48" rx="8"/>
+  </g>
+  <g fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M230 68H270V88H301"/>
+    <path d="M230 154H270V122H301"/>
+    <path d="M56 104V116H12V228H301"/>
+    <path d="M546 105H625"/>
+    <path d="M546 227H625"/>
+  </g>
+  <g font-family="system-ui, sans-serif" font-size="15" fill="#0f172a" text-anchor="middle">
+    <text x="126" y="64">Java and Kotlin source</text>
+    <text x="126" y="85" fill="#475569">Resolve the receiver or import</text>
+    <text x="126" y="162">Class or DEX reference</text>
+    <text x="426" y="99">Library table</text>
+    <text x="426" y="122" fill="#475569">Owner, method or constant</text>
+    <text x="426" y="232">Unlisted external import</text>
+    <text x="744" y="98">Algorithm or protocol</text>
+    <text x="744" y="122" fill="#475569">or unread operation</text>
+    <text x="744" y="232">Unread library</text>
+  </g>
+</svg>

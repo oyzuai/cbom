@@ -1724,10 +1724,10 @@ the lists under the table say what is known to go wrong.
          \x20 is not seen.\n\
          - A Java method that is looked up by its name is reported if it can be one that\n\
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
-         - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
-         \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
-         \x20 algorithm. This goes by a list of libraries. One that isn't in it is not\n\
-         \x20 looked for yet, and nothing is said.\n\
+         - Java and Kotlin source use a table of library methods and constants. Calls\n\
+         \x20 whose meaning is unknown are reported. Other imports are reported when a\n\
+         \x20 whole word such as `crypto` or `jwt` suggests cryptography. Imports without\n\
+         \x20 a word on that list can go unreported.\n\
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
          \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
          \x20 looked for yet, and nothing is said.\n\

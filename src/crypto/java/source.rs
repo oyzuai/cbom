@@ -158,6 +158,7 @@ struct Follower<'a> {
     all: Index<'a>,
     /// Those of the [`LIBRARIES`] that the checkout has the code of.
     libraries: BTreeSet<&'static str>,
+    packages: BTreeSet<String>,
     known: Vec<Known>,
     budget: Budget,
     types: RefCell<HashMap<(usize, u32, Name), Option<Name>>>,
@@ -227,6 +228,7 @@ struct Key {
 #[derive(PartialEq)]
 enum Named {
     Cryptography,
+    Library,
     Other,
     /// It isn't written here.
     Anything,
@@ -672,12 +674,13 @@ pub(super) fn follow(into: &mut Cryptography) {
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
     let work = work.saturating_add(WORK);
     // They end with a slash.
-    let packages = files.iter().map(|file| file.unit.package.replace('/', "."));
+    let packages = files
+        .iter()
+        .map(|file| file.unit.package.trim_end_matches('/').replace('/', "."));
     let packages: BTreeSet<String> = packages.collect();
     let mut libraries = BTreeSet::new();
     for library in LIBRARIES {
         let has = |package: &String| {
-            let package = package.trim_end_matches('.');
             // `DigestUtils` is a class, and not a package.
             let owner = library.trim_end_matches(".DigestUtils");
             is_below(package, owner)
@@ -689,6 +692,7 @@ pub(super) fn follow(into: &mut Cryptography) {
     let mut follower = Follower {
         all: Index::new(&files, &mut into.java.program),
         libraries,
+        packages,
         known: Vec::new(),
         budget: Budget::new(work),
         types: RefCell::default(),
@@ -733,6 +737,7 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let path = &self.all.files[file].path;
         let mut said: BTreeSet<&str> = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
         for import in &unit.imports {
             let program = &into.java.program;
             let name = program.name(import.path);
@@ -746,14 +751,45 @@ impl<'a> Follower<'a> {
                             above == name && program.find(class).is_some()
                         })
             });
-            let is_whole = import.is_all && !import.is_static;
-            let found = found.filter(|library| {
-                let path = if is_whole { **library } else { name };
-                !libraries::is_told(&path.replace('.', "/"))
-            });
-            // Who has the library's code has what it does as well.
-            let found = found.filter(|library| !self.libraries.contains(*library));
-            said.extend(found);
+            if let Some(library) = found {
+                let is_whole = import.is_all && !import.is_static;
+                let owner = if is_whole { *library } else { name };
+                let owner = owner.replace('.', "/");
+                let covered = libraries::is_told(&owner)
+                    || (!is_whole
+                        && owner
+                            .rsplit_once('/')
+                            .is_some_and(|(class, _)| libraries::is_accounted(class)));
+                if !covered && !self.libraries.contains(library) {
+                    said.insert(*library);
+                }
+            } else if libraries::looks_like_crypto(name) && !libraries::platform_import(name) {
+                let class = by_custom(name).unwrap_or_else(|| name.replace('.', "/"));
+                let outer = class.split('$').next().unwrap_or(&class);
+                let has_member = (import.is_static || unit.is_kotlin)
+                    && class
+                        .rsplit_once('$')
+                        .is_some_and(|(owner, _)| libraries::is_accounted(owner));
+                let package = outer
+                    .rsplit_once('/')
+                    .map(|(package, _)| package.replace('/', "."));
+                let own = self.packages.contains(name)
+                    || package.is_some_and(|package| self.packages.contains(&package));
+                if !own
+                    && !has_member
+                    && !libraries::is_told(&class)
+                    && by_class(outer).is_none()
+                    && unknown.insert(name)
+                {
+                    let name = crate::crypto::name(name);
+                    let reason = if library(&class).is_some() {
+                        format!("uses {name}, and what that does is not told from source yet")
+                    } else {
+                        format!("uses an unknown cryptography library: {name}")
+                    };
+                    into.missed(path, reason);
+                }
+            }
         }
         for library in said {
             let reason = format!("uses {library}, and what that does is not told from source yet");
@@ -1306,7 +1342,9 @@ impl<'a> Follower<'a> {
                     || program.name(name) == "getInstance"
                     || is_builder(path) && program.name(name) == "append"
                     || is_key_builder(path) && program.name(name).starts_with("set");
-                if let Some(class) = made_by(path, program.name(name)) {
+                if let Some(class) = libraries::returns(path, program.name(name)) {
+                    Kind::Of(program.number(&class), 0)
+                } else if let Some(class) = made_by(path, program.name(name)) {
                     Kind::Of(program.number(class), 0)
                 } else if is_own {
                     Kind::Of(owner, 0)
@@ -1769,14 +1807,24 @@ impl<'a> Follower<'a> {
 
     fn outside_by_import(&self, program: &mut Program, file: usize, name: Name) -> Option<Name> {
         let classes = self.imported(program, file, name).into_iter();
-        let mut outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
-        outside.find_map(|(class, own)| {
+        let mut fallback = None;
+        let outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
+        for (class, own) in outside {
+            let path = program.name(class);
+            if libraries::is_accounted(path) {
+                fallback = fallback.or(Some(class));
+            }
             let is_known = |program: &Program| {
                 libraries::by_call(program.name(class), program.name(own)).is_some()
             };
-            self.factory(program, class, own)
+            if let Some(owner) = self
+                .factory(program, class, own)
                 .or_else(|| is_known(program).then_some(class))
-        })
+            {
+                return Some(owner);
+            }
+        }
+        fallback
     }
 
     /// Only what the class itself has.
@@ -2327,6 +2375,10 @@ impl<'a> Follower<'a> {
             let Some((class, name)) = self.stands_for(program, file, *id) else {
                 continue;
             };
+            if libraries::constant_is_left(program.name(class), program.name(name)) {
+                self.not_told(into, class, Some(name), file);
+                continue;
+            }
             let (class, name) = (program.name(class), program.name(name));
             let symbol = libraries::symbol(class, name);
             let spot = spot(*method, Some(*line), None);
@@ -3445,8 +3497,10 @@ impl<'a> Follower<'a> {
             _ => return None,
         };
         let is_outside = !self.all.classes.contains_key(&class);
-        let found = libraries::by_constant(program.name(class), program.name(name));
-        (is_outside && !found.is_empty()).then_some((class, name))
+        let (owner, member) = (program.name(class), program.name(name));
+        let is_constant = libraries::constant_is_left(owner, member)
+            || !libraries::by_constant(owner, member).is_empty();
+        (is_outside && is_constant).then_some((class, name))
     }
 
     /// The check of certificates is turned off somewhere, or may be.
@@ -3843,6 +3897,7 @@ impl<'a> Follower<'a> {
         };
         let path = &self.all.files[file].path;
         match class {
+            Some(Named::Library) => into.missed(path, LOOKED_UP),
             Some(Named::Cryptography) if is_factory || is_open => chosen(into, path),
             Some(Named::Anything) | None if is_factory => chosen(into, path),
             Some(Named::Anything) if is_open => into.missed(path, LOOKED_UP),
@@ -3856,6 +3911,9 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let named = |name: &str| {
             let name = name.replace('.', "/");
+            if libraries::is_accounted(&name) || library_of(&name).is_some() {
+                return Named::Library;
+            }
             let mut groups = CRYPTOGRAPHY.iter();
             match groups.any(|group| name.starts_with(group)) || library(&name).is_some() {
                 true => Named::Cryptography,

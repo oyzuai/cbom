@@ -2803,6 +2803,9 @@ impl<'a, 'b> Reading<'a, 'b> {
             let name = own.unwrap_or(name);
             let owner = self.original(owner);
             if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+                if libraries::constant_is_left(&owner, name) {
+                    self.not_told(into, &libraries::symbol(&owner, name));
+                }
                 for algorithm in libraries::by_constant(&owner, name) {
                     let symbol = libraries::symbol(&owner, name);
                     into.found(algorithm, None, self.seen(&symbol, None));

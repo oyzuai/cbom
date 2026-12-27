@@ -143,6 +143,34 @@ it is, and has a reader for each:
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
+### Java and Kotlin library calls
+
+![Source and compiled calls meet at the same library table. The source reader also reports imports from unlisted libraries.](java-library-meanings.svg)
+
+The source reader resolves a call's owner before looking up the method or constant.
+It follows qualified calls, static imports, Kotlin import and type aliases, explicit
+and inferred receiver types, constructors and `super`, and callable references.
+It also follows fluent methods whose return types are in the table. The class and
+DEX readers use the same owner and member rules for calls and references.
+
+A cryptography library can offer several algorithms through one call. The reader
+reports a known owner and member as unread when the arguments, provider, negotiated
+settings or later builder steps leave the algorithm open. A builder can still
+give a known result type, so a later call can report a fixed algorithm. The SSH
+clients give protocol evidence at `connect`. Their negotiated algorithms are
+chosen by the peers. Reflection on a known library and unresolved members of
+tracked library types give unread evidence. A callable name alone provides no
+algorithm evidence.
+
+The fallback examines Java and Kotlin imports, including wildcard and alias
+imports. It checks whole words in package or class names, with boundaries for
+camel case, acronyms and separators. Packages in the checkout and platform
+namespaces are excluded. A matching import only reports an unread library. The
+fallback cannot identify an import whose name has no word on the list or obtain
+types that require loading a compiler's classpath or running generated code.
+Compiled files can lose constant names through inlining. The bytecode reader
+only uses the names and arguments that remain.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

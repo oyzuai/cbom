@@ -2951,7 +2951,7 @@ fn repeated_unlisted_crypto_imports_take_bounded_work() {
     let mut source = "import example.vendor.crypto.Tool;\n".repeat(32_768);
     source.push_str("class A {}\n");
     let answer = is_cheap_source("A.java", source.as_bytes());
-    assert!(answer.contains("partial"), "{answer}");
+    assert!(answer.contains("not read"), "{answer}");
 }
 
 #[test]
