@@ -351,12 +351,10 @@ do without its list of sections, and then `native/loaded.rs` reads what the one 
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
 
-### .NET and Java compiled ahead
-
-A Native AOT or GraalVM Native Image program is a native executable, so the
-assembly and class readers cannot follow its application calls. The native reader
-can still tell which cryptography the image retained. It reports that as `linked`
-and always names the calls it could not read.
+**.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
+is a native executable. The assembly and class readers cannot follow its
+application calls. The native reader reports cryptography retained in the image
+as `linked` and always names the calls it could not read.
 
 These are observations from published x86-64 binaries, read as data. The counts
 refer to the named evidence in the table, rather than to application calls.

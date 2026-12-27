@@ -84,6 +84,8 @@ def main():
         b'{"bomFormat":"CycloneDX","components":[{"group":"org.bouncycastle","name":"bcprov-jdk18on"}]}',
         mtime=0,
     )
+    # Use the Windows gzip header byte in the PE model on every build host.
+    sbom = sbom[:9] + b"\x0a" + sbom[10:]
     for name, data in {
         "aot-layout-dotnet-linux": elf(module() + bytes([2 * len(shim)]) + shim),
         "aot-layout-dotnet-windows.exe": cng(),

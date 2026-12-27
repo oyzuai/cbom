@@ -19,6 +19,7 @@ out=$here/built
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
+python3 -I "$here/aot-layouts.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 
 # The folder of the headers alone, without those of the system beside it.
