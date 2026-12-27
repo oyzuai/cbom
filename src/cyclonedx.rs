@@ -6,7 +6,7 @@
 
 use crate::{
     contents::{around, sha256},
-    crypto::MAX_OCCURRENCES,
+    crypto::{security_levels, MAX_OCCURRENCES},
     image::Layers,
     TOOL,
 };
@@ -88,6 +88,19 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
         "components": components, "dependencies": dependencies, "compositions": compositions});
     bill["serialNumber"] = json!(serial(&bill));
+    // Published reference data does not change the identity of an existing bill.
+    let assets = bill["components"].as_array_mut().expect("it was just made");
+    for (asset, uses) in assets[artifacts.len()..].iter_mut().zip(merged.values()) {
+        let crypto = &mut asset["cryptoProperties"];
+        if let Some(algorithm) = crypto.get_mut("algorithmProperties") {
+            let details = security_levels::of(uses[0].2);
+            let oid = details.oid;
+            details.write_levels(algorithm);
+            if let Some(oid) = oid {
+                crypto["oid"] = json!(oid);
+            }
+        }
+    }
     bill
 }
 

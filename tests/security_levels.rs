@@ -1,12 +1,14 @@
-//! Output tests use findings directly so each parameter can be checked on its own.
+//! The renderers are checked with isolated findings and with a built corpus artifact.
 
 use oyzu_cbom::{
+    crypto::Cryptography,
     cyclonedx::{self, Artifact},
     sarif,
+    walk::{self, Limits},
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
+use std::{fmt::Write as _, path::Path};
 
 fn finding(name: &str, primitive: &str, family: Option<&str>, parameter: Option<&str>) -> Value {
     let mut out = json!({
@@ -69,6 +71,32 @@ fn check(finding: Value, classical: Option<u64>, quantum: Option<u64>, oid: Opti
 }
 
 #[test]
+fn a_planted_java_digest_has_levels_and_an_identifier() {
+    let name = "planted.jar";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/built")
+        .join(name);
+    let mut detector = Cryptography::new([]);
+    let answer = walk::artifact(&path, name, &mut [&mut detector], Limits::default());
+    let artifacts = [Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }];
+    let bill = cyclonedx::bill(&artifacts);
+    let digest = bill["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|component| component["name"] == "SHA-256")
+        .unwrap();
+    let crypto = &digest["cryptoProperties"];
+    assert_eq!(levels(&crypto["algorithmProperties"]), (Some(128), Some(2)));
+    assert_eq!(crypto["oid"], "2.16.840.1.101.3.4.2.1");
+}
+
+#[test]
 fn published_levels_and_exact_identifiers_are_written() {
     let mut gcm = finding("AES-GCM-128", "ae", Some("AES"), Some("128"));
     gcm["mode"] = json!("gcm");
@@ -96,6 +124,17 @@ fn published_levels_and_exact_identifiers_are_written() {
         None,
         Some(2),
         Some("2.16.840.1.101.3.4.3.17"),
+    );
+    check(
+        finding(
+            "SLH-DSA-SHAKE-192f",
+            "signature",
+            Some("SLH-DSA"),
+            Some("SHAKE-192f"),
+        ),
+        None,
+        Some(3),
+        Some("2.16.840.1.101.3.4.3.29"),
     );
 }
 
