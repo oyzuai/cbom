@@ -1,8 +1,10 @@
 //! Algorithms by one name each, whatever a language calls them. Families and
 //! primitives are the words of CycloneDX 1.7.
 
+pub(crate) mod security_levels;
+
 /// One algorithm or protocol. Two uses with the same name are the same thing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 pub(super) struct Algorithm {
     pub name: &'static str,
     /// `None` for a protocol.
@@ -10,6 +12,34 @@ pub(super) struct Algorithm {
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+}
+
+impl<'de> serde::Deserialize<'de> for Algorithm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            name: Label,
+            primitive: Option<Label>,
+            family: Option<Label>,
+            parameter: Option<Label>,
+            mode: Option<Label>,
+        }
+        let Saved {
+            name,
+            primitive,
+            family,
+            parameter,
+            mode,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            name: name.0,
+            primitive: primitive.map(|one| one.0),
+            family: family.map(|one| one.0),
+            parameter: parameter.map(|one| one.0),
+            mode: mode.map(|one| one.0),
+        })
+    }
 }
 
 impl Algorithm {
@@ -109,7 +139,15 @@ const ALGORITHMS: &[Row] = &[
     // Which of them can't always be told.
     ("BLAKE2", "hash", Some("BLAKE2"), None),
     ("BLAKE2b", "hash", Some("BLAKE2"), None),
+    ("BLAKE2b-160", "hash", Some("BLAKE2"), Some("160")),
+    ("BLAKE2b-256", "hash", Some("BLAKE2"), Some("256")),
+    ("BLAKE2b-384", "hash", Some("BLAKE2"), Some("384")),
+    ("BLAKE2b-512", "hash", Some("BLAKE2"), Some("512")),
     ("BLAKE2s", "hash", Some("BLAKE2"), None),
+    ("BLAKE2s-128", "hash", Some("BLAKE2"), Some("128")),
+    ("BLAKE2s-160", "hash", Some("BLAKE2"), Some("160")),
+    ("BLAKE2s-224", "hash", Some("BLAKE2"), Some("224")),
+    ("BLAKE2s-256", "hash", Some("BLAKE2"), Some("256")),
     ("BLAKE3", "hash", Some("BLAKE3"), None),
     ("Blowfish", "block-cipher", Some("Blowfish"), None),
     ("CAST5", "block-cipher", Some("CAST5"), None),
@@ -256,6 +294,11 @@ pub(super) fn ssh() -> Algorithm {
     protocol("SSH")
 }
 
+pub(super) fn ffdhe(group: &'static str) -> Option<Algorithm> {
+    security_levels::ffdhe_strength(group)?;
+    Some(named("DH")?.with(Some(group)))
+}
+
 fn protocol(name: &'static str) -> Algorithm {
     Algorithm {
         name,
@@ -341,8 +384,16 @@ pub(super) fn hash(name: &str) -> Option<Algorithm> {
         "SHA3512" => "SHA3-512",
         "SHAKE128" => "SHAKE128",
         "SHAKE256" => "SHAKE256",
-        "BLAKE2B" | "BLAKE2B256" | "BLAKE2B384" | "BLAKE2B512" => "BLAKE2b",
-        "BLAKE2S" | "BLAKE2S256" => "BLAKE2s",
+        "BLAKE2B" => "BLAKE2b",
+        "BLAKE2B160" => "BLAKE2b-160",
+        "BLAKE2B256" => "BLAKE2b-256",
+        "BLAKE2B384" => "BLAKE2b-384",
+        "BLAKE2B512" => "BLAKE2b-512",
+        "BLAKE2S" => "BLAKE2s",
+        "BLAKE2S128" => "BLAKE2s-128",
+        "BLAKE2S160" => "BLAKE2s-160",
+        "BLAKE2S224" => "BLAKE2s-224",
+        "BLAKE2S256" => "BLAKE2s-256",
         "RIPEMD128" | "RMD128" => "RIPEMD-128",
         "RIPEMD160" | "RMD160" => "RIPEMD-160",
         "RIPEMD256" | "RMD256" => "RIPEMD-256",

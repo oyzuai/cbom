@@ -362,7 +362,7 @@ struct Written<'a> {
 struct Source<'a> {
     budget: &'a Budget,
     tokens: Vec<Token<'a>>,
-    imports: HashMap<&'a str, Vec<Import>>,
+    imports: BTreeMap<&'a str, Vec<Import>>,
     /// Paths of which everything was taken in.
     globs: BTreeSet<String>,
     /// Other names for a type, and what those say.
@@ -378,7 +378,7 @@ impl<'a> Source<'a> {
         let mut source = Self {
             budget,
             tokens,
-            imports: HashMap::new(),
+            imports: BTreeMap::new(),
             globs: BTreeSet::new(),
             aliases: HashMap::new(),
             numbers: HashMap::new(),
@@ -835,13 +835,21 @@ impl<'a> Source<'a> {
 }
 
 /// Something that this file uses, before it is known which crate it is in.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Use {
+    #[serde(deserialize_with = "found")]
     found: Found,
     line: u32,
     symbol: String,
     caller: String,
     /// It is only the type of a field, a parameter or another name.
     is_type: bool,
+}
+
+fn found<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Found, D::Error> {
+    let (algorithm, label): (Algorithm, Option<crate::wire::Label>) =
+        serde::Deserialize::deserialize(deserializer)?;
+    Ok((algorithm, label.map(|one| one.0)))
 }
 
 /// The name of the code around, from the innermost function on.
@@ -1069,20 +1077,39 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
 }
 
 /// What waits until every `Cargo.toml` is known, since that has the crate's name.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
     /// By the folder it is in, with a slash at the end.
+    #[serde(with = "crate::wire::path_keys")]
     manifests: BTreeMap<String, Manifest>,
+    #[serde(with = "crate::wire::path_pairs")]
     uses: Vec<(String, Vec<Use>)>,
     /// Crates that may bring cryptography, and where each was first seen.
+    #[serde(with = "crate::wire::path_values")]
     unknown: BTreeMap<String, String>,
 }
 
-#[derive(Default)]
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) {
+        let Self {
+            manifests,
+            uses,
+            unknown,
+        } = other;
+        self.manifests.extend(manifests);
+        self.uses.extend(uses);
+        for (name, path) in unknown {
+            self.unknown.entry(name).or_insert(path);
+        }
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Manifest {
     package: String,
     library: Option<String>,
     /// The folder of the library's first file, with a slash at the end.
+    #[serde(with = "crate::wire::path")]
     root: String,
     /// Programs with a path of their own.
     programs: Vec<(String, String)>,
