@@ -1555,10 +1555,10 @@ fn swift_whose_answer_is_about_another_server() {
             format!("{server}\nlet set = {anchors}\n_ = set(t, chain(t))\n{is_ok}"),
             "maybe",
         ),
-        // By one that the app brings along.
+        // By others, and which ones isn't followed.
         (
             format!("{server}\nlet file = Bundle.main.url(forResource: \"ca\", withExtension: \"der\")!\nlet cert = SecCertificateCreateWithData(nil, try! Data(contentsOf: file) as CFData)!\n{anchors}(t, [cert] as CFArray)\n{is_ok}"),
-            "none",
+            "maybe",
         ),
         (
             format!("{server}\n{anchors}(t, pins as CFArray)\n{is_ok}"),
@@ -1616,6 +1616,16 @@ fn swift_whose_server_can_be_another_one_each_time() {
             "var t: SecTrust { all.removeFirst() }",
             "maybe",
         ),
+        (
+            format!("var n = 0\nvar t: SecTrust {{ n += 1; return n == 1 ? pinned : {server} }}\nguard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "",
+            "maybe",
+        ),
+        (
+            format!("guard {ask}(challenge.serverTrust!, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: challenge.serverTrust!))"),
+            "",
+            "maybe",
+        ),
         // What the system gives stays the same.
         (
             format!("guard {ask}({server}, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: {server}))"),
@@ -1640,114 +1650,38 @@ fn swift_whose_server_can_be_another_one_each_time() {
 
 #[test]
 fn swift_that_sets_what_servers_are_checked_by() {
-    let bundle = "SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\")!)!)!";
-    let set = "SecTrustSetAnchorCertificates";
-    for (anchors, more, expected) in [
-        ("serverChain()", String::new(), "maybe"),
-        ("Pins.anchors() as CFArray", String::new(), "maybe"),
+    let host = "challenge.protectionSpace.host as CFString";
+    for (call, expected) in [
         (
-            "[SecCertificateCreateWithData(nil, leafData())!] as CFArray",
-            String::new(),
+            "SecTrustSetAnchorCertificates(t, serverChain())".to_owned(),
             "maybe",
         ),
         (
-            "pins as CFArray",
-            "var pins: [SecCertificate] { chain() }".into(),
+            "SecTrustSetAnchorCertificates(t, pins as CFArray)".into(),
             "maybe",
         ),
         (
-            "self.pins as CFArray",
-            "var pins: [SecCertificate] = []".into(),
+            "SecTrustSetPolicies(t, SecPolicyCreateBasicX509())".into(),
             "maybe",
         ),
         (
-            "pins as CFArray",
-            "let pins: [SecCertificate]\ninit(p: [SecCertificate]) { pins = p }".into(),
+            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(true, {host}))"),
             "maybe",
         ),
-        // The app can have written that file.
-        (
-            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: \"/tmp/leaf\")!)!] as CFArray",
-            String::new(),
-            "maybe",
-        ),
-        (
-            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\") ?? \"leaf\")!)!] as CFArray",
-            String::new(),
-            "maybe",
-        ),
-        (
-            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle(path: \"leaves\")!.path(forResource: \"ca\", ofType: \"der\")!)!)!] as CFArray",
-            String::new(),
-            "maybe",
-        ),
-        (
-            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"../leaf\", ofType: \"der\")!)!)!] as CFArray",
-            String::new(),
-            "maybe",
-        ),
-        (
-            "pins as CFArray",
-            format!("let pins = [{bundle}]"),
-            "none",
-        ),
-        (
-            "[SecCertificateCreateWithData(nil, Data(base64Encoded: \"MIIB\")! as CFData)!] as CFArray",
-            String::new(),
-            "none",
-        ),
+        ("SecTrustSetOptions(t, .implicitAnchors)".into(), "maybe"),
+        ("SecTrustSetVerifyDate(t, then)".into(), "maybe"),
+        ("SecTrustSetNetworkFetchAllowed(t, false)".into(), "none"),
+        ("SecTrustSetOCSPResponse(t, answer)".into(), "none"),
     ] {
-        let ask = "if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }";
         let server = "let t = challenge.protectionSpace.serverTrust!";
-        let text = delegate(&format!("{server}\n{set}(t, {anchors})\n{ask}"), &more);
+        let ask = "if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }";
+        let text = delegate(&format!("{server}\n{call}\n{ask}"), "");
         check("a.swift", &[(&text, expected)]);
 
         // Another function of the app does it.
         let mut text = delegate(&format!("{server}\nHelper().prepare(t)\n{ask}"), "");
-        text += &format!("class Helper {{\n{more}\nfunc prepare(_ x: SecTrust) {{\n{set}(x, {anchors})\n}}\n}}\n");
+        text += &format!("class Helper {{\nfunc prepare(_ t: SecTrust) {{\n{call}\n}}\n}}\n");
         check("a.swift", &[(&text, expected)]);
-    }
-}
-
-#[test]
-fn swift_that_sets_the_rules_that_servers_are_checked_by() {
-    let host = "challenge.protectionSpace.host as CFString";
-    for (code, expected) in [
-        (
-            "SecTrustSetPolicies(t, SecPolicyCreateBasicX509())".to_owned(),
-            "maybe",
-        ),
-        (
-            "SecTrustSetPolicies(t, SecPolicyCreateSSL(true, nil))".into(),
-            "maybe",
-        ),
-        (
-            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(false, {host}))"),
-            "maybe",
-        ),
-        ("SecTrustSetPolicies(t, [] as CFArray)".into(), "maybe"),
-        (
-            "SecTrustSetPolicies(t, SecPolicyCreateSSL(true, host as CFString))".into(),
-            "maybe",
-        ),
-        ("SecTrustSetPolicies(t, policy(t))".into(), "maybe"),
-        (
-            "SecTrustSetOptions(t, .implicitAnchors)".into(),
-            "maybe",
-        ),
-        ("SecTrustSetVerifyDate(t, then)".into(), "maybe"),
-        (
-            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(true, {host}))"),
-            "none",
-        ),
-        (
-            format!("let host = {host}\nlet policy = SecPolicyCreateSSL(true, host)\nSecTrustSetPolicies(t, [policy] as CFArray)"),
-            "none",
-        ),
-        ("SecTrustSetNetworkFetchAllowed(t, false)".into(), "none"),
-    ] {
-        let code = format!("let t = challenge.protectionSpace.serverTrust!\n{code}\nif SecTrustEvaluateWithError(t, nil) {{ completionHandler(.useCredential, URLCredential(trust: t)) }}");
-        check("a.swift", &[(&delegate(&code, ""), expected)]);
     }
 }
 

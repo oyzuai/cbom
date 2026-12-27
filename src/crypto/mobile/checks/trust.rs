@@ -25,8 +25,11 @@ const WRITES: &[&str] = &["SecTrustEvaluate", "SecTrustGetTrustResult"];
 const WRITES_LATER: &str = "SecTrustEvaluateAsync";
 /// Has the system trust what it didn't.
 const EXCEPTIONS: &str = "SecTrustSetExceptions";
-/// The types that the system asks with, and what leads from them to the server.
-const ASKS_WITH: &[&str] = &["URLAuthenticationChallenge", "URLProtectionSpace"];
+/// The types that the system asks with, and all that leads from them to the server.
+const ASKS_WITH: &[(&str, &[&str])] = &[
+    ("URLAuthenticationChallenge", LEADS_TO),
+    ("URLProtectionSpace", &["serverTrust"]),
+];
 const LEADS_TO: &[&str] = &["protectionSpace", "serverTrust"];
 
 /// What a name says about the server.
@@ -64,14 +67,15 @@ pub(super) struct Trust<'o, 'a> {
     has_exceptions: bool,
 }
 
-/// `challenge: URLAuthenticationChallenge`. What leads from it to the server is always the
-/// same.
-fn is_asked_with(outline: &Outline, name: u32) -> bool {
+/// Whether a path is `challenge.protectionSpace.serverTrust`, for what is declared as
+/// `challenge: URLAuthenticationChallenge`. That is always the same server.
+fn is_asked_about(outline: &Outline, name: u32, path: &[&str]) -> bool {
     let kind = match outline.is(name + 2, "Foundation") {
         true => name + 4,
         false => name + 2,
     };
-    outline.is(name + 1, ":") && ASKS_WITH.contains(&outline.word(kind))
+    let is_path = |(kind_of, way): &(&str, &[&str])| outline.is(kind, kind_of) && path == *way;
+    outline.is(name + 1, ":") && ASKS_WITH.iter().any(is_path)
 }
 
 /// The names of what a function is given, with where they are: `_ trust: SecTrust`.
@@ -193,15 +197,14 @@ impl<'o, 'a> Trust<'o, 'a> {
                 return Some(found);
             }
             let (place, value) = match self.names.declared(outline, from)? {
-                Some(declared) => (declared.at, declared.value),
+                Some(one) if self.names.has_one_value(outline, &one) => (one.at, one.value),
+                Some(_) => return Some(found),
                 None => match self.given.get(path[0]) {
                     Some(place) => (*place, None),
                     None => return Some(found),
                 },
             };
-            let is_known = path.len() == 1
-                || is_asked_with(outline, place)
-                    && path[1..].iter().all(|name| LEADS_TO.contains(name));
+            let is_known = path.len() == 1 || is_asked_about(outline, place, &path[1..]);
             if is_known {
                 outline.budget.spend(path.len())?;
                 found = Some((place, path.clone()));

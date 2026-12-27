@@ -293,9 +293,9 @@ program has a function of its own that is called like the one of the system. An
 `evaluate(_:forHost:)` for Alamofire is read in the same way. A name counts only if
 every use of it is known to do nothing but read it. The server has to come from what the
 system asks with (`challenge`) or from a constant of the function: a property can have
-another one each time. The certificates that servers are checked by have to come with the
-app (`Bundle.main`, or in the code), and the rules have to be those for the host that was
-asked for. What a module outside of the checkout
+another one each time. If the program sets by which certificates or rules servers are checked
+(`SecTrustSetAnchorCertificates`, `SecTrustSetPolicies`), it is only said that it may, since
+these aren't followed. What a module outside of the checkout
 declares isn't known: it could have such a function too.
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no

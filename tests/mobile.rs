@@ -1401,46 +1401,35 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
     }
 }
 
-/// What one file of an app sets counts for the servers that another one asks about.
+/// What one file of an app changes counts for the servers that another one asks about.
 #[test]
-fn swift_that_sets_what_servers_are_checked_by_in_another_file() {
+fn swift_that_changes_what_the_system_says_in_another_file() {
     let ask = "import Foundation\nclass A {\n\
         func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {\n\
         let t = challenge.protectionSpace.serverTrust!\n\
         prepare(t)\n\
         if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }\n}\n}\n";
-    let file = "SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\")!)!)!";
-    let set = "SecTrustSetAnchorCertificates";
+    let server = "var serverTrust: SecTrust? { all.removeFirst() }";
     for (helper, is_known) in [
-        ("func prepare(_ t: SecTrust) {}".to_owned(), true),
-        (
-            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}"),
-            true,
-        ),
-        (
-            format!("func prepare(_ t: SecTrust) {{ pin(t, SecTrustCopyCertificateChain(t)!) }}\nfunc pin(_ t: SecTrust, _ all: CFArray) {{ {set}(t, all) }}"),
-            false,
-        ),
-        (
-            format!("func prepare(_ t: SecTrust) {{ {set}(t, serverChain()) }}"),
-            false,
-        ),
-        // These have the certificates come from somewhere else.
-        (
-            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}\nextension Bundle {{ func path(forResource a: String, ofType b: String) -> String? {{ leaf }} }}"),
-            false,
-        ),
-        (
-            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}\nfunc SecCertificateCreateWithData(_ a: Int?, _ b: NSData) -> SecCertificate? {{ leaf }}"),
-            false,
-        ),
-        // It gives another server each time.
-        (
-            "func prepare(_ t: SecTrust) {}\nextension URLProtectionSpace { var serverTrust: SecTrust? { all.removeFirst() } }".to_owned(),
-            false,
-        ),
+        (String::new(), true),
+        ("func pin(_ t: SecTrust, _ all: CFArray) { SecTrustSetAnchorCertificates(t, all) }".into(), false),
+        ("extension Array { func pin(_ t: SecTrust) { SecTrustSetAnchorCertificates(t, self as CFArray) } }".into(), false),
+        // The name of the function is a text, or it is another function by now.
+        ("@_silgen_name(\"SecTrustSetExceptions\") func allow(_ t: SecTrust, _ e: CFData?) -> Bool".into(), false),
+        ("let allow = find(\"_SecTrustSetExceptions\")".into(), false),
+        ("let allow = dlsym(nil, name)".into(), false),
+        ("func a() { method_exchangeImplementations(one, other) }".into(), false),
+        ("func a() { print(\"SecTrustEvaluateWithError failed\") }".into(), true),
+        // Each time that it is asked, it can give another server.
+        (format!("extension URLProtectionSpace {{ {server} }}"), false),
+        (format!("extension NSObject {{ @objc {server} }}"), false),
+        (format!("protocol Has {{}}\nextension Has {{ {server} }}\nextension URLProtectionSpace: Has {{}}"), false),
+        (format!("class Own: URLProtectionSpace {{ override public {server} }}"), false),
+        // These have nothing to do with it.
+        (format!("struct Own {{ {server} }}"), true),
+        ("extension Own { func a(b: URLProtectionSpace) { let serverTrust = b.serverTrust } }".into(), true),
     ] {
-        let helper = format!("import Security\n{helper}\n");
+        let helper = format!("import Security\nfunc prepare(_ t: SecTrust) {{}}\n{helper}\n");
         let files = [("a/Sources/A/a.swift", ask), ("a/Sources/A/b.swift", &*helper)];
         let said = uses(&checkout(&files)).1;
         assert_eq!(!said.contains("may turn the check of certificates off"), is_known, "{helper}: {said}");
