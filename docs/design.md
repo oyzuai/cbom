@@ -111,6 +111,10 @@ it is, and has a reader for each:
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
   together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
   reader for shell scripts.
+  [Third-party .NET library calls](dotnet-libraries.svg) share one member table with
+  the [C# source reader](source.md#how-c-source-is-read). The assembly reader takes the
+  owner from metadata. Source follows the names and types in the checkout before
+  asking the table. Both record a reason when the library is known and the call is not.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed

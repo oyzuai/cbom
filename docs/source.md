@@ -151,14 +151,30 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 
 - `api.txt` has the types and members of .NET's own cryptography, with what they give back.
   Nothing is asked from the machine that the tool runs on.
+- `libraries.rs` gives source and assemblies the same meanings for calls of third-party
+  types. Source binds constructors, static and instance calls, method references, and
+  properties or constants through the types it knows. This includes fully qualified
+  names, `global::`, namespace and type aliases, and `using static`. A type declared
+  in the checkout takes precedence over a library type with the same name.
+- Calls of a known library without a matching rule give a reason. Some rules name an
+  algorithm family because the overload, argument or settings choose the variant.
+  A factory or builder can carry a known return type while its algorithm is still
+  unknown. A constant can be found in source even when the compiler puts its value
+  in the assembly in place of the original reference.
+- Imports and qualified names outside the checkout can point to an unlisted library
+  when a name segment says `Crypto`, `Cryptography`, `BCrypt`, `SCrypt`,
+  `Argon2`, `JWT` or `Jose`. A declaration of the namespace alone does not account
+  for a qualified external type. The scan cannot restore generated declarations or
+  implicit imports that are absent from the checkout.
 - Of an `#if`, all choices are read when each is whole by itself. Otherwise it is the one
   that a current .NET is built with, and the file is reported as read in part if another one
   may use cryptography.
 - Lambdas, local functions, iterators and `async` methods are named after the method around
   them, in the source and in the assembly. The compiler makes types of their own from them.
-- What another library gives back isn't known. A call on it with a telling name, such as
-  `SignData`, is reported. So is a file that uses one of a list of libraries for
-  cryptography, and one that calls native code for it.
+- Calls through `dynamic`, reflection, delegates without a resolved target, external
+  extension methods and return values of other libraries can have an unknown owner.
+  A call on an unknown value with a telling name, such as `SignData`, is reported.
+  A file that calls native cryptography is also reported.
 - Names are followed through locals, constants, fields and what methods give back. What a
   method is given by those who call it is open, and is reported where an algorithm depends
   on it.

@@ -5,6 +5,7 @@
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": "Kotlin"},
     {"name": "Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
+    {"name": "Third-party .NET cryptography calls", "forms": "Assembly references", "artifact": null, "source": "C#"},
     {"name": "F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
     {"name": "Classic .NET Framework, C#", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "C#"},
     {"name": "Classic .NET Framework, Visual Basic and ASP.NET pages", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic"},

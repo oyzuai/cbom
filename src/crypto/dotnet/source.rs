@@ -10,7 +10,7 @@ use super::{
     checks, cipher,
     commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    derives, implements, numbers,
+    derives, implements, libraries, numbers,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -44,31 +44,6 @@ const WORK_PER_BYTE: u64 = 8;
 /// What starts a program, and what says how.
 const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
-
-/// The namespaces of libraries that use cryptography for who calls them, or are
-/// for nothing else. Source that only names them doesn't say what they do.
-const LIBRARIES: &[&str] = &[
-    "Amazon.KeyManagementService",
-    "Azure.Security.KeyVault",
-    "BCrypt.Net",
-    "CryptSharp",
-    "HashLib",
-    "Isopoh.Cryptography",
-    "JWT",
-    "Jose",
-    "Konscious.Security.Cryptography",
-    "Microsoft.AspNetCore.Authentication.JwtBearer",
-    "Microsoft.AspNetCore.Cryptography",
-    "Microsoft.AspNetCore.DataProtection",
-    "Microsoft.IdentityModel.JsonWebTokens",
-    "Microsoft.IdentityModel.Tokens",
-    "MimeKit.Cryptography",
-    "NSec.Cryptography",
-    "Renci.SshNet",
-    "Scrypt",
-    "Sodium",
-    "System.IdentityModel.Tokens",
-];
 
 /// What was read of a checkout until all of it is known.
 #[derive(Default)]
@@ -233,6 +208,7 @@ type At = (usize, usize);
 #[derive(Default)]
 struct Place {
     up: Node,
+    word: Word,
     /// The type of .NET that it is.
     known: Option<usize>,
     /// Where the checkout declares it, which can be in several files.
@@ -254,6 +230,7 @@ struct Type {
     is: Is,
     arguments: Rc<[Type]>,
     arrays: u8,
+    external: Option<Rc<str>>,
 }
 
 impl Type {
@@ -265,6 +242,7 @@ impl Type {
             is,
             arguments: NONE.with(Rc::clone),
             arrays: 0,
+            external: None,
         }
     }
 
@@ -314,6 +292,8 @@ struct Value {
     /// It is the type itself, or a namespace.
     is_type: bool,
     space: Option<Node>,
+    /// A dotted path whose owner is missing from the type index.
+    qualified: Vec<Word>,
     slot: Option<Slot>,
     local: Option<Word>,
 }
@@ -329,6 +309,7 @@ impl Value {
             bits: 0,
             is_type: false,
             space: None,
+            qualified: Vec::new(),
             slot: None,
             local: None,
         }
@@ -413,6 +394,13 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
         places[node as usize].known = Some(at);
     }
+    for library in libraries::spaces() {
+        let mut node = ROOT;
+        for part in library.split('.') {
+            let word = all.words.number(part);
+            node = place(&mut places, &mut below, node, word);
+        }
+    }
     // Names that are put together when they are looked for.
     let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
@@ -469,6 +457,7 @@ fn place(
     *below.entry((up, word)).or_insert_with(|| {
         places.push(Place {
             up,
+            word,
             ..Place::default()
         });
         places.len() as Node - 1
@@ -476,40 +465,118 @@ fn place(
 }
 
 impl<'a> Follower<'a> {
-    /// Say which files use a library that isn't in the checkout.
+    /// An import names a dependency even when no call to it could be bound.
     fn libraries(&self, into: &mut Cryptography) {
-        let mut all = HashMap::new();
-        for library in LIBRARIES {
-            let path: Option<Vec<Word>> = library
-                .split('.')
-                .map(|part| self.words.find(part))
-                .collect();
-            let Some(path) = path else { continue };
-            let node = path
-                .iter()
-                .try_fold(ROOT, |node, word| self.below.get(&(node, *word)).copied());
-            if node.is_none() {
-                all.entry(path[0])
-                    .or_insert_with(Vec::new)
-                    .push((path, library));
+        for (file, source) in self.files.iter().enumerate() {
+            self.budget.begin(source.unit.size());
+            for using in &self.usings[file] {
+                if self.budget.spend(4).is_none() {
+                    break;
+                }
+                let path = match using {
+                    Using::Space(path) => {
+                        let Some(name) = self.path_name(path) else {
+                            continue;
+                        };
+                        if !libraries::unlisted(&name)
+                            || libraries::known(&name)
+                            || self.space(ROOT, path).flatten().is_some()
+                        {
+                            continue;
+                        }
+                        name
+                    }
+                    Using::Static(written) | Using::Alias(_, written) => {
+                        if self.walk(file, ROOT, written, 0).is_some() {
+                            continue;
+                        }
+                        let Some(name) = self.external_path(&written.path, false) else {
+                            continue;
+                        };
+                        name
+                    }
+                };
+                into.missed(&source.path, libraries::reason(&path));
+            }
+            if self.budget.is_spent() {
+                into.missed(&source.path, SPENT);
             }
         }
-        for source in self.files {
-            for using in &source.unit.usings {
-                let path = match using {
-                    Using::Space(path) => path,
-                    Using::Static(written) | Using::Alias(_, written) => &written.path,
-                };
-                let first = path.first().and_then(|first| all.get(first));
-                for (library, name) in first.into_iter().flatten() {
-                    if path.starts_with(library) {
-                        let reason =
-                            format!("uses {name}, and what that does is not told from source yet");
-                        into.missed(&source.path, reason);
+    }
+
+    fn path_name(&self, path: &[Word]) -> Option<String> {
+        let mut name = String::new();
+        for word in path {
+            let part = self.words.text(*word);
+            self.budget.spend(4 + part.len())?;
+            if name.len() + part.len() >= 1 << 10 {
+                return None;
+            }
+            if !name.is_empty() {
+                name.push('.');
+            }
+            name.push_str(part);
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// A fully qualified name can name an external type under a local namespace.
+    fn external_path(&self, path: &[Word], inferred: bool) -> Option<String> {
+        let name = self.path_name(path)?;
+        let known = libraries::known(&name);
+        (known || (!inferred || path.len() >= 3) && libraries::unlisted(&name)).then_some(name)
+    }
+
+    fn path_to(&self, mut node: Node) -> Option<Vec<Word>> {
+        let mut path = Vec::new();
+        while node != ROOT {
+            self.budget.spend(4)?;
+            if path.len() == MAX_LINE {
+                return None;
+            }
+            let place = &self.places[node as usize];
+            path.push(place.word);
+            node = place.up;
+        }
+        path.reverse();
+        Some(path)
+    }
+
+    fn unresolved(&self, file: usize, path: &[Word], is_global: bool) -> Option<Rc<str>> {
+        let [word] = path else {
+            return self.external_path(path, false).map(Rc::from);
+        };
+        if is_global || !self.words.text(*word).starts_with(char::is_uppercase) {
+            return None;
+        }
+        let mut namespace = None;
+        for using in &self.usings[file] {
+            self.budget.spend(4)?;
+            match using {
+                Using::Alias(alias, written) if alias == word => {
+                    return self.external_path(&written.path, false).map(Rc::from);
+                }
+                Using::Space(path) => {
+                    let Some(name) = self.path_name(path) else {
+                        continue;
+                    };
+                    if libraries::known(&name) {
+                        if namespace.as_ref().is_some_and(|other| other != &name) {
+                            return None;
+                        }
+                        namespace = Some(name);
+                    } else if !name.starts_with("System.") && name != "System" {
+                        // An ordinary type may be supplied by this import.
+                        return None;
                     }
                 }
+                _ => {}
             }
         }
+        let namespace = namespace?;
+        let name = self.words.text(*word);
+        self.budget.spend(name.len())?;
+        Some(Rc::from(short(&format!("{namespace}.{name}"))))
     }
 
     fn unit(&self, file: usize) -> &'a Unit {
@@ -607,8 +674,10 @@ impl<'a> Follower<'a> {
     fn type_of(&self, node: Node) -> Type {
         let place = &self.places[node as usize];
         match place.known {
-            Some(known) => Type::of(Is::Known(known)),
-            None => Type::of(Is::Own(node)),
+            Some(known) if !API.types[known].library || place.kinds.is_empty() => {
+                Type::of(Is::Known(known))
+            }
+            _ => Type::of(Is::Own(node)),
         }
     }
 
@@ -700,7 +769,11 @@ impl<'a> Follower<'a> {
             true => written.arguments.len(),
             false => 0,
         };
-        let mut found = self.find(file, node, *first, count(0), depth)?;
+        let mut found = if written.is_global {
+            self.below(ROOT, *first, count(0))
+        } else {
+            self.find(file, node, *first, count(0), depth)
+        }?;
         for (at, word) in (1..).zip(rest) {
             self.budget.spend(4)?;
             found = self.below(found, *word, count(at))?;
@@ -730,6 +803,9 @@ impl<'a> Follower<'a> {
                 }))
             }
         };
+        if found.is_none() && !is_built_in(*last) {
+            out.external = self.unresolved(file, &written.path, written.is_global);
+        }
         // `global using Key = System.Security.Cryptography.RSA;`
         if !written.arguments.is_empty() {
             let arguments = written.arguments.iter();
@@ -2437,6 +2513,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             _ => Text::Open,
         };
         let mut from = From::open();
+        self.external_use(&object, line);
         match of.is {
             Is::Known(known) => {
                 self.known(known, ".ctor", &given, line);
@@ -2759,11 +2836,18 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.member_of(&Value::kind(of), name, line);
             }
         }
+        let mut of = Type::of(Is::Outside(self.all.alias(self.file, name)));
+        of.external = self.all.unresolved(self.file, &[name], false);
+        let qualified = if self.is(b'.') || self.is(SCOPE) {
+            vec![name]
+        } else {
+            Vec::new()
+        };
         Value {
             // A type that isn't known, or a name of the namespace it is in.
-            of: Type::of(Is::Outside(self.all.alias(self.file, name))),
             is_type: true,
-            ..Value::unknown()
+            qualified,
+            ..Value::of(of)
         }
     }
 
@@ -2992,7 +3076,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// `value.name`, whatever follows it.
-    fn member(&mut self, value: Value, name: Word, line: u32) -> Value {
+    fn member(&mut self, mut value: Value, name: Word, line: u32) -> Value {
         let mut types = Vec::new();
         if self.is(b'<') {
             if let Some((all, end)) = self.types() {
@@ -3008,13 +3092,26 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 // `System.Net.WebRequest`, of which nothing else is known.
                 let text = self.all.words.text(name);
                 let is_known = matches!(text, "Uri" | PROCESS | STARTS);
+                let mut qualified = self.all.path_to(space).unwrap_or_default();
+                qualified.push(name);
                 return match is_known || addresses::is_telling(text) {
                     true => Value::kind(Type::of(Is::Outside(name))),
-                    false => Value::unknown(),
+                    false => Value {
+                        qualified,
+                        ..Value::unknown()
+                    },
                 };
             }
         }
         if !is_call {
+            if !value.qualified.is_empty() && (self.is(b'.') || self.is(SCOPE)) {
+                if value.qualified.len() == MAX_LINE {
+                    self.all.is_deep.set(true);
+                    return Value::unknown();
+                }
+                value.qualified.push(name);
+                return value;
+            }
             return self.member_of(&value, name, line);
         }
         // `Aes Aes { get; }`, where `Aes.Create()` is that of the type.
@@ -3032,6 +3129,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let text = self.all.words.text(name);
         let Some(known) = self.all.known(of) else {
+            self.external_use(on, line);
             let (mut from, mut slot) = (From::open(), None);
             let goes_on = self.is(CHANGES) && self.kind(of) == STARTS;
             if self.is_set() || goes_on {
@@ -3162,6 +3260,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some(extends) = API.extensions.get(text) {
             let given = self.arguments(&[]);
             return Value::of(self.known(*extends, text, &given, line));
+        }
+        if self.external_use(on, line) {
+            self.arguments(&[]);
+            return Value::unknown();
+        }
+        if let Some(known) = all.known(of).filter(|known| API.types[*known].library) {
+            let given = self.arguments(&[]);
+            return Value::of(self.known(known, text, &given, line));
         }
         // `keys.Select(key => key.SignData(…))`
         let element = one_of(of);
@@ -3447,6 +3553,25 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
+    fn external_use(&mut self, on: &Value, line: u32) -> bool {
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let path = if on.qualified.is_empty() {
+            None
+        } else {
+            self.all.external_path(&on.qualified, true)
+        };
+        let Some(path) = path.as_deref().or(on.of.external.as_deref()) else {
+            return false;
+        };
+        reader.place.line = Some(line);
+        reader
+            .into
+            .missed(&reader.place.location, libraries::reason(path));
+        true
+    }
+
     /// Uses a member of .NET. Gives the type that it gives back.
     fn known(&mut self, of: usize, name: &str, given: &Given, line: u32) -> Type {
         let mut kinds = API
@@ -3484,6 +3609,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let Some((at, overload)) = best.or(any) else {
+            if API.types[of].library {
+                if let Some(reader) = &mut self.reader {
+                    reader.place.line = Some(line);
+                    reader.into.missed(
+                        &reader.place.location,
+                        libraries::reason(&API.types[of].path),
+                    );
+                }
+            }
             return Type::unknown();
         };
         let of = &API.types[at];

@@ -7,6 +7,7 @@ mod checks;
 mod commands;
 mod declare;
 mod derives;
+mod libraries;
 mod numbers;
 mod runtime;
 mod source;
@@ -906,7 +907,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     reader.cipher = Some(*cipher);
                 }
                 match assembly.members.get(&token) {
-                    Some(member) => reader.member(member, number, bits, text.as_deref()),
+                    Some(member) => {
+                        file.budget
+                            .spend(member.namespace.len() + member.kind.len() + member.name.len())
+                            .ok_or(SPENT)?;
+                        reader.member(member, number, bits, text.as_deref());
+                    }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
             }
@@ -1126,6 +1132,20 @@ impl Reader<'_> {
     /// `text` is the last one that was written for it.
     fn member(&mut self, member: &Member, number: Option<i32>, bits: i32, text: Option<&str>) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
+        let class = libraries::class(namespace, kind);
+        if let Some(meaning) = class.and_then(|class| libraries::meaning(class, name)) {
+            if let Some(algorithms) = meaning.algorithms() {
+                for algorithm in algorithms {
+                    let mut place = self.place.clone();
+                    place.symbol = format!("{kind}.{name}");
+                    self.into.found(algorithm, function(name), place);
+                }
+            } else {
+                let reason = format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings");
+                self.into.missed(&self.place.location, reason);
+            }
+            return;
+        }
         let tail = name.strip_prefix("get_").unwrap_or(name);
         let known = match (namespace, kind) {
             (_, "NamedCurves") => {
@@ -1247,6 +1267,11 @@ impl Reader<'_> {
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
                     self.unsure(member, "is not known");
                 }
+            } else if class.is_some() || libraries::known(namespace) {
+                self.into.missed(
+                    &self.place.location,
+                    libraries::reason(&format!("{namespace}.{kind}")),
+                );
             }
             return;
         };

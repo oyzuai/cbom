@@ -28,6 +28,7 @@ pub(super) struct Written {
     pub path: Vec<Word>,
     pub arguments: Vec<Written>,
     pub arrays: u8,
+    pub is_global: bool,
 }
 
 /// `using System.Security.Cryptography;` and its kind.
@@ -226,6 +227,7 @@ impl Code {
         } else {
             if self.is_word(at, GLOBAL) && self.is(at + 1, SCOPE) {
                 at += 2;
+                written.is_global = true;
             }
             loop {
                 budget.spend(4)?;
