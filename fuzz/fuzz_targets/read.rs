@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, sarif, walk,
+    join, sarif, text, walk,
 };
 use serde_json::Value;
 use std::{
@@ -108,8 +108,8 @@ fn read<'a>(bytes: &[u8], name: &'a str, is_source: bool, is_joined: bool) -> Re
     }
 }
 
-/// Both documents about it, as a person gets them.
-fn documents(scanned: &[Read]) -> [String; 2] {
+/// The documents and the terminal report, as a reader gets them.
+fn documents(scanned: &[Read]) -> [String; 3] {
     let artifacts: Vec<_> = scanned
         .iter()
         .map(|one| Artifact {
@@ -119,12 +119,18 @@ fn documents(scanned: &[Read]) -> [String; 2] {
             answer: &one.answer,
         })
         .collect();
-    [cyclonedx::bill(&artifacts), sarif::log(&artifacts)].map(|out| {
+    let [bill, log] = [cyclonedx::bill(&artifacts), sarif::log(&artifacts)].map(|out| {
         if IS_PRINTABLE {
             all_printable(&out);
         }
         out.to_string()
-    })
+    });
+    let report = text::report(&artifacts, false);
+    assert!(report
+        .bytes()
+        .all(|byte| matches!(byte, b'\n' | b' '..=b'~')));
+    assert!(report.lines().all(|line| line.len() <= 80));
+    [bill, log, report]
 }
 
 fn all_printable(value: &Value) {
@@ -138,7 +144,7 @@ fn all_printable(value: &Value) {
 
 /// The first byte chooses the name. For two files there is one more for the other's,
 /// and three for the length of the checkout, which comes first.
-fn answer(data: &[u8]) -> Option<[String; 2]> {
+fn answer(data: &[u8]) -> Option<[String; 3]> {
     let (first, rest) = data.split_first()?;
     let (name, is_source) = &TARGET.names[usize::from(*first) % TARGET.names.len()];
     let Some(sources) = &TARGET.pairs else {

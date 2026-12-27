@@ -39,6 +39,12 @@
         "kind": "certificate"
       }
     ],
+    "go-wrappers": [
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "HMAC-SHA-384", "kind": "digest"}
+    ],
     "go": [
       {
         "name": "AES-GCM",
@@ -594,7 +600,7 @@
         "kind": "digest"
       },
       {
-        "name": "BLAKE2b",
+        "name": "BLAKE2b-512",
         "kind": "digest"
       },
       {
@@ -3689,6 +3695,22 @@
       "shape": "Program without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "go-wrappers.tar",
+      "stack": "Go",
+      "shape": "Source with digest wrappers",
+      "planted": ["go-wrappers"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "go-wrappers-clean.tar",
+      "stack": "Go",
+      "shape": "Source with ordinary wrappers",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "commands.jar",

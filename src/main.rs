@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, printable, sarif,
+    join, printable, sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -18,23 +18,30 @@ struct Options {
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
     kept: Option<PathBuf>,
-    sarif: bool,
+    format: Option<Format>,
     output: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    CycloneDx,
+    Sarif,
+    Text,
 }
 
 fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--format cyclonedx|sarif|text] [--output FILE] [ARTIFACT...]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
 the checkout that the artifact was built from, and what is in the source and
-doesn't ship. Without an artifact, the source is read by itself. The answer goes
-to standard output, and what could not be read is listed in it and on standard
-error. Having read nothing is an answer too and not a failure, so the program
-ends with 0 then as well.
+doesn't ship. Without an artifact, the source is read by itself. With no format
+or output file specified, a terminal gets text and redirected output gets
+CycloneDX. With a document format, unread parts also go to standard error.
+Having read nothing is an answer too, so the program ends with 0 then as well.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
 people and jobs whose results you trust. The scanner treats damaged entries as
@@ -49,7 +56,7 @@ fn options() -> Result<Option<Options>, String> {
         paths: Vec::new(),
         source: None,
         kept: None,
-        sarif: false,
+        format: None,
         output: None,
     };
     let mut arguments = std::env::args_os().skip(1);
@@ -71,11 +78,12 @@ fn options() -> Result<Option<Options>, String> {
             Some("--help" | "-h") => return Ok(None),
             Some("--format") => {
                 let format = arguments.next();
-                options.sarif = match format.as_deref().and_then(|format| format.to_str()) {
-                    Some("cyclonedx") => false,
-                    Some("sarif") => true,
-                    _ => return Err("--format takes cyclonedx or sarif".to_owned()),
-                };
+                options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
+                    Some("cyclonedx") => Format::CycloneDx,
+                    Some("sarif") => Format::Sarif,
+                    Some("text") => Format::Text,
+                    _ => return Err("--format takes cyclonedx, sarif, or text".to_owned()),
+                });
             }
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
@@ -129,10 +137,17 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<(), String> {
+    let mut stdout = io::stdout();
+    let terminal = options.output.is_none() && stdout.is_terminal();
+    let format = options.format.unwrap_or(if terminal {
+        Format::Text
+    } else {
+        Format::CycloneDx
+    });
     // A file that breaks a detector is reported as not read, like any other.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let scanned = scan(options);
+    let scanned = scan(options, format);
     std::panic::set_hook(usual);
     let scanned = scanned?;
     let artifacts: Vec<_> = scanned
@@ -144,46 +159,62 @@ fn run(options: &Options) -> Result<(), String> {
             is_source: scanned.is_source,
         })
         .collect();
-    let mut out = if options.sarif {
-        let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-        sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
-    } else {
-        cyclonedx::bill(&artifacts)
-    };
     let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
     if reused != 0 {
         eprintln!("{TOOL}: reused {reused} image layers from --kept");
-        if options.sarif {
-            out["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
-            #[cfg(windows)]
-            {
-                out["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
-            }
-        } else {
-            let properties =
-                vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-            #[cfg(windows)]
-            let properties = {
-                let mut properties = properties;
-                properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
-                properties
-            };
-            out["properties"] = json!(properties);
-        }
     }
-    let mut text = serde_json::to_vec_pretty(&out).map_err(|error| error.to_string())?;
-    text.push(b'\n');
+    let bytes = match format {
+        Format::Text => {
+            // Windows consoles do not all interpret ANSI styling.
+            let colour = terminal
+                && !cfg!(windows)
+                && std::env::var_os("NO_COLOR").is_none()
+                && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+            text::report(&artifacts, colour).into_bytes()
+        }
+        _ => {
+            let mut document = if format == Format::Sarif {
+                let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
+                sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
+            } else {
+                cyclonedx::bill(&artifacts)
+            };
+            if reused != 0 {
+                if format == Format::Sarif {
+                    document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
+                    #[cfg(windows)]
+                    {
+                        document["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
+                    }
+                } else {
+                    let properties =
+                        vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+                    #[cfg(windows)]
+                    let properties = {
+                        let mut properties = properties;
+                        properties.push(
+                            json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}),
+                        );
+                        properties
+                    };
+                    document["properties"] = json!(properties);
+                }
+            }
+            let mut bytes =
+                serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+            bytes.push(b'\n');
+            bytes
+        }
+    };
     match &options.output {
         Some(file) => {
-            std::fs::write(file, text).map_err(|error| format!("{}: {error}", file.display()))
+            std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", file.display()))
         }
-        None => io::stdout()
-            .write_all(&text)
-            .map_err(|error| error.to_string()),
+        None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
     }
 }
 
-fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
+fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
     let mut scanned: Vec<Scanned> = Vec::new();
     let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
     let paths = options.paths.iter().map(|path| (path, false));
@@ -204,7 +235,10 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        let (answer, reused) = if is_source {
+        if format == Format::Text {
+            detector = detector.shortening_coverage_paths();
+        }
+        let (mut answer, reused) = if is_source {
             (
                 walk::artifact(&path, &name, &mut [&mut detector], Limits::default()),
                 0,
@@ -222,7 +256,11 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
         }
-        summary(&name, &answer);
+        if format == Format::Text {
+            answer["detectors"][0]["notes"] = detector.coverage_notes().into();
+        } else {
+            summary(&name, &answer);
+        }
         scanned.push(Scanned {
             is_source,
             path: from_here(&path),
@@ -282,14 +320,14 @@ fn summary(name: &str, answer: &Value) {
         _ => "NOT READ, so finding nothing here means nothing",
     };
     let count = findings.map_or(0, Vec::len);
-    eprintln!("{}: {state}, {count} findings", printable(name));
+    eprintln!("{}: {state}, {count} findings", terminal_name(name));
     if let Some(reason) = record["reason"].as_str() {
-        eprintln!("  note: {}", printable(reason));
+        eprintln!("  note: {}", terminal_name(reason));
     }
     for part in record["parts"].as_array().into_iter().flatten() {
         eprintln!(
             "  not read: {}",
-            printable(part.as_str().unwrap_or_default())
+            terminal_name(part.as_str().unwrap_or_default())
         );
     }
 }

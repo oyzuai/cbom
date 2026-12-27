@@ -98,6 +98,7 @@ impl Cryptography {
             read,
             is_source,
             names_all,
+            short_coverage_paths: _,
             go,
             dotnet,
             shared,
