@@ -1,9 +1,9 @@
 //! Library calls where an address or an explicit transport chooses TLS.
 
-use super::{Kind, Source, ADDRESS, MAYBE};
+use super::{Kind, Source, ADDRESS, MAX_INSIDE, MAYBE};
 use crate::{
     crypto::{name, Checks, Cryptography, Evidence, File, Occurrence},
-    mark, turned, SPENT,
+    SPENT,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -18,9 +18,12 @@ macro_rules! is {
 
 macro_rules! bytes {
     ($word:literal) => {
-        mark(const { &turned($word) })
+        crate::mark(const { &crate::turned($word) })
     };
 }
+
+mod types;
+use types::{Ty, Types};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -155,7 +158,21 @@ fn action(role: Target, member: &str) -> Option<Action> {
 
     let word = member.as_bytes();
     Some(match role {
-        Tonic if is!(word, b"from_static", b"from_shared", b"new", b"builder") => Address,
+        Tonic
+            if is!(
+                word,
+                b"from_static",
+                b"from_shared",
+                b"new",
+                b"builder",
+                b"from",
+                b"try_from",
+                b"connect",
+                b"connect_lazy"
+            ) =>
+        {
+            Address
+        }
         Tonic if is!(word, b"tls_config") => Tls,
         Tonic if is!(word, b"tls_config_with_verifier") => Verifier,
         WebSocket
@@ -183,7 +200,7 @@ fn action(role: Target, member: &str) -> Option<Action> {
         Redis if is!(word, b"open", b"new", b"builder") => Address,
         Redis if is!(word, b"danger_accept_invalid_hostnames") => Toggle(Checks::HostnameOff),
         Mqtt if is!(word, b"parse_url") => Address,
-        Mqtt if is!(word, b"set_transport") => Config,
+        Mqtt if is!(word, b"set_transport") => Mode,
         MqttTransport
             if is!(
                 word,
@@ -239,7 +256,26 @@ fn ssl_mode(value: &[u8]) -> Result<Option<Checks>, &'static str> {
 }
 
 fn address(role: Target, bytes: &[u8]) -> Result<Option<Checks>, &'static str> {
-    let scheme = bytes.split(|byte| *byte == b':').next().unwrap_or_default();
+    let (scheme, rest) = split(bytes, b':').ok_or(ADDRESS)?;
+    if scheme.len() > 16
+        || bytes
+            .iter()
+            .any(|byte| byte.is_ascii_control() || *byte == b'\\')
+    {
+        return Err(ADDRESS);
+    }
+    let scheme = &scheme.to_ascii_lowercase()[..];
+    if !is!(scheme, b"sqlite", b"redis+unix", b"unix")
+        && !rest.strip_prefix(b"//").is_some_and(|rest| {
+            let authority = rest
+                .split(|byte| matches!(byte, b'/' | b'?' | b'#'))
+                .next()
+                .unwrap_or_default();
+            !authority.is_empty() && !authority.iter().any(u8::is_ascii_whitespace)
+        })
+    {
+        return Err(ADDRESS);
+    }
     let secure = |yes: bool| Ok(yes.then_some(Checks::Unseen));
     match role {
         Target::Tonic if is!(scheme, b"https", b"http") => secure(is!(scheme, b"https")),
@@ -260,7 +296,14 @@ fn address(role: Target, bytes: &[u8]) -> Result<Option<Checks>, &'static str> {
             if split(bytes, b'?').is_some_and(|(_, query)| query.contains(&b'%')) {
                 return Err(MAYBE);
             }
-            let value = parameter(bytes, &[&bytes!(b"ssl-mode"), &bytes!(b"sslmode")]);
+            let hyphen = bytes!(b"ssl-mode");
+            let plain = bytes!(b"sslmode");
+            let keys: &[&[u8]] = if is!(scheme, b"postgres", b"postgresql") {
+                &[&hyphen, &plain]
+            } else {
+                &[&hyphen]
+            };
+            let value = parameter(bytes, keys);
             ssl_mode(&value.unwrap_or(b"prefer").to_ascii_lowercase())
         }
         Target::Mail if is!(scheme, b"smtp", b"smtps") => {
@@ -289,13 +332,7 @@ fn library_path<'a>(
         .budget
         .spend(imports.map_or(1, Vec::len))
         .ok_or(SPENT)?;
-    if !is_crate(first)
-        && !imports.is_some_and(|imports| {
-            imports
-                .iter()
-                .any(|import| is_crate(import.target.split("::").next().unwrap_or_default()))
-        })
-    {
+    if imports.is_none() && source.kind(at + 1) != Some(Kind::Path) {
         return Ok(None);
     }
     let Some(written) = source.written(at) else {
@@ -316,10 +353,21 @@ fn library_path<'a>(
     }
     let mut resolved = source.resolve(&written.parts, at).into_iter();
     let path = resolved.next();
-    if resolved.next().is_some() {
-        return Err(CALL);
+    if let Some(other) = resolved.next() {
+        if [path.as_deref().unwrap_or_default(), &other]
+            .into_iter()
+            .any(|path| path.split("::").next().is_some_and(is_crate))
+        {
+            return Err(CALL);
+        }
+        return Ok(None);
     }
-    Ok(path.map(|path| (path, written.end)))
+    if written.parts.len() > 1 {
+        let size = written.parts.iter().map(|part| part.len() + 2).sum();
+        source.budget.spend(size).ok_or(SPENT)?;
+    }
+    let direct = || (written.parts.len() > 1 && !is_crate(first)).then(|| written.parts.join("::"));
+    Ok(path.or_else(direct).map(|path| (path, written.end)))
 }
 
 fn argument(source: &Source, mut at: usize, mut index: usize) -> Option<usize> {
@@ -335,6 +383,86 @@ fn argument(source: &Source, mut at: usize, mut index: usize) -> Option<usize> {
         at += 1;
     }
     Some(at)
+}
+
+fn before<'a>(source: &Source<'a>, at: usize) -> Option<Kind<'a>> {
+    at.checked_sub(1).and_then(|at| source.kind(at))
+}
+
+fn arguments(source: &Source, at: usize) -> usize {
+    if source.kind(at) == Some(Kind::Path) && source.kind(at + 1) == Some(Kind::Sign(b'<')) {
+        return source.close(at + 1).map_or(at, |end| end + 1);
+    }
+    at
+}
+
+fn literal<'a>(source: &Source<'a>, mut at: usize, depth: usize) -> Result<&'a [u8], &'static str> {
+    if depth == 8 {
+        return Err(ADDRESS);
+    }
+    if source.kind(at) == Some(Kind::Sign(b'&')) {
+        at += 1;
+    }
+    if let Some(Kind::Text(text)) = source.kind(at) {
+        let mut end = at + 1;
+        for _ in 0..4 {
+            let Some(Kind::Word(method)) = source.kind(end + 1) else {
+                break;
+            };
+            if source.kind(end) != Some(Kind::Sign(b'.'))
+                || !is!(
+                    method.as_bytes(),
+                    b"parse",
+                    b"to_owned",
+                    b"to_string",
+                    b"into",
+                    b"unwrap"
+                )
+            {
+                break;
+            }
+            let open = arguments(source, end + 2);
+            if !matches!(
+                source.next(open),
+                (Some(Kind::Sign(b'(')), Some(Kind::Sign(b')')), _)
+            ) {
+                return Err(ADDRESS);
+            }
+            end = open + 2;
+            end += usize::from(source.kind(end) == Some(Kind::Sign(b'?')));
+        }
+        if matches!(
+            source.kind(end),
+            Some(Kind::Sign(b')' | b',' | b';' | b'}')) | None
+        ) {
+            source.budget.spend(text.len()).ok_or(SPENT)?;
+            return Ok(text);
+        }
+        return Err(ADDRESS);
+    }
+    if let Some((path, open)) = library_path(source, at)? {
+        let uri = path.strip_prefix("tonic::codegen::").unwrap_or(&path);
+        if is!(
+            uri.as_bytes(),
+            b"http::Uri::from_static",
+            b"http::Uri::from_str",
+            b"http::Uri::try_from",
+            b"hyper::Uri::from_static",
+            b"hyper::Uri::from_str",
+            b"hyper::Uri::try_from"
+        ) && source.kind(open) == Some(Kind::Sign(b'('))
+        {
+            let close = source.close(open).ok_or(ADDRESS)?;
+            let end = close + 1 + usize::from(source.kind(close + 1) == Some(Kind::Sign(b'?')));
+            if matches!(
+                source.kind(end),
+                Some(Kind::Sign(b')' | b',' | b';' | b'}')) | None
+            ) {
+                return literal(source, open + 1, depth + 1);
+            }
+        }
+    }
+    Err(ADDRESS)
 }
 
 fn value(
@@ -360,27 +488,15 @@ fn value(
     let at = argument(source, open + 1, index)
         .filter(|_| call)
         .ok_or(unknown)?;
-    let mut first = at;
-    if source.kind(first) == Some(Kind::Sign(b'&')) {
-        first += 1;
+    if matches!(action, Address | Config) {
+        return address(role, literal(source, at, 0)?);
     }
-    match (action, source.kind(first)) {
-        (Address, Some(Kind::Text(text))) => {
-            source.budget.spend(text.len()).ok_or(SPENT)?;
-            let next = source.next(first + 1);
-            if !matches!(next.0, Some(Kind::Sign(b')' | b',')))
-                && !matches!(next, (Some(Kind::Sign(b'.')), Some(Kind::Word(word)), Some(Kind::Sign(b'(') | Kind::Path))
-                    if is!(word.as_bytes(), b"parse", b"to_owned", b"to_string"))
-            {
-                return Err(ADDRESS);
-            }
-            address(role, text)
-        }
-        (Toggle(off), _) => super::given(source, open, index)
+    match action {
+        Toggle(off) => super::given(source, open, index)
             .map(|enabled| enabled.then_some(off))
             .ok_or(MAYBE),
-        (Mode | Config, _) => {
-            let (path, end) = library_path(source, first)?.ok_or(unknown)?;
+        Mode => {
+            let (path, end) = library_path(source, at)?.ok_or(unknown)?;
             let (of, Some(member)) = target(&path).ok_or(unknown)? else {
                 return Err(unknown);
             };
@@ -410,41 +526,200 @@ fn value(
     }
 }
 
+#[derive(Default)]
+struct Libraries {
+    mail: bool,
+    redis: bool,
+    sqlx: bool,
+    mqtt: bool,
+    tonic: bool,
+}
+
+impl Libraries {
+    fn add(&mut self, word: &str) {
+        let word = word.as_bytes();
+        self.mail |= is!(word, b"lettre");
+        self.redis |= is!(word, b"redis");
+        self.sqlx |= is!(word, b"sqlx", b"sqlx_postgres", b"sqlx_mysql");
+        self.mqtt |= is!(word, b"rumqttc");
+        self.tonic |= is!(word, b"tonic");
+    }
+
+    fn method(&self, word: &str) -> Option<Target> {
+        let word = word.as_bytes();
+        if self.mail
+            && is!(
+                word,
+                b"dangerous_accept_invalid_certs",
+                b"dangerous_accept_invalid_hostnames"
+            )
+        {
+            Some(Target::MailParameters)
+        } else if self.redis && is!(word, b"danger_accept_invalid_hostnames") {
+            Some(Target::Redis)
+        } else if self.sqlx && is!(word, b"ssl_mode") {
+            Some(Target::Sqlx)
+        } else if self.tonic && is!(word, b"tls_config_with_verifier") {
+            Some(Target::Tonic)
+        } else if self.mqtt && is!(word, b"set_transport") {
+            Some(Target::Mqtt)
+        } else {
+            None
+        }
+    }
+}
+
+type Scope<'a> = (usize, types::Names<'a>);
+
+fn binding<'a>(
+    source: &Source,
+    scopes: &[Scope<'a>],
+    word: &str,
+) -> Result<Option<Ty<'a>>, &'static str> {
+    source.budget.spend(scopes.len()).ok_or(SPENT)?;
+    Ok(scopes
+        .iter()
+        .rev()
+        .find_map(|(_, names)| names.get(word))
+        .copied()
+        .flatten())
+}
+
+fn receiver<'a>(
+    source: &Source<'a>,
+    types: &Types<'a>,
+    scopes: &[Scope<'a>],
+    dot: usize,
+) -> Result<Option<Ty<'a>>, &'static str> {
+    let mut fields = Vec::new();
+    let mut end = dot;
+    while let Some(Kind::Word(word)) = before(source, end) {
+        if end >= 2 && before(source, end - 1) == Some(Kind::Sign(b'.')) {
+            source.budget.spend(1).ok_or(SPENT)?;
+            fields.push(word);
+            end -= 2;
+        } else {
+            let mut ty = binding(source, scopes, word)?;
+            for field in fields.into_iter().rev() {
+                ty = types.field(ty, field);
+            }
+            return Ok(ty);
+        }
+    }
+    Ok(None)
+}
+
+fn chain<'a>(
+    source: &Source<'a>,
+    chains: &mut HashMap<usize, Ty<'a>>,
+    end: usize,
+    ty: Ty<'a>,
+) -> bool {
+    if source.kind(end) != Some(Kind::Sign(b'(')) {
+        return true;
+    }
+    let Some(close) = source.close(end) else {
+        return false;
+    };
+    let dot = close + 1 + usize::from(source.kind(close + 1) == Some(Kind::Sign(b'?')));
+    if source.kind(dot) == Some(Kind::Sign(b'.')) {
+        chains.insert(dot, ty);
+    }
+    true
+}
+
 pub(super) fn read(
     into: &mut Cryptography,
     file: &File,
     source: &Source,
 ) -> Result<(), &'static str> {
-    let report = |into: &mut Cryptography, at: usize, word: &str, checks| {
-        into.found_checked(
-            checks,
-            Occurrence {
-                evidence: Evidence::Source,
-                location: file.path.to_owned(),
-                line: Some(source.tokens[at].line),
-                symbol: name(word),
-                caller: None,
-                source: None,
-            },
-        );
-    };
+    let mut libraries = Libraries::default();
+    let mut relevant = false;
+    file.budget.spend(source.tokens.len()).ok_or(SPENT)?;
+    for (at, token) in source.tokens.iter().enumerate() {
+        if let Kind::Word(word) = token.kind {
+            relevant |= is_crate(word)
+                || word.as_bytes().ends_with(&bytes!(b"Client"))
+                || word.as_bytes().ends_with(&bytes!(b"_client"));
+            if source.kind(at + 1) == Some(Kind::Path) && !source.modules.contains(word) {
+                libraries.add(word);
+            }
+        }
+    }
+    if !relevant {
+        return Ok(());
+    }
+    for import in source.imports.values().flatten() {
+        file.budget.spend(import.target.len()).ok_or(SPENT)?;
+        if let Some(first) = import
+            .target
+            .split("::")
+            .next()
+            .filter(|first| !source.modules.contains(first))
+        {
+            libraries.add(first);
+        }
+    }
+    let mut types = Types::new(source)?;
     let mut missing = BTreeSet::new();
-    let mut scope = vec![HashMap::new()];
-    let mut local_types = vec![BTreeSet::new()];
-    let mut chains = HashMap::<usize, Target>::new();
+    let mut report = |at: usize, word: &str, finding| -> Result<(), &'static str> {
+        match finding {
+            Ok(Some(checks)) => {
+                into.found_checked(
+                    checks,
+                    Occurrence {
+                        evidence: Evidence::Source,
+                        location: file.path.to_owned(),
+                        line: Some(source.tokens[at].line),
+                        symbol: name(word),
+                        caller: None,
+                        source: None,
+                    },
+                );
+            }
+            Ok(None) => {}
+            Err(SPENT) => return Err(SPENT),
+            Err(reason) => {
+                missing.insert(reason);
+            }
+        }
+        Ok(())
+    };
+    let mut scopes = vec![(source.tokens.len(), types::Names::new())];
+    let mut local_types = Vec::new();
+    let mut chains = HashMap::new();
     let mut at = 0;
     while let Some(kind) = source.kind(at) {
         file.budget.spend(1).ok_or(SPENT)?;
-        let before = at.checked_sub(1).and_then(|at| source.kind(at));
+        while scopes.len() > 1 && scopes.last().is_some_and(|(end, _)| *end <= at) {
+            scopes.pop();
+        }
+        while local_types.last().is_some_and(|&(end, _)| end <= at) {
+            local_types.pop();
+        }
+        let prev = before(source, at);
         let after = source.kind(at + 1);
         match kind {
             Kind::Sign(b'{') => {
-                scope.push(HashMap::new());
-                local_types.push(BTreeSet::new());
+                scopes.push((
+                    types.braces[at],
+                    types.bodies.remove(&at).unwrap_or_default(),
+                ));
             }
-            Kind::Sign(b'}') if scope.len() > 1 => {
-                scope.pop();
-                local_types.pop();
+            Kind::Sign(b'|')
+                if matches!(
+                    prev,
+                    Some(Kind::Sign(b'(' | b',' | b'=') | Kind::Word("move" | "return"))
+                ) =>
+            {
+                let close = source.until(at + 1, |kind| kind == Kind::Sign(b'|'));
+                if source.kind(close) == Some(Kind::Sign(b'|')) {
+                    let names = types.names(source, at + 1, close)?;
+                    if !names.is_empty() {
+                        let end = types::closure_end(source, &types.braces, close + 1);
+                        scopes.push((end, names));
+                    }
+                }
             }
             Kind::Word("use") => {
                 while !matches!(source.kind(at), Some(Kind::Sign(b';')) | None) {
@@ -453,120 +728,190 @@ pub(super) fn read(
                 }
                 continue;
             }
+            Kind::Text(_)
+                if after == Some(Kind::Sign(b'.'))
+                    && matches!(source.kind(at + 2), Some(Kind::Word(word)) if is!(word.as_bytes(), b"parse")) =>
+            {
+                if let Some(written) = source.written(at + 2) {
+                    if let Some(inside) = written.inside.first() {
+                        if let Some(Ty::Library(role @ (Target::Tonic | Target::Sqlx))) =
+                            types.ty(source, inside.start)?
+                        {
+                            report(
+                                at,
+                                "parse",
+                                literal(source, at, 0).and_then(|text| address(role, text)),
+                            )?;
+                        }
+                    }
+                }
+            }
             Kind::Word(word) => {
                 if matches!(
-                    before,
+                    prev,
                     Some(Kind::Word("struct" | "enum" | "trait" | "type" | "union"))
                 ) {
-                    local_types.last_mut().expect("file scope").insert(word);
+                    let end = scopes.last().expect("file scope").0;
+                    local_types.push((end, word));
                     at += 1;
                     continue;
                 }
-                let binding = matches!(before, Some(Kind::Word("let" | "mut")));
-                if binding {
-                    let role = if matches!(after, Some(Kind::Sign(b'=' | b':'))) {
-                        library_path(source, at + 2)?
-                            .and_then(|(path, _)| target(&path).map(|(role, _)| role))
-                    } else {
-                        None
-                    };
-                    scope.last_mut().expect("file scope").insert(word, role);
-                }
-                let call = if before == Some(Kind::Sign(b'.')) {
-                    let dot = at - 1;
-                    let mut role = chains.remove(&dot);
-                    if let (None, Some(Kind::Word(receiver))) =
-                        (role, dot.checked_sub(1).and_then(|p| source.kind(p)))
-                    {
-                        file.budget.spend(scope.len()).ok_or(SPENT)?;
-                        role = scope
-                            .iter()
-                            .rev()
-                            .find_map(|map| map.get(receiver))
-                            .copied()
-                            .flatten();
+                let declaration = prev == Some(Kind::Word("let"))
+                    || (prev == Some(Kind::Word("mut"))
+                        && at >= 2
+                        && before(source, at - 1) == Some(Kind::Word("let")));
+                if declaration {
+                    let mut equal = at + 1;
+                    let mut ty = None;
+                    if after == Some(Kind::Sign(b':')) {
+                        ty = types.ty(source, at + 2)?;
+                        equal =
+                            source.until(at + 2, |kind| matches!(kind, Kind::Sign(b'=' | b';')));
                     }
-                    role.map(|role| {
-                        let mut end = at + 1;
-                        if source.kind(end) == Some(Kind::Path)
-                            && source.kind(end + 1) == Some(Kind::Sign(b'<'))
+                    if source.kind(equal) == Some(Kind::Sign(b'=')) {
+                        let start = equal + 1;
+                        if ty == Some(Ty::Library(Target::Tonic))
+                            && types.initializer(source, start)?.is_none()
                         {
-                            end = source.close(end + 1).map_or(end, |end| end + 1);
+                            report(
+                                start,
+                                "Endpoint",
+                                literal(source, start, 0)
+                                    .and_then(|text| address(Target::Tonic, text)),
+                            )?;
                         }
-                        (role, word.to_owned(), end, 0)
-                    })
-                } else if !matches!(before, Some(Kind::Path))
+                        if ty.is_none() {
+                            ty = types.initializer(source, start)?;
+                            if let (None, Some(Kind::Word(value))) = (ty, source.kind(start)) {
+                                ty = binding(source, &scopes, value)?;
+                            }
+                        }
+                    }
+                    scopes.last_mut().expect("file scope").1.insert(word, ty);
+                } else if after == Some(Kind::Sign(b'='))
+                    && source.kind(at + 2) != Some(Kind::Sign(b'='))
+                {
+                    file.budget.spend(scopes.len()).ok_or(SPENT)?;
+                    if let Some(ty @ None) = scopes
+                        .iter_mut()
+                        .rev()
+                        .find_map(|(_, names)| names.get_mut(word))
+                    {
+                        *ty = types.initializer(source, at + 2)?;
+                    }
+                }
+
+                if prev == Some(Kind::Sign(b'.')) {
+                    let dot = at - 1;
+                    let ty = match chains.remove(&dot) {
+                        Some(ty) => Some(ty),
+                        None => receiver(source, &types, &scopes, dot)?,
+                    };
+                    let end = arguments(source, at + 1);
+                    let is_call = source.kind(end) == Some(Kind::Sign(b'('));
+                    let role = match ty {
+                        Some(Ty::Library(role)) => Some(role),
+                        None if is_call && !types.methods.contains(word) => libraries.method(word),
+                        _ => None,
+                    };
+                    if let Some(role) = role {
+                        let endpoint_connect = role == Target::Tonic
+                            && is!(word.as_bytes(), b"connect", b"connect_lazy")
+                            && source.kind(end + 1) == Some(Kind::Sign(b')'));
+                        if let Some(action) = action(role, word).filter(|_| !endpoint_connect) {
+                            if is_call && matches!(action, Action::Verifier) {
+                                report(at, word, Ok(Some(Checks::Unseen)))?;
+                            }
+                            report(at, word, value(source, role, action, end, 0))?;
+                        }
+                        if !chain(source, &mut chains, end, Ty::Library(role)) {
+                            report(at, word, Err(ADDRESS))?;
+                        }
+                    } else if ty.is_none()
+                        && is_call
+                        && !types.methods.contains(word)
+                        && (libraries.tonic || libraries.sqlx || libraries.redis)
+                        && is!(
+                            word.as_bytes(),
+                            b"connect",
+                            b"connect_with",
+                            b"connect_lazy"
+                        )
+                    {
+                        report(at, word, Err(ADDRESS))?;
+                    } else if let Some(ty) = ty {
+                        chain(source, &mut chains, end, ty);
+                    }
+                } else if prev != Some(Kind::Path)
                     || !matches!(
                         at.checked_sub(2).and_then(|p| source.kind(p)),
                         Some(Kind::Word(_) | Kind::Sign(b'>'))
                     )
                 {
-                    file.budget.spend(scope.len()).ok_or(SPENT)?;
-                    let shadowed = !matches!(before, Some(Kind::Path))
-                        && (local_types.iter().rev().any(|types| types.contains(word))
+                    if after == Some(Kind::Sign(b'(')) {
+                        if let Some(ty) = types.returned(word) {
+                            chain(source, &mut chains, at + 1, ty);
+                        }
+                    }
+                    file.budget
+                        .spend(scopes.len() + local_types.len())
+                        .ok_or(SPENT)?;
+                    let shadowed = prev != Some(Kind::Path)
+                        && (local_types.iter().any(|&(_, ty)| ty == word)
                             || after != Some(Kind::Path)
-                                && scope.iter().rev().any(|names| names.contains_key(word)));
-                    if let Some((path, end)) = (!shadowed)
-                        .then(|| library_path(source, at))
-                        .transpose()?
-                        .flatten()
-                    {
-                        match target(&path) {
-                            Some((role, Some(member))) => {
-                                let method = action(role, member);
-                                let receiver =
-                                    matches!(method, Some(Action::Toggle(_) | Action::Mode))
-                                        || matches!(
-                                            (role, method),
-                                            (Target::Mqtt, Some(Action::Config))
-                                                | (Target::Tonic, Some(Action::Verifier))
-                                        );
-                                Some((role, name(member), end, usize::from(receiver)))
-                            }
-                            Some((role, None)) => {
-                                let qualified = before == Some(Kind::Sign(b'<'))
-                                    && source.close(at - 1).is_some_and(|end| {
-                                        source.kind(end + 1) == Some(Kind::Path)
-                                            && matches!(source.kind(end + 2), Some(Kind::Word(method)) if action(role, method).is_some())
-                                    });
-                                let alias = matches!(
-                                    (at.checked_sub(3).and_then(|p| source.kind(p)), before),
-                                    (Some(Kind::Word("type")), Some(Kind::Sign(b'=')))
-                                );
-                                if qualified || alias {
-                                    missing.insert(CALL);
+                                && scopes
+                                    .iter()
+                                    .rev()
+                                    .any(|(_, names)| names.contains_key(word)));
+                    if !shadowed {
+                        if let Some((path, end)) = library_path(source, at)? {
+                            let call = target(&path).or_else(|| {
+                                let (owner, member) = path.rsplit_once("::")?;
+                                (types.generated(owner) && is!(member.as_bytes(), b"connect"))
+                                    .then_some((Target::Tonic, Some(member)))
+                            });
+                            match call {
+                                Some((role, Some(member))) => {
+                                    if let Some(action) = action(role, member) {
+                                        let instance = matches!(
+                                            action,
+                                            Action::Toggle(_) | Action::Mode | Action::Verifier
+                                        ) || (role == Target::Sqlx
+                                            && matches!(action, Action::Address | Action::Config)
+                                            && path.rsplit_once("::").is_some_and(|(owner, _)| {
+                                                owner.as_bytes().ends_with(&bytes!(b"PoolOptions"))
+                                            }));
+                                        if matches!(action, Action::Verifier)
+                                            && source.kind(end) == Some(Kind::Sign(b'('))
+                                        {
+                                            report(at, member, Ok(Some(Checks::Unseen)))?;
+                                        }
+                                        report(
+                                            at,
+                                            member,
+                                            value(source, role, action, end, usize::from(instance)),
+                                        )?;
+                                    }
+                                    if !chain(source, &mut chains, end, Ty::Library(role)) {
+                                        report(at, member, Err(ADDRESS))?;
+                                    }
                                 }
-                                None
+                                Some((role, None)) => {
+                                    let qualified = prev == Some(Kind::Sign(b'<'))
+                                        && source.close(at - 1).is_some_and(|end| {
+                                            source.kind(end + 1) == Some(Kind::Path)
+                                                && matches!(source.kind(end + 2), Some(Kind::Word(method)) if action(role, method).is_some())
+                                        });
+                                    let alias = matches!(
+                                        (at.checked_sub(3).and_then(|p| source.kind(p)), prev),
+                                        (Some(Kind::Word("type")), Some(Kind::Sign(b'=')))
+                                    );
+                                    if qualified || alias {
+                                        report(at, word, Err(CALL))?;
+                                    }
+                                }
+                                None => {}
                             }
-                            None => None,
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some((role, symbol, end, index)) = call {
-                    if let Some(action) = action(role, &symbol) {
-                        match value(source, role, action, end, index) {
-                            Ok(Some(checks)) => report(into, at, &symbol, checks),
-                            Ok(None) => {}
-                            Err(SPENT) => return Err(SPENT),
-                            Err(reason) => {
-                                missing.insert(reason);
-                            }
-                        }
-                    }
-                    if source.kind(end) == Some(Kind::Sign(b'(')) {
-                        if let Some(close) = source.close(end) {
-                            let dot = close
-                                + 1
-                                + usize::from(source.kind(close + 1) == Some(Kind::Sign(b'?')));
-                            if source.kind(dot) == Some(Kind::Sign(b'.')) {
-                                chains.insert(dot, role);
-                            }
-                        } else {
-                            missing.insert(ADDRESS);
                         }
                     }
                 }

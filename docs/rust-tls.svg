@@ -9,7 +9,7 @@
   <g fill="#0f172a" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15">
     <text x="114" y="46">Rust source</text>
     <text x="114" y="72">Call path and scoped imports</text>
-    <text x="114" y="95">Receiver where known</text>
+    <text x="114" y="95">Types written in this file</text>
     <text x="380" y="46">Library API</text>
     <text x="380" y="72">Address, transport</text>
     <text x="380" y="95">or certificate setting</text>

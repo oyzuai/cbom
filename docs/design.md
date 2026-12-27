@@ -459,19 +459,23 @@ a project has its own code for are found by their constants, as in programs.
 
 Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
 Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
-settings by their library paths. Direct calls, named imports and aliases, associated
-functions, turbofish calls, and methods on a recognized builder or simple local
-binding are read. A literal URL supplies its scheme and any relevant options. SQLx
-can negotiate TLS even in modes that allow plaintext. The certificate check shown
-for those modes applies when TLS is negotiated.
+settings by their library paths. The reader uses types from parameters, local
+bindings, fields and function signatures in the same file. It recognizes
+library-specific builder methods and generated Tonic clients. Direct calls,
+named imports, associated functions and generic arguments give the reader
+the library and the type. A literal URL supplies its scheme and options,
+including when a recognized Rust conversion turns it into a typed address.
+SQLx can negotiate TLS even in modes that allow plaintext. The certificate
+check shown for those modes applies when TLS is negotiated.
 
 Runtime addresses, TLS options, and custom verifiers are reported as unread where
 the call depends on them. Function items passed around, qualified trait calls, type
 aliases, wildcard imports, macro-selected names and cross-file re-exports are
-reported where the reader can identify the library. The reader takes no types from
-a compiler. Calls through arbitrary expressions, generic trait bounds, generated
-code or dependencies supplied under re-exported names need their library path
-visible in the scanned source to be identified.
+reported where the reader can identify the library.
+
+**Known limits.** Type information comes from the file being read. The reader
+reports uncertainty when it recognizes a library client call or setting whose
+address or value depends on another file.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

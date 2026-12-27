@@ -1,0 +1,282 @@
+//! Type information that is written in the same source file.
+
+use super::{library_path, target, Kind, Source, Target, MAX_INSIDE, SPENT};
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ty<'a> {
+    Library(Target),
+    Local(&'a str),
+}
+
+pub(super) type Names<'a> = HashMap<&'a str, Option<Ty<'a>>>;
+
+pub(super) struct Types<'a> {
+    pub(super) braces: Vec<usize>,
+    pub(super) bodies: HashMap<usize, Names<'a>>,
+    pub(super) methods: BTreeSet<&'a str>,
+    fields: HashMap<(&'a str, &'a str), Option<Ty<'a>>>,
+    returns: Names<'a>,
+    locals: BTreeSet<&'a str>,
+    generated: BTreeSet<&'a str>,
+}
+
+/// Rust items may be used anywhere in their enclosing block.
+impl<'a> Types<'a> {
+    pub(super) fn new(source: &Source<'a>) -> Result<Self, &'static str> {
+        source.budget.spend(source.tokens.len() * 3).ok_or(SPENT)?;
+        let mut types = Self {
+            braces: source.pairs(),
+            bodies: HashMap::new(),
+            methods: BTreeSet::new(),
+            fields: HashMap::new(),
+            returns: HashMap::new(),
+            locals: BTreeSet::new(),
+            generated: BTreeSet::new(),
+        };
+        let mut modules = Vec::new();
+        for at in 0..source.tokens.len() {
+            while modules.last().is_some_and(|&(end, _)| end <= at) {
+                modules.pop();
+            }
+            match source.next(at) {
+                (
+                    Some(Kind::Word("struct" | "enum" | "union" | "trait")),
+                    Some(Kind::Word(word)),
+                    _,
+                ) => {
+                    types.locals.insert(word);
+                }
+                (Some(Kind::Word("mod")), Some(Kind::Word(module)), Some(Kind::Sign(b'{'))) => {
+                    modules.push((types.braces[at + 2], module))
+                }
+                (Some(Kind::Word(word)), Some(Kind::Sign(b'!')), _)
+                    if is!(word.as_bytes(), b"include_proto") =>
+                {
+                    let direct = at >= 2
+                        && source.kind(at - 1) == Some(Kind::Path)
+                        && matches!(source.kind(at - 2), Some(Kind::Word(word)) if is!(word.as_bytes(), b"tonic"));
+                    let imported = library_path(source, at)?
+                        .is_some_and(|(path, _)| is!(path.as_bytes(), b"tonic::include_proto"));
+                    if direct || imported {
+                        if let Some(&(_, module)) = modules.last() {
+                            types.generated.insert(module);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut owners = Vec::new();
+        for at in 0..source.tokens.len() {
+            while owners.last().is_some_and(|&(end, _, _)| end <= at) {
+                owners.pop();
+            }
+            match source.next(at) {
+                (Some(Kind::Word("impl")), _, _) => {
+                    let first = skip_angles(source, at + 1);
+                    let body = body(source, first);
+                    let mut ty = first;
+                    for part in first..body {
+                        if source.kind(part) == Some(Kind::Word("where")) {
+                            break;
+                        }
+                        if source.kind(part) == Some(Kind::Word("for")) {
+                            ty = part + 1;
+                        }
+                    }
+                    if let (Some(Kind::Sign(b'{')), Some(Ty::Local(owner))) =
+                        (source.kind(body), types.ty(source, ty)?)
+                    {
+                        owners.push((types.braces[body], body, owner));
+                    }
+                }
+                (Some(Kind::Word("struct")), Some(Kind::Word(owner)), _) => {
+                    let start = skip_angles(source, at + 2);
+                    if source.kind(start) == Some(Kind::Sign(b'{')) {
+                        let end = types.braces[start];
+                        let fields = types.names(source, start + 1, end)?;
+                        for (field, ty) in fields {
+                            types.fields.insert((owner, field), ty);
+                        }
+                    }
+                }
+                (Some(Kind::Word("fn")), Some(Kind::Word(word)), _) => {
+                    let open = skip_angles(source, at + 2);
+                    let Some(close) = source
+                        .close(open)
+                        .filter(|_| source.kind(open) == Some(Kind::Sign(b'(')))
+                    else {
+                        continue;
+                    };
+                    let first = close + 1;
+                    let owner = owners.last().filter(|&&(_, body, _)| body < at);
+                    if owner.is_some() {
+                        types.methods.insert(word);
+                    }
+                    let returns = if matches!(
+                        source.next(first),
+                        (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
+                    ) {
+                        types.ty(source, first + 2)?
+                    } else {
+                        None
+                    };
+                    types
+                        .returns
+                        .entry(word)
+                        .and_modify(|ty| {
+                            if *ty != returns {
+                                *ty = None;
+                            }
+                        })
+                        .or_insert(returns);
+                    let body = body(source, first);
+                    if source.kind(body) == Some(Kind::Sign(b'{')) {
+                        let mut names = types.names(source, open + 1, close)?;
+                        if let Some(&(_, _, owner)) = owner {
+                            names.insert("self", Some(Ty::Local(owner)));
+                        }
+                        if !names.is_empty() {
+                            types.bodies.insert(body, names);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(types)
+    }
+
+    pub(super) fn names(
+        &self,
+        source: &Source<'a>,
+        mut at: usize,
+        end: usize,
+    ) -> Result<Names<'a>, &'static str> {
+        let mut names = Names::new();
+        while at < end {
+            source.budget.spend(1).ok_or(SPENT)?;
+            if let (Some(Kind::Word(word)), Some(Kind::Sign(b':')), _) = source.next(at) {
+                names.insert(word, self.ty(source, at + 2)?);
+            }
+            if source.kind(at) == Some(Kind::Sign(b'(' | b'<')) {
+                at = source.close(at).unwrap_or(at);
+            }
+            at += 1;
+        }
+        Ok(names)
+    }
+
+    pub(super) fn field(&self, owner: Option<Ty<'a>>, field: &str) -> Option<Ty<'a>> {
+        let Ty::Local(owner) = owner? else {
+            return None;
+        };
+        self.fields.get(&(owner, field)).copied().flatten()
+    }
+
+    pub(super) fn generated(&self, path: &str) -> bool {
+        let Some((prefix, ty)) = path.rsplit_once("::") else {
+            return false;
+        };
+        if self.locals.contains(ty) {
+            return false;
+        }
+        let client = ty.as_bytes().ends_with(&bytes!(b"Client"))
+            && prefix.as_bytes().ends_with(&bytes!(b"_client"));
+        client
+            || (ty.starts_with(char::is_uppercase)
+                && prefix.split("::").any(|part| self.generated.contains(part)))
+    }
+
+    pub(super) fn ty(
+        &self,
+        source: &Source<'a>,
+        mut at: usize,
+    ) -> Result<Option<Ty<'a>>, &'static str> {
+        while matches!(
+            source.kind(at),
+            Some(Kind::Sign(b'&') | Kind::Word("mut") | Kind::Path)
+        ) {
+            source.budget.spend(1).ok_or(SPENT)?;
+            at += 1;
+        }
+        if let Some((path, _)) = library_path(source, at)? {
+            if let Some((role, None)) = target(&path) {
+                return Ok(Some(Ty::Library(role)));
+            }
+            if self.generated(&path) {
+                return Ok(Some(Ty::Library(Target::Tonic)));
+            }
+        }
+        Ok(source.written(at).and_then(|written| {
+            let word = *written.parts.last()?;
+            self.locals.get(word).map(|&word| Ty::Local(word))
+        }))
+    }
+
+    pub(super) fn returned(&self, function: &str) -> Option<Ty<'a>> {
+        self.returns.get(function).copied().flatten()
+    }
+
+    pub(super) fn initializer(
+        &self,
+        source: &Source<'a>,
+        at: usize,
+    ) -> Result<Option<Ty<'a>>, &'static str> {
+        if let (Some(Kind::Word(word)), Some(Kind::Sign(b'(')), _) = source.next(at) {
+            if let Some(ty) = self.returned(word) {
+                return Ok(Some(ty));
+            }
+        }
+        if let Some((path, _)) = library_path(source, at)? {
+            if let Some((role, _)) = target(&path) {
+                return Ok(Some(Ty::Library(role)));
+            }
+        }
+        if let Some(written) = source.written(at) {
+            if let Some(word) = written
+                .parts
+                .iter()
+                .rev()
+                .find(|word| self.locals.contains(**word))
+            {
+                return Ok(Some(Ty::Local(word)));
+            }
+        }
+        self.ty(source, at)
+    }
+}
+
+fn skip_angles(source: &Source, at: usize) -> usize {
+    if source.kind(at) == Some(Kind::Sign(b'<')) {
+        return source.close(at).map_or(at, |end| end + 1);
+    }
+    at
+}
+
+fn body(source: &Source, at: usize) -> usize {
+    source.until(at, |kind| matches!(kind, Kind::Sign(b'{' | b';')))
+}
+
+pub(super) fn closure_end(source: &Source, pairs: &[usize], mut at: usize) -> usize {
+    let limit = source.tokens.len().min(at + MAX_INSIDE);
+    if source.kind(at) == Some(Kind::Sign(b'{')) {
+        return pairs[at];
+    }
+    while at < limit {
+        if source.budget.spend(1).is_none() {
+            break;
+        }
+        match source.kind(at) {
+            Some(Kind::Sign(b',' | b';' | b')' | b'}' | b']')) => break,
+            Some(Kind::Sign(b'{')) => at = pairs[at],
+            Some(Kind::Sign(b'(')) => {
+                at = source.close(at).unwrap_or(at);
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    at.min(source.tokens.len())
+}
