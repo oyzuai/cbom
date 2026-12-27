@@ -8,10 +8,10 @@
   <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
   <rect class="back" width="880" height="230"/>
   <rect x="20" y="20" width="170" height="70" rx="6"/>
-  <text x="105" y="46" text-anchor="middle">Auth.java, …</text>
+  <text x="105" y="46" text-anchor="middle">Auth.java, Names.kt, …</text>
   <text class="small" x="105" y="66" text-anchor="middle">one file at a time</text>
   <rect x="240" y="20" width="170" height="70" rx="6"/>
-  <text x="325" y="46" text-anchor="middle">parse.rs</text>
+  <text x="325" y="46" text-anchor="middle">parse.rs, kotlin.rs</text>
   <text class="small" x="325" y="66" text-anchor="middle">classes, calls, values</text>
   <rect x="460" y="20" width="170" height="70" rx="6"/>
   <text x="545" y="46" text-anchor="middle">source.rs</text>
