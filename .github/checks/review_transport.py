@@ -42,6 +42,8 @@ class GitHub(API):
         try:
             with self.opener.open(request, timeout=20) as response:
                 return json.load(response)
+        except HTTPError as error:
+            raise Problem(f"GitHub did not accept the review result (HTTP {error.code}).") from None
         except (OSError, ValueError):
             raise Problem("GitHub did not accept the review result.") from None
 

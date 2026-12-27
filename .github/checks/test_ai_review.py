@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
@@ -666,6 +667,11 @@ class Pipeline(unittest.TestCase):
             result = review.main(stage)
         return result, log.getvalue()
 
+    def assert_not_settled(self, ended):
+        code, said = ended
+        self.assertEqual(code, 1)
+        self.assertRegex(said, r"\AThe AI review could not be settled\. [A-Z][A-Za-z ]+\.\n\Z")
+
     def test_settlement_sets_a_scoped_status_for_each_answer(self):
         for answer in ("clear", "tracked", "change"):
             with self.subTest(answer=answer):
@@ -690,13 +696,30 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual(api.post.called, answer == "change")
                 api.patch.assert_not_called()
 
+    def test_a_failed_settlement_says_why_and_nothing_private(self):
+        for error, said in ((review.Problem("GitHub API error (HTTP 403)."), " GitHub API error (HTTP 403)."),
+                            (ValueError("private text"), "")):
+            api, _ = self.settlement_api()
+            api.post.side_effect = error
+            self.assertEqual(self.run_settlement(api), (1, f"The AI review could not be settled.{said}\n"))
+        api.pages.side_effect = review.Problem("GitHub API error (HTTP 403).")
+        self.assertEqual(self.run_settlement(api, stage="show", REQUESTED_ANSWER="show"),
+                         (1, "The AI review alerts could not be shown.\n"))
+
+    def test_a_refused_write_names_only_its_code(self):
+        api = review.GitHub("https://api.github.com", "oyzuai/cbom", "test token")
+        refused = HTTPError("https://api.github.com/private", 403, "private text", {}, None)
+        with patch.object(api, "opener", Mock(open=Mock(side_effect=refused))), self.assertRaises(review.Problem) as caught:
+            api.patch("code-scanning/alerts/1", {})
+        self.assertEqual(str(caught.exception), "GitHub did not accept the review result (HTTP 403).")
+
     def test_settlement_refuses_wrong_dispatch_or_invalid_input(self):
         for changes in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_EVENT_NAME": "pull_request"},
                         {"REQUESTED_PULL": "0"}, {"REQUESTED_PULL": "7/8"}, {"REQUESTED_HEAD": "1" * 39},
                         {"REQUESTED_HEAD": "z" * 40}, {"REQUESTED_ANSWER": "unknown"}):
             with self.subTest(changes=changes):
                 api, _ = self.settlement_api()
-                self.assertEqual(self.run_settlement(api, **changes), (1, "The AI review could not be settled.\n"))
+                self.assert_not_settled(self.run_settlement(api, **changes))
                 self.assertEqual(api.mock_calls, [])
 
     def test_settlement_requires_an_open_pull_and_a_finished_review_of_its_head_and_base(self):
@@ -724,7 +747,7 @@ class Pipeline(unittest.TestCase):
                     finished["creator"] = {"login": "test-user"}
                 elif scenario == "other repository":
                     finished["target_url"] = finished["target_url"].replace("oyzuai/cbom", "another/repo")
-                self.assertEqual(self.run_settlement(api), (1, "The AI review could not be settled.\n"))
+                self.assert_not_settled(self.run_settlement(api))
                 api.post.assert_not_called()
                 api.patch.assert_not_called()
 
@@ -763,7 +786,7 @@ class Pipeline(unittest.TestCase):
                          "code-scanning/alerts/1/instances": [[alert["most_recent_instance"]]],
                          "code-scanning/alerts/2/instances": [[other["most_recent_instance"]]]}
                 api.pages.side_effect = lambda path, **_: iter(pages[path])
-                self.assertEqual(self.run_settlement(api), (1, "The AI review could not be settled.\n"))
+                self.assert_not_settled(self.run_settlement(api))
                 api.patch.assert_not_called()
                 api.post.assert_not_called()
 
@@ -789,8 +812,7 @@ class Pipeline(unittest.TestCase):
                 api, _ = self.settlement_api()
                 pull = api.get.return_value
                 api.get.return_value = pull | {"state": state, "merged": merged, "head": pull["head"] | {"sha": head}}
-                self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER="fixed"),
-                                 (1, "The AI review could not be settled.\n"))
+                self.assert_not_settled(self.run_settlement(api, REQUESTED_ANSWER="fixed"))
                 api.post.assert_not_called()
                 api.patch.assert_not_called()
 
@@ -805,7 +827,7 @@ class Pipeline(unittest.TestCase):
                 pages = {f"commits/{HEAD}/statuses": [[finished]], "code-scanning/alerts": [[alert]],
                          "code-scanning/alerts/1/instances": [[alert["most_recent_instance"]]]}
                 api.pages.side_effect = lambda path, **_: iter(pages[path])
-                self.assertEqual(self.run_settlement(api), (1, "The AI review could not be settled.\n"))
+                self.assert_not_settled(self.run_settlement(api))
                 api.post.assert_not_called()
                 api.patch.assert_not_called()
 
@@ -866,7 +888,7 @@ class Pipeline(unittest.TestCase):
                         review.publish(api, folder)
                     unavailable = description.startswith("Not reviewed")
                     if not settle_first:
-                        expected_return = (1, "The AI review could not be settled.\n") if unavailable else (0, "")
+                        expected_return = (1, "The AI review could not be settled. The review was not finished.\n") if unavailable else (0, "")
                         self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER="tracked"), expected_return)
                     if (settle_first and (state == "success" or unavailable)) or (not settle_first and not unavailable):
                         self.assertEqual((latest["state"], latest["description"]), ("success", "A maintainer checked this version"))
