@@ -36,6 +36,7 @@ pub(super) enum Node {
     List(u32, u32),
     Dict(u32, u32),
     Join(u32, u32),
+    Percent(At, At),
     /// One of what is in it.
     Each(At),
     Import(u32, Sym),
@@ -744,6 +745,10 @@ impl<'n> Builder<'n> {
                 let all = self.values(all);
                 let (from, count) = self.all(&all);
                 Node::Join(from, count)
+            }
+            Expr::Percent(parts) => {
+                let (template, value) = *parts;
+                Node::Percent(self.value(template), self.value(value))
             }
             Expr::List(all) => {
                 let mut starts = all.iter().zip(AES_BOX);

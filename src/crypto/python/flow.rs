@@ -6,6 +6,7 @@
 //! everything that it is ever set to. What can't be told is [`Term::Open`].
 
 use super::{
+    super::algorithms::GeneratorPart,
     changes::{owner, On, Whole},
     connections,
     folders::Folders,
@@ -55,9 +56,28 @@ pub(super) enum Term {
 pub(super) type Terms = Rc<Vec<Term>>;
 
 pub(super) fn random_call(path: &str) -> bool {
-    const MODULE: [u8; 14] = crate::turned(b"random.randint");
-    const INSTANCE: [u8; 23] = crate::turned(b"random.Random().randint");
-    path.as_bytes() == crate::mark(&MODULE) || path.as_bytes() == crate::mark(&INSTANCE)
+    use crate::{mark, turned};
+    const MODULE: [u8; 7] = turned(b"random.");
+    const INSTANCE: [u8; 16] = turned(b"random.Random().");
+    const METHODS: &[&[u8]] = &[
+        &turned(b"randint"),
+        &turned(b"random"),
+        &turned(b"randrange"),
+        &turned(b"getrandbits"),
+        &turned(b"randbytes"),
+        &turned(b"choice"),
+        &turned(b"choices"),
+        &turned(b"sample"),
+    ];
+    let path = path.as_bytes();
+    let method = path
+        .strip_prefix(&mark(&INSTANCE))
+        .or_else(|| path.strip_prefix(&mark(&MODULE)));
+    method.is_some_and(|name| {
+        std::hint::black_box(METHODS)
+            .iter()
+            .any(|known| known.len() == name.len() && known.iter().zip(name).all(|(a, b)| *a == !b))
+    })
 }
 
 /// More than one name ever stands for in a real program.
@@ -637,6 +657,27 @@ impl<'p> Program<'p> {
                 }
             }
             Node::Join(from, count) => self.join(module, here.part(from, count), out),
+            Node::Percent(template, value) => {
+                let terms = self.terms(module, template);
+                if let [Term::Text(text)] = terms.as_slice() {
+                    let text = self.names.text(*text).replace("%%", "");
+                    let fields = text.split('%').skip(1);
+                    if fields.count() == 1
+                        && text.split_once('%').is_some_and(|(_, field)| {
+                            field
+                                .trim_start_matches(|c: char| {
+                                    c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | ' ')
+                                })
+                                .starts_with(['s', 'r', 'd', 'i', 'x', 'X', 'o', 'f', 'e', 'g'])
+                        })
+                    {
+                        if let Some(generator) = self.generator_parts(module, &[value]) {
+                            return out.push(generator);
+                        }
+                    }
+                }
+                out.push(Term::Open);
+            }
             Node::Each(of) => {
                 for term in self.terms(module, of).iter() {
                     match term {
@@ -951,6 +992,9 @@ impl<'p> Program<'p> {
     /// says whether the object is one of these and nothing else.
     fn built_in(&mut self, module: u32, of: At, name: Sym, call: u32, out: &mut Vec<Term>) -> bool {
         let name = self.names.text(name);
+        if matches!(name, "join" | "format") {
+            return self.string_generator(module, of, name == "join", call, out);
+        }
         const NAMES: [&str; 8] = [
             "get", "values", "items", "keys", "copy", "lower", "upper", "strip",
         ];
@@ -999,6 +1043,53 @@ impl<'p> Program<'p> {
             }
         }
         true
+    }
+
+    fn string_generator(
+        &mut self,
+        module: u32,
+        of: At,
+        is_join: bool,
+        call: u32,
+        out: &mut Vec<Term>,
+    ) -> bool {
+        let args = &self.modules[module as usize].calls[call as usize].args;
+        let [(Pass::Place, argument)] = args[..] else {
+            return false;
+        };
+        let receiver = self.terms(module, of);
+        let [Term::Text(text)] = receiver.as_slice() else {
+            return false;
+        };
+        let generator = if is_join {
+            let terms = self.terms(module, argument);
+            if let [Term::Many(file, at)] = terms.as_slice() {
+                let here = &self.modules[*file as usize];
+                match here.nodes[*at as usize] {
+                    Node::List(from, count) => self.generator_parts(*file, here.part(from, count)),
+                    _ => None,
+                }
+            } else {
+                self.generator_part(&terms).source()
+            }
+        } else {
+            let text = self.names.text(*text).replace("{{", "");
+            let uses_argument = text
+                .split('{')
+                .skip(1)
+                .filter_map(|part| part.split_once('}'))
+                .any(|(field, _)| matches!(field.split([':', '!']).next(), Some("" | "0")));
+            if uses_argument {
+                self.generator_parts(module, &[argument])
+            } else {
+                None
+            }
+        };
+        if let Some(generator) = generator {
+            out.push(generator);
+            return true;
+        }
+        false
     }
 
     fn values(&mut self, module: u32, at: At, out: &mut Vec<Term>) {
@@ -1221,6 +1312,9 @@ impl<'p> Program<'p> {
 
     /// Texts and numbers put together, as long as all of them are known.
     fn join(&mut self, module: u32, parts: &[At], out: &mut Vec<Term>) {
+        if let Some(generator) = self.generator_parts(module, parts) {
+            return out.push(generator);
+        }
         let mut all = vec![String::new()];
         for part in parts {
             let terms = self.terms(module, *part);
@@ -1258,6 +1352,39 @@ impl<'p> Program<'p> {
         for text in all {
             out.push(Term::Text(self.names.of(&text)));
         }
+    }
+
+    fn generator_part(&self, terms: &[Term]) -> GeneratorPart<Term> {
+        match terms {
+            [Term::Text(_) | Term::Bytes(..) | Term::Int(_) | Term::Bool(_) | Term::Nothing] => {
+                GeneratorPart::Fixed
+            }
+            [term @ Term::Library {
+                path,
+                from: Some(_),
+            }] if self
+                .names
+                .text(*path)
+                .strip_suffix("()")
+                .is_some_and(random_call) =>
+            {
+                GeneratorPart::From(*term)
+            }
+            _ => GeneratorPart::Open,
+        }
+    }
+
+    fn generator_parts(&mut self, module: u32, parts: &[At]) -> Option<Term> {
+        let mut generation = GeneratorPart::Fixed;
+        for part in parts {
+            self.steps = self.steps.checked_sub(1)?;
+            let terms = self.terms(module, *part);
+            generation = generation.with(self.generator_part(&terms));
+            if generation == GeneratorPart::Open {
+                return None;
+            }
+        }
+        generation.source()
     }
 
     fn variable(&mut self, module: u32, start: u32, name: Sym, out: &mut Vec<Term>) {

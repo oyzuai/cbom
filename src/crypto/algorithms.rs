@@ -96,6 +96,32 @@ pub(super) const MATH_RANDOM: Algorithm = Algorithm {
 
 pub(super) const GENERATOR_NOTE: &str = "Its documentation says it is not for secrets.";
 
+/// Combining values only preserves a generator when the other parts are fixed.
+/// A result from a secure generator has a runtime value, so it is open here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratorPart<T> {
+    Fixed,
+    From(T),
+    Open,
+}
+
+impl<T: Copy + Eq> GeneratorPart<T> {
+    pub(super) fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Fixed, part) | (part, Self::Fixed) => part,
+            (Self::From(a), Self::From(b)) if a == b => self,
+            _ => Self::Open,
+        }
+    }
+
+    pub(super) fn source(self) -> Option<T> {
+        match self {
+            Self::From(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
 /// Keep the list to credential names and specific qualified names. A name is
 /// considered only after the reader has resolved the source of the value.
 pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
@@ -120,6 +146,21 @@ pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
         &turned(b"encryptionkey"),
         &turned(b"signingkey"),
         &turned(b"secretkey"),
+        &turned(b"csrftoken"),
+        &turned(b"apitoken"),
+        &turned(b"apikey"),
+        &turned(b"invitetoken"),
+        &turned(b"verificationtoken"),
+        &turned(b"temppassword"),
+        &turned(b"temporarypassword"),
+        &turned(b"newpassword"),
+        &turned(b"userpassword"),
+        &turned(b"defaultpassword"),
+        &turned(b"passwordsalt"),
+        &turned(b"otpcode"),
+        &turned(b"pincode"),
+        &turned(b"sessionkey"),
+        &turned(b"jwtsecret"),
     ];
     const VERBS: &[&[u8]] = &[
         &turned(b"generate"),

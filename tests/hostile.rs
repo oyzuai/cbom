@@ -274,6 +274,19 @@ fn php_follows_generator_values_through_text_operations() {
         let clean = format!("$requestId = {expression};");
         generator_examples("ticket.php", setup, &[(&planted, true), (&clean, false)]);
     }
+    let answer = scan(
+        "ticket.php",
+        b"<?php $otp = md5((string) mt_rand());",
+        Limits::default(),
+    );
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["name"] == "MD5"),
+        "{answer}"
+    );
     generator_examples("ticket.php", setup, &[
         ("$inviteToken = ''; for ($i = 0; $i < 12; $i++) { $inviteToken .= $letters[mt_rand(0, $n)]; }", true),
         ("$nextToken = ''; for ($i = 0; $i < 12; $i++) { $nextToken .= $letters[mt_rand(0, $n)]; }", false),

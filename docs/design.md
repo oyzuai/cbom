@@ -317,13 +317,17 @@ The destination can be an assignment such as `reset_token`, a return from a func
 such as `generateOtp`, or a password, key, salt or IV argument of a known cryptography
 call. Bare `key`, `code` and `session` names are too broad. A name beginning with
 `test_` or `test` followed by a capital letter is treated as a test function.
+Secret names also include qualified forms such as `csrf_token`, `apiKey`,
+`temporaryPassword`, `otpCode` and `jwt_secret`. The reader allows fixed pieces
+around one generator result. An unresolved piece, including a result from a
+secure generator, prevents a finding for the combined value.
 
 | Reader | Forms it follows |
 | --- | --- |
-| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. |
-| JavaScript and TypeScript | The built-in `Math.random`, including an alias, optional calls and bracket names the reader can resolve. Local assignments and simple wrapper returns, plus multiplication by a numeric literal and `Math.floor`, `Math.ceil` or `Math.round`. |
-| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. A namespace fallback alone does not establish the global function. |
-| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. Local assignments and explicit or simple implicit returns. |
+| Python | `randint`, `random`, `randrange`, `getrandbits`, `randbytes`, `choice`, `choices`, and `sample` on the `random` module or a known `Random` instance. The reader follows resolved aliases, literal `getattr`, a local return, `str`, f-strings, simple `%` and `format` fields, and `join` with a known iterable result or comprehension value. `SystemRandom` is excluded by its resolved type. |
+| JavaScript and TypeScript | The built-in `Math.random`, including aliases, optional calls and known bracket names. The reader follows local assignments and simple wrapper returns, addition and multiplication with known parts, `Math.floor`, `ceil`, `round` and `trunc`, `String`, `Number` and `parseInt`, and templates and concatenation. It follows `toString`, `slice`, `substring`, `substr`, `padStart`, `padEnd`, `toUpperCase`, `toLowerCase`, and `replace` with fixed arguments. Known text can be indexed or read with `charAt`, and the character can be appended to a local name with `+=`. |
+| PHP | The global `rand` and `mt_rand`, including resolved imports and callable strings, through local assignments and explicit returns. The reader follows `md5`, `sha1`, `hash`, `substr`, `str_pad`, `strval`, `dechex`, `base64_encode`, `uniqid` and `.`. A character picked from known text can be appended to a local name with `.=`. A namespace fallback alone does not establish the global function. |
+| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. The reader follows local assignments, explicit or simple implicit returns, `to_s`, `rjust` and interpolation. Block results from `Array.new` and `map` are outside this check. |
 
 Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,
 whose implementation is up to the runtime. The finding says the generator's documentation

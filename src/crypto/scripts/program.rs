@@ -3,7 +3,7 @@
 //! isn't in the file.
 
 use super::{
-    super::algorithms::{names_secret, test_name},
+    super::algorithms::{names_secret, test_name, GeneratorPart},
     code::{Code, Kind, Token, HOLE, NONE, PARTS},
     shape::{self, Shape},
     Language,
@@ -52,6 +52,27 @@ fn php_random(name: &str) -> Option<&'static str> {
     }
 }
 
+fn php_generator_argument(name: &str) -> Option<usize> {
+    const FORMATS: &[(&[u8], usize)] = &[
+        (&turned(b"md5"), 0),
+        (&turned(b"sha1"), 0),
+        (&turned(b"hash"), 1),
+        (&turned(b"substr"), 0),
+        (&turned(b"str_pad"), 0),
+        (&turned(b"strval"), 0),
+        (&turned(b"dechex"), 0),
+        (&turned(b"base64_encode"), 0),
+        (&turned(b"uniqid"), 0),
+    ];
+    std::hint::black_box(FORMATS)
+        .iter()
+        .find_map(|(known, at)| {
+            let word = name.as_bytes();
+            (known.len() == word.len() && known.iter().zip(word).all(|(a, b)| *a == !b))
+                .then_some(*at)
+        })
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(super) struct Values {
     pub known: BTreeSet<Value>,
@@ -90,6 +111,20 @@ impl Values {
             self.known.pop_last();
         }
     }
+
+    fn generator_part(&self) -> GeneratorPart<(&'static str, u32, bool)> {
+        if self.open || self.known.len() != 1 {
+            return GeneratorPart::Open;
+        }
+        match self.known.first() {
+            Some(Value::Random(api, call, returned)) => {
+                GeneratorPart::From((*api, *call, *returned))
+            }
+            Some(Value::Text(text)) if !text.contains(HOLE) => GeneratorPart::Fixed,
+            Some(Value::Number(_) | Value::Null) => GeneratorPart::Fixed,
+            _ => GeneratorPart::Open,
+        }
+    }
 }
 
 /// How many values of one name are told apart.
@@ -106,6 +141,7 @@ const MAX_PARTS: usize = 1_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Source {
     Value(u32, u32),
+    Append(u32, u32),
     /// Each part of a list.
     Each(u32, u32),
     /// One part of a list.
@@ -252,7 +288,7 @@ impl<'a> Program<'a> {
                     .functions
                     .get(self.scope_of[index as usize] as usize)?;
                 names_secret(function.name, true).then_some(index + 1)?
-            } else if self.text(index + 1) == b"="
+            } else if matches!(self.text(index + 1), b"=" | b".=")
                 && !self.is_member(index)
                 && matches!(
                     (self.language, kind),
@@ -260,7 +296,8 @@ impl<'a> Program<'a> {
                 )
                 && names_secret(word, false)
             {
-                index + 2
+                let owner = self.owner(self.scope(index), word)?;
+                return self.generator_reaches(self.name(owner, MAX_DEPTH), index);
             } else {
                 return None;
             };
@@ -753,6 +790,13 @@ impl<'a> Program<'a> {
             b"=" | b"||=" | b"??=" | b"//=" => {
                 Some(Source::Value(index + 2, self.value_end(index + 2)))
             }
+            b".="
+                if self.language == Language::Php
+                    && self.kind(index) == Some(Kind::Variable)
+                    && !self.is_member(index) =>
+            {
+                Some(Source::Append(index + 2, self.value_end(index + 2)))
+            }
             b".=" | b"+=" | b"<<" | b"&&=" | b"x=" => Some(Source::Open),
             _ => None,
         };
@@ -1196,12 +1240,21 @@ impl<'a> Program<'a> {
         self.known.borrow_mut().insert(name, None);
         self.asked.borrow_mut().push(name);
         let mut values = Values::default();
+        let mut generation = GeneratorPart::Fixed;
+        let mut appended = false;
         for source in sources {
             if self.budget.spend(8).is_none() {
                 values.open = true;
                 break;
             }
-            values.add(self.source(*source, depth));
+            let from = self.source(*source, depth);
+            generation = generation.with(from.generator_part());
+            if matches!(source, Source::Append(..)) {
+                appended = true;
+                values.open = true;
+            } else {
+                values.add(from);
+            }
         }
         self.asked.borrow_mut().pop();
         // Others can give a value to what an object has.
@@ -1211,6 +1264,11 @@ impl<'a> Program<'a> {
             Language::Perl => name.0 != Of::Object,
             Language::Lua => name.0 != Of::Function(NONE) || !self.is_global(name.1),
         };
+        if appended && is_closed && !values.known.is_empty() && !self.budget.is_spent() {
+            if let Some((api, call, returned)) = generation.source() {
+                values = Values::one(Value::Random(api, call, returned));
+            }
+        }
         values.open |= !is_closed || values.known.is_empty();
         let told = Some(Rc::new(values.clone()));
         self.known.borrow_mut().insert(name, told);
@@ -1226,7 +1284,7 @@ impl<'a> Program<'a> {
     fn source(&self, source: Source, depth: usize) -> Values {
         match source {
             Source::Value(start, end) if start >= end => Values::default(),
-            Source::Value(start, end) => self.value(start, end, depth),
+            Source::Value(start, end) | Source::Append(start, end) => self.value(start, end, depth),
             Source::Each(start, end) => {
                 let mut start = start;
                 // `(qw(a b))`
@@ -2296,6 +2354,16 @@ impl<'a> Program<'a> {
     /// `a[b]` and `a{b}`
     fn element(&self, of: &Values, open: u32, depth: usize) -> Values {
         let close = self.pair(open);
+        if self.language == Language::Php
+            && !of.open
+            && of.known.len() == 1
+            && matches!(of.known.first(), Some(Value::Text(text)) if text.len() > 1 && !text.contains(HOLE))
+        {
+            let index = self.value(open + 1, close, depth);
+            if index.generator_part().source().is_some() {
+                return index;
+            }
+        }
         let key = self.key(open + 1);
         let is_simple = close == open + 2
             && (self.kind(open + 1) != Some(Kind::Name) || self.text(open) == b"{")
@@ -2384,6 +2452,27 @@ impl<'a> Program<'a> {
             if self.by_name.contains_key(name.as_bytes()) {
                 return self.result(name.as_bytes(), depth);
             }
+            if self.language == Language::Php
+                && self.php_global(token)
+                && !callee.open
+                && callee.known.len() == 1
+                && matches!(callee.known.first(), Some(Value::Name(_) | Value::Text(_)))
+            {
+                if let Some(at) = php_generator_argument(&small) {
+                    if let Some(&(from, to)) = arguments.get(at) {
+                        let values = self.value(from, to, depth);
+                        if values.generator_part().source().is_some()
+                            && arguments.iter().enumerate().all(|(index, &(from, to))| {
+                                index == at
+                                    || self.value(from, to, depth).generator_part()
+                                        == GeneratorPart::Fixed
+                            })
+                        {
+                            return values;
+                        }
+                    }
+                }
+            }
             if let ([(from, to)], true) = (arguments, SAME.contains(&&*small)) {
                 return self.value(*from, *to, depth);
             }
@@ -2403,6 +2492,17 @@ impl<'a> Program<'a> {
             return Values::open();
         }
         let Some(class) = class else {
+            const TO_S: [u8; 4] = turned(b"to_s");
+            const RJUST: [u8; 5] = turned(b"rjust");
+            if self.language == Language::Ruby
+                && (name.as_bytes() == mark(&TO_S) || name.as_bytes() == mark(&RJUST))
+                && callee.generator_part().source().is_some()
+                && arguments.iter().all(|&(from, to)| {
+                    self.value(from, to, depth).generator_part() == GeneratorPart::Fixed
+                })
+            {
+                return callee.clone();
+            }
             if arguments.is_empty() && SAME_METHODS.contains(&&*small) {
                 return callee.clone();
             }
@@ -2438,6 +2538,21 @@ impl<'a> Program<'a> {
         Values::open()
     }
 
+    fn php_global(&self, token: u32) -> bool {
+        let written = self.text(token);
+        let space = self
+            .shape
+            .namespaces
+            .partition_point(|(at, _)| *at <= token);
+        space == 0
+            || self.shape.namespaces[space - 1].1.is_empty()
+            || matches!(written.first(), Some(b'\\' | b'$'))
+            || self
+                .shape
+                .functions_imported
+                .contains_key(written.to_ascii_lowercase().as_slice())
+    }
+
     fn generator(
         &self,
         callee: &Values,
@@ -2455,20 +2570,7 @@ impl<'a> Program<'a> {
         match (self.language, class?, callee.known.first()?) {
             (Language::Php, "", Value::Name(_) | Value::Text(_)) => {
                 let api = php_random(name)?;
-                let written = self.text(token);
-                let space = self
-                    .shape
-                    .namespaces
-                    .partition_point(|(at, _)| *at <= token);
-                let in_namespace = space > 0 && !self.shape.namespaces[space - 1].1.is_empty();
-                let imported = self
-                    .shape
-                    .functions_imported
-                    .contains_key(written.to_ascii_lowercase().as_slice());
-                if in_namespace && !imported && !matches!(written.first(), Some(b'\\' | b'$')) {
-                    return None;
-                }
-                Some(api)
+                self.php_global(token).then_some(api)
             }
             (Language::Ruby, "", Value::Name(_)) if is_rand && self.class(token).is_none() => {
                 Some("Kernel.rand")
@@ -2622,7 +2724,9 @@ fn is_made(values: &Values) -> bool {
 /// All texts that these parts can make together.
 fn joined(parts: Vec<Values>) -> Values {
     let mut all = BTreeSet::from([String::new()]);
+    let mut generation = GeneratorPart::Fixed;
     for part in parts {
+        generation = generation.with(part.generator_part());
         let mut texts: BTreeSet<String> = part
             .known
             .into_iter()
@@ -2644,6 +2748,9 @@ fn joined(parts: Vec<Values>) -> Values {
             .flat_map(|start| texts.iter().map(move |text| format!("{start}{text}")))
             .filter(|text| text.len() <= MAX_LONG)
             .collect();
+    }
+    if let Some((api, call, returned)) = generation.source() {
+        return Values::one(Value::Random(api, call, returned));
     }
     Values {
         open: all.is_empty(),
