@@ -4308,6 +4308,51 @@ fn a_name_cannot_act_on_the_terminal() {
 }
 
 #[test]
+fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
+    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let file = folder.join("many.zip");
+    let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
+    let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
+    let hash = b"#!/bin/sh\ncurl -k https://example.org\nmd5sum f\nsha1sum f\nsha224sum f\nsha256sum f\nsha384sum f\nsha512sum f\nb2sum f\n";
+    let files: Vec<_> = [(long.as_str(), &b"x"[..]), ("hashes.sh", &hash[..])]
+        .into_iter()
+        .chain(names.iter().map(|name| (name.as_str(), &b"x"[..])))
+        .collect();
+    fs::write(&file, zip(&files)).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "text"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(
+        said.starts_with("many.zip: not read completely\n"),
+        "{said}"
+    );
+    let (coverage, rest) = said.split_once("TLS certificate check is off").unwrap();
+    assert_eq!(
+        coverage.matches("Cython is not read yet").count(),
+        1,
+        "{said}"
+    );
+    assert!(coverage.contains("2001 times"), "{said}");
+    assert!(
+        rest.contains("Hashes\n") && rest.contains("Protocols\n"),
+        "{said}"
+    );
+    assert!(said.contains("2 more findings"), "{said}");
+    assert!(said.contains("chars omitted"), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 80), "{said}");
+    assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[test]
 fn names_stay_plain_text_in_sarif() {
     let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());
