@@ -653,3 +653,127 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
         Origin::Banner,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
+        Claim {
+            kind,
+            package: package.to_owned(),
+            version: version.to_owned(),
+            path: "metadata".to_owned(),
+            origin,
+        }
+    }
+
+    fn place(location: &str, symbol: &str) -> Occurrence {
+        Occurrence {
+            evidence: Evidence::DependencyCall,
+            location: location.to_owned(),
+            line: None,
+            symbol: symbol.to_owned(),
+            caller: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn native_library_identity_comes_from_its_banner() {
+        for (bytes, expected) in [
+            (&b"LibreSSL 2.7.5\0"[..], Some(("LibreSSL", "2.7.5"))),
+            (&b"BoringSSL\0"[..], Some(("BoringSSL", ""))),
+            (&b"AWS-LC 1.59.0\0"[..], Some(("AWS-LC", "1.59.0"))),
+            (&b"OpenSSL 3.0.13\0"[..], Some(("OpenSSL", "3.0.13"))),
+            (&b"ordinary library data"[..], None),
+        ] {
+            let mut into = Cryptography::default();
+            let budget = Budget::of(1 << 20);
+            let file = File {
+                path: "root/libcrypto.so",
+                bytes,
+                budget: &budget,
+            };
+            native(&mut into, &file);
+            let found = into.libraries.by_scope.values().flatten().next();
+            assert_eq!(
+                found.map(|c| (c.package.as_str(), c.version.as_str())),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn maven_coordinates_distinguish_adjacent_java_packages() {
+        let implementation = place(
+            "app.jar!/io/jsonwebtoken/impl/DefaultJwtSigner.class",
+            "sign",
+        );
+        let api = claim(
+            Kind::Maven,
+            "io.jsonwebtoken/jjwt-api",
+            "0.11.5",
+            Origin::Package,
+        );
+        let own = claim(
+            Kind::Maven,
+            "io.jsonwebtoken/jjwt-impl",
+            "0.11.5",
+            Origin::Package,
+        );
+        assert!(!api.called(&implementation));
+        assert!(own.called(&implementation));
+        for (package, location) in [
+            ("org.bouncycastle/bcprov-jdk18on", "app.jar!/org/bouncycastle/cms/CMSSignedData.class"),
+            ("com.google.crypto.tink/tink", "app.jar!/com/google/crypto/tink/integration/awskms/AwsKmsClient.class"),
+            ("org.jasypt/jasypt", "app.jar!/org/jasypt/spring31/properties/EncryptablePropertyPlaceholderConfigurer.class"),
+        ] {
+            assert!(!claim(Kind::Maven, package, "1", Origin::Package).called(&place(location, "read")));
+        }
+    }
+
+    #[test]
+    fn cargo_coordinates_supply_the_crate_name() {
+        for (package, symbol) in [
+            ("md-5", "md5::Md5::new"),
+            ("rust-argon2", "argon2::hash_encoded"),
+        ] {
+            let place = place("program", symbol);
+            assert!(claim(Kind::Cargo, package, "1", Origin::Auditable).called(&place));
+            assert!(observed(&place).is_none());
+        }
+    }
+
+    #[test]
+    fn assembly_identity_has_its_own_version_property() {
+        let component = claim(
+            Kind::Nuget,
+            "System.Security.Cryptography",
+            "8.0.0.0",
+            Origin::Assembly,
+        )
+        .component(true);
+        assert!(component.get("version").is_none());
+        assert_eq!(
+            component["properties"][0]["name"],
+            "oyzu-cbom:assembly-version"
+        );
+        assert_eq!(component["properties"][0]["value"], "8.0.0.0");
+    }
+
+    #[test]
+    fn package_requirements_have_their_own_property() {
+        for text in [
+            "latest",
+            "^4.2.0",
+            "npm:other-crypto@1.0.0",
+            "${library.version}",
+        ] {
+            let component = claim(Kind::Npm, "crypto-js", text, Origin::Declared).component(false);
+            assert!(component.get("version").is_none());
+            assert_eq!(component["properties"][0]["name"], "oyzu-cbom:declared-as");
+            assert_eq!(component["properties"][0]["value"], text);
+        }
+    }
+}

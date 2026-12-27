@@ -608,3 +608,23 @@ fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
         _ => {}
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_reads_versioned_and_directory_replacements() {
+        for (replacement, expected) in [("golang.org/x/crypto v0.29.0", "v0.29.0"), ("../fork", "")]
+        {
+            let text = format!("module sample\nrequire golang.org/x/crypto v0.31.0\nreplace golang.org/x/crypto => {replacement}\n");
+            let mut found = vec![];
+            assert!(go(&text, &mut |package, version| found
+                .push((package.to_owned(), version.to_owned()))));
+            assert_eq!(
+                found,
+                [("golang.org/x/crypto".to_owned(), expected.to_owned())]
+            );
+        }
+    }
+}
