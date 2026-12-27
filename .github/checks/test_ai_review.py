@@ -595,6 +595,17 @@ class Pipeline(unittest.TestCase):
         self.assertNotEqual(a, b)
         self.assertEqual(a, repeat)
 
+    def test_alert_identity_includes_the_pull(self):
+        target = review.identity(PULL)
+        [first], [second] = (review.sarif([FINDINGS["findings"][0]], target | {"pull": pull})["runs"][0]["results"]
+                             for pull in (7, 8))
+        self.assertNotEqual(first["partialFingerprints"], second["partialFingerprints"])
+
+    def test_alert_text_has_no_web_address(self):
+        item = FINDINGS["findings"][0] | {"file": "www.docs.invalid/_WWW.docs.invalid", "sentence": "See _www.docs.invalid/a now."}
+        [run] = review.sarif([item], review.identity(PULL))["runs"]
+        self.assertNotRegex(run["results"][0]["message"]["text"], "(?i)www[.]")
+
     def test_alert_identity_uses_the_full_finding(self):
         item = FINDINGS["findings"][0] | {"sentence": "s" * 400 + "A"}
         _, details = review.classify(self.payload(), [item, item | {"sentence": "s" * 400 + "B"}])
@@ -669,6 +680,15 @@ class Pipeline(unittest.TestCase):
                 api.patch.assert_not_called()
                 if answer != "clear":
                     api.pages.assert_called_once_with(f"commits/{HEAD}/statuses")
+
+    def test_undelivered_findings_only_allow_a_change_request(self):
+        for answer, result in (("clear", 1), ("tracked", 1), ("change", 0)):
+            with self.subTest(answer=answer):
+                api, finished = self.settlement_api()
+                finished["description"] = "Review details could not be delivered"
+                self.assertEqual(self.run_settlement(api, REQUESTED_ANSWER=answer)[0], result)
+                self.assertEqual(api.post.called, answer == "change")
+                api.patch.assert_not_called()
 
     def test_settlement_refuses_wrong_dispatch_or_invalid_input(self):
         for changes in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_EVENT_NAME": "pull_request"},

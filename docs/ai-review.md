@@ -87,7 +87,9 @@ be the pull request's head or appear in its commit list on GitHub. This also
 works for closed and merged pull requests. The script prints two JSON lists.
 `alerts` contains open alerts for the requested version. `other` contains the
 pull request's remaining open alerts, including those with an abbreviated
-commit. The job stops if the lists exceed the reply's fixed size.
+commit. The job stops if the lists exceed the reply's fixed size. Empty
+lists mean that there is nothing to check only when the version's AI review
+status says that the review finished and its details were delivered.
 
 The script makes a key for this request and sends the public certificate to
 **Maintain AI review** on `main`. That run's public log shows an encrypted
@@ -110,7 +112,9 @@ answer. Leave the certificate field empty.
 | `fixed` | Marks the pull request's remaining alerts fixed, including alerts from earlier versions. Leaves the commit status alone. |
 
 For `clear`, `tracked` and `change`, the pull request must be open and
-have a finished AI review for its current head and base. For `fixed`,
+have a finished AI review for its current head and base. If the review's
+details could not be delivered, only `change` works. Start the review again
+to use another answer. For `fixed`,
 use the last head of a pull request merged into `main`.
 A review that was already running can replace a settled status with a
 failure or a pending result. An unavailable review leaves the settled status

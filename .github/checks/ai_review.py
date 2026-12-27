@@ -40,6 +40,7 @@ PRIVATE = "A maintainer has something to look at privately"
 REVIEW_TOOL = "cbom AI review"
 CHECKED = "A maintainer checked this version"
 CHANGE = "A maintainer asks for a change"
+UNDELIVERED = "Review details could not be delivered"
 PUBLIC_DESCRIPTION = {
     "prompt": "Check for text that tries to direct a reviewer or an AI tool.",
     "build": "Check what this change lets the build or workflow run.",
@@ -527,7 +528,7 @@ def sarif(findings, target):
     for item in findings:
         text = alert_text(item, target["pull"], target["head"])
         signature = item.get("fingerprint") or finding_fingerprint(item, item["sentence"])
-        fingerprint = json_text([target["head"], signature])
+        fingerprint = json_text([target["pull"], target["head"], signature])
         results.append({
             "ruleId": item["kind"], "level": {"critical": "error", "high": "error",
                                              "medium": "warning", "low": "note"}[item["severity"]],
@@ -672,6 +673,8 @@ def settle_review(api):
     status = next(ai_statuses(api, target), None)
     if status is None or not reviewed(status) or not trusted_review_status(status, scope):
         raise Problem("The review was not finished.")
+    if answer != "change" and status["description"] == UNDELIVERED:
+        raise Problem("The review has findings that nobody could read.")
     if answer == "clear":
         alerts = dict(category_alerts(api, pull))
         if any(alert_version(text, pull) != head for text in alerts.values()):
@@ -741,7 +744,7 @@ def status_report(api, target, reason):
             result = boxed["public"]
             if reviewed(result) and os.environ.get("PRIVATE_RESULT") != "success":
                 state = "failure" if result["state"] == "failure" else "pending"
-                result = empty_report("Review details could not be delivered", state)
+                result = empty_report(UNDELIVERED, state)
         show(summary, result)
     except (Problem, KeyError, TypeError, ValueError, OSError):
         result = not_reviewed("the review result could not be read")

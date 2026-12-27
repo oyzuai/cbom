@@ -14,7 +14,8 @@ MAX_PULL = 9_999_999_999
 PULL_NUMBER = re.compile(rf"[1-9][0-9]{{0,{len(str(MAX_PULL)) - 1}}}")
 SAFE_TEXT = re.compile(r"[^a-zA-Z0-9 _.,!?'()-]")
 SAFE_FILE = re.compile(r"[^a-zA-Z0-9._/+-]")
-LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|\bwww\.\S+|\b\S+@\S+)", re.IGNORECASE)
+WEB_NAME = re.compile(r"(?<![a-zA-Z0-9])(www)\.", re.IGNORECASE)
+LINK = re.compile(r"(?:\b(?:https?|ftp|mailto):\S+|(?<![a-zA-Z0-9])www\.\S+|\b\S+@\S+)", re.IGNORECASE)
 
 
 def trim(text, limit):
@@ -27,7 +28,7 @@ def plain(text):
 
 
 def file_name(text):
-    return trim(SAFE_FILE.sub("?", text), FILE_CHARS)
+    return trim(WEB_NAME.sub(r"\1?", SAFE_FILE.sub("?", text)), FILE_CHARS)
 
 
 def alert_header(severity, pull, head):
