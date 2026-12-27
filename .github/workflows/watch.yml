@@ -19,8 +19,10 @@ concurrency:
 
 jobs:
   look:
-    # Not in a copy of this repository.
-    if: github.repository == 'oyzuai/cbom' && github.ref == 'refs/heads/main'
+    # Not in a copy of this repository, and only while GitHub's machines are free for it.
+    if: >-
+      github.repository == 'oyzuai/cbom' && github.ref == 'refs/heads/main' &&
+      github.event.repository.private != true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

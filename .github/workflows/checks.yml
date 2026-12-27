@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   rust:
+    # GitHub's machines are only free for a public repository.
+    if: github.event.repository.private != true
     name: Rust (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -46,6 +48,7 @@ jobs:
           cargo test --locked --lib --bins "${tests[@]}"
 
   scripts:
+    if: github.event.repository.private != true
     name: Watch, scoreboard and action
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -64,7 +67,7 @@ jobs:
   all:
     name: All checks
     needs: [rust, scripts]
-    if: always()
+    if: always() && github.event.repository.private != true
     runs-on: ubuntu-24.04
     permissions: {}
     steps:

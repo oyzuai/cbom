@@ -341,6 +341,8 @@ class Workflows(unittest.TestCase):
     def test_every_action_is_a_commit(self):
         for name, text in self.files.items():
             for used in re.findall(r"uses: (\S+)", text):
+                if used == "./":  # Our own, at the commit that the workflow is from.
+                    continue
                 self.assertRegex(used, r"^actions/[a-z-]+@[0-9a-f]{40}$", name)
 
     def test_only_the_last_job_of_the_watch_may_write(self):
