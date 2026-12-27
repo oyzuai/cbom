@@ -19,12 +19,14 @@ pub(crate) const SERVER: &str = "server-key";
 
 type DigestBytes = [u8; 32];
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Details {
     issuer: DigestBytes,
     subject: DigestBytes,
     key: DigestBytes,
     extensions: Extensions,
-    curve: Option<&'static str>,
+    #[serde(deserialize_with = "crate::wire::label")]
+    curve: Option<crate::wire::Static>,
     /// The longest unsigned integer in an ECDSA signature, in bytes.
     ecdsa_width: Option<usize>,
 }
@@ -213,6 +215,7 @@ pub(super) fn p256_parameters(mut domain: Der) -> Option<()> {
     Some(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Extensions {
     ca: bool,
     ski: Option<DigestBytes>,
