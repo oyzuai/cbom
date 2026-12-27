@@ -215,6 +215,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
+    let recipes = OnceCell::new();
+    let class_recipes = || recipes.get_or_init(|| reader.recipes()).as_slice();
     let mut legacy = false;
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
@@ -228,6 +230,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
+                reader.recipes = Some(&class_recipes);
                 reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
                 reader.unchecked(into, method, code, &flow, ways);
@@ -1174,7 +1177,7 @@ struct Reading<'a, 'b> {
     /// How many texts are being put together out of each other.
     depth: Cell<usize>,
     /// The parts of the class's texts that have marks for others in them.
-    recipes: OnceCell<Vec<&'a str>>,
+    recipes: Option<&'b dyn Fn() -> &'b [&'a str]>,
 }
 
 /// Texts that are put together out of others that are put together are followed
@@ -1251,7 +1254,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             evidence,
             method: "",
             depth: Cell::new(0),
-            recipes: OnceCell::new(),
+            recipes: None,
         }
     }
 
@@ -1789,7 +1792,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             if let Some(parts) = self.own_parts(call) {
                 return Some(parts);
             }
-            let recipes = self.recipes.get_or_init(|| self.recipes());
+            let recipes = self.recipes.map_or(&[][..], |recipes| recipes());
             // Whoever has nothing left to spend says so by itself.
             let is_paid = self.file.budget.spend(recipes.len()).is_some();
             return Some(recipes.iter().copied().filter(|_| is_paid).collect());
