@@ -73,7 +73,7 @@ class Providers(unittest.TestCase):
         self.server.seen = []
         self.server.answers = {"/claude-token": [(200, {"access_token": "test-claude"})],
                                "/openai-token": [(200, {"access_token": "test-openai"})]}
-        self.env = {key: "test-id" for provider in self.options for key in provider.variables}
+        self.env = {key: "test-id" for provider in self.options for key in provider.variables.values()}
         self.log = []
 
     def request(self, first, second=()):
