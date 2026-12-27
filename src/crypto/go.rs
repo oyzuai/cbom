@@ -734,6 +734,12 @@ impl<'b> Seen<'_, 'b> {
                     ),
                 );
             }
+            if choices.omitted != 0 {
+                into.missed(
+                    self.file.path,
+                    format!("has {} more possible Go TLS group choices", choices.omitted),
+                );
+            }
             let row = key_exchange::known(library, version);
             let adjusted = if protocol == ssh() {
                 row.filter(|row| row["mlkem-from-go-1.24"] == true)
@@ -794,6 +800,7 @@ impl<'b> Seen<'_, 'b> {
                     groups: adjusted.as_deref(),
                     program_choices: &choices.complete,
                     possible_program_choices: &choices.partial,
+                    omitted_program_choices: choices.omitted,
                 }),
             );
         }

@@ -104,6 +104,7 @@ pub(super) struct Uses<'a> {
 pub(super) struct GroupChoices<'a> {
     pub complete: Vec<&'a str>,
     pub partial: Vec<&'a str>,
+    pub omitted: usize,
     pub unread: bool,
 }
 
@@ -798,7 +799,7 @@ impl<'a> Program<'a> {
         for names in [&mut choices.complete, &mut choices.partial] {
             names.sort_unstable();
             names.dedup();
-            choices.unread |= names.len() > MOST;
+            choices.omitted += names.len().saturating_sub(MOST);
             names.truncate(MOST);
         }
         choices

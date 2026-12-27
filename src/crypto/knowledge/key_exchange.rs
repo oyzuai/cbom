@@ -134,6 +134,7 @@ pub(in crate::crypto) struct BuildSettings<'a> {
     pub groups: Option<&'a [&'static str]>,
     pub program_choices: &'a [&'a str],
     pub possible_program_choices: &'a [&'a str],
+    pub omitted_program_choices: usize,
 }
 
 impl Library<'_> {
@@ -201,6 +202,9 @@ impl Library<'_> {
                 if !choices.is_empty() {
                     out[field] = json!(choices.iter().map(|name| shown(name)).collect::<Vec<_>>());
                 }
+            }
+            if build.omitted_program_choices != 0 {
+                out["program-choices-omitted"] = json!(build.omitted_program_choices);
             }
         }
         let groups: Option<Vec<_>> = match (status, row, build) {
