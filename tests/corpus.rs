@@ -1868,7 +1868,7 @@ fn chrome_p256_roles_follow_issuer_keys() {
             .filter(|property| property["name"] == "oyzu-cbom:chrome-p256-plan")
             .map(|property| text(&property["value"]))
             .collect();
-        assert_eq!(roles, expected.iter().copied().collect(), "{cert}");
+        assert_eq!(roles, expected.iter().copied().collect(), "serial {serial}");
         if !expected.is_empty() {
             assert!(
                 cert["properties"]
@@ -1879,7 +1879,7 @@ fn chrome_p256_roles_follow_issuer_keys() {
                         |property| property["name"] == "oyzu-cbom:chrome-p256-plan-date"
                             && property["value"] == "2027-03-15"
                     ),
-                "{cert}"
+                "serial {serial}"
             );
             assert_eq!(
                 cert["externalReferences"][0]["url"],

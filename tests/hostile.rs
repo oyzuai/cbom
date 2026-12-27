@@ -49,10 +49,10 @@ fn unread(answer: &Value) -> String {
 #[test]
 fn chrome_p256_rejects_bad_extension_shapes() {
     for (file, extension, inner_tag) in [
-        ("root.der", 19, 0x30), // basicConstraints
-        ("root.der", 14, 0x04), // subjectKeyIdentifier
-        ("site.der", 35, 0x30), // authorityKeyIdentifier
-        ("site.der", 37, 0x30), // extendedKeyUsage
+        ("root.der", 19, 0x30),      // basicConstraints
+        ("root.der", 14, 0x04),      // subjectKeyIdentifier
+        ("alternate.der", 35, 0x30), // authorityKeyIdentifier
+        ("site.der", 37, 0x30),      // extendedKeyUsage
     ] {
         let original = built(&format!("chrome-p256/{file}"));
         let oid = [0x06, 3, 0x55, 0x1d, extension];
@@ -74,6 +74,23 @@ fn chrome_p256_rejects_bad_extension_shapes() {
         ];
         if inner_tag == 0x30 {
             changes.push((octets + 4, 0x30));
+        }
+        if extension == 35 {
+            let key_id = octets + 4;
+            assert_eq!(original[key_id], 0x80);
+            let names = key_id + 2 + usize::from(original[key_id + 1]);
+            assert_eq!(original[names], 0xa1);
+            assert_eq!(original[names + 2], 0xa4);
+            assert_eq!(original[names + 4], 0x30);
+            let serial = names + 2 + usize::from(original[names + 1]);
+            assert_eq!(original[serial], 0x82);
+            changes.extend([
+                (names + 1, 0x7f),
+                (names + 3, 0x7f),
+                (names + 5, 0x7f),
+                (names + 7, 0x7f),
+                (serial + 1, 0x7f),
+            ]);
         }
         for (offset, byte) in changes {
             let mut bytes = original.clone();

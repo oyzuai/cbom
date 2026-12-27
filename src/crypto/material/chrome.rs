@@ -1,6 +1,6 @@
 //! The certificate fields used to describe Google's Chrome P-256 plan.
 
-use super::{Der, INTEGER, OCTETS, OID, SEQUENCE};
+use super::{Der, INTEGER, MAX_DEPTH, OCTETS, OID, SEQUENCE};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -233,15 +233,25 @@ fn authority_key_id(value: &[u8]) -> Option<Option<DigestBytes>> {
     }
     while !names.0.is_empty() {
         let name = names.item()?;
-        if !matches!(
-            name.tag,
-            0xa0 | 0x81 | 0x82 | 0xa3 | 0xa4 | 0xa5 | 0x86 | 0x87 | 0x88
-        ) {
-            return None;
+        match name.tag {
+            0xa4 => nested(Der(Der(name.content).only(SEQUENCE)?), MAX_DEPTH)?,
+            0xa0 | 0xa3 | 0xa5 => nested(Der(name.content), MAX_DEPTH)?,
+            0x81 | 0x82 | 0x86 | 0x87 | 0x88 => {}
+            _ => return None,
         }
     }
     unsigned(value.only(0x82)?)?;
     Some(key)
+}
+
+fn nested(mut values: Der, depth: usize) -> Option<()> {
+    while !values.0.is_empty() {
+        let value = values.item()?;
+        if value.tag & 0x20 != 0 {
+            nested(Der(value.content), depth.checked_sub(1)?)?;
+        }
+    }
+    Some(())
 }
 
 fn tls_purpose(value: &[u8]) -> Option<bool> {

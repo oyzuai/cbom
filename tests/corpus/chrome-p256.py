@@ -27,6 +27,10 @@ authorityKeyIdentifier = keyid:always
 basicConstraints = critical,CA:FALSE
 extendedKeyUsage = serverAuth
 authorityKeyIdentifier = keyid:always
+[server-with-issuer]
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always,issuer:always
 [code]
 basicConstraints = critical,CA:FALSE
 extendedKeyUsage = codeSigning
@@ -68,7 +72,7 @@ def generate(work):
         ("parent", "parent", "parent", "authority"),
         ("cross", "root", "parent", "authority"),
         ("site", "site", "root", "server"),
-        ("alternate", "alternate", "other", "server"),
+        ("alternate", "alternate", "other", "server-with-issuer"),
         ("clean", "clean", "parent", "server"),
         ("code", "code", "root", "code"),
         ("mail", "mail", "root", "mail"),
