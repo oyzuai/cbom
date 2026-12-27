@@ -1,6 +1,8 @@
 //! Algorithms by one name each, whatever a language calls them. Families and
 //! primitives are the words of CycloneDX 1.7.
 
+pub(crate) mod security_levels;
+
 /// One algorithm or protocol. Two uses with the same name are the same thing.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct Algorithm {

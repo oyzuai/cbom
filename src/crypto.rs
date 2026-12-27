@@ -13,6 +13,7 @@
 
 mod address;
 mod algorithms;
+pub(crate) use algorithms::security_levels;
 mod android;
 mod checks;
 mod dart;
@@ -31,7 +32,6 @@ mod plist;
 mod python;
 mod rust;
 mod scripts;
-pub(crate) mod security_levels;
 mod settings;
 
 use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
