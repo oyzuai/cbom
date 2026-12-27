@@ -4,8 +4,7 @@ use super::{
     super::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{
-            curve, hash, hmac, named, names_secret, size, ssh, test_name, tls, Algorithm,
-            GENERATOR_CALL, MT19937,
+            curve, hash, hmac, named, names_secret, size, ssh, test_name, tls, Algorithm, MT19937,
         },
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
@@ -636,13 +635,6 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
-        const DYNAMIC_RANDOM: [u8; 8] = crate::turned(b"random.*");
-        const DYNAMIC_INSTANCE: [u8; 17] = crate::turned(b"random.Random().*");
-        if path.as_bytes() == crate::mark(&DYNAMIC_RANDOM)
-            || path.as_bytes() == crate::mark(&DYNAMIC_INSTANCE)
-        {
-            return self.missed(GENERATOR_CALL);
-        }
         let inputs: &[(usize, &str)] = match path {
             "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
             "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],

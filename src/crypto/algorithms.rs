@@ -95,8 +95,6 @@ pub(super) const MATH_RANDOM: Algorithm = Algorithm {
 };
 
 pub(super) const GENERATOR_NOTE: &str = "Its documentation says it is not for secrets.";
-pub(super) const GENERATOR_CALL: &str =
-    "calls a random generator through a form that could not be read";
 
 /// Keep the list to credential names and specific qualified names. A name is
 /// considered only after the reader has resolved the source of the value.

@@ -14,9 +14,7 @@ mod tokens;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{
-        curve, hash, hmac, named, size, tls, token, Algorithm, GENERATOR_CALL, MATH_RANDOM,
-    },
+    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
@@ -1291,9 +1289,6 @@ impl Reader<'_> {
 
     fn used(&mut self, found: &Use) {
         let (callee, name) = (&found.callee, found.name);
-        if found.arguments.is_some() && callee.known.contains(&Value::MathUnknown) {
-            self.missed.insert(GENERATOR_CALL.to_owned());
-        }
         let (token, last) = (found.token, found.last);
         let arguments = found.arguments.as_deref();
         let mut asked = Asked {

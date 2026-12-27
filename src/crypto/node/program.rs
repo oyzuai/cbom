@@ -29,7 +29,6 @@ pub(super) enum Value {
     Math,
     MathRandom,
     MathRound,
-    MathUnknown,
     /// The generator call and whether its result crossed a function return.
     Random(u32, bool),
     RandomToString(u32, bool),
@@ -2222,9 +2221,6 @@ impl<'a> Program<'a> {
                 {
                     Values::one(Value::MathRound)
                 }
-                Value::MathRandom if matches!(name, b"call" | b"apply" | b"bind") => {
-                    Values::one(Value::MathUnknown)
-                }
                 Value::Random(call, returned) if name == b"toString" => {
                     Values::one(Value::RandomToString(*call, *returned))
                 }
@@ -2279,7 +2275,6 @@ impl<'a> Program<'a> {
             for value in &values.known {
                 out.add(match value {
                     Value::Module(..) => self.member(&Values::one(value.clone()), b"*", depth),
-                    Value::Math => Values::one(Value::MathUnknown),
                     _ => self.all(value, depth),
                 });
             }

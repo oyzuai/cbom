@@ -318,12 +318,12 @@ such as `generateOtp`, or a password, key, salt or IV argument of a known crypto
 call. Bare `key`, `code` and `session` names are too broad. A name beginning with
 `test_` or `test` followed by a capital letter is treated as a test function.
 
-| Reader | Forms it follows | Forms it reports as unread |
-| --- | --- | --- |
-| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. | A call through `getattr` on the `random` module or a known `Random` instance when the name is unknown. |
-| JavaScript and TypeScript | The built-in `Math.random`, including an alias, optional calls and bracket names the reader can resolve. Local assignments and simple wrapper returns, plus multiplication by a numeric literal and `Math.floor`, `Math.ceil` or `Math.round`. | An unknown member called on the built-in `Math`, and `call`, `apply` or `bind` on the resolved `Math.random`. |
-| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. | Callback forms when the callback resolves to `rand` or `mt_rand`. The existing coverage rules apply to dynamic code and calls into compiled code. A namespace fallback alone does not establish the global function. |
-| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. Local assignments and explicit or simple implicit returns. | Reflective calls on a known `Kernel` or `Random` receiver when they could call `rand`. |
+| Reader | Forms it follows |
+| --- | --- |
+| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. |
+| JavaScript and TypeScript | The built-in `Math.random`, including an alias, optional calls and bracket names the reader can resolve. Local assignments and simple wrapper returns, plus multiplication by a numeric literal and `Math.floor`, `Math.ceil` or `Math.round`. |
+| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. A namespace fallback alone does not establish the global function. |
+| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. Local assignments and explicit or simple implicit returns. |
 
 Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,
 whose implementation is up to the runtime. The finding says the generator's documentation
@@ -338,9 +338,8 @@ does not recommend it for secrets. CycloneDX has `oyzu-cbom:generator-for-secret
 Silence does not mean there is no such generator use. An unresolved value, an
 unrecognized destination, or a name removed by a minifier can leave no generator
 finding. Runtime rebinding, unrecognized transforms and flows through other files are
-outside this check. A call form that the reader cannot read is reported as incomplete
-coverage when it has evidence of the generator receiver. Ordinary uses of a known
-generator, including shuffles and games, do not count as cryptography or as missed finds.
+outside this check. The generator check leaves coverage unchanged. The readers still
+report their usual coverage notes for cryptography and hashing calls.
 
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 

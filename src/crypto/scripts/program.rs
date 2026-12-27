@@ -41,7 +41,7 @@ const MT_RAND: [u8; 7] = turned(b"mt_rand");
 const KERNEL: [u8; 6] = turned(b"Kernel");
 const RANDOM: [u8; 6] = turned(b"Random");
 
-pub(super) fn php_random(name: &str) -> Option<&'static str> {
+fn php_random(name: &str) -> Option<&'static str> {
     let name = name.strip_prefix('\\').unwrap_or(name).as_bytes();
     if name.eq_ignore_ascii_case(&mark(&RAND)) {
         Some("rand")

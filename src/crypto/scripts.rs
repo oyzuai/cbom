@@ -19,7 +19,7 @@ mod table;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{size, ssh, tls, Algorithm, GENERATOR_CALL, MT19937},
+    algorithms::{size, ssh, tls, Algorithm, MT19937},
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
@@ -892,24 +892,6 @@ impl Reader<'_, '_> {
         if self.program.budget.spend(64).is_none() {
             return;
         }
-        if self.program.language == Language::Ruby
-            && matches!(&*found.name, "send" | "public_send" | "__send__" | "method")
-        {
-            const RANDOM: [u8; 6] = crate::turned(b"Random");
-            const KERNEL: [u8; 6] = crate::turned(b"Kernel");
-            if found.class.as_deref().is_some_and(|class| {
-                (class.as_bytes() == crate::mark(&RANDOM)
-                    || class.as_bytes() == crate::mark(&KERNEL))
-                    && !self.is_own(class, &found.name, found.token)
-            }) && found.arguments.first().is_some_and(|(from, _)| {
-                const RAND: [u8; 4] = crate::turned(b"rand");
-                self.program
-                    .fixed(*from)
-                    .is_none_or(|name| name.as_bytes() == crate::mark(&RAND))
-            }) {
-                self.into.missed(self.path, GENERATOR_CALL);
-            }
-        }
         if let Some(found) = self.sent(found) {
             return self.used(&found);
         }
@@ -1726,12 +1708,6 @@ impl Reader<'_, '_> {
         for value in values.known {
             let Value::Text(name) = value else { continue };
             let (class, name) = name.rsplit_once("::").unwrap_or(("", &name));
-            if class.is_empty()
-                && self.program.language == Language::Php
-                && program::php_random(name).is_some()
-            {
-                self.into.missed(self.path, GENERATOR_CALL);
-            }
             let row = table::find(self.program.language, class, name);
             let Some((_, _, ask, function)) = row.filter(|row| !matches!(row.2, Ask::Call(_)))
             else {
