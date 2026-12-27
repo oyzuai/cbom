@@ -8267,7 +8267,7 @@ fn assembly_library_calls_use_the_same_meanings() {
 #[test]
 fn csharp_known_imports_keep_their_coverage_reason() {
     for (source, library) in [
-        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Key => AeadAlgorithm.Aes256Gcm; }", "NSec.Cryptography"),
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }", "NSec.Cryptography"),
         ("using Sodium; using Microsoft.Extensions.Logging; class A { string F(byte[] b) => Utilities.BinaryToHex(b); }", "Sodium"),
         ("using HashLib; using Newtonsoft.Json; class A { object F() => HashFactory.Crypto.CreateSHA256(); }", "HashLib"),
         ("using Isopoh.Cryptography.Argon2; using Newtonsoft.Json; class A { object F() => new Argon2Config(); }", "Isopoh.Cryptography"),
@@ -8278,8 +8278,8 @@ fn csharp_known_imports_keep_their_coverage_reason() {
         ("using NSec.Cryptography; class A { int F() => 1; }", "NSec.Cryptography"),
         ("using N = NSec.Cryptography; using Newtonsoft.Json; class A { int F() => 1; }", "NSec.Cryptography"),
         ("using static NSec.Cryptography.HashAlgorithm; class A { int F() => 1; }", "NSec.Cryptography"),
-        ("namespace App { using NSec.Cryptography; using Newtonsoft.Json; class A { object F() => AeadAlgorithm.Aes256Gcm; } }", "NSec.Cryptography"),
-        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Known => HashAlgorithm.Sha256; object Other => AeadAlgorithm.Aes256Gcm; }", "NSec.Cryptography"),
+        ("namespace App { using NSec.Cryptography; using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); } }", "NSec.Cryptography"),
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Known => HashAlgorithm.Sha256; object Other(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }", "NSec.Cryptography"),
         ("using static NSec.Cryptography.HashAlgorithm; class A { object Known => Sha256; object Other => NewHashAlgorithm(); }", "NSec.Cryptography"),
     ] {
         let answer = csharp_source(source);
@@ -8320,11 +8320,11 @@ fn csharp_nsecs_truncated_sha512_has_a_distinct_name() {
 #[test]
 fn csharp_global_using_reaches_the_file_with_the_call() {
     let bytes = zip(&[
-        ("Imports.cs", b"global using NSec.Cryptography;"),
         (
             "Calls.cs",
-            b"using Newtonsoft.Json; class A { object F() => AeadAlgorithm.Aes256Gcm; }",
+            b"using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }",
         ),
+        ("Imports.cs", b"global using NSec.Cryptography;"),
     ]);
     let mut detector = Cryptography::of_source([]);
     let answer = walk::bytes(
@@ -8338,6 +8338,95 @@ fn csharp_global_using_reaches_the_file_with_the_call() {
         parts.contains("Calls.cs") && parts.contains("NSec.Cryptography"),
         "{answer}"
     );
+}
+
+#[test]
+fn dotnet_assembly_library_reasons_use_one_example() {
+    let bytes = Assembly {
+        uses: ("Sodium", "Utilities"),
+        member: "BinaryToHex",
+        methods: 5,
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &bytes.build(), Limits::default());
+    let why = unread(&answer);
+    assert!(why.contains("Sodium.Utilities"), "{answer}");
+    assert!(!why.contains("5 times"), "{answer}");
+
+    let bytes = Assembly {
+        uses: ("Microsoft.IdentityModel.Tokens", "EpochTime"),
+        member: "GetIntDate",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &bytes.build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+}
+
+#[test]
+fn dotnet_library_calls_read_literals_at_the_call() {
+    for (expr, expected) in [
+        (
+            r#"Org.BouncyCastle.Security.DigestUtilities.GetDigest("SHA-1")"#,
+            &["SHA-1"][..],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.CipherUtilities.GetCipher("DESEDE/CBC/PKCS5Padding")"#,
+            &["3DES-CBC"],
+        ),
+        (
+            r#"new Microsoft.IdentityModel.Tokens.SigningCredentials(null, "RS256")"#,
+            &["RSASSA-PKCS1", "SHA-256"],
+        ),
+        (
+            r#"new Microsoft.IdentityModel.Tokens.SigningCredentials(null, Microsoft.IdentityModel.Tokens.SecurityAlgorithms.HmacSha256)"#,
+            &["HMAC-SHA-256"],
+        ),
+    ] {
+        let answer = csharp_source(&format!("class A {{ object F() => {expr}; }}"));
+        assert_eq!(used(&answer), expected, "{expr}\n{answer}");
+        assert_eq!(state(&answer), "covered", "{expr}\n{answer}");
+    }
+    let answer = csharp_source(
+        r#"class A { object F() => Org.BouncyCastle.Security.DigestUtilities.GetDigest("unlisted"); }"#,
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+#[test]
+fn csharp_library_catalog_reads_more_verified_members() {
+    for (expr, expected) in [
+        ("NSec.Cryptography.AeadAlgorithm.Aes256Gcm", "AES-GCM-256"),
+        (
+            "NSec.Cryptography.SignatureAlgorithm.Ed25519ph",
+            "Ed25519ph",
+        ),
+        (
+            "NSec.Cryptography.KeyDerivationAlgorithm.HkdfSha256",
+            "HKDF-SHA-256",
+        ),
+        ("Jose.JwsAlgorithm.RS384", "RSASSA-PKCS1"),
+        ("Jose.JweEncryption.A128GCM", "AES-GCM-128"),
+        (
+            "Microsoft.IdentityModel.Tokens.SecurityAlgorithms.Sha384Digest",
+            "SHA-384",
+        ),
+        ("new JWT.Algorithms.RS384Algorithm(null)", "RSASSA-PKCS1"),
+        (
+            "Sodium.StreamEncryption.EncryptXChaCha20(b, b, b)",
+            "XChaCha20",
+        ),
+        (
+            "BCrypt.Net.BCrypt.EnhancedHashPassword(\"example\", BCrypt.Net.HashType.SHA512)",
+            "SHA-512",
+        ),
+    ] {
+        let answer = csharp_source(&format!("class A {{ object F(byte[] b) => {expr}; }}"));
+        assert!(
+            used(&answer).iter().any(|name| name == expected),
+            "{expr}\n{answer}"
+        );
+    }
 }
 
 #[test]
