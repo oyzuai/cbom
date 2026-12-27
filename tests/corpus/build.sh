@@ -66,6 +66,7 @@ javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/li
   -d "$work/java/known" "$here/src/java/known/ex/Known.java"
 jar_of "$out/known.jar" -C "$work/java/known" .
 python3 "$here/java-library-meanings.py"
+python3 "$here/java-newer-algorithms.py"
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/library-calls" "$here/src/java/library-meanings/Calls.java"
 jar_of "$out/java-library-calls.jar" -C "$work/java/library-calls" .

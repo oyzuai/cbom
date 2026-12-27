@@ -232,6 +232,9 @@ impl Finding {
             None => "protocol",
         };
         let mut out = json!({"kind": kind, "name": algorithm.full_name()});
+        if let Some(successor) = algorithm.standardized_as() {
+            out["standardized_as"] = json!(successor);
+        }
         for (key, value) in [
             ("primitive", algorithm.primitive),
             ("family", algorithm.family),

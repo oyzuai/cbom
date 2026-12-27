@@ -760,6 +760,14 @@ fn a_java_hybrid_is_one_finding_even_at_an_aliased_call() {
             "A.kt",
             "secp256r1 + ML-KEM-768",
         ),
+        (
+            "import javax.net.ssl.SSLParameters;
+             class A { void set(SSLParameters p) {
+                 p.setNamedGroups(new String[]{\"SecP384r1MLKEM1024\"});
+             } }",
+            "A.java",
+            "secp384r1 + ML-KEM-1024",
+        ),
     ] {
         let answer = java_source(source, file);
         let found = findings(&answer);

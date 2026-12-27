@@ -176,6 +176,44 @@ outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
 
+#### Newer Java and Kotlin algorithms
+
+![JCA names and resolved library members both reach the common algorithm table. Unknown parameter choices make the file partial.](java-newer-algorithms.svg)
+
+JCA factories use names written in calls, including through a changed import
+name. The JDK's `NamedParameterSpec` constants and Bouncy Castle's parameter
+constants use the declaring type and field. `SSLParameters.setNamedGroups` and
+the key factories use one finding for each hybrid, whose name lists both
+algorithms. Finding one hybrid does not add separate findings for its parts.
+
+Bouncy Castle's lightweight signer, key pair generator and encapsulation methods
+name the algorithm those classes implement. The parameter fields name the
+selected set. A stateful specification constructor whose arguments have not
+been interpreted gives the family and an unread reason. Unknown parameter names,
+unresolved values, and unlisted members of the tracked types give unread
+reasons. Reflective calls and provider lookups whose algorithm cannot be resolved
+also use the existing unread reporting. The scanner does not read JCA provider
+registration as a use, or infer which TLS group will be negotiated.
+
+The AndroidKeyStore provider uses the same key factories and parameter builder as
+other Android code. Looking up the keystore alone has no key algorithm.
+AndroidX Security Crypto 1.1.0 has one `EncryptedFile` scheme and one `MasterKey`
+key scheme. Their constants and corresponding builder calls give AES-GCM with
+a 256-bit key. Supplying a custom `KeyGenParameterSpec` leaves the master key
+choice open at that call. The two Kotlin extensions have named JVM facades.
+
+The registry keeps submission names such as `Kyber768` separate from their later
+standards. A finding gives the later name in `standardized_as` when there is a
+successor. The relationship describes the submission and standard. For example,
+Bouncy Castle 1.77's `KyberParameterSpec.kyber768` selected Kyber, while 1.82
+retains the deprecated field and backs it with ML-KEM parameters.
+
+The rows cite FIPS 203, 204 and 205 (August 2024), RFC 8391 (May 2018),
+RFC 8554 (April 2019), RFC 10024 (August 2026), the Falcon submission, and the
+Bouncy Castle 1.77 and 1.82 parameter APIs. The JDK service names were checked
+against the SUN and SunJCE provider classes in OpenJDK 26+35. A family is supplied
+only where CycloneDX 1.7 has a value for it.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

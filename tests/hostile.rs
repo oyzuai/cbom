@@ -3118,6 +3118,14 @@ fn java_newer_algorithms_report_unresolved_parameters_and_bound_repeated_calls()
     assert!(used(&answer).is_empty(), "{answer}");
     assert!(unread(&answer).contains("ML-KEM-999"), "{answer}");
 
+    let answer = java_source(
+        "import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
+         class A { Object f(int height) { return new XMSSParameterSpec(height, \"SHA256\"); } }",
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert_eq!(used(&answer), ["XMSS"], "{answer}");
+    assert!(unread(&answer).contains("XMSSParameterSpec"), "{answer}");
+
     let mut source =
         "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec;\nclass A {\n".to_owned();
     for at in 0..32_768 {

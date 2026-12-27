@@ -574,6 +574,7 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "KeyPairGenerator",
             "KeyPairGenerator.getInstance",
         ),
+        ("java/security/KeyStore", "KeyStore", "KeyStore.getInstance"),
         (
             "java/security/MessageDigest",
             "MessageDigest",
@@ -657,6 +658,12 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "setProtocols",
             "SSLContext",
             "SSLParameters.setProtocols",
+        ),
+        (
+            "javax/net/ssl/SSLParameters",
+            "setNamedGroups",
+            "NamedGroup",
+            "SSLParameters.setNamedGroups",
         ),
         (
             "com/google/crypto/tink/KeyTemplates",
@@ -749,6 +756,15 @@ fn uses(
         sizes.push(None);
     }
     for algorithm in meaning(on, name) {
+        if algorithm.uses_named_parameters() && !parameters.is_empty() {
+            into.missed(&at.location, CHOSEN_SIZE);
+            into.found(
+                algorithm,
+                on.ends_with("Generator").then_some("keygen"),
+                at.clone(),
+            );
+            continue;
+        }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
             let finding = into.found(algorithm.with(*size), function, at.clone());

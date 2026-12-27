@@ -587,6 +587,7 @@ const fn library_key<const N: usize>(name: &str) -> [u8; N] {
 }
 
 const LIBRARIES: &[(&str, &[u8])] = library_names![
+    "androidx.security.crypto",
     "at.favre.lib.crypto",
     "cn.hutool.crypto",
     "com.amazonaws.encryptionsdk",
