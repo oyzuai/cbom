@@ -65,11 +65,14 @@ impl Details {
         }
         if let Some(width) = self.ecdsa_width {
             let issuer = fields.aki.and_then(|aki| issuers.get(&(self.issuer, aki)));
-            // A signature of this width can only be its own when its key is on such a curve.
-            let own_width = matches!(
-                self.curve,
-                Some("P-256" | "secp256k1" | "brainpoolP256r1" | "brainpoolP256t1")
-            );
+            // The integers of a signature can be shorter than its curve, but never longer. It can
+            // only be the certificate's own when its key is on a curve of about that size.
+            let own_width = match self.curve {
+                Some("P-256" | "secp256k1" | "brainpoolP256r1" | "brainpoolP256t1") => true,
+                Some("P-224" | "brainpoolP224r1" | "brainpoolP224t1") => width <= 28,
+                Some("P-192" | "brainpoolP192r1" | "brainpoolP192t1") => width <= 24,
+                _ => false,
+            };
             let self_issued = own_width
                 && self.issuer == self.subject
                 && !matches!((fields.aki, fields.ski), (Some(aki), Some(ski)) if aki != ski);
@@ -79,7 +82,7 @@ impl Details {
                         roles.push(ISSUED);
                     }
                 }
-                _ if width == 32 && !self_issued => roles.push(MAY_BE_ISSUED),
+                _ if width <= 32 && !self_issued => roles.push(MAY_BE_ISSUED),
                 _ => {}
             }
         }
