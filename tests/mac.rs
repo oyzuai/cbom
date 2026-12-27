@@ -165,6 +165,10 @@ fn a_list_cannot_hide_a_file() {
     let mut image = dmg(b"", &[]);
     assert!(!unread(&scan("a.dmg", &image)).contains("(end)"));
     let end = image.len() - 512;
+    // Its size, settings, places of what isn't there, parts, and of what it is.
+    for at in [8, 13, 16, 32, 40, 48, 56, 488] {
+        is_reported("a.dmg", &changed(image.clone(), end + at, &[7]), "!/(end)");
+    }
     image[end + 240..end + 272].fill(7);
     is_reported("a.dmg", &image, "!/(end)");
     assert!(!unread(&scan("a.dmg", &image)).contains("(end)!/"));
@@ -438,6 +442,11 @@ fn changed(mut bytes: Vec<u8>, at: usize, to: &[u8]) -> Vec<u8> {
     bytes
 }
 
+fn number_of(bytes: &[u8], at: usize) -> usize {
+    let number = bytes[at..].first_chunk().unwrap();
+    u64::from_le_bytes(*number) as usize
+}
+
 /// The same with the right sum in front of the block of APFS that this is in.
 fn summed(bytes: Vec<u8>, at: usize) -> Vec<u8> {
     let start = at / 4096 * 4096;
@@ -485,6 +494,12 @@ fn a_tree_cannot_say_anything_else() {
         (catalog + 14 + 14, &secret[..4], place),
         (catalog + 14 + 26, &secret[..4], place),
         (catalog + 14 + 30, &secret[..2], place),
+        // How many levels, the longest key, what it is, its order, and of which form.
+        (catalog + 14, &secret[..2], place),
+        (catalog + 14 + 20, &secret[..2], place),
+        (catalog + 14 + 36, &secret[..1], place),
+        (catalog + 14 + 37, &secret[..1], place),
+        (catalog + 14 + 38, &secret[..4], place),
         (thread + 2, &secret[..2], records),
     ] {
         assert!(!before.contains(place), "{place}: {before}");
@@ -497,6 +512,18 @@ fn a_tree_cannot_say_anything_else() {
     is_reported("a.hfs", &changed(hfs.clone(), more + 2, &[3]), "(lost)/");
     let bad = changed(hfs.clone(), more + 4, &[0, 0, 0, 5]);
     is_reported("a.hfs", &bad, "(lost)/5");
+    // Those of the disk itself have no second fork, and the first is known before these.
+    for (kind, number) in [
+        (0, 3),
+        (0xff, 3),
+        (0xff, 4),
+        (0xff, 6),
+        (0xff, 7),
+        (0xff, 8),
+    ] {
+        let bad = changed(hfs.clone(), more + 2, &[kind, 0, 0, 0, 0, number]);
+        is_reported("a.hfs", &bad, &format!("(lost)/{number}"));
+    }
 
     let apfs = image("links.apfs");
     let before = unread(&scan("a.apfs", &apfs));
@@ -519,6 +546,79 @@ fn a_tree_cannot_say_anything_else() {
             is_reported("a.apfs", &summed(bytes, start), records);
         }
     }
+    // An older change than the one that the map says.
+    let bytes = changed(apfs.clone(), leaf + 16, &[4]);
+    is_reported("a.apfs", &summed(bytes, leaf), records);
+    // What the root says of the tree.
+    for root in [node(2, 14), node(0x4000_0002, 11)] {
+        for at in [2, 4, 8, 12, 16, 20, 24, 32] {
+            let bytes = changed(apfs.clone(), root + BLOCK - 40 + at, &[0xee; 3]);
+            is_reported("a.apfs", &summed(bytes, root), records);
+        }
+    }
+
+    // The entries of a map: for each a number and a change, then what it is, its size and
+    // its place.
+    let map = node(0x4000_0003, 11);
+    let second = map + BLOCK - 16;
+    assert_eq!(apfs[second + 4..second + 8], 4096_u32.to_le_bytes());
+    for at in [second, second + 4] {
+        let bytes = changed(apfs.clone(), at, &secret[..2]);
+        is_reported("a.apfs", &summed(bytes, map), records);
+    }
+    // Two that nothing asks for, whose block is empty. The one that is there is for the
+    // volume, in a tree of one node. Short ones are also shown together.
+    let blocks = (0..apfs.len()).step_by(BLOCK);
+    let root = blocks.filter(|at| apfs[at + 24..at + 32] == [2, 0, 0, 0x40, 11, 0, 0, 0]);
+    let root = root.max().unwrap();
+    let end = BLOCK - 40;
+    let mut bytes = apfs[root..root + BLOCK].to_vec();
+    let volume = (bytes[60..76].to_vec(), bytes[end - 16..end].to_vec());
+    bytes[36] = 3;
+    bytes[42] = 12;
+    bytes[56..].fill(0);
+    let secret_key = |half: u8| [&[half; 7][..], &[1, 5, 0, 0, 0, 0, 0, 0, 0]].concat();
+    let empty = [&volume.1[..8], &4_u64.to_le_bytes()].concat();
+    let rows = [
+        volume,
+        (secret_key(7), empty.clone()),
+        (secret_key(8), empty),
+    ];
+    for (row, (key, value)) in rows.iter().enumerate() {
+        let (at, back) = (16 * row, 16 * row + 16);
+        bytes[56 + 4 * row..60 + 4 * row].copy_from_slice(&[at as u8, 0, back as u8, 0]);
+        bytes[68 + at..68 + back].copy_from_slice(key);
+        bytes[end - back..end - at].copy_from_slice(value);
+    }
+    bytes[end..].copy_from_slice(&apfs[root + end..root + BLOCK]);
+    bytes[end + 24] = 3;
+    let bytes = changed(apfs.clone(), root, &bytes);
+    let place = "3 times, such as in a.apfs!/(records)/";
+    is_reported("a.apfs", &summed(bytes, root), place);
+
+    // The changes themselves, if the newest has a number that is large enough. A map and
+    // the node that it leads to say the same.
+    let head = 2 * BLOCK;
+    let newest = (1_u64 << 56) - 2;
+    let bytes = changed(apfs.clone(), head + 16, &newest.to_le_bytes());
+    let bytes = changed(bytes, head + 96, &(newest + 1).to_le_bytes());
+    let mut bytes = summed(bytes, head);
+    let nothing = unread(&scan("a.apfs", &bytes));
+    assert!(!nothing.contains(records), "{nothing}");
+    let maps = (0..apfs.len()).step_by(BLOCK);
+    let maps = maps.filter(|at| apfs[at + 24..at + 32] == [3, 0, 0, 0x40, 11, 0, 0, 0]);
+    for (part, map) in maps.enumerate() {
+        for row in 0..usize::from(apfs[map + 36]) {
+            let change = [7 + (2 * part + row) as u8; 6];
+            let place = number_of(&apfs, map + BLOCK - 16 * row - 8) * BLOCK;
+            bytes = changed(bytes, map + 64 + 16 * row + 8, &change);
+            bytes = summed(changed(bytes, place + 16, &change), place);
+        }
+        bytes = summed(bytes, map);
+    }
+    let found = unread(&scan("a.apfs", &bytes));
+    assert!(found.contains("a.apfs!/(changes)"), "{found}");
+
     for at in [44, 46, 48, 50, 52, 54] {
         let bytes = changed(apfs.clone(), leaf + at, &secret[..2]);
         is_reported("a.apfs", &summed(bytes, leaf), records);
@@ -656,10 +756,14 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn listed(content: &[u8], list: &str) -> Vec<u8> {
-    let mut foot = b"koly\0\0\0\x04".to_vec();
+    let mut foot = b"koly\0\0\0\x04\0\0\x02\0".to_vec();
+    foot.resize(32, 0);
+    foot.extend((content.len() as u64).to_be_bytes());
     foot.resize(216, 0);
     foot.extend((content.len() as u64).to_be_bytes());
     foot.extend((list.len() as u64).to_be_bytes());
+    foot.resize(488, 0);
+    foot.extend([0, 0, 0, 1]);
     foot.resize(512, 0);
     [content, list.as_bytes(), &foot].concat()
 }

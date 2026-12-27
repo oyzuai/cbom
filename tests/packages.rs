@@ -251,6 +251,20 @@ fn a_packed_file_cannot_hide_what_it_says_besides() {
         is_reported("a.tar.gz", &header(new().comment(vec![7; size])), place);
         is_reported("a.tar.gz", &header(new().extra(vec![7; size])), place);
     }
+    // Frames that only fill up, but for how many zeros they have and which of the 16 marks.
+    let filled = |mark: u8, size: u8| {
+        let head = [mark, 0x2a, 0x4d, 0x18, size, 0, 0, 0];
+        [&head[..], &vec![0; size.into()]].concat()
+    };
+    let one = [frame(&content), filled(0x50, 9)].concat();
+    is_covered("a.tar.zst", &one);
+    let twice = [&one[..], &filled(0x50, 7)].concat();
+    is_reported("a.tar.zst", &twice, place);
+    is_reported(
+        "a.tar.zst",
+        &[frame(&content), filled(0x57, 9)].concat(),
+        place,
+    );
     let usual = new().filename("a.tar").comment("made by hand");
     is_covered("a.tar.gz", &header(usual.extra([0; 90])));
     is_covered("a.tar.gz", &header(new().filename("made by hand.tar")));

@@ -149,10 +149,22 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     outside(disk, used, "unused", out)
 }
 
-/// Whether it has nothing but what is known: places, and two sums with their sizes.
+/// Whether it has nothing but what is known: places, and two sums with their sizes. The
+/// number of the image is its own, and so are the sums.
 fn is_foot(foot: &[u8]) -> bool {
     let is_empty = |from: usize, to: usize| super::is_empty(&foot[from..to]);
-    is_sum(&foot[80..216])
+    // The list is right behind the chunks.
+    let end = big64(foot, 24).checked_add(big64(foot, 32));
+    (big32(foot, 4), big32(foot, 8)) == (4, 512)
+        // Made in one go, and to be opened once it was downloaded.
+        && big32(foot, 12) & !0b101 == 0
+        && is_empty(16, 24)
+        && end == Some(big64(foot, 216))
+        && is_empty(40, 56)
+        && matches!((big32(foot, 56), big32(foot, 60)), (0, 0) | (1, 1))
+        // A whole disk, or a part of one.
+        && matches!(big32(foot, 488), 1 | 2)
+        && is_sum(&foot[80..216])
         && is_sum(&foot[352..488])
         && is_empty(232, 296)
         && is_empty(312, 352)

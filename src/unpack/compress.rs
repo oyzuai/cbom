@@ -144,6 +144,7 @@ pub fn open<'a, R: Read + 'a>(
         start: 0,
         frames: Vec::new(),
         skipped: Vec::new(),
+        is_filled: false,
         last: None,
         ends: None,
     })
@@ -314,6 +315,8 @@ pub struct Streams<'a, R> {
     frames: Vec<[u32; 2]>,
     /// The last two frames that are skipped, if nothing else came behind them.
     skipped: Vec<(u64, Vec<u8>)>,
+    /// Whether one of those had only zeros.
+    is_filled: bool,
     /// What only stands at the end of everything, with how much had come out before it. It
     /// is something else if anything follows.
     last: Option<(u64, Vec<u8>)>,
@@ -513,6 +516,11 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         if is_known {
             self.last = Some((self.given, part.to_vec()));
             return Ok(());
+        }
+        // One that only fills up says no more than its size. There can be one of them.
+        if super::is_empty(part) && (mark != 0x50 || std::mem::replace(&mut self.is_filled, true)) {
+            let size = (part.len() as u32).to_le_bytes();
+            return self.note(&[&[mark], &size[..]].concat());
         }
         self.note(part)
     }

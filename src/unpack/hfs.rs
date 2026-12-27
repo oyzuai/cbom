@@ -101,6 +101,8 @@ struct Volume<'a> {
     meter: Meter,
     block: u64,
     more: More,
+    /// Those of them that something asked for.
+    asked: RefCell<HashSet<(u32, u8)>>,
     /// The blocks that something is in.
     used: RefCell<Used>,
 }
@@ -236,6 +238,9 @@ impl<'a> Volume<'a> {
             }
             Ok(count)
         };
+        if self.more.contains_key(&(number, kind)) {
+            self.asked.borrow_mut().insert((number, kind));
+        }
         let mut done = add(&fork.pieces)?;
         if done >= fork.blocks && self.more.contains_key(&(number, kind)) {
             // Nobody would see those.
@@ -392,10 +397,34 @@ impl<'a> Volume<'a> {
                 break;
             }
         }
-        // What the first one says of the tree.
+        // What the first one says of the tree. Just above the leaves is the second level.
+        let levels = match (first, root) {
+            (0, 0) => 0,
+            (0, _) => u16::MAX,
+            (first, root) if first == root => 1,
+            _ if above_it.1 == 2 => depth,
+            _ => u16::MAX,
+        };
+        // The longest key, and whether keys and those above the leaves differ in length.
+        let (key, how) = match number {
+            EXTENTS => (10, 2),
+            CATALOG => (516, 6),
+            _ => (266, 6),
+        };
+        // Names are compared with or without their case.
+        let is_order = match first_of_all[51] {
+            0 => true,
+            0xbc | 0xcf => number == CATALOG,
+            _ => false,
+        };
+        let is_kind = depth == levels
+            && is_order
+            && big16(&first_of_all, 34) == key
+            && first_of_all[50] == 0
+            && big32(&first_of_all, 52) == how;
         let free = (0..all).filter(|number| !seen.is_marked(*number)).count() as u32;
         let says = [(20, entries), (28, before), (36, all as u32), (40, free)];
-        if says.iter().any(|(at, is)| big32(&first_of_all, *at) != *is) {
+        if !is_kind || says.iter().any(|(at, is)| big32(&first_of_all, *at) != *is) {
             rest.add(&first_of_all, 0, ABOUT)?;
         }
         rest.add(&first_of_all, 0, 44..46)?;
@@ -458,6 +487,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         meter: out.meter(),
         block,
         more: More::new(),
+        asked: RefCell::default(),
         used: RefCell::new(Used::new(end, block, out)?),
     };
     around(&volume, &head, end, out)?;
@@ -607,18 +637,10 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             show_value(&volume, &format!("(lost)/{number}"), &name, &value, out)?;
         }
     }
-    // Those that the disk has for itself were read above.
-    let known: HashSet<u32> = files.iter().map(|file| file.number).collect();
-    let is_known = |number: &u32| match *number {
-        EXTENTS | CATALOG | ALLOCATION | STARTUP | ATTRIBUTES => true,
-        number => known.contains(&number),
-    };
-    let is_lost = |(number, kind): &&(u32, u8)| !matches!(kind, 0 | 0xff) || !is_known(number);
-    let lost = volume
-        .more
-        .keys()
-        .filter(is_lost)
-        .map(|(number, _)| *number);
+    // Pieces that nothing asked for.
+    let asked = volume.asked.take();
+    let lost = volume.more.keys().filter(|which| !asked.contains(which));
+    let lost = lost.map(|(number, _)| *number);
     let lost: BTreeSet<u32> = lost.collect();
     for number in lost {
         out.missed(

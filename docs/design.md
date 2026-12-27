@@ -48,8 +48,12 @@ one by one, and in them a disk with HFS+ or APFS. Both file systems can compress
 file and keep it beside its contents, which is undone too. An installer package is a
 list of files in XML with an archive in it. LZFSE and LZVN, which Apple uses for all
 of these, have a decoder of our own (`src/unpack/lzfse.rs`). Volumes that are sealed
-or behind a password, and the older files in snapshots, are named as not read. A link
-to `/Applications` is left out below, because a disk image has one to drop the app on.
+or behind a password, and the older files in snapshots, are named as not read. What a
+disk says of its own parts is compared with those parts, and shown as a file if it says
+something else. Nothing can tell whether the numbers of the changes in APFS are right, so
+they are shown once it takes more than 32 bytes to write them down, which is less than
+a private key in a file. A link to `/Applications` is left out below, because a disk
+image has one to drop the app on.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,

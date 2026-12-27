@@ -38,8 +38,9 @@ type Each<'a> = dyn FnMut(&[u8], &[u8]) -> io::Result<()> + 'a;
 
 struct Container<'a> {
     disk: &'a dyn Disk,
-    /// The number of the newest change.
-    newest: u64,
+    /// The numbers of the changes that wrote what is read, in that order. Nothing else
+    /// says that they are right.
+    changes: RefCell<Vec<u64>>,
     meter: Meter,
     block: u64,
     /// What stands where nothing is read, and the places of more of that in the trees.
@@ -53,15 +54,16 @@ struct Map {
     places: HashMap<u64, (u64, u64)>,
     /// Those that something leads to.
     seen: RefCell<HashSet<u64>>,
-    /// Where they were before that.
-    old: Vec<u64>,
+    /// The entries for them from before that: the number, the change and the place.
+    old: Vec<[u64; 3]>,
 }
 
 impl Map {
-    fn place(&self, number: u64) -> io::Result<u64> {
+    /// The place, and the change that wrote it.
+    fn place(&self, number: u64) -> io::Result<(u64, u64)> {
         self.seen.borrow_mut().insert(number);
-        let place = self.places.get(&number).ok_or_else(damaged)?;
-        Ok(place.1)
+        let (time, place) = self.places.get(&number).ok_or_else(damaged)?;
+        Ok((*place, *time))
     }
 }
 
@@ -71,15 +73,22 @@ impl<'a> Container<'a> {
         bytes(self.disk, at, self.block, &self.meter)
     }
 
-    /// Every entry of a tree. With a map, its blocks are named by their numbers.
-    fn tree(&self, root: u64, map: Option<&Map>, each: &mut Each) -> io::Result<()> {
-        let mut waiting = vec![(root, None)];
-        while let Some((number, below)) = waiting.pop() {
-            let place = match map {
+    /// Every entry of a tree. With a map, its blocks are named by their numbers. Without
+    /// one, `newest` is the change that wrote what leads to it.
+    fn tree(&self, root: u64, map: Option<&Map>, newest: u64, each: &mut Each) -> io::Result<()> {
+        // What the root says of all of it, and what it should say.
+        let mut about = Vec::new();
+        let (mut nodes, mut entries) = (0_u64, 0_u64);
+        let (mut longest_key, mut longest_value) = (0, 0);
+        let mut waiting = vec![(root, None, newest)];
+        while let Some((number, below, newest)) = waiting.pop() {
+            let (place, time) = match map {
                 Some(map) => map.place(number)?,
-                None => number,
+                None => (number, newest),
             };
             let node = self.block(place)?;
+            nodes += 1;
+            let written = u64_at(&node, 16);
             let (mut key_bytes, mut value_bytes) = (0, 0);
             let (mut key_end, mut value_start) = (0, node.len());
             let (flags, level) = (u16_at(&node, 32), u16_at(&node, 34));
@@ -94,6 +103,14 @@ impl<'a> Container<'a> {
             let keys = table + usize::from(u16_at(&node, 42));
             // The root has something about all of the tree at its end.
             let end = node.len() - if flags & 1 != 0 { 40 } else { 0 };
+            if flags & 1 != 0 && below.is_none() {
+                about = node[end..].to_vec();
+            }
+            if is_leaf {
+                entries += count as u64;
+            }
+            // Those that aren't leaves have only the number of the next one.
+            let value_most = if is_leaf { 16 } else { 8 };
             let each_row = if is_fixed { 4 } else { 8 };
             let rows = node.get(table..keys).ok_or_else(damaged)?;
             if count > rows.len() / each_row {
@@ -130,17 +147,21 @@ impl<'a> Container<'a> {
                     continue;
                 }
                 let value = end.checked_sub(value.into());
-                let value = value.and_then(|value| cut(value, value_size, 16));
+                let value = value.and_then(|value| cut(value, value_size, value_most));
                 let ((key_at, key), (value_at, value)) = key.zip(value).ok_or_else(damaged)?;
                 used.extend([(key_at.start, key_at.end), (value_at.start, value_at.end)]);
                 (key_bytes, value_bytes) = (key_bytes + key.len(), value_bytes + value.len());
                 (key_end, value_start) = (key_end.max(key_at.end), value_start.min(value_at.start));
+                if is_leaf {
+                    longest_key = longest_key.max(key.len());
+                    longest_value = longest_value.max(value.len());
+                }
                 match is_leaf {
                     true => each(key, value)?,
                     false if level == 0 || value.len() < 8 => return Err(damaged()),
                     false => {
                         self.aside.borrow_mut().add(&value[8..]);
-                        waiting.push((u64_at(value, 0), Some(level)));
+                        waiting.push((u64_at(value, 0), Some(level), written));
                     }
                 }
             }
@@ -162,7 +183,17 @@ impl<'a> Container<'a> {
                 && field(54) == (end - free - size).saturating_sub(value_bytes)
                 && self.is_chain(&node, field(48), field(50), &|at| keys.checked_add(at))?
                 && self.is_chain(&node, field(52), field(54), &|at| end.checked_sub(at))?;
-            let is_known = self.is_head(&node, number, kind, of)
+            // One that a map has the place of was written by the change that the map says.
+            // Without one, it can't be newer than what leads to it.
+            let is_time = match map {
+                Some(_) => written == time,
+                None => written <= time,
+            };
+            if map.is_none() {
+                self.changes.borrow_mut().push(written);
+            }
+            let is_known = is_head(&node, number, kind, of)
+                && is_time
                 && node[40..42] == [0; 2]
                 && (is_free || is_empty(&node[44..56]));
             if !is_known {
@@ -177,16 +208,23 @@ impl<'a> Container<'a> {
                 at = at.max(to);
             }
         }
+        // Longer entries can have been there before, but none that a node has no room for.
+        let is_longest = |at: usize, longest: usize| {
+            let most = if map.is_some() { self.block } else { 16 };
+            (longest as u64..=most).contains(&u32_at(&about, at).into())
+        };
+        let sizes = if map.is_some() { [0; 2] } else { [16; 2] };
+        let is_known = about.len() == 40
+            && u32_at(&about, 0) <= 0x1ff
+            && u64::from(u32_at(&about, 4)) == self.block
+            && [8, 12].map(|at| u32_at(&about, at)) == sizes
+            && is_longest(16, longest_key)
+            && is_longest(20, longest_value)
+            && [24, 32].map(|at| u64_at(&about, at)) == [entries, nodes];
+        if !is_known {
+            self.aside.borrow_mut().add(&about);
+        }
         Ok(())
-    }
-
-    /// Whether what each block has in front is right: its sum, its number, when it was
-    /// written, and what it is.
-    fn is_head(&self, block: &[u8], number: u64, kind: u32, of: u32) -> bool {
-        is_whole(block)
-            && u64_at(block, 8) == number
-            && u64_at(block, 16) <= self.newest
-            && (u32_at(block, 24), u32_at(block, 28)) == (kind, of)
     }
 
     /// Whether the places that were freed in a node have this size together. Each of them
@@ -216,41 +254,71 @@ impl<'a> Container<'a> {
     fn map(&self, at: u64, newest: u64, out: &mut dyn Out) -> io::Result<Map> {
         let head = self.block(at)?;
         self.aside.borrow_mut().add(&head[88..]);
-        if !self.is_head(&head, at, 0x4000_000b, 0) {
+        let written = u64_at(&head, 16);
+        self.changes.borrow_mut().push(written);
+        if !is_head(&head, at, 0x4000_000b, 0) || written > newest {
             self.aside.borrow_mut().add(&head[..32]);
         }
         let mut map = Map::default();
-        self.tree(u64_at(&head, 48), None, &mut |key, value| {
+        self.tree(u64_at(&head, 48), None, written, &mut |key, value| {
             let (number, time) = (u64_at(key, 0), u64_at(key, 8));
             out.hold(128)?;
-            let known = map.places.entry(number).or_insert((0, 0));
-            if time <= newest && time >= known.0 {
-                if known.1 != 0 {
-                    map.old.push(known.1);
-                }
-                *known = (time, u64_at(value, 8));
-            } else {
-                map.old.push(u64_at(value, 8));
+            self.changes.borrow_mut().push(time);
+            // Nothing special, and one block.
+            if (u32_at(value, 0), u64::from(u32_at(value, 4))) != (0, self.block) {
+                self.aside.borrow_mut().add(value);
             }
+            let place = u64_at(value, 8);
+            let known = map.places.get(&number).copied();
+            if time > newest || known.is_some_and(|known| known.0 > time) {
+                map.old.push([number, time, place]);
+                return Ok(());
+            }
+            map.old
+                .extend(known.map(|(time, place)| [number, time, place]));
+            map.places.insert(number, (time, place));
             Ok(())
         })?;
         Ok(map)
     }
 
-    /// The blocks that have a number, and that nothing led to.
+    /// The blocks that have a number, and that nothing led to, and what the map says of
+    /// them.
     fn lost(&self, map: &Map) -> io::Result<()> {
         let seen = map.seen.borrow();
         let lost = map
             .places
             .iter()
             .filter(|(number, _)| !seen.contains(number));
-        let lost = lost.map(|(_, (_, place))| place).chain(&map.old);
-        for place in lost {
-            let block = self.block(*place)?;
+        let lost = lost.map(|(number, (time, place))| [*number, *time, *place]);
+        let mut lost: Vec<[u64; 3]> = lost.chain(map.old.iter().copied()).collect();
+        lost.sort_unstable();
+        for entry in lost {
+            let bytes = entry.map(u64::to_le_bytes);
+            self.aside.borrow_mut().add(bytes.as_flattened());
+            let place = entry[2];
+            let block = self.block(place)?;
             self.rest.borrow_mut().add(place * self.block, &block)?;
         }
         Ok(())
     }
+}
+
+/// Whether what each block has in front is right: its sum, its number, and what it is.
+fn is_head(block: &[u8], number: u64, kind: u32, of: u32) -> bool {
+    is_whole(block)
+        && u64_at(block, 8) == number
+        && (u32_at(block, 24), u32_at(block, 28)) == (kind, of)
+}
+
+/// Whether the numbers of these changes could be anything else. Most of what is written
+/// together has the same, so what they say is only where the next is another one, and
+/// which. Whatever takes no more than 32 bytes to write like that can't hold a key.
+fn has_room(changes: &[u64]) -> bool {
+    let bits = |number: u64| u64::from(u64::BITS - number.leading_zeros());
+    let most = changes.iter().copied().max().unwrap_or(0);
+    let others = changes.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    (others as u64 + 1) * (bits(most) + bits(changes.len() as u64)) > 32 * 8
 }
 
 impl Container<'_> {
@@ -312,11 +380,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     // For the one that is read, and the second fork of it, and what is left.
     out.hold(3 * Runs::MEMORY + Rest::MEMORY)?;
-    let mut container = Container {
+    let container = Container {
         disk,
         meter,
         block,
-        newest: 0,
+        changes: RefCell::default(),
         aside: RefCell::default(),
         rest: RefCell::default(),
     };
@@ -339,10 +407,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Err(damaged());
     }
     let newest = u64_at(&head, 16);
-    container.newest = newest;
     // Numbers of the system, and room for more of them.
-    for part in [1000..1240, 1408..head.len()] {
+    // What only a disk of two kinds has, or one that is made smaller, or a test.
+    let parts_of_it = [56..64, 1000..1264, 1280..1296, 1344..1384, 1408..head.len()];
+    for part in parts_of_it {
         container.aside.borrow_mut().add(&head[part]);
+    }
+    if u64_at(&head, 96) != newest.wrapping_add(1) {
+        container.aside.borrow_mut().add(&head[96..104]);
     }
     starter(&container, u64_at(&head, 1272), out)?;
     let map = container.map(u64_at(&head, 160), newest, out)?;
@@ -350,12 +422,12 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let volumes = volumes.iter().map(|number| u64::from_le_bytes(*number));
     let volumes: Vec<u64> = volumes.filter(|number| *number != 0).collect();
     for number in &volumes {
-        let place = map.place(*number)?;
+        let (place, time) = map.place(*number)?;
         let about = container.block(place)?;
         if !about[32..].starts_with(b"APSB") {
             return Err(damaged());
         }
-        if !container.is_head(&about, *number, 13, 0) {
+        if !is_head(&about, *number, 13, 0) || u64_at(&about, 16) != time {
             container.aside.borrow_mut().add(&about[..32]);
         }
         let name = container.word(&about[704..960]).replace('/', ":");
@@ -399,6 +471,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         volume(&container, &about, newest, &top, out)?;
     }
     container.lost(&map)?;
+    let changes = container.changes.take();
+    if has_room(&changes) {
+        let changes: Vec<u8> = changes.into_iter().flat_map(u64::to_le_bytes).collect();
+        out.file("(changes)", &mut &changes[..]);
+    }
     parts(&container.aside.borrow(), "(records)", out);
     let rest = container.rest.take();
     rest.show(disk, "(records) (unused)", out);
@@ -557,7 +634,7 @@ fn volume(
             aside(Some(bytes));
         }
     };
-    container.tree(u64_at(about, 136), Some(&map), &mut |key, value| {
+    container.tree(u64_at(about, 136), Some(&map), newest, &mut |key, value| {
         let number = u64_at(key, 0) & ((1 << 60) - 1);
         // A name in a key ends it, and one in a value does too.
         let named = |bytes: &[u8], from: usize, length: usize| {
@@ -969,5 +1046,25 @@ impl<'a> Volume<'a, '_> {
             }
         };
         apple::rest(&fork, used, path, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_cannot_hold_a_key() {
+        // What a disk image has: a few changes, each of which wrote many blocks.
+        let usual: Vec<u64> = (0..2000).map(|block| 3 + block / 400).collect();
+        assert!(!has_room(&[]));
+        assert!(!has_room(&usual));
+        // 48 bytes, by 7, by 1 and by half of one.
+        let large: Vec<u64> = (1..=7).map(|part| (part << 48) + part).collect();
+        assert!(has_room(&large));
+        let small: Vec<u64> = (0..48).map(|part| part * 5).collect();
+        assert!(has_room(&small));
+        let halves: Vec<u64> = (0..96).map(|part| part * 7 % 16).collect();
+        assert!(has_room(&halves));
     }
 }

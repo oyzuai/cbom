@@ -161,7 +161,7 @@ def hfs(
             longer.append(key + b"".join(rows[at : at + 8]).ljust(64, b"\0"))
         return struct.pack(">QII", len(data), 0, len(pieces)) + b"".join(rows[:8]).ljust(64, b"\0")
 
-    def btree(records: list[bytes]) -> bytes:
+    def btree(records: list[bytes], longest: int) -> bytes:
         leaves, now, size = [], [], 16
         for record in records:
             record = aligned(record, 2)
@@ -193,7 +193,7 @@ def hfs(
             root = len(nodes)
         about = struct.pack(
             ">HIIIIHHIIHIBBI", min(len(leaves), 2), root, len(records), 1 if leaves else 0, len(leaves),
-            node, 520, len(nodes) + 1, 0, 0, 0, 0, 0, 6
+            node, longest, len(nodes) + 1, 0, 0, 0, 0, 0, 2 if longest == 10 else 6
         )
         bits = len(nodes) + 1
         used = b"\xff" * (bits // 8) + bytes([0xFF00 >> bits % 8 & 0xFF])
@@ -253,10 +253,10 @@ def hfs(
         way = struct.pack(">HHIH", 2 + struct.unpack(">H", made[:2])[0], 0, folder, len(text) // 2)
         rows.append(((struct.unpack(">I", made[8:12])[0], ""), way + text))
     rows.sort(key=lambda row: (row[0][0], row[0][1].lower()))
-    catalog = store(btree([key(*place) + about for place, about in rows]))
-    attributes = store(btree(attributes))
+    catalog = store(btree([key(*place) + about for place, about in rows], 516))
+    attributes = store(btree(attributes, 266))
     longer.sort(key=lambda row: (row[4:8], row[2], row[8:12]))
-    extents = store(btree(longer))
+    extents = store(btree(longer, 10))
     # Its head is there again, right before the end.
     blocks += [bytes(block)] * (1 if block > 512 else 2)
     head = struct.pack(">2sHI32x", b"HX" if scatter else b"H+", 5 if scatter else 4, 1 << 8)
@@ -305,7 +305,8 @@ def apfs(
             blocks.append(data[at : at + block].ljust(block, b"\0"))
         return start
 
-    def node(rows: list[tuple[bytes, bytes]], level: int, is_root: bool, is_fixed: bool) -> bytes:
+    def node(rows: list[tuple[bytes, bytes]], level: int, is_root: bool, is_fixed: bool, below=()) -> bytes:
+        """The root also has the longest key and value, and how many entries and nodes there are."""
         flags = (1 if is_root else 0) | (2 if level == 0 else 0) | (4 if is_fixed else 0)
         table, keys, values = b"", b"", b""
         for key, value in rows:
@@ -317,16 +318,32 @@ def apfs(
             keys += key
         head = bytes(32) + struct.pack("<HHI", flags, level, len(rows)) + struct.pack("<HH", 0, len(table))
         head = head.ljust(56, b"\0") + table + keys
-        about = struct.pack("<IIII", 0, block, 16, 16).ljust(40, b"\0") if is_root else b""
+        about = b""
+        if is_root:
+            leaves = below or [rows]
+            most = [max((len(row[at]) for leaf in leaves for row in leaf), default=0) for at in (0, 1)]
+            sizes = (16, 16) if is_fixed else (0, 0)
+            about = struct.pack("<6I", 0, block, *sizes, *most)
+            about += struct.pack("<QQ", sum(map(len, leaves)), 1 + len(below))
         return head.ljust(block - len(values) - len(about), b"\0") + values + about
 
     def fits(rows: list[tuple[bytes, bytes]]) -> bool:
         return sum(len(key) + len(value) + 8 for key, value in rows) < block - 100
 
     def omap(places: dict[int, int]) -> int:
-        """What is in no map has the place it is at for its number."""
+        """What is in no map has the place it is at for its number. With so few entries in
+        a node, there are two levels of them."""
         rows = [(struct.pack("<QQ", key, 5), struct.pack("<IIQ", 0, block, at)) for key, at in sorted(places.items())]
-        tree = store(whole(node(rows, 0, True, True), len(blocks), 0x40000002, of=11))
+        leaves = [rows[at : at + 2] for at in range(0, len(rows), 2)]
+        if len(leaves) > 1:
+            root = []
+            for leaf in leaves:
+                place = store(whole(node(leaf, 0, False, True), len(blocks), 0x40000003, of=11))
+                root.append((leaf[0][0], struct.pack("<Q", place)))
+            tree = node(root, 1, True, True, leaves)
+        else:
+            tree = node(rows, 0, True, True)
+        tree = store(whole(tree, len(blocks), 0x40000002, of=11))
         head = bytes(32) + struct.pack("<IIII", 0, 0, 0x40000002, 0x40000002) + struct.pack("<Q", tree)
         return store(whole(head, len(blocks), 0x4000000B))
 
@@ -419,7 +436,7 @@ def apfs(
     for index, leaf in enumerate(leaves):
         places[1100 + index] = store(whole(node(leaf, 0, False, False), 1100 + index, 3, of=14))
     root = [(leaf[0][0], struct.pack("<Q", 1100 + index)) for index, leaf in enumerate(leaves)]
-    places[1099] = store(whole(node(root, 1, True, False), 1099, 2, of=14))
+    places[1099] = store(whole(node(root, 1, True, False, leaves), 1099, 2, of=14))
     volume = bytes(32) + struct.pack("<4sIQQQ", b"APSB", 0, 0, 0, 9 if has_sums else 0)
     volume = volume.ljust(128, b"\0") + struct.pack("<QQ", omap(places), 1099)
     volume = volume.ljust(264, b"\0") + struct.pack("<Q", 1)
@@ -431,6 +448,7 @@ def apfs(
         data = bytes(32) + struct.pack("<4sIQ", b"NXSB", block, len(blocks)).ljust(72, b"\0")
         data += struct.pack("<IIQQ", 4, 0, 1, 0).ljust(56, b"\0") + struct.pack("<Q", map_at if newest else 1 << 40)
         data = data.ljust(184, b"\0") + struct.pack("<Q", 1026)
+        data = data[:96] + struct.pack("<Q", 6 if newest else 5) + data[104:]
         return whole(data, 1, 0x80000001, 5 if newest else 4)
 
     # The first block is often an older one, and the last can be cut off.
