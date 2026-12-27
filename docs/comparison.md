@@ -31,7 +31,7 @@ fixed after it.
 | Tool | age | rustic | minisign | dropbear | cryptolib | KeePass | kdbxweb | pyzipper | Aegis | filebrowser | All | Other names |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | *Really there* | 12 | 4 | 3 | 12 | 7 | 11 | 6 | 4 | 10 | 7 | 76 |  |
-| [oyzu-cbom](https://github.com/oyzuai/cbom) | 12 | 4 | 1 | 1 | 7 | 11 | 4 | 4 | 8 | 7 | **59** | 44 |
+| [oyzu-cbom](https://github.com/oyzuai/cbom) | 12 | 4 | 1 | 1 | 7 | 11 | 4 | 4 | 8 | 7 | **59** | 43 |
 | [qnsqy-cbom](https://github.com/quantumsequrity/qnsqy-cbom) | 12 | 1 | 1 | 2 | 5 | 7 | 4 | 4 | 8 | 7 | **51** | 33 |
 | [OQS Scanner](https://github.com/jimbo111/open-quantum-secure) | 6 | 1 | 0 | 2 | 6 | 6 | 5 | 3 | 0 | 5 | **34** | 31 |
 | [pqscan](https://github.com/opsilux/pqscan) | 8 | 2 | 1 | 9 | 3 | 2 | 0 | 0 | 3 | 4 | **32** | 40 |
@@ -40,14 +40,14 @@ fixed after it.
 | [CryptoScan](https://github.com/csnp/cryptoscan) | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 3 | 0 | 3 | **11** | 4 |
 | [pqaudit](https://github.com/techwithshadab/pqaudit) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 3 | 0 | 1 | **8** | 6 |
 | [CBOMkit](https://github.com/cbomkit/cbomkit) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 3 | 0 | 3 | **7** | 3 |
-| [cdxgen](https://github.com/cdxgen/cdxgen) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 3 | **7** | 3 |
-| [KVANT](https://github.com/ferlosec/kvant-scanner) | 1 | 1 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 1 | **7** | 7 |
+| [cdxgen](https://github.com/cdxgen/cdxgen) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 3 | **7** | 2 |
+| [KVANT](https://github.com/ferlosec/kvant-scanner) | 1 | 1 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 1 | **7** | 6 |
 | [Gerion CBOM](https://github.com/gerion-appsec/gerion-cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 3 | **6** | 3 |
-| [CBOM-Lens](https://github.com/OmniTrustILM/cbom-lens) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 3 | **5** | 4 |
+| [CBOM-Lens](https://github.com/OmniTrustILM/cbom-lens) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | **4** | 3 |
 | [ciphersift](https://github.com/SEG-UNIBE/ciphersift) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** | 0 |
 | [keylens cbom](https://github.com/keylens/cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** | 0 |
 | [Torvon](https://github.com/TorvonHQ/torvon) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | **4** | 0 |
-| [CBOMkit-theia](https://github.com/cbomkit/cbomkit-theia) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | **3** | 3 |
+| [CBOMkit-theia](https://github.com/cbomkit/cbomkit-theia) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | **3** | 2 |
 | [qScan](https://github.com/quantakrypto/pqc-tools) | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | **3** | 0 |
 | [pqproof](https://github.com/g1mn/pqproof) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | **2** | 0 |
 | [PQCensus](https://github.com/XiantingWu/PQCensus) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | **1** | 0 |
@@ -59,8 +59,18 @@ Many of these tools are made for source code and don't claim to read finished pr
 are here because you may wonder, not because they failed at their job.
 
 The last column counts the algorithms that a tool names and that aren't in our answers. We have
-the most of those, 44. Many come from libraries inside of these programs, such as the TLS of
-Go, but our answers don't list what those bring, so we can't say how many are right.
+the most of those, 43. We looked at where our tool says each one comes from:
+
+- 38 belong to a library inside of the product, such as the TLS of Go in filebrowser or Bouncy
+  Castle in cryptolib, or to a part of another algorithm. We didn't check each of those by hand.
+- 2 are a false alarm of ours. In Aegis, `oyzu-cbom` reads "EC" in a barcode reader as elliptic
+  curves, which counts for ECDH and ECDSA.
+- 1 is missing in our answers: KeePass does use TLS. We left the answers as they were.
+- 1 is the RSA key that signed Aegis.
+- 1 comes from how we count: cryptolib makes an elliptic curve key for ECDSA, and "EC"
+  counts for ECDH too.
+
+We didn't look into those of the other tools, so don't read them as mistakes.
 
 What `oyzu-cbom` missed:
 
@@ -277,7 +287,9 @@ SCANOSS crypto-finder, for example, needs an API key for its rules, so it isn't 
 - **Finished products.** We wrote down the answers before we ran any tool. They are in
   `comparison/products.json`, each with a file of the source and a text in it to look up. We made
   them ourselves, so look for mistakes there first. An algorithm counts once per product,
-  whatever its mode or key size, and every common spelling counts. Archives were unpacked. A jar,
+  whatever its mode or key size, and every common spelling counts. After the first count we
+  corrected two patterns that gave tools credit for what they hadn't named. That took one from
+  CBOM-Lens and changed no other result in the column "All". Archives were unpacked. A jar,
   an Android app and a container image stayed whole for tools that can open an image, and the
   others got the image's files.
 - **Source code.** The scorer is Proofstein's, at commit `1a2987c`. We changed one thing, for

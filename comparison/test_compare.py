@@ -24,6 +24,14 @@ class Names(unittest.TestCase):
         self.assertNotIn("SHA-1", compare.algorithms(document("SHA-1024")))
         self.assertNotIn("DH", compare.algorithms(document("ECDH")))
 
+    def test_the_exact_name_wins_over_its_family(self):
+        family = {"algorithmProperties": {"algorithmFamily": "SHA-2"}}
+        self.assertEqual(compare.algorithms(document("SHA-256", cryptoProperties=family)), {"SHA-256"})
+        self.assertEqual(compare.algorithms(document("ECDH-P-256")), {"ECDH"})
+        self.assertEqual(compare.algorithms(document("ECDSA-P384")), {"ECDSA"})
+        self.assertEqual(compare.algorithms(document("EC-P-256")), {"ECDH", "ECDSA"})
+        self.assertEqual(compare.algorithms(document("RSAES-OAEP")), {"RSA"})
+
     def test_the_family_counts_too(self):
         about = {"algorithmProperties": {"algorithmFamily": "ChaCha20"}}
         self.assertEqual(compare.algorithms(document("a stream cipher", cryptoProperties=about)), {"ChaCha20"})

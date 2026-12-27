@@ -18,15 +18,13 @@
   "cbom-lens": {
    "Aegis": [
     "RSA",
-    "SHA-256",
-    "SHA-512"
+    "SHA-256"
    ],
    "KeePass": [],
    "age": [],
    "cryptolib": [],
    "dropbear": [],
    "filebrowser": [
-    "ECDH",
     "ECDSA",
     "RSA",
     "SHA-1",
@@ -70,7 +68,6 @@
    "cryptolib": [],
    "dropbear": [],
    "filebrowser": [
-    "ECDH",
     "ECDSA",
     "RSA",
     "SHA-1",
@@ -89,7 +86,6 @@
    "cryptolib": [],
    "dropbear": [],
    "filebrowser": [
-    "ECDH",
     "ECDSA",
     "RSA",
     "SHA-1",
@@ -204,7 +200,6 @@
    "dropbear": [],
    "filebrowser": [
     "AES",
-    "ECDH",
     "ECDSA",
     "RSA",
     "SHA-256"
@@ -416,7 +411,6 @@
     "AES",
     "ChaCha20",
     "ECDH",
-    "ECDSA",
     "Ed25519",
     "HKDF",
     "HMAC",

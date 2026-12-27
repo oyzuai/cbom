@@ -39,9 +39,10 @@ PROOFSTEIN = "https://github.com/proofstein/proofstein"
 PROOFSTEIN_COMMIT = "1a2987c3fe881a9fe08981d1c25ed7af6f160ee0"
 
 # How a tool may write each algorithm. The patterns are wide on purpose, so that nobody
-# loses a point over spelling: SHA-2 counts for SHA-256 and SHA-512, EC for ECDH and ECDSA.
+# loses a point over spelling. A name that says no more than SHA-2 counts for SHA-256 and
+# SHA-512, and one that says no more than EC or P-256 for ECDH and ECDSA.
 SPELLED = {
-    "AES": r"aes|rijndael",
+    "AES": r"(?<!rs)aes|rijndael",
     "Argon2": r"argon2",
     "BLAKE2": r"blake2",
     "ChaCha20": r"chacha",
@@ -212,6 +213,12 @@ def algorithms(document):
         more = about.get("algorithmProperties") or {}
         fields = ("algorithmFamily", "parameterSetIdentifier", "ellipticCurve", "curve")
         text = " ".join(str(one) for one in [part.get("name"), *(more.get(field, "") for field in fields)]).lower()
+        # What is said exactly wins over the family next to it: SHA-224 of the family SHA-2
+        # is not SHA-512, and ECDH on P-256 is not ECDSA.
+        if re.search(r"sha-?(224|256|384|512)", text):
+            text = re.sub(r"sha-?2(?!\d)", " ", text)
+        if re.search(r"ecdh|ecdsa", text):
+            text = re.sub(r"\becc?\b|p-?(256|384|521)\b|secp\w*", " ", text)
         found.update(name for name, pattern in SPELLED.items() if re.search(pattern, text))
     return found
 
