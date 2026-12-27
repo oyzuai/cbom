@@ -1,5 +1,7 @@
 {
   "planted": {
+    "secret-generator-mt": [{"name": "MT19937", "kind": "generator"}],
+    "secret-generator-math": [{"name": "Math.random", "kind": "generator"}],
     "extension-script": [
       {"name": "SHA-256", "kind": "digest"}
     ],
@@ -6175,7 +6177,9 @@
         "SHA-256": "What the signature uses",
         "SHA-512": "What the signature uses"
       }
-    }
+    },
+    {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
+    {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}
   ],
   "joined": [
     {

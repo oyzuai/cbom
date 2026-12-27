@@ -45,6 +45,7 @@
     {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
   ],
   "Settings and keys": [
+    {"name": "Generators used for secrets", "forms": "Python, JavaScript, TypeScript, PHP and Ruby source", "artifact": "Generators used for secrets", "source": false},
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS", "artifact": "Certificates and keys", "source": false},
     {"name": "Chrome P-256 plan", "forms": "X.509 certificates and issuer keys", "artifact": "Chrome P-256 plan", "source": false},
     {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
