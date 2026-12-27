@@ -31,13 +31,6 @@ pub(super) struct Legacy {
 
 impl Legacy {
     pub(super) fn see(&mut self, class: &Class, method: &Member, flow: &Flow) -> Option<()> {
-        if !self.calls {
-            class.budget.spend(flow.calls.len())?;
-            self.calls = flow.calls.values().any(|call| {
-                call.owner == "org/codehaus/groovy/runtime/callsite/CallSite"
-                    && call.name.starts_with("call")
-            });
-        }
         if let Some(names) = flow.puts.get(&Source::Parameter(0)).filter(|_| {
             self.names != Some(true)
                 && method.is_static()
@@ -222,6 +215,25 @@ fn method_selector(name: &str) -> bool {
     )
 }
 
+fn forwards_meta(class: &Class, member: &Member, flow: &Flow, call: &Call) -> bool {
+    if member.flags & 0x1000 == 0
+        || member.name != "invokeMethod"
+        || (call.owner, call.name) != ("groovy/lang/MetaClass", "invokeMethod")
+        || flow.calls.len() != 2
+    {
+        return false;
+    }
+    let [Value::One(Source::Made(getter)), Value::One(Source::Parameter(0)), Value::One(Source::Parameter(1)), Value::One(Source::Parameter(2))] =
+        call.arguments.as_slice()
+    else {
+        return false;
+    };
+    flow.calls.get(getter).is_some_and(|get| {
+        (get.owner, get.name, get.kind) == (class.name, "getMetaClass", "()Lgroovy/lang/MetaClass;")
+            && matches!(get.arguments.as_slice(), [Value::One(Source::Parameter(0))])
+    })
+}
+
 struct Resolved<'a> {
     owner: String,
     name: String,
@@ -333,6 +345,7 @@ impl<'a> Calls<'a> {
         member: &Member<'a>,
         flow: &Flow<'a>,
         vars: &RuntimeVars<'a>,
+        legacy: &mut Legacy,
     ) -> Option<Self> {
         let budget = file.budget;
         budget.spend(flow.calls.len())?;
@@ -356,6 +369,12 @@ impl<'a> Calls<'a> {
             is_static: member.is_static(),
         };
         for (&at, call) in &flow.calls {
+            if call.owner == "org/codehaus/groovy/runtime/callsite/CallSite"
+                && call.name.starts_with("call")
+            {
+                legacy.calls = true;
+                continue;
+            }
             let outcome = if let Some(reason) =
                 runtime_code(call.owner, call.name).or_else(|| vars.called(class, flow, call))
             {
@@ -403,6 +422,9 @@ impl<'a> Calls<'a> {
             } else if call.owner == ADAPTER {
                 method.adapter(&calls, at, call, &escaped)
             } else if invoker(call.owner) && method_selector(call.name) {
+                if forwards_meta(class, member, flow, call) {
+                    continue;
+                }
                 let args = if matches!(
                     call.owner,
                     INVOKER | "groovy/lang/GroovyObject" | "groovy/lang/GroovyObjectSupport"

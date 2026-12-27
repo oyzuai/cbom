@@ -232,8 +232,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     }
                 }
                 legacy.see(&class, method, &flow).ok_or(SPENT)?;
-                let calls = dispatch::Calls::read(into, file, &class, method, &flow, &runtime_vars)
-                    .ok_or(SPENT)?;
+                let calls = dispatch::Calls::read(
+                    into,
+                    file,
+                    &class,
+                    method,
+                    &flow,
+                    &runtime_vars,
+                    &mut legacy,
+                )
+                .ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
                 reader.recipes = recipes.as_deref().unwrap_or_default();

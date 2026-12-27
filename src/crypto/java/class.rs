@@ -209,7 +209,11 @@ impl<'a> Class<'a> {
                 self.budget.spend(1 + usize::from(count))?;
                 let mut arguments = Vec::new();
                 for _ in 0..count {
-                    arguments.push(content.u2()?);
+                    let argument = content.u2()?;
+                    if argument == 0 || usize::from(argument) >= self.constants.len() {
+                        return None;
+                    }
+                    arguments.push(argument);
                 }
                 all.push(Binding { handle, arguments });
             }
@@ -242,7 +246,11 @@ impl<'a> Class<'a> {
             let Constant::Handle(6 | 8, member) = self.get(binding.handle) else {
                 return Some(false);
             };
-            if self.member(member).is_none() || self.dynamic(index as u16).is_none() {
+            if !self
+                .member(member)
+                .is_some_and(|(_, _, kind)| kind.starts_with('('))
+                || self.dynamic(index as u16).is_none()
+            {
                 return Some(false);
             }
         }
