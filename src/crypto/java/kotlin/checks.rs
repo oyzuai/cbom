@@ -12,6 +12,7 @@ use crate::{
         java::{
             checks::{self, Asked},
             parse::Type,
+            program::Name,
         },
     },
     SPENT,
@@ -257,13 +258,23 @@ impl<'a> Parser<'a, '_> {
         let is_known = asked.is_some();
         // Another file can have a name of its own for the type.
         let is_like_it = name == "checkServerTrusted" && modifiers.is_override;
-        let Some(asked) = asked.or(is_like_it.then_some(Asked::Manager)) else {
-            return Ok(());
+        let may_verify = name == "verify" && modifiers.is_override && back == "boolean";
+        let session = match (kinds.as_slice(), &*method.parameters) {
+            ([(_, 0), (_, 0)], [_, session]) if may_verify => Some(session.name),
+            _ => None,
         };
-        let method = std::mem::replace(&mut self.method, number);
         let is_block = self.tokens[from].what == What::Sign(b'{');
         let to = self.at - usize::from(is_block);
-        let read = self.decides(asked, from + 1, to, !is_block, is_known);
+        let method = std::mem::replace(&mut self.method, number);
+        let read = if let Some(asked) = asked.or(is_like_it.then_some(Asked::Manager)) {
+            self.decides(asked, from + 1, to, !is_block)
+                .map(|body| self.tells(asked, from + 1, body, is_known))
+        } else if let Some(session) = session {
+            self.decides(Asked::Verifier, from + 1, to, !is_block)
+                .map(|body| self.may_tell(session, from + 1, body))
+        } else {
+            Ok(())
+        };
         self.method = method;
         read
     }
@@ -275,13 +286,12 @@ impl<'a> Parser<'a, '_> {
         from: usize,
         to: usize,
         is_value: bool,
-        is_only: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<Body>> {
         let first = self.tokens[from].what;
         let is_throw = first == What::Name("throw");
         // Java's `if` and `try` give nothing.
         let is_choice = is_value && matches!(first, What::Name("if" | "try"));
-        let body = match self.as_java(from, to)?.filter(|_| !is_choice) {
+        Ok(match self.as_java(from, to)?.filter(|_| !is_choice) {
             None => None,
             Some(written) => {
                 let within = (0, written.pieces.len() - 1);
@@ -291,9 +301,7 @@ impl<'a> Parser<'a, '_> {
                 };
                 Some(read.ok_or(SPENT)?)
             }
-        };
-        self.tells(asked, from, body, is_only);
-        Ok(())
+        })
     }
 
     /// What the function without a name is for whose bracket is at this place, if
@@ -344,21 +352,26 @@ impl<'a> Parser<'a, '_> {
     /// The same for `Name { a, b -> true }`, if the name is one that another file
     /// can say to be a type that is asked. All that take two are read alike.
     pub(super) fn may_let_through(&mut self, open: usize, from: usize) -> Result<()> {
-        let before = open.checked_sub(1).map(|at| self.tokens[at]);
-        let Some(What::Name(name)) = before.map(|token| token.what) else {
+        let before = |back: usize| open.checked_sub(back).map(|at| self.tokens[at].what);
+        // `Name({ a, b -> true })`
+        let is_inside = before(1) == Some(What::Sign(b'('));
+        let Some(What::Name(name)) = before(1 + usize::from(is_inside)) else {
             return Ok(());
         };
-        let asked = Asked::Verifier;
-        let body = self.answer(asked, from)?;
-        let verdict = body.map_or(Some(false), |body| asked.verdict(&body));
-        if let Some(is_certain) = verdict {
-            let line = self.tokens[from].line;
-            let name = self.number_of(name);
-            self.unit
-                .unnamed
-                .push((self.method, line, name, is_certain));
-        }
+        let body = self.answer(Asked::Verifier, from)?;
+        let name = self.number_of(name);
+        self.may_tell(name, from, body);
         Ok(())
+    }
+
+    /// Tell it if this name is found to be that of a type which says so.
+    fn may_tell(&mut self, name: Name, at: usize, body: Option<Body>) {
+        let verdict = body.map_or(Some(false), |body| Asked::Verifier.verdict(&body));
+        if let Some(is_certain) = verdict {
+            let line = self.tokens.get(at).map_or(0, |token| token.line);
+            let what = (self.method, line, name, is_certain);
+            self.unit.unnamed.push(what);
+        }
     }
 
     /// What the function answers that ends here.

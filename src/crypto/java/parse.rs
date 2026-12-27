@@ -456,8 +456,8 @@ pub(super) struct Unit {
     /// Where the check of certificates is turned off, or may be: the method, the
     /// line, what says so, and whether it is certain.
     pub unchecked: Vec<(u32, u32, Asked, bool)>,
-    /// The same for `Name { a, b -> true }` in Kotlin, where another file says what
-    /// type the name is.
+    /// The same for `Name { a, b -> true }` and `verify(a: String, b: Name)` in
+    /// Kotlin, where another file says what type the name is.
     pub unnamed: Vec<(u32, u32, Name, bool)>,
     /// What may be a constant, and the method and line it is in.
     pub constants: Vec<(Id, u32, u32)>,

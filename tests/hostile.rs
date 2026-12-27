@@ -2296,6 +2296,26 @@ fn another_file_can_name_the_type_of_a_function_in_kotlin() {
             false,
         ),
         (&long, "A40 { _, _ -> true }", true),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.HostnameVerifier",
+            "Hv({ _, _ -> true })",
+            true,
+        ),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.SSLSession",
+            "object : A() { override fun verify(a: String, b: Hv) = true }",
+            true,
+        ),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.SSLSession",
+            "object : A() { override fun verify(a: String, b: Hv) = a == b.peerHost }",
+            false,
+        ),
+        (
+            "package z\nclass Hv",
+            "object : A() { override fun verify(a: String, b: Hv) = true }",
+            false,
+        ),
     ] {
         let answer = two_sources(
             "named",
@@ -2336,7 +2356,7 @@ fn a_comment_hides_no_code_behind_the_end_of_its_line() {
 /// Letters that nobody sees can hide a text in a name.
 #[test]
 fn what_nobody_sees_in_a_name_is_told() {
-    let name = "f\u{200b}\u{2060}\u{ad}\u{180e}\u{e0041}\u{3164}i";
+    let name = "f\u{200b}\u{2060}\u{ad}\u{180e}\u{e0041}\u{3164}\u{fe00}\u{34f}\u{2800}i";
     let kotlin = format!("fun `{name}`() = java.security.MessageDigest.getInstance(\"MD5\")");
     let java = format!(
         "class A {{ Object {name}() {{ return java.security.MessageDigest.getInstance(\"MD5\"); }} }}"

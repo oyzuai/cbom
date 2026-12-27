@@ -2291,7 +2291,9 @@ impl<'a> Follower<'a> {
             let kind = self.meant(program, at, *name);
             let kind = program.name(kind);
             let simple = kind.rsplit(['/', '$', '.']).next().unwrap_or(kind);
-            if let Some(asked) = checks::asked_of(simple) {
+            // `verify(host: String, session: Named)`
+            let is_session = (simple == "SSLSession").then_some(checks::Asked::Verifier);
+            if let Some(asked) = checks::asked_of(simple).or(is_session) {
                 let spot = spot(*method, Some(*line), None);
                 self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
             }

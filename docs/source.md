@@ -220,7 +220,7 @@ A class of the platform is asked for what it does also where the checkout declar
 something for it by the same name, since a class's own methods go first. So is one whose
 method the file imports by its name, which goes before what the package has. The check of
 certificates knows other names for types (`import … as`, `typealias`), also from another
-file when a function without a name stands behind one. If another file gives
+file when a function without a name or the session of `verify` has one. If another file gives
 `checkServerTrusted` a name for its type, it is said that it may turn the check off.
 
 The well-known libraries are the same as in Java, also under a name that an import gives
