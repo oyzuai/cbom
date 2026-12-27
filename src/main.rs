@@ -25,14 +25,15 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] ARTIFACT...
+Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif] [--output FILE] [ARTIFACT...]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
 the checkout that the artifact was built from, and what is in the source and
-doesn't ship. The answer goes to standard output, and what could
-not be read is listed in it and on standard error. Having read nothing is an
-answer too and not a failure, so the program ends with 0 then as well."
+doesn't ship. Without an artifact, the source is read by itself. The answer goes
+to standard output, and what could not be read is listed in it and on standard
+error. Having read nothing is an answer too and not a failure, so the program
+ends with 0 then as well."
     )
 }
 
@@ -83,8 +84,8 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
-    if options.paths.is_empty() {
-        return Err("name at least one artifact".to_owned());
+    if options.paths.is_empty() && options.source.is_none() {
+        return Err("name at least one artifact, or --source with a folder".to_owned());
     }
     Ok(Some(options))
 }
@@ -109,6 +110,8 @@ fn main() -> ExitCode {
 struct Scanned {
     is_source: bool,
     name: String,
+    /// Where it is from the folder that the command is run in, if it is in there.
+    path: Option<String>,
     sha256: Option<String>,
     answer: Value,
 }
@@ -130,7 +133,8 @@ fn run(options: &Options) -> Result<(), String> {
         })
         .collect();
     let out = if options.sarif {
-        sarif::log(&artifacts)
+        let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
+        sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
     } else {
         cyclonedx::bill(&artifacts)
     };
@@ -174,12 +178,16 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         summary(&name, &answer);
         scanned.push(Scanned {
             is_source,
+            path: from_here(&path),
             name,
             sha256,
             answer,
         });
     }
-    if let Some((source, built)) = scanned.split_first_mut().filter(|(one, _)| one.is_source) {
+    if let Some((source, built)) = scanned
+        .split_first_mut()
+        .filter(|(one, built)| one.is_source && !built.is_empty())
+    {
         let mut artifacts: Vec<_> = built
             .iter_mut()
             .map(|one| (one.name.clone(), &mut one.answer))
@@ -187,6 +195,14 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         join::join(&mut source.answer, &mut artifacts);
     }
     Ok(scanned)
+}
+
+/// With slashes on every system.
+fn from_here(path: &Path) -> Option<String> {
+    let here = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let inner = path.strip_prefix(here).ok()?;
+    let parts: Option<Vec<_>> = inner.iter().map(|part| part.to_str()).collect();
+    Some(parts?.join("/"))
 }
 
 fn digest(path: &Path) -> io::Result<Option<String>> {

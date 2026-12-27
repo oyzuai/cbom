@@ -10,6 +10,7 @@ cryptography bill of materials (CBOM) in CycloneDX 1.7, or SARIF 2.1.0.
 oyzu-cbom scan app.jar > cbom.json
 oyzu-cbom scan --format sarif --output crypto.sarif ./server image.tar
 oyzu-cbom scan --source ./checkout ./server > cbom.json
+oyzu-cbom scan --source ./checkout > cbom.json
 ```
 
 It needs no account, network, source code or build tool. It only reads what it
@@ -76,11 +77,18 @@ cargo build --release
 cargo test
 ```
 
+`release/build.sh FOLDER` makes the program as one file for each of Linux, macOS and
+Windows, on x86-64 and ARM, all on one Linux machine. The one for Linux needs nothing of
+the system, not even its C library, so it runs in Alpine and in an empty image too. The
+same commit gives the same files, byte for byte. Those for macOS and for Windows on ARM
+have been built and never been started, since no such machine was at hand.
+
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among
 them were made for these tests and are used nowhere else.
 [docs/design.md](docs/design.md) describes how it works,
 [docs/settings.md](docs/settings.md) how settings and scripts are read, and
-[docs/source.md](docs/source.md) how source is joined to what ships.
+[docs/source.md](docs/source.md) how source is joined to what ships, and
+[docs/tools.md](docs/tools.md) what GitHub and Dependency-Track make of the results.
 [docs/staying-current.md](docs/staying-current.md) proposes how it keeps up with new
 releases of libraries. The part that measures them is in [watch/](watch/README.md), and
 [WATCHED.md](WATCHED.md) has what it found.

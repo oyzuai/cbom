@@ -44,6 +44,7 @@ EITHER = {
 }
 SAME = {
     "BLOWFISHCBC": "Blowfish", "HMACSHA": "HMAC", "FFDH": "DH", "XOR": "XOR obfuscation",
+    "ZIPCRYPTO": "PKZIP cipher", "STREAMLINED NTRU PRIME": "SNTRUP761",
     "SHA3": "SHA-3", "RSAES": "RSA", "RSASSA": "RSA", "TLSV1.2": "TLS", "TLSV1.3": "TLS",
 }
 
@@ -183,7 +184,10 @@ def page():
     projects, tools, found = load("projects.json"), load("tools.json"), load("found.json")
     known = {name.upper(): name for one in projects for name in one["answers"]}
     known.setdefault("SHAKE256", "SHAKE256")
-    columns = [name for tool in tools.values() for name in tool["columns"]]
+    # A tool that was tried again after it was made better has columns of its own.
+    first = [name for tool in tools.values() if "after" not in tool for name in tool["columns"]]
+    later = [name for tool in tools.values() if "after" in tool for name in tool["columns"]]
+    columns = first + later
     right, wrong = {}, {}
     for project in projects:
         for column in columns:
@@ -194,7 +198,7 @@ def page():
             more = project.get("only_built", [])
             wrong[key] = others if not more else count(others, more, known)[1]
 
-    def score(some):
+    def score(some, columns=first):
         lines = [["Project", "Really there", *columns]]
         for project in some:
             keys = [(project["name"], column) for column in columns]
@@ -224,6 +228,8 @@ def page():
     parts = {
         "BLIND": score(blind),
         "KNOWN": score(known_before),
+        "LATER": score(projects, [*(name for tool in tools.values() if "after" in tool
+                                    for name in tools[tool["after"]]["columns"]), *later]),
         "TOOLS": "\n".join(f"- **{name}** {tool['version']}: {tool['about']}" for name, tool in tools.items()),
         "DETAILS": "\n".join(details()).rstrip(),
     }

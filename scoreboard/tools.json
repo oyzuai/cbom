@@ -5,6 +5,13 @@
   "command": ["{program}", "scan", "--output", "{output}", "--source", "{source}", "{built}"],
   "columns": {"oyzu-cbom, source": ["source"], "oyzu-cbom, built": ["own-call"]}
  },
+ "oyzu-cbom-later": {
+  "after": "oyzu-cbom",
+  "version": "at commit 5409c69, with all changes up to #101",
+  "about": "the same, after it was made better with what the first look showed.",
+  "command": ["{program}", "scan", "--output", "{output}", "--source", "{source}", "{built}"],
+  "columns": {"oyzu-cbom later, source": ["source"], "oyzu-cbom later, built": ["own-call"]}
+ },
  "cbomkit": {
   "version": "3.0.0-beta.3",
   "about": "`cbomkit scan code`, which got the source. Its `scan dir`, for finished files, found nothing in these projects.",
