@@ -4220,6 +4220,21 @@ var _ = tag(sha512.New384)
 }
 
 #[test]
+fn go_hash_new_uses_the_digest_given_to_its_wrapper() {
+    let answer = go_source(
+        r#"package p
+import ("crypto"; _ "crypto/sha512"; "hash")
+func stamp(id crypto.Hash) hash.Hash { return id.New() }
+func Stamp() hash.Hash { return stamp(crypto.SHA384) }
+"#,
+    );
+    assert_eq!(names(&answer), ["SHA-384"], "{answer}");
+    let places = answer["findings"]["cryptography"][0]["occurrences"].to_string();
+    assert!(places.contains("crypto.Hash.New"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
 fn a_large_go_wrapper_graph_takes_bounded_work() {
     use std::fmt::Write as _;
     let mut source = String::from(

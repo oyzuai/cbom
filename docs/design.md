@@ -358,9 +358,11 @@ HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash fac
 
 An imported hash constructor and the `New` method value of a known `crypto.Hash`
 constant identify a digest. A simple constant or local alias can name either value.
-An argument to a direct call of a function declared in the same file can supply any
-of these, even when several functions pass it on. Each possible digest is reported at
-the library call. The file's work budget pays for the walks through calls and names.
+The reader also follows `id.New()` when a parameter declaration says that `id` has
+type `crypto.Hash`. An argument to a direct call of a function in the same file can
+supply these values, even when several functions pass them on. Each possible digest
+is reported at the library call. The file's work budget pays for the walks through
+calls and names.
 
 Exports, calls through function values, calls through methods, fields, results of
 other calls, reassigned local variables, and expressions without a known value can

@@ -10,7 +10,7 @@ use super::{
     table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, SSH, TLS},
 };
 use crate::crypto::{
-    algorithms::{curve, hmac, named, size, ssh, tls, Algorithm},
+    algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
     name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
 };
@@ -21,7 +21,7 @@ use std::{
     rc::Rc,
     sync::LazyLock,
 };
-use wrappers::{digest_argument, Flow, CHOSEN};
+use wrappers::{digest_argument, Flow, Library, CHOSEN};
 
 /// Each token takes many times what the text of a short one does. The largest
 /// files that people generate have a tenth of these.
@@ -816,7 +816,8 @@ impl<'a> Source<'a> {
         let uses_factories = self.paths.iter().any(|path| {
             matches!(
                 *path,
-                "crypto/hmac"
+                "crypto"
+                    | "crypto/hmac"
                     | "crypto/hkdf"
                     | "crypto/pbkdf2"
                     | "golang.org/x/crypto/hkdf"
@@ -900,6 +901,28 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
+            if let Some(flow) = &mut flow {
+                if let Some(digests) = flow.hash_new(at, start).ok_or(SPENT)? {
+                    chosen |= digests.open || digests.known.is_empty();
+                    forwarded |= digests.forwarded;
+                    for digest in digests.known {
+                        let found = Found {
+                            algorithm: hash(digest).expect("the table names known digests"),
+                            function: None,
+                            checks: Checks::Unseen,
+                            is_open: false,
+                            symbol: "crypto.Hash.New".into(),
+                            line: self.tokens[at].line,
+                            caller: caller.clone(),
+                        };
+                        if !room(&found) {
+                            return Err(MORE_PLACES);
+                        }
+                        out.push(found);
+                    }
+                    continue;
+                }
+            }
             let Some(reference) = self.reference(at) else {
                 continue;
             };
@@ -918,8 +941,13 @@ impl<'a> Source<'a> {
                     if let (Some(flow), Some(index), Some((name, function))) =
                         (&mut flow, digest_argument(row.symbol), row.function)
                     {
-                        if !flow.library(at, start).ok_or(SPENT)? {
-                            continue;
+                        match flow.library(at, start).ok_or(SPENT)? {
+                            Library::Imported => {}
+                            Library::Shadowed => continue,
+                            Library::Unclear => {
+                                chosen = true;
+                                continue;
+                            }
                         }
                         let digests = flow.digests(behind, start, index).ok_or(SPENT)?;
                         let open = digests.open || digests.known.is_empty();
@@ -1263,7 +1291,6 @@ fn value(number: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::algorithms::hash;
 
     #[test]
     fn every_hash_is_a_known_one() {

@@ -32,12 +32,25 @@ struct Call {
 }
 
 struct Function<'a> {
-    parameters: HashMap<&'a str, usize>,
+    parameters: HashMap<&'a str, Parameter>,
     receiver: Option<&'a str>,
     after_parameters: usize,
     end: usize,
     calls: Vec<Call>,
     open: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Parameter {
+    index: usize,
+    hash: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Library {
+    Imported,
+    Shadowed,
+    Unclear,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +159,7 @@ impl<'s, 'a> Flow<'s, 'a> {
                             if entries > MAX_ENTRIES {
                                 return None;
                             }
-                            let mut named = false;
+                            let (mut named, mut hash) = (false, false);
                             let parameters = args
                                 .iter()
                                 .enumerate()
@@ -158,8 +171,9 @@ impl<'s, 'a> Flow<'s, 'a> {
                                             name,
                                             "func" | "map" | "chan" | "interface" | "struct"
                                         ) && !source.is(from + 1, b'.');
+                                        hash = named && self.hash_type(from + 1, to);
                                     }
-                                    named.then_some((name, index))
+                                    named.then_some((name, Parameter { index, hash }))
                                 })
                                 .collect();
                             self.functions.insert(
@@ -240,6 +254,20 @@ impl<'s, 'a> Flow<'s, 'a> {
         at == 0 || self.source.tokens[at - 1].line != self.source.tokens[at].line
     }
 
+    fn hash_type(&self, at: usize, end: usize) -> bool {
+        let source = self.source;
+        if end == at + 1 && self.name(at) == Some("Hash") {
+            return source.open.iter().any(|import| import.path == "crypto");
+        }
+        end == at + 3
+            && source.is(at + 1, b'.')
+            && self.name(at + 2) == Some("Hash")
+            && self
+                .name(at)
+                .and_then(|name| source.imports.get(name))
+                .is_some_and(|import| import.path == "crypto")
+    }
+
     /// A simple declaration, with an optional plain or qualified type.
     fn definition(&self, after_name: usize) -> Option<Option<Span>> {
         let source = self.source;
@@ -290,7 +318,9 @@ impl<'s, 'a> Flow<'s, 'a> {
         let mut binding = body
             .parameters
             .get(name)
-            .map_or(Binding::Outside, |&index| Binding::Parameter(index));
+            .map_or(Binding::Outside, |parameter| {
+                Binding::Parameter(parameter.index)
+            });
         let (mut depth, mut brackets) = (0_usize, 0_usize);
         for at in body.after_parameters..body.end {
             self.file.budget.spend(1)?;
@@ -341,11 +371,52 @@ impl<'s, 'a> Flow<'s, 'a> {
     }
 
     /// A receiver that shadows an import is not that library.
-    pub(super) fn library(&mut self, at: usize, scope: usize) -> Option<bool> {
+    pub(super) fn library(&mut self, at: usize, scope: usize) -> Option<Library> {
         let Some(name) = self.name(at) else {
-            return Some(false);
+            return Some(Library::Unclear);
         };
-        Some(self.binding(scope, name)? == Binding::Outside)
+        if self
+            .functions
+            .get(&scope)
+            .is_some_and(|body| body.receiver == Some(name) || body.parameters.contains_key(name))
+        {
+            return Some(Library::Shadowed);
+        }
+        Some(match self.binding(scope, name)? {
+            Binding::Outside => Library::Imported,
+            Binding::Alias((_, end)) if end > at => Library::Imported,
+            Binding::Alias(_) | Binding::Parameter(_) => Library::Shadowed,
+            Binding::Open => Library::Unclear,
+        })
+    }
+
+    /// The method is only a library call when its receiver is a `crypto.Hash`.
+    pub(super) fn hash_new(&mut self, at: usize, scope: usize) -> Option<Option<Digests>> {
+        let source = self.source;
+        if at > 0 && source.is(at - 1, b'.')
+            || !source.is(at + 1, b'.')
+            || self.name(at + 2) != Some("New")
+            || !source.is(at + 3, b'(')
+        {
+            return Some(None);
+        }
+        let Some(parameter) = self
+            .name(at)
+            .and_then(|name| self.functions.get(&scope)?.parameters.get(name))
+        else {
+            return Some(None);
+        };
+        if !parameter.hash {
+            return Some(None);
+        }
+        let mut answer = Digests::default();
+        let question = Question {
+            span: (at, at + 1),
+            scope,
+            number: true,
+        };
+        self.follow(question, 0, &mut HashMap::new(), &mut answer)?;
+        Some(Some(answer))
     }
 
     pub(super) fn digests(
@@ -419,7 +490,7 @@ impl<'s, 'a> Flow<'s, 'a> {
                     if let Some(name) =
                         digest(row, number).filter(|_| from == 0 || !source.is(from - 1, b'.'))
                     {
-                        if self.library(from, scope)? {
+                        if self.library(from, scope)? == Library::Imported {
                             answer.known.insert(name);
                             return Some(());
                         }
@@ -482,7 +553,7 @@ impl<'s, 'a> Flow<'s, 'a> {
         for call in 0..body.calls.len() {
             self.file.budget.spend(1)?;
             let Call { at, open, scope } = self.functions[&question.scope].calls[call];
-            if !self.library(at, scope)? {
+            if self.library(at, scope)? != Library::Imported {
                 answer.open = true;
                 continue;
             }
