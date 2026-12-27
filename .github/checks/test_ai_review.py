@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
@@ -141,6 +142,24 @@ class Providers(unittest.TestCase):
                 self.assertEqual(result.provider, "OpenAI")
                 self.assertEqual([path for path, _, _ in self.server.seen[start:]].count("/messages"), 2)
 
+    def test_timeout_advances_and_review_fits_job_limit(self):
+        with patch.object(providers, "json_request", wraps=providers.json_request) as request:
+            result = self.request([(408, {}), (200, claude())], [(200, openai())])
+        self.assertEqual(result.provider, "OpenAI")
+        endpoints = {provider.endpoint for provider in self.options}
+        self.assertEqual([call.kwargs["timeout"] for call in request.call_args_list
+                          if call.args[0] in endpoints], [270, 270])
+
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
+        ask_job = workflow.split("\n  ask:\n")[1].split("\n  private:\n")[0]
+        job, checkout, download, ask, upload = map(int, re.findall(r"timeout-minutes: (\d+)", ask_job))
+        per_provider = (2 * providers.AUTH_SECONDS + providers.ATTEMPTS * providers.ATTEMPT_SECONDS
+                        + (providers.ATTEMPTS - 1) * providers.RETRY_DELAY_SECONDS)
+        self.assertLessEqual(review.PREPARE_SECONDS + len(providers.PROVIDERS) * per_provider
+                             + review.DELIVERY_SECONDS, ask * 60)
+        self.assertLessEqual(checkout + download + ask + upload, job)
+        self.assertGreaterEqual(review.REPORT_WAIT_SECONDS, (checkout + download + ask + upload) * 60)
+
     def test_refusal_and_both_down(self):
         for code, expected in [("credit_balance_exhausted", "no API credits"),
                                ("project_spend_limit_exceeded", "monthly limit")]:
@@ -162,6 +181,63 @@ class Providers(unittest.TestCase):
 
 
 class Pipeline(unittest.TestCase):
+
+    def test_reserved_reviews_finish_and_manual_tries_use_quota(self):
+        now = datetime.now(timezone.utc)
+        slot = {"pull": 7, "head": HEAD, "created": now, "providers": ["Claude"], "run_status": "completed"}
+        api = Mock()
+        api.pages.return_value = []
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90"}
+        cases = [
+            ("workflow_run", [slot | {"run_status": "in_progress"}], {"duplicate": "true"}),
+            ("workflow_run", [slot], {"reason": "an earlier try did not finish"}),
+            ("workflow_dispatch", [slot], {"send": "true"}),
+            ("workflow_dispatch", [slot] * 3, {"reason": "daily review limit reached"}),
+        ]
+        for event, slots, expected in cases:
+            with self.subTest(event=event, expected=expected), TemporaryDirectory() as folder:
+                api.get.side_effect = [{"truncated": False, "tree": []}, PULL]
+                with (patch.dict(os.environ, env | {"GITHUB_EVENT_NAME": event}, clear=True),
+                      patch.object(review, "resolve", return_value=PULL),
+                      patch.object(review, "get_changes", return_value=guard.Changes([], [], {}, {}, [])),
+                      patch.object(review, "old_slots", return_value=slots),
+                      patch.object(review, "output") as output):
+                    review.prepare(api, Path(folder))
+                self.assertEqual(output.call_args.kwargs, expected)
+                self.assertEqual((Path(folder) / "slot.json").exists(), expected == {"send": "true"})
+
+        with (patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json"}),
+              patch.object(review, "load", return_value={"workflow_run": {"event": "pull_request_review"}})):
+            self.assertIsNone(review.resolve(api))
+
+        with TemporaryDirectory() as folder:
+            env = {"RESERVED": "true", "EXPECTED_HEAD": HEAD, "GITHUB_RUN_ID": "1",
+                   "GITHUB_STEP_SUMMARY": str(Path(folder) / "summary.md"),
+                   "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "test/repo"}
+            with patch.dict(os.environ, env, clear=True), patch.object(review, "matched_target", return_value=None):
+                review.publish(api, Path(folder))
+        path, status = api.post.call_args.args
+        self.assertEqual(path, f"statuses/{HEAD}")
+        self.assertEqual((status["state"], status["description"]), ("pending", "Not reviewed: pull request changed"))
+
+    def test_only_recent_repository_slots_are_read(self):
+        now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        source = {"id": 12, "head_repository_id": 1, "head_branch": "main"}
+        recent = {"name": review.SLOT, "expired": False, "created_at": "2026-11-30T13:00:00Z",
+                  "workflow_run": source}
+        unrelated = [recent | {"workflow_run": run} for run in
+                     (source | {"head_repository_id": 2}, source | {"head_branch": "topic"},
+                      {"id": 13, "head_branch": "main"}, {"id": 14, "head_repository_id": 1}, None)]
+        unrelated += [recent | {"created_at": "2026-11-30T11:00:00Z"}, recent | {"created_at": None}]
+        api = Mock()
+        api.pages.return_value = [{"artifacts": unrelated * 15 + [recent]}]
+        api.get.return_value = {"path": review.WORKFLOW, "head_branch": "main", "event": "workflow_run",
+                                "head_repository": {"id": 1}, "status": "completed"}
+        api.artifact_json.return_value = {"pull": 7, "head": HEAD}
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "1"}):
+            self.assertEqual(len(list(review.old_slots(api, now))), 1)
+        api.get.assert_called_once_with("actions/runs/12")
+        api.artifact_json.assert_called_once_with(recent, "slot.json")
     def payload(self, files=FILES, limit=300_000):
         changes = guard.Changes(files, [{"sha": HEAD, "commit": {"message": "A change"}}],
                                 {"old.rs": "100644"}, {"new.rs": "100644", "old.rs": "100644"}, [])
