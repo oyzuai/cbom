@@ -22,7 +22,7 @@ from zipfile import ZipFile, ZipInfo
 here = Path(__file__).resolve().parent
 sources = here / "src/dotnet/library-meanings"
 for fixture, files in {
-    "dotnet-library-calls": ("Calls.cs", "External.cs", "SodiumLocal.cs"),
+    "dotnet-library-calls": ("Calls.cs", "External.cs", "Imports.cs", "LocalTool.cs", "SodiumLocal.cs"),
     "dotnet-library-clean": ("Clean.cs", "LocalTool.cs"),
 }.items():
     with ZipFile(here / "built" / f"{fixture}.zip", "w") as archive:

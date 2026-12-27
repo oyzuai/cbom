@@ -78,6 +78,14 @@ const CLASSES: &[Class] = &[
         &[rule!(?; b"Crypt", b"CheckPassword", b"GetCrypter"),]
     ),
     class!(
+        names![b"CryptSharp.Utility.SCrypt"],
+        &[rule!("scrypt"; b"ComputeDerivedKey", b"GetEffectivePbkdf2Salt", b"GetStream")]
+    ),
+    class!(
+        names![b"CryptSharp.Utility.Pbkdf2"],
+        &[rule!("PBKDF2"; b".ctor", b"ComputeDerivedKey", b"Read")]
+    ),
+    class!(
         names![b"Isopoh.Cryptography.Argon2.Argon2"],
         &[rule!("Argon2"; b".ctor", b"Hash", b"Verify"),]
     ),
@@ -132,6 +140,7 @@ const CLASSES: &[Class] = &[
     ),
     class!(
         names![
+            b"Konscious.Security.Cryptography.Argon2",
             b"Konscious.Security.Cryptography.Argon2d",
             b"Konscious.Security.Cryptography.Argon2i",
             b"Konscious.Security.Cryptography.Argon2id"
@@ -179,6 +188,45 @@ const CLASSES: &[Class] = &[
             b"Microsoft.IdentityModel.Tokens.EncryptingCredentials"
         ],
         &[rule!(?; b".ctor"),]
+    ),
+    class!(
+        names![b"Microsoft.IdentityModel.Tokens.SecurityAlgorithms"],
+        &[],
+        &[
+            rule!("HMAC-SHA-256"; b"HmacSha256", b"HmacSha256Signature"),
+            rule!("HMAC-SHA-384"; b"HmacSha384", b"HmacSha384Signature"),
+            rule!("HMAC-SHA-512"; b"HmacSha512", b"HmacSha512Signature"),
+            Rule::new(
+                names![b"RsaSha256", b"RsaSha256Signature"],
+                Meaning::Token("RS256")
+            ),
+            Rule::new(
+                names![b"RsaSha384", b"RsaSha384Signature"],
+                Meaning::Token("RS384")
+            ),
+            Rule::new(
+                names![b"RsaSha512", b"RsaSha512Signature"],
+                Meaning::Token("RS512")
+            ),
+            Rule::new(
+                names![b"RsaSsaPssSha256", b"RsaSsaPssSha256Signature"],
+                Meaning::Token("PS256")
+            ),
+            Rule::new(
+                names![b"RsaSsaPssSha384", b"RsaSsaPssSha384Signature"],
+                Meaning::Token("PS384")
+            ),
+            Rule::new(
+                names![b"RsaSsaPssSha512", b"RsaSsaPssSha512Signature"],
+                Meaning::Token("PS512")
+            ),
+            Rule::new(names![b"EcdsaSha256"], Meaning::Token("ES256")),
+            Rule::new(names![b"EcdsaSha384"], Meaning::Token("ES384")),
+            Rule::new(names![b"EcdsaSha512"], Meaning::Token("ES512")),
+            Rule::new(names![b"Aes128Gcm"], Meaning::Token("A128GCM")),
+            Rule::new(names![b"Aes192Gcm"], Meaning::Token("A192GCM")),
+            Rule::new(names![b"Aes256Gcm"], Meaning::Token("A256GCM")),
+        ]
     ),
     class!(
         names![

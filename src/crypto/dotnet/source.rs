@@ -573,10 +573,9 @@ impl<'a> Follower<'a> {
                 _ => {}
             }
         }
-        let namespace = namespace?;
-        let name = self.words.text(*word);
-        self.budget.spend(name.len())?;
-        Some(Rc::from(short(&format!("{namespace}.{name}"))))
+        // The import proves the library is in scope. The simple name could
+        // still belong to a type supplied by the SDK.
+        namespace.map(Rc::from)
     }
 
     fn unit(&self, file: usize) -> &'a Unit {
@@ -3257,13 +3256,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             return self.back(method);
         }
-        if let Some(extends) = API.extensions.get(text) {
-            let given = self.arguments(&[]);
-            return Value::of(self.known(*extends, text, &given, line));
-        }
         if self.external_use(on, line) {
             self.arguments(&[]);
             return Value::unknown();
+        }
+        if let Some(extends) = API.extensions.get(text) {
+            let given = self.arguments(&[]);
+            return Value::of(self.known(*extends, text, &given, line));
         }
         if let Some(known) = all.known(of).filter(|known| API.types[*known].library) {
             let given = self.arguments(&[]);
