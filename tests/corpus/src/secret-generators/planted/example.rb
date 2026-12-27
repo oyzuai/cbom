@@ -5,5 +5,5 @@ def issue_ticket
 end
 
 def generate_otp
-  return ::Random.rand(100000..999999)
+  ::Random.rand(100000..999999)
 end

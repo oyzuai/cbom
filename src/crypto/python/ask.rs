@@ -637,7 +637,10 @@ impl Asker<'_, '_> {
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
         const DYNAMIC_RANDOM: [u8; 8] = crate::turned(b"random.*");
-        if path.as_bytes() == crate::mark(&DYNAMIC_RANDOM) {
+        const DYNAMIC_INSTANCE: [u8; 17] = crate::turned(b"random.Random().*");
+        if path.as_bytes() == crate::mark(&DYNAMIC_RANDOM)
+            || path.as_bytes() == crate::mark(&DYNAMIC_INSTANCE)
+        {
             return self.missed(GENERATOR_CALL);
         }
         let inputs: &[(usize, &str)] = match path {

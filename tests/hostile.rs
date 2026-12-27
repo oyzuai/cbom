@@ -96,6 +96,25 @@ fn repeated_secret_generator_calls_respect_the_file_budget() {
     assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
+#[test]
+fn secret_generator_reaches_a_resolved_mac_key_argument() {
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("ticket.py", b"import random\nimport hmac\nvalue = str(random.randint(1, 10)).encode()\nhmac.digest(value, b'data', 'sha256')\n", "MT19937"),
+        ("ticket.js", br#"import {createHmac} from 'node:crypto'; createHmac('sha256', Math.random().toString());"#, "Math.random"),
+        ("ticket.php", br#"<?php hash_hmac('sha256', 'data', (string) \rand(1, 10));"#, "MT19937"),
+        ("ticket.rb", br#"OpenSSL::HMAC.hexdigest('SHA256', ::Kernel.rand(1..10).to_s, 'data')"#, "MT19937"),
+    ];
+    for (path, bytes, name) in cases {
+        let answer = scan(path, bytes, Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|one| one["name"] == name),
+            "{path}: {answer}"
+        );
+        assert_eq!(state(&answer), "covered", "{path}: {answer}");
+    }
+}
+
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut artifact = b"Cr24\x03\0\0\0".to_vec();
     artifact.extend((header.len() as u32).to_le_bytes());

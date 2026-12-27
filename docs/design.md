@@ -320,9 +320,9 @@ call. Bare `key`, `code` and `session` names are too broad. A name beginning wit
 
 | Reader | Forms it follows | Forms it reports as unread |
 | --- | --- | --- |
-| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. | A call through a computed `getattr(random, name)` when the name is unknown. |
+| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. | A call through `getattr` on the `random` module or a known `Random` instance when the name is unknown. |
 | JavaScript and TypeScript | The built-in `Math.random`, including an alias, optional calls and bracket names the reader can resolve. Local assignments and simple wrapper returns, plus multiplication by a numeric literal and `Math.floor`, `Math.ceil` or `Math.round`. | An unknown member called on the built-in `Math`, and `call`, `apply` or `bind` on the resolved `Math.random`. |
-| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. | The existing coverage rules apply to dynamic code and calls into compiled code. A namespace fallback alone does not establish the global function. |
+| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. | Callback forms when the callback resolves to `rand` or `mt_rand`. The existing coverage rules apply to dynamic code and calls into compiled code. A namespace fallback alone does not establish the global function. |
 | Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. Local assignments and explicit or simple implicit returns. | Reflective calls on a known `Kernel` or `Random` receiver when they could call `rand`. |
 
 Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,

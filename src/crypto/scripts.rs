@@ -1638,7 +1638,7 @@ impl Reader<'_, '_> {
                 }
                 return is_open;
             }
-            Value::Object(_) | Value::List(..) | Value::Code => return true,
+            Value::Object(_) | Value::List(..) | Value::Code | Value::Random(..) => return true,
         }
         false
     }
@@ -1726,6 +1726,12 @@ impl Reader<'_, '_> {
         for value in values.known {
             let Value::Text(name) = value else { continue };
             let (class, name) = name.rsplit_once("::").unwrap_or(("", &name));
+            if class.is_empty()
+                && self.program.language == Language::Php
+                && program::php_random(name).is_some()
+            {
+                self.into.missed(self.path, GENERATOR_CALL);
+            }
             let row = table::find(self.program.language, class, name);
             let Some((_, _, ask, function)) = row.filter(|row| !matches!(row.2, Ask::Call(_)))
             else {

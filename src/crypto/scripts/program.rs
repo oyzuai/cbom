@@ -41,6 +41,17 @@ const MT_RAND: [u8; 7] = turned(b"mt_rand");
 const KERNEL: [u8; 6] = turned(b"Kernel");
 const RANDOM: [u8; 6] = turned(b"Random");
 
+pub(super) fn php_random(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix('\\').unwrap_or(name).as_bytes();
+    if name.eq_ignore_ascii_case(&mark(&RAND)) {
+        Some("rand")
+    } else if name.eq_ignore_ascii_case(&mark(&MT_RAND)) {
+        Some("mt_rand")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(super) struct Values {
     pub known: BTreeSet<Value>,
@@ -2438,11 +2449,12 @@ impl<'a> Program<'a> {
             return None;
         }
         let is_rand = name.as_bytes() == mark(&RAND);
-        if !is_rand && (self.language != Language::Php || name.as_bytes() != mark(&MT_RAND)) {
+        if !is_rand && self.language != Language::Php {
             return None;
         }
         match (self.language, class?, callee.known.first()?) {
             (Language::Php, "", Value::Name(_) | Value::Text(_)) => {
+                let api = php_random(name)?;
                 let written = self.text(token);
                 let space = self
                     .shape
@@ -2456,11 +2468,7 @@ impl<'a> Program<'a> {
                 if in_namespace && !imported && !matches!(written.first(), Some(b'\\' | b'$')) {
                     return None;
                 }
-                if is_rand {
-                    Some("rand")
-                } else {
-                    Some("mt_rand")
-                }
+                Some(api)
             }
             (Language::Ruby, "", Value::Name(_)) if is_rand && self.class(token).is_none() => {
                 Some("Kernel.rand")

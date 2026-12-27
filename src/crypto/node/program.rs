@@ -317,11 +317,21 @@ impl<'a> Program<'a> {
             let name = self.callers(index).first().copied()?;
             (names_secret(self.text(name), true) && !self.line_before(index + 1))
                 .then_some(index + 1)?
-        } else if self.text(index + 1) == b"="
-            && !self.is_member(index)
-            && names_secret(word, false)
-        {
-            index + 2
+        } else if !self.is_member(index) && names_secret(word, false) {
+            if self.text(index + 1) == b"=" {
+                index + 2
+            } else if self.declared.contains(&index) && self.text(index + 1) == b":" {
+                let binding = self.resolve(index)?;
+                let [source] = self.names[binding as usize].as_slice() else {
+                    return None;
+                };
+                let Base::Value(start, end) = source.base else {
+                    return None;
+                };
+                return self.generator_reaches(self.value_of(start, end), index);
+            } else {
+                return None;
+            }
         } else {
             return None;
         };
@@ -1767,7 +1777,9 @@ impl<'a> Program<'a> {
             return values;
         }
         if let Some(sign) = both {
-            return self.value(sign + 1, end, depth);
+            let mut values = self.value(sign + 1, end, depth);
+            values.open |= values.random().is_some();
+            return values;
         }
         if other {
             return Values::open();
@@ -2096,6 +2108,9 @@ impl<'a> Program<'a> {
             .extend(whole.map(|(name, path)| Value::Module(name.clone(), path.clone())));
         // Names are compared without regard to that.
         if start != last && matches!(name, b"toLowerCase" | b"toUpperCase" | b"trim") {
+            return callee.clone();
+        }
+        if self.text(last) == b"toString" && callee.random().is_some() {
             return callee.clone();
         }
         // What cryptography gives back isn't what it was given.

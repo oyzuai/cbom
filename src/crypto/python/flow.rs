@@ -60,6 +60,11 @@ pub(super) fn random_call(path: &str) -> bool {
     path.as_bytes() == crate::mark(&MODULE) || path.as_bytes() == crate::mark(&INSTANCE)
 }
 
+fn random_instance(path: &str) -> bool {
+    const INSTANCE: [u8; 15] = crate::turned(b"random.Random()");
+    path.as_bytes() == crate::mark(&INSTANCE)
+}
+
 /// More than one name ever stands for in a real program.
 pub(super) const MAX_TERMS: usize = 64;
 /// Parts of a name that are looked at for what it starts with.
@@ -612,7 +617,10 @@ impl<'p> Program<'p> {
                                 {
                                     self.starts_with((*path, *from), (module, at), out);
                                 }
-                                Term::Library { path, from: None } => {
+                                Term::Library { path, from }
+                                    if from.is_none()
+                                        || random_instance(self.names.text(*path)) =>
+                                {
                                     let path = format!("{}.*", self.names.text(*path));
                                     let path = self.names.of(&path);
                                     out.push(Term::Library { path, from: None });
@@ -825,6 +833,13 @@ impl<'p> Program<'p> {
             Term::Library { path, from } => {
                 let text = self.names.text(path).to_owned();
                 let text = text.as_str();
+                if let Some(random) = text
+                    .strip_suffix("().encode")
+                    .filter(|path| random_call(path))
+                {
+                    let path = self.names.of(&format!("{random}()"));
+                    return out.push(Term::Library { path, from });
+                }
                 if let Some(
                     "str" | "list" | "tuple" | "set" | "frozenset" | "sorted" | "reversed" | "iter",
                 ) = text.strip_prefix("builtins.")
