@@ -1,5 +1,6 @@
 //! Artifacts that are broken, or made to break what reads them.
 
+mod limit;
 mod made;
 
 use made::{
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
@@ -95,7 +96,7 @@ fn survives_in(name: &str, whole: &[u8], rounds: usize) {
         let start = Instant::now();
         scan(name, &bytes, Limits::default());
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{name} {round}: {took:?}");
+        assert!(took < limit::seconds(20), "{name} {round}: {took:?}");
     }
 }
 
@@ -159,7 +160,7 @@ fn damaged_python() {
         }
         let start = Instant::now();
         scan("a.py", &pieces.concat(), Limits::default());
-        assert!(start.elapsed() < Duration::from_secs(20), "{round}");
+        assert!(start.elapsed() < limit::seconds(20), "{round}");
     }
 }
 
@@ -1133,9 +1134,10 @@ fn folder(name: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_link_out_of_a_folder_is_named() {
-    let outer = folder("links");
+    // The name of a socket can't be long, and where the tests are built can be deep.
+    let outer = std::env::temp_dir().join(format!("cbom-links-{}", std::process::id()));
     let inner = outer.join("app");
-    fs::create_dir(&inner).unwrap();
+    fs::create_dir_all(&inner).unwrap();
     fs::write(outer.join("A.class"), md5()).unwrap();
     fs::write(inner.join("readme.txt"), "hello").unwrap();
     std::os::unix::fs::symlink("readme.txt", inner.join("inside")).unwrap();
@@ -1157,6 +1159,7 @@ fn a_link_out_of_a_folder_is_named() {
         parts.contains("app/socket: is not a file or folder"),
         "{parts}"
     );
+    fs::remove_dir_all(outer).unwrap();
 }
 
 #[test]
@@ -1182,10 +1185,10 @@ fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
 }
 
 fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
-    // Tests run beside each other, and may use the same name.
+    // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = folder(&format!("cheap-{next}"));
+    let folder = folder(&format!("cheap-{}-{next}", std::process::id()));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -1210,7 +1213,7 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     let (ran, took) = (ran.unwrap(), start.elapsed());
     let said = String::from_utf8(ran.stderr).unwrap();
     assert!(ran.status.success(), "{name}: {said}");
-    assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+    assert!(took < limit::seconds(30), "{name}: {took:?}");
     let size = fs::metadata(&out).unwrap().len();
     assert!(size < 4 << 20, "{name}: an answer of {size} bytes");
     fs::remove_dir_all(folder).unwrap();
@@ -1747,7 +1750,7 @@ fn many_symbols_of_rust_with_one_long_name_end_somewhere() {
             let start = Instant::now();
             let answer = scan("program", &program, Limits::default());
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(20), "{took:?}");
+            assert!(took < limit::seconds(20), "{took:?}");
             assert_eq!(state(&answer), "partial", "{answer}");
             assert!(!unread(&answer).contains("has no names"), "{answer}");
         }
@@ -1769,7 +1772,7 @@ fn many_symbols_with_a_name_that_has_no_end_end_somewhere() {
         let start = Instant::now();
         let answer = scan("planted", &program, Limits::default());
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(took < limit::seconds(20), "{took:?}");
         assert!(unread(&answer).contains("too much work"), "{answer}");
     }
 }
@@ -1799,7 +1802,7 @@ fn many_sections_with_one_long_name_end_somewhere() {
     let start = Instant::now();
     let answer = scan("planted", &program, Limits::default());
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < limit::seconds(20), "{took:?}");
     assert_eq!(state(&answer), "partial", "{answer}");
 }
 
@@ -3308,7 +3311,7 @@ fn calls_in_calls_end_somewhere() {
     let calls = "sha256.Sum256(hmac.New(".repeat(200_000);
     let imports = "import (\"crypto/hmac\"; \"crypto/sha256\")";
     let answer = go_source(&format!("package a\n{imports}\nfunc f() {{ {calls} }}"));
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < limit::seconds(20));
     assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
@@ -3402,7 +3405,7 @@ fn many_uses_that_look_the_same_are_joined_in_time() {
     }
     let start = Instant::now();
     oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < limit::seconds(20));
     assert!(source.to_string().contains("\"unknown\":50000"));
 }
 
@@ -4255,7 +4258,7 @@ fn structures_that_ask_for_much_end_soon() {
         is_cheap("a.p7b", store);
         is_cheap("tool", &signed_with(store));
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(8), "{index}: {took:?}");
+        assert!(took < limit::seconds(8), "{index}: {took:?}");
     }
 }
 
@@ -4328,7 +4331,7 @@ fn one_mapping_for_many_files_is_read_once() {
         files.extend(names.iter().map(|name| (&**name, &*dex)));
         let start = Instant::now();
         is_cheap("maps.apk", &zip(&files));
-        assert!(start.elapsed() < Duration::from_secs(15), "{name}");
+        assert!(start.elapsed() < limit::seconds(15), "{name}");
     }
 }
 
@@ -6206,7 +6209,7 @@ fn many_images_with_many_layers_make_a_short_answer() {
     bytes.extend(END);
     let start = Instant::now();
     is_cheap("image.tar.gz", &gzip(&bytes));
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < limit::seconds(10));
 }
 
 /// The lists of sections and of segments of a program for Linux, by where the
@@ -6334,7 +6337,7 @@ fn processors_that_share_their_bytes_end_somewhere() {
         let start = Instant::now();
         let answer = is_cheap("tool", &fat);
         assert!(!answer.contains("\"covered\""), "{answer:.300}");
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < limit::seconds(10));
     }
 }
 
@@ -6618,7 +6621,7 @@ fn many_libraries_with_one_long_name_end_somewhere() {
     });
     let start = Instant::now();
     is_cheap("late.exe", &bytes);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < limit::seconds(10));
 }
 
 #[test]
@@ -6989,7 +6992,7 @@ fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
     ] {
         let start = Instant::now();
         let answer = scan(name, bytes, Limits::default());
-        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+        assert!(start.elapsed() < limit::seconds(20), "{name}");
         assert_ne!(state(&answer), "covered", "{name}");
     }
 }

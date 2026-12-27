@@ -3,3 +3,6 @@
 /fuzz/corpus
 /fuzz/artifacts
 __pycache__/
+/dist/
+/.oyzu/
+/.oyzu-*.lock

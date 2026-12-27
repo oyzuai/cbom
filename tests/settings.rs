@@ -1,6 +1,8 @@
 //! Settings and scripts that are made to fool this tool, to break it, or to get
 //! a password out of it.
 
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -8,11 +10,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, time::Instant};
 
 fn scan(name: &str, text: &str) -> Value {
     let mut detector = Cryptography::new([]);
@@ -1103,10 +1101,7 @@ fn a_text_cannot_take_long() {
                     let answer = scan(name, &text);
                     let took = start.elapsed();
                     let begins: String = text.chars().take(50).collect();
-                    assert!(
-                        took < Duration::from_secs(20),
-                        "{name} {begins:?}: {took:?}"
-                    );
+                    assert!(took < limit::seconds(20), "{name} {begins:?}: {took:?}");
                     let size = answer.to_string().len();
                     assert!(size < 4 << 20, "{name} {begins:?}: {size} bytes");
                     if std::env::var_os("SHOW").is_some() {
@@ -1185,7 +1180,7 @@ fn a_long_name_is_not_used_again_and_again() {
         assert!(written(name, &text).len() < 4 << 20, "{name}");
     }
     let took = started.elapsed();
-    assert!(took.as_secs() < 30, "{took:?}");
+    assert!(took < limit::seconds(30), "{took:?}");
 }
 
 #[test]
@@ -1456,7 +1451,7 @@ fn a_long_name_in_net_settings_is_not_used_again_and_again() {
         assert!(written("web.config", &text).len() < 4 << 20);
     }
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(30), "{took:?}");
+    assert!(took < limit::seconds(30), "{took:?}");
 }
 
 #[test]

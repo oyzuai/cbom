@@ -7,6 +7,18 @@ cargo build --release
 cargo test
 ```
 
+[oyzu](https://github.com/oyzuai/oyzu) builds it too, on x86-64, and brings its own Rust.
+Its plugin for Rust is a preview, which it wants to be told once:
+
+```sh
+oyzu config set --global plugins.preview true
+oyzu build         # the program, in dist/
+oyzu build --full  # with the format, lint and tests
+```
+
+`oyzu.toml` and `oyzu.lock` are for that alone. After a new version of Rust in
+`rust-toolchain.toml`, put it into `oyzu.toml` as well and run `oyzu pin`.
+
 `release/build.sh FOLDER` makes the program as one file for each of Linux, macOS and
 Windows, on x86-64 and ARM, all on one Linux machine. The one for Linux needs nothing of
 the system, not even its C library, so it runs in Alpine and in an empty image too. The
