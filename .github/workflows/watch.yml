@@ -1,0 +1,105 @@
+# Looks for new releases of the libraries that people use, and measures them.
+# watch/README.md says how, and why each job may do so little.
+name: Release watch
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      again:
+        description: Measure every release again, and not only new ones
+        type: boolean
+
+permissions: {}
+
+# One after the other, so that two runs can't open two pull requests.
+concurrency:
+  group: release-watch
+
+jobs:
+  look:
+    # Not in a copy of this repository, and only while GitHub's machines are free for it.
+    if: >-
+      github.repository == 'oyzuai/cbom' && github.ref == 'refs/heads/main' &&
+      github.event.repository.private != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      releases: ${{ steps.look.outputs.releases }}
+      branch: ${{ steps.look.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AGAIN: ${{ inputs.again && '--again' || '' }}
+        # Without `again` that is no word at all.
+        run: |
+          # shellcheck disable=SC2086
+          python3 watch/publish.py look $AGAIN
+
+  # Runs programs that nobody here has read. It gets no secret, and its token can only read
+  # what everyone can.
+  measure:
+    needs: look
+    # Also if one publisher couldn't be reached.
+    if: ${{ !cancelled() && needs.look.outputs.releases != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    outputs:
+      measured: ${{ steps.measured.outputs.measured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.look.outputs.branch }}
+        run: python3 watch/publish.py take "$BRANCH"
+      - run: cargo build --release --locked
+      - run: sudo sh watch/machine.sh
+      - env:
+          RELEASES: ${{ needs.look.outputs.releases }}
+        run: |
+          # shellcheck disable=SC2086 # each release is a word of its own
+          sudo sh watch/measure.sh "$RUNNER_TEMP/results" $RELEASES
+      - id: measured
+        if: ${{ !cancelled() }}
+        run: if [ -d "$RUNNER_TEMP/results" ]; then echo measured=true >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !cancelled() && steps.measured.outputs.measured }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+
+  # The only job that may write. On a machine of its own, and it only reads the results.
+  publish:
+    needs: measure
+    # Also if one release couldn't be measured.
+    if: ${{ !cancelled() && needs.measure.outputs.measured }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # starts the checks
+      contents: write # pushes the branch
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: results
+          path: ${{ runner.temp }}/results
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 watch/publish.py results "$RUNNER_TEMP/results"
