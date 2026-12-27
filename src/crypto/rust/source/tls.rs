@@ -441,9 +441,12 @@ fn literal<'a>(source: &Source<'a>, mut at: usize, depth: usize) -> Result<&'a [
         return Err(ADDRESS);
     }
     if let Some((path, open)) = library_path(source, at)? {
-        let uri = path.strip_prefix("tonic::codegen::").unwrap_or(&path);
+        let uri = path.as_bytes();
+        let uri = uri
+            .strip_prefix(&bytes!(b"tonic::codegen::")[..])
+            .unwrap_or(uri);
         if is!(
-            uri.as_bytes(),
+            uri,
             b"http::Uri::from_static",
             b"http::Uri::from_str",
             b"http::Uri::try_from",

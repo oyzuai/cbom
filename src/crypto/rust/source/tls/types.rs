@@ -41,7 +41,7 @@ impl<'a> Types<'a> {
             generated: BTreeSet::new(),
         };
         let mut modules = Vec::new();
-        let mut blocks = vec![0..source.tokens.len()];
+        let mut blocks: Vec<_> = std::iter::once(0..source.tokens.len()).collect();
         for at in 0..source.tokens.len() {
             while modules.last().is_some_and(|&(end, _)| end <= at) {
                 modules.pop();
