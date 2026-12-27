@@ -2102,7 +2102,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ELSE | DO | TRY | FINALLY | BREAK | CONTINUE | UNSAFE | CONST | THROW | EXTERN,
             ) => self.at += 1,
             What::Name(YIELD) if matches!(self.ahead(1), What::Name(_)) => self.at += 1,
-            What::Name(CHECKED | UNCHECKED) if self.ahead(1) == What::Sign(b'{') => self.at += 2,
+            What::Name(CHECKED | UNCHECKED) if self.ahead(1) == What::Sign(b'{') => self.at += 1,
             _ => {
                 if !self.declaration() {
                     self.expression(None);
