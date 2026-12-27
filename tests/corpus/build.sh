@@ -153,6 +153,13 @@ done
 g++ -Wl,--gc-sections shipped/*.o -lcrypto -o c-shipped
 for program in c-*; do pack "$program" "$program"; done
 cp libown.a "$out"
+# Source of Dart and Swift, without its tests.
+source_of() {
+  tar --sort=name --mtime=2026-01-01 --owner=0 --group=0 --mode=go=rX,u+rw \
+    --exclude=test --exclude=Tests -cf - -C "$2" . | gzip -n > "$out/$1"
+}
+source_of dart-source.tar.gz "$here/src/dart-source"
+source_of swift-source.tar.gz "$here/src/joined/apple"
 "$here/apple.sh" "$out"
 "$here/dart.sh" "$out"
 mkdir -p base/usr/bin base/etc app/app

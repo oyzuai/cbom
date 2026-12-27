@@ -162,6 +162,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
+| Dart | Checkout of source | Yes | 1 of 1 | 3 of 3 | – | 1 of 1 | – | 1 of 1 | – | – |
+| Swift | Checkout of source | Yes | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
@@ -282,11 +284,12 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives | **Started** | **Started** |
-| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
+| Swift | Programs, libraries, frameworks | **Started** | **Started** |
+| Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | **Started** |
 | Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |

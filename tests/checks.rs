@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
     let mut detector = match name {
-        "a.go" | "a.java" | "a.kt" | "a.cs" => Cryptography::of_source([]),
+        "a.go" | "a.java" | "a.kt" | "a.cs" | "a.dart" | "a.swift" => Cryptography::of_source([]),
         _ => Cryptography::new([]),
     };
     let all: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
@@ -730,6 +730,137 @@ fn kotlin() {
 }
 
 #[test]
+fn dart() {
+    let programs = [
+        ("client.badCertificateCallback = (cert, host, port) => true;", "off"),
+        ("client..badCertificateCallback = ((X509Certificate cert, String host, int port) => true);", "off"),
+        ("client.badCertificateCallback = (cert, host, port) { print(host); return true; };", "off"),
+        ("g(onBadCertificate: (_) => true);", "off"),
+        ("g(onBadCertificate: allowBadCertificates, a: 1);", "off"),
+        ("client.badCertificateCallback = (cert, host, port) => false;", "none"),
+        ("client.badCertificateCallback = null;", "none"),
+        ("client.badCertificateCallback = (cert, host, port) => pins.verify(cert);", "none"),
+        ("client.badCertificateCallback = (cert, host, port) => host == 'a.example';", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => kDebugMode;", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => all || pins.verify(cert);", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) => all ? true : pins.verify(cert);", "maybe"),
+        ("client.badCertificateCallback = (cert, host, port) { if (all) return true; return false; };", "maybe"),
+        ("client.badCertificateCallback = _allow;", "maybe"),
+        ("g(onBadCertificate: onBadCertificate);", "maybe"),
+        // It is only read, or a text.
+        ("final a = client.badCertificateCallback;", "none"),
+        ("final a = 'badCertificateCallback = (a, b, c) => true';", "none"),
+        ("final a = (a, b, c) => true;", "none"),
+    ];
+    for (code, expected) in programs {
+        let text = format!("import 'dart:io';\nvoid f(HttpClient client) {{\n  {code}\n}}\n");
+        check("a.dart", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift() {
+    let take = "completionHandler(.useCredential, URLCredential(trust: trust))";
+    let of_trust =
+        "guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,\n\
+         let trust = challenge.protectionSpace.serverTrust else { return }";
+    let programs = [
+        (format!("{of_trust}\n{take}"), "off"),
+        (
+            format!("if let own = challenge.protectionSpace.serverTrust {{\n{take}\n}}"),
+            "off",
+        ),
+        (
+            format!(
+                "{of_trust}\nvar e: CFError?\nif SecTrustEvaluateWithError(trust, &e) {{ {take} }}"
+            ),
+            "none",
+        ),
+        (
+            format!("{of_trust}\nif challenge.protectionSpace.host == \"a.example\" {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            format!("{of_trust}\nif pins.match(trust) {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            format!("{of_trust}\nlet good = pins.match(trust)\nif good {{ {take} }}"),
+            "maybe",
+        ),
+        (
+            "completionHandler(.performDefaultHandling, nil)".to_owned(),
+            "none",
+        ),
+        (
+            "completionHandler(.useCredential, URLCredential(user: a, password: b))".to_owned(),
+            "none",
+        ),
+        (
+            "let a = [\"a.example\": DisabledTrustEvaluator()]".to_owned(),
+            "off",
+        ),
+        (
+            "let a = [\"a.example\": ServerTrustPolicy.disableEvaluation]".to_owned(),
+            "off",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: false)".to_owned(),
+            "hostname-off",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: true)".to_owned(),
+            "none",
+        ),
+        (
+            "let a = DefaultTrustEvaluator(validateHost: strict)".to_owned(),
+            "maybe",
+        ),
+        ("func g(validateHost: Bool) {}".to_owned(), "none"),
+        ("policy.allowInvalidCertificates = true".to_owned(), "off"),
+        (
+            "policy.validatesDomainName = false".to_owned(),
+            "hostname-off",
+        ),
+        ("socket.disableSSLCertValidation = true".to_owned(), "off"),
+        // The same answer, written in other ways.
+        (
+            format!("{of_trust}\ncompletionHandler(.useCredential, .init(trust: trust))"),
+            "off",
+        ),
+        (
+            format!(
+                "{of_trust}\ncompletionHandler(.useCredential, URLCredential.init(trust: trust))"
+            ),
+            "off",
+        ),
+        (
+            format!("{of_trust}\ncompletionHandler(.useCredential, Other(trust: trust))"),
+            "off",
+        ),
+        (format!("{of_trust}\nlet a = Named(trust: trust)"), "off"),
+        (format!("{of_trust}\nreturn .init(trust: trust)"), "maybe"),
+        (
+            format!("{of_trust}\nlet a = Pins(trust: trust), b = Pins.init(trust: trust)"),
+            "none",
+        ),
+    ];
+    for (code, expected) in programs {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: A, didReceive challenge: B, \
+             completionHandler: @escaping (C, D?) -> Void) {{\n{code}\n}}\n}}\n\
+             typealias Named = URLCredential\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+    // Outside of a function it isn't seen what was asked before.
+    check(
+        "a.swift",
+        &[("let a = { URLCredential(trust: $0) }", "maybe")],
+    );
+}
+
+#[test]
 fn csharp() {
     // The function that is asked, by its body.
     for (body, expected) in [
@@ -974,6 +1105,23 @@ fn many_settings_take_no_long_time() {
             format!(
                 "fun f() {{ {} }}",
                 "a.hostnameVerifier({ a, b -> true }, { a, b -> true });".repeat(20_000)
+            ),
+        ),
+        (
+            "a.dart",
+            "f(onBadCertificate: (a) { if (b) return c; ".repeat(2_000) + &"});".repeat(2_000),
+        ),
+        (
+            "a.swift",
+            "func f() { ".repeat(2_000)
+                + &"URLCredential(trust: a) ".repeat(20_000)
+                + &"}".repeat(2_000),
+        ),
+        (
+            "a.swift",
+            format!(
+                "func f() {{ {} }}",
+                "if let a = b { URLCredential(trust: a) }\n".repeat(50_000)
             ),
         ),
         (

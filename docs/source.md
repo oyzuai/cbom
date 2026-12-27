@@ -231,3 +231,58 @@ them (`import … as`).
 
 For Android's key store, the mode is a call of its own, `setBlockModes("GCM")`. Which
 cipher it is for is said by the generator that is given the same settings.
+
+## How Dart and Swift source is read
+
+![Each file is split into words, and its classes, functions and values are noted. Tables say what the names of each library mean. Once all files are known, the imports say which library a name is from. What a client connects to is followed to how it begins: https is TLS, http is nothing, and what is not known here is reported](mobile-source.svg)
+
+The two write most things alike, so `src/crypto/mobile/` reads both and only keeps the
+libraries apart. Neither is parsed to the end. A file has to have its texts, comments and
+brackets in order; one that hasn't is reported as not read. What a name can be is followed
+inside of its file: variables, fields, parameters, defaults, and what a function gives
+back. A parameter that other files can fill is open, unless its name keeps it private.
+
+In Dart:
+
+- A name is only that of a package if the file can see it: by its own imports, with
+  `as`, `show` and `hide`, by the file it is a `part` of, or by what an imported file
+  passes on with `export`. `pubspec.yaml` says which folder `package:shop/…` is.
+- Constants with a text, such as `const digest = 'SHA-256'`, are known in all files.
+
+A type that gets another name (`typedef A = AES`, `typealias A = AES`) is still that type
+in the same file. When no code of that file uses the name, another file may: then the
+algorithm is told where the name is given, or, when it takes more to tell which it is, the
+file is read in part.
+
+In Swift:
+
+- CryptoKit, swift-crypto and CryptoSwift need the import, in the file or for the whole
+  module with `@_exported`. What C offers can come through a header that no Swift file
+  names, so CommonCrypto and the Security framework don't.
+- Something in the same module takes the place of a library's name.
+- The name of the caller begins with the module, as in the program. That is the folder in
+  `Sources`, or the one beside the Xcode project that has the project's name. A target that
+  is called something else has a caller without a module.
+
+A type alone, as in `let digest: SHA256`, is no use of it. A package or module whose name
+sounds like cryptography and that no table knows is reported, since its calls are not told.
+
+What a client of the web connects to says whether it uses TLS. `mobile/address.rs` follows
+the address to how it begins: `https:` is TLS at the line of the call, `http:` and files
+are nothing, and an address that isn't known here is reported as not read. This is for
+`URLSession`, Alamofire, web views and `AsyncImage` in Swift, and for `dart:io`, `http`,
+`dio`, web sockets and pictures in Dart. The type of what a method is called on isn't
+followed, so a common name such as `get` counts if the file has the import and the address
+or the name before it (`client.get`) fits. `Data(contentsOf:)` mostly reads files, and only
+an `https:` address that is seen is told there. For Moya, addresses are in types of the
+app, so it only gets the reason.
+
+Code that turns the check of certificates off is looked for in `mobile/checks.rs`. Dart
+asks a function of the program about each wrong certificate (`badCertificateCallback`),
+and the walk that Java and C# use says what it answers. Swift hands the server to the
+program: a function that takes it (`URLCredential(trust:)`) and never has the system look
+at it (`SecTrustEvaluate…`) lets everyone through. If it asks something else before, it is
+only said that it may.
+
+What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
+names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.

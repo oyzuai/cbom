@@ -23,6 +23,7 @@ mod java;
 mod knowledge;
 mod marks;
 mod material;
+mod mobile;
 pub(crate) use material::base64;
 mod native;
 mod node;
@@ -300,6 +301,10 @@ pub struct Cryptography {
     names_all: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
+    /// The same for Dart.
+    dart: mobile::DartLater,
+    /// The same for Swift.
+    swift: mobile::SwiftLater,
     /// The same for C#.
     dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
@@ -323,6 +328,8 @@ enum Kind {
     GoSource,
     Java,
     JavaSource,
+    DartSource,
+    SwiftSource,
     CsharpSource,
     /// All classes of an Android app, or a part of them.
     Android,
@@ -623,6 +630,15 @@ impl Detector for Cryptography {
                 }
                 // The digests of what `go.mod` names.
                 "go.sum" => return Ok(()),
+                "pubspec.yaml" => {
+                    mobile::pubspec(self, file);
+                    return Ok(());
+                }
+                "pubspec.lock" => return Ok(()),
+                "project.pbxproj" => {
+                    mobile::project(self, file.path);
+                    return Ok(());
+                }
                 name if [".csproj", ".props", ".targets"]
                     .iter()
                     .any(|end| name.ends_with(end))
@@ -637,6 +653,10 @@ impl Detector for Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".dart") => Kind::DartSource,
+            Kind::Other(_) if self.is_source && file.name().ends_with(".swift") => {
+                Kind::SwiftSource
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
             kind => kind,
         };
@@ -663,6 +683,8 @@ impl Detector for Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
+            Kind::DartSource => mobile::dart(self, file)?,
+            Kind::SwiftSource => mobile::swift(self, file)?,
             Kind::CsharpSource => dotnet::source(self, file)?,
             Kind::Android => java::read_dex(self, file)?,
             // An app of which only these are read is not read.
@@ -753,6 +775,7 @@ impl Detector for Cryptography {
         java::finish(self);
         native::finish(self);
         go::finish(self);
+        mobile::finish(self);
         dotnet::finish(self);
         node::finish(self);
         scripts::finish(self);
