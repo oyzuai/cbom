@@ -21,6 +21,7 @@ mod dotnet;
 mod go;
 mod java;
 mod knowledge;
+mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
@@ -933,6 +934,24 @@ const PACKAGES: &[&str] = &[
     "pnpm-lock.yaml",
 ];
 
+/// The licence of a project, or those of what is built into it, by the names that most
+/// tools give them.
+const LICENCES: &[&str] = &[
+    "copying",
+    "license",
+    "license.txt",
+    "notice",
+    "notice.txt",
+    "third-party-licenses",
+    "third-party-licenses.txt",
+    "third-party-notices",
+    "third-party-notices.txt",
+    "third_party_licenses.txt",
+    "third_party_notices.txt",
+    "thirdpartylicenses.txt",
+    "thirdpartynotices.txt",
+];
+
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
@@ -940,11 +959,6 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "manifest.mf",
         "pom.xml",
         "pom.properties",
-        "license",
-        "license.txt",
-        "notice",
-        "notice.txt",
-        "copying",
         "authors",
         "dependencies",
         "changelog",
@@ -957,6 +971,7 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
         || name.ends_with(".md.gotmpl")
