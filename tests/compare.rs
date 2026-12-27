@@ -213,3 +213,26 @@ fn foreign_bills_match_only_names_and_show_unmatched_assets() {
         ]
     );
 }
+
+#[test]
+fn a_file_that_is_read_less_this_time_has_lost_nothing() {
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("less-{}", std::process::id()));
+    let bills = ["AES128-SHA", "$mine"].map(|ciphers| {
+        let folder = folder.join(ciphers.trim_start_matches('$'));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("nginx.conf");
+        let text = format!("ssl_protocols TLSv1.2;\nssl_ciphers {ciphers};\n");
+        fs::write(&file, text).unwrap();
+        let name = format!("less-{}", ciphers.len());
+        write(&name, &run(&["scan", file.to_str().unwrap()]))
+    });
+    let report = json_of(&run(&["diff", &bills[0], &bills[1], "--format", "json"]));
+    let states = states(&report);
+    assert!(states.contains(&("AES-CBC-128", "not-read")), "{states:?}");
+    assert!(
+        !states.iter().any(|(_, state)| *state == "gone"),
+        "{states:?}"
+    );
+    fs::remove_dir_all(folder).unwrap();
+}

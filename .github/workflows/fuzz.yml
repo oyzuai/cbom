@@ -16,16 +16,26 @@ on:
         description: How long for each target
         type: number
         default: 20
+      # `.github/checks/fuzz_find.py` fills these in.
+      certificate:
+        description: Only to repeat what a pull request found, who may read it
+        type: string
+      pull:
+        description: Only to repeat what a pull request found, its number
+        type: string
+      commit:
+        description: Only to repeat what a pull request found, the commit it was tested as
+        type: string
 
 permissions: {}
 
-# The next night goes on from what this one learned.
-concurrency: fuzzing
+# The next night goes on from what this one learned. Repeating a find has no part in that.
+concurrency: fuzzing${{ inputs.certificate && github.run_id }}
 
 jobs:
   targets:
     # What a run on another branch found would be shown with its pull request, to everyone.
-    if: github.event.repository.private != true && github.ref == 'refs/heads/main'
+    if: github.event.repository.private != true && github.ref == 'refs/heads/main' && !inputs.certificate
     name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -134,7 +144,7 @@ jobs:
 
   report:
     needs: fuzz
-    if: always() && github.event.repository.private != true && github.ref == 'refs/heads/main'
+    if: always() && github.event.repository.private != true && github.ref == 'refs/heads/main' && !inputs.certificate
     name: Report
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -152,3 +162,54 @@ jobs:
             echo "Fuzzing has something open. Maintainers find it under Security."
             exit 1
           fi
+
+  # Which files the fuzzer tries depends on the machine, so what the checks of a pull request
+  # found can be missing everywhere else. This does the same once more, and its log has what
+  # it found for the one who asked. For everyone else it looks the same with and without.
+  repeat:
+    if: github.event.repository.private != true && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && inputs.certificate
+    name: Repeat for one reader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      PULL: ${{ inputs.pull }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - if: runner.debug == '1'
+        run: |
+          echo "Not with debug logging: that shows everyone what was found." >&2
+          exit 1
+      # Code from a fork doesn't run here. It doesn't run on main either, where it could
+      # leave something in a cache for the next one.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$PULL" =~ ^[1-9][0-9]{0,8}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [ "$(gh api "repos/$GH_REPO/pulls/$PULL" --jq .head.repo.full_name)" = "$GH_REPO" ]
+          head=$(gh api "repos/$GH_REPO/git/commits/$COMMIT" --jq '.parents[1].sha')
+          gh api --paginate "repos/$GH_REPO/pulls/$PULL/commits?per_page=100" --jq '.[].sha' | grep -qxF "$head"
+          echo "HEAD_SHA=$head" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      # A commit that only says it's this merge could have anything in it.
+      - run: |
+          base=$(git rev-parse "$COMMIT^1")
+          git merge-base --is-ancestor "$base" origin/main
+          [ "$(git merge-tree --write-tree "$base" "$HEAD_SHA")" = "$(git rev-parse "$COMMIT^{tree}")" ]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ours
+          persist-credentials: false
+      - run: |
+          ours/.github/checks/tools.sh "$RUNNER_TEMP/tools" cargo-fuzz
+          PATH="$RUNNER_TEMP/tools:$PATH" fuzz/run.py build
+      - env:
+          CERTIFICATE: ${{ inputs.certificate }}
+        run: python3 -B ours/.github/checks/fuzz_find.py answer

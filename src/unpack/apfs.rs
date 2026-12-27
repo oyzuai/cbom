@@ -536,14 +536,14 @@ enum Value {
 }
 
 /// Files of some size, by where each piece starts in them.
-type Extents = HashMap<u64, BTreeMap<u64, (u64, u64)>>;
+type Extents = BTreeMap<u64, BTreeMap<u64, (u64, u64)>>;
 
 struct Volume<'a, 'b> {
     container: &'b Container<'a>,
     extents: Extents,
-    files: HashMap<u64, File>,
+    files: BTreeMap<u64, File>,
     /// By the number of whose they are.
-    attributes: HashMap<u64, Vec<(String, Value)>>,
+    attributes: BTreeMap<u64, Vec<(String, Value)>>,
 }
 
 /// What only says again what other entries do, or counts them.
@@ -573,7 +573,7 @@ impl Others {
         for (_, _, number) in names {
             *files_named.entry(*number).or_default() += 1;
         }
-        let mut links = HashMap::new();
+        let mut links = BTreeMap::new();
         let mut known_names = HashSet::new();
         for (number, file, folder, name) in &self.links {
             let is_new = known_names.insert((file, folder, name));
@@ -655,11 +655,11 @@ fn volume(
     let has_sums = u64_at(about, 56) & 0b1001 != 0;
     let mut volume = Volume {
         container,
-        extents: HashMap::new(),
-        files: HashMap::new(),
-        attributes: HashMap::new(),
+        extents: BTreeMap::new(),
+        files: BTreeMap::new(),
+        attributes: BTreeMap::new(),
     };
-    let mut folders: HashMap<u64, (u64, String)> = HashMap::new();
+    let mut folders: BTreeMap<u64, (u64, String)> = BTreeMap::new();
     let mut names = Vec::new();
     // Names that are there once more: of what, and in which folder if that is said.
     let mut again: Vec<(u64, Option<u64>, String)> = Vec::new();
@@ -912,7 +912,7 @@ fn size(entry: &[u8]) -> io::Result<u64> {
 }
 
 fn path(
-    folders: &HashMap<u64, (u64, String)>,
+    folders: &BTreeMap<u64, (u64, String)>,
     mut folder: u64,
     name: &str,
     out: &mut dyn Out,

@@ -1,0 +1,184 @@
+use oyzu_cbom::{
+    crypto::Cryptography,
+    walk::{self, Limits},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+#[test]
+fn layer_answers_match_the_serial_walker() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    for name in ["image.tar.zst", "image-layers.tar.zst"] {
+        let path = corpus.join(name);
+        let limits = Limits::default();
+        let mut serial = Cryptography::new([]).tracking_paths();
+        let old = walk::artifact(&path, name, &mut [&mut serial], limits);
+        assert!(old["images"]
+            .as_array()
+            .is_some_and(|images| !images.is_empty()));
+
+        let mut layers = Cryptography::new([]).tracking_paths();
+        let new = walk::artifact_layers(&path, name, &mut layers, limits);
+        assert_eq!(
+            serde_json::to_vec(&old).unwrap(),
+            serde_json::to_vec(&new).unwrap(),
+            "{name}"
+        );
+        let read = serial.read_paths();
+        assert!(read.as_array().is_some_and(|paths| !paths.is_empty()));
+        assert_eq!(read, layers.read_paths(), "{name}");
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "cbom-kept-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scan(path: &Path, folder: Option<&Path>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+    command.arg("scan").arg(path);
+    if let Some(folder) = folder {
+        command.arg("--kept").arg(folder);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn without_reuse(bytes: &[u8]) -> serde_json::Value {
+    let mut report: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    if let Some(properties) = report
+        .get_mut("properties")
+        .and_then(|one| one.as_array_mut())
+    {
+        properties.retain(|one| {
+            !matches!(
+                one["name"].as_str(),
+                Some("oyzu-cbom:kept-layers" | "oyzu-cbom:kept-ownership")
+            )
+        });
+        if properties.is_empty() {
+            report.as_object_mut().unwrap().remove("properties");
+        }
+    }
+    report
+}
+
+#[test]
+fn kept_layers_preserve_the_report_when_entries_are_damaged_or_misplaced() {
+    let scratch = Scratch::new();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    for name in ["image.tar.zst", "image-layers.tar.zst"] {
+        let path = corpus.join(name);
+        let folder = scratch.0.join(name);
+        let old = scan(&path, None).stdout;
+        assert_eq!(scan(&path, Some(&folder)).stdout, old, "{name}");
+        let warm = scan(&path, Some(&folder));
+        let properties: serde_json::Value = serde_json::from_slice(&warm.stdout).unwrap();
+        assert!(
+            properties["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|one| { one["name"] == "oyzu-cbom:kept-layers" && one["value"] != "0" }),
+            "{name}"
+        );
+        assert!(String::from_utf8_lossy(&warm.stderr).contains("layers from --kept"));
+        let expected = serde_json::to_vec(&without_reuse(&old)).unwrap();
+        let compare = |out: Output| {
+            assert_eq!(
+                serde_json::to_vec(&without_reuse(&out.stdout)).unwrap(),
+                expected,
+                "{name}"
+            );
+        };
+        compare(warm);
+
+        let mut entries: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        assert!(entries.len() >= 2, "{name}");
+        let first = fs::read(&entries[0]).unwrap();
+        let second = fs::read(&entries[1]).unwrap();
+        fs::write(&entries[0], &first[..first.len() / 2]).unwrap();
+        compare(scan(&path, Some(&folder)));
+        let mut flipped = first.clone();
+        let last = flipped.last_mut().unwrap();
+        *last ^= 1;
+        fs::write(&entries[0], flipped).unwrap();
+        compare(scan(&path, Some(&folder)));
+        fs::write(&entries[0], &second).unwrap();
+        fs::write(&entries[1], &first).unwrap();
+        compare(scan(&path, Some(&folder)));
+        fs::remove_file(&entries[1]).unwrap();
+        fs::write(&entries[0], &second).unwrap();
+        compare(scan(&path, Some(&folder)));
+    }
+}
+
+#[test]
+fn a_shared_layer_uses_the_current_images_locations() {
+    let scratch = Scratch::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/image.tar.zst");
+    let first = scratch.0.join("image-a.tar.zst");
+    let second = scratch.0.join("image-b.tar.zst");
+    fs::copy(&fixture, &first).unwrap();
+    fs::copy(&fixture, &second).unwrap();
+    let folder = scratch.0.join("kept");
+    scan(&first, Some(&folder));
+    let kept = scan(&second, Some(&folder));
+    assert!(String::from_utf8_lossy(&kept.stderr).contains("layers from --kept"));
+    assert_eq!(
+        serde_json::to_vec(&without_reuse(&kept.stdout)).unwrap(),
+        serde_json::to_vec(&without_reuse(&scan(&second, None).stdout)).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_writable_by_other_users_is_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/image.tar.zst");
+    let folder = scratch.0.join("shared");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o770)).unwrap();
+    let old = scan(&path, None);
+    let kept = scan(&path, Some(&folder));
+    assert_eq!(old.stdout, kept.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&kept.stderr)
+            .matches("ignoring --kept")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+}
