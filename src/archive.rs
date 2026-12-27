@@ -10,7 +10,7 @@ use std::{
 
 pub const BLOCK: usize = 512;
 pub const AR: &[u8] = b"!<arch>\n";
-pub(crate) const CRX: &[u8] = b"Cr24";
+const CRX: &[u8] = b"Cr24";
 /// Names and attributes are kept in memory. Real ones are far smaller.
 const MAX_ATTRIBUTES: u64 = 1 << 20;
 

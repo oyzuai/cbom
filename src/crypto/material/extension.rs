@@ -1,8 +1,8 @@
 //! Signing metadata in Chrome, Firefox and VS Code extension packages.
 
 use super::{
-    certificate, hash, known_key, named, oid, place, plain, public_key, signature, Algorithm,
-    Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
+    hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
+    Certificate, Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
 };
 use crate::{archive, archive::Crx, Budget};
 
@@ -13,7 +13,7 @@ pub(in crate::crypto) enum Format {
 }
 
 pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
-    if file.bytes.starts_with(archive::CRX) {
+    if archive::crx(file.bytes).is_some() {
         return Some(Format::Crx);
     }
     let name = file.name().to_ascii_lowercase();
@@ -99,7 +99,29 @@ fn crx_proof(
     let scheme = named(scheme)?.with(if rsa { None } else { key.parameter });
     signed(into, file, scheme, symbol);
     signed(into, file, hash(digest)?, symbol);
+    if !crx_signature_size(key, signature, rsa) {
+        into.missed(file.path, "has a CRX signature of an unexpected size");
+    }
     Some(())
+}
+
+fn crx_signature_size(key: Algorithm, signature: &[u8], rsa: bool) -> bool {
+    let size = key.parameter.and_then(|name| {
+        let bits = if rsa { name } else { name.strip_prefix("P-")? };
+        bits.parse::<usize>().ok().map(|bits| bits.div_ceil(8))
+    });
+    let Some(size) = size else {
+        return false;
+    };
+    if rsa {
+        return signature.len() == size;
+    }
+    one(signature, SEQUENCE).is_some_and(|mut pair| {
+        let fits = |number: &[u8]| !number.is_empty() && number.len() <= size + 1;
+        pair.of(INTEGER).is_some_and(fits)
+            && pair.of(INTEGER).is_some_and(fits)
+            && pair.0.is_empty()
+    })
 }
 
 /// The protobuf fields of CrxFileHeader, AsymmetricKeyProof and SignedData.
@@ -233,6 +255,7 @@ fn one(bytes: &[u8], tag: u8) -> Option<Der<'_>> {
 }
 
 fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
+    message(into, file, file.bytes);
     let der = plain(file.budget, file.bytes)?;
     let mut outer = one(&der, SEQUENCE)?;
     if outer.of(OID)? != SIGNED_DATA {
@@ -257,7 +280,7 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
         while !certificates.0.is_empty() {
             let item = certificates.item()?;
             file.budget.spend(item.whole.len())?;
-            if item.tag != SEQUENCE || !certificate(into, file, item.whole) {
+            if item.tag != SEQUENCE || Certificate::read(item.whole).is_none() {
                 into.missed(
                     file.path,
                     "has a PKCS #7 certificate that could not be read",

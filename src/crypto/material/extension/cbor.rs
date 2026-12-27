@@ -100,14 +100,15 @@ pub(super) fn cose(into: &mut Cryptography, file: &File) -> Option<()> {
             return None;
         }
         let algorithm = headers(into, file, &mut cose, false)?;
-        if cose.string()?.is_empty() {
+        let signature = cose.string()?;
+        if signature.is_empty() {
             return None;
         }
-        let (scheme, curve, digest) = match algorithm {
-            Some(-7) => ("ECDSA", Some("P-256"), "SHA256"),
-            Some(-35) => ("ECDSA", Some("P-384"), "SHA384"),
-            Some(-36) => ("ECDSA", Some("P-521"), "SHA512"),
-            Some(-37) => ("RSASSA-PSS", None, "SHA256"),
+        let (scheme, curve, digest, size) = match algorithm {
+            Some(-7) => ("ECDSA", Some("P-256"), "SHA256", Some(64)),
+            Some(-35) => ("ECDSA", Some("P-384"), "SHA384", Some(96)),
+            Some(-36) => ("ECDSA", Some("P-521"), "SHA512", Some(132)),
+            Some(-37) => ("RSASSA-PSS", None, "SHA256", None),
             _ => {
                 into.missed(
                     file.path,
@@ -118,6 +119,12 @@ pub(super) fn cose(into: &mut Cryptography, file: &File) -> Option<()> {
         };
         signed(into, file, named(scheme)?.with(curve), "COSE signature");
         signed(into, file, hash(digest)?, "COSE signature");
+        if size != Some(signature.len()) {
+            into.missed(
+                file.path,
+                "has a COSE signature whose size could not be checked",
+            );
+        }
     }
     cose.bytes.is_empty().then_some(())
 }

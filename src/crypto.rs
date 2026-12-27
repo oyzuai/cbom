@@ -644,11 +644,6 @@ impl Detector for Cryptography {
                 _ => {}
             }
         }
-        if let Some(signature) = material::extension::format(file) {
-            material::extension::read(self, file, signature)?;
-            self.read += 1;
-            return Ok(());
-        }
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
@@ -661,7 +656,17 @@ impl Detector for Cryptography {
         if is_text {
             self.text(file.path);
         }
+        let extension = material::extension::format(file)
+            .map(|signature| material::extension::read(self, file, signature));
+        if extension.is_some() {
+            file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+        }
         let marks = material::embedded(self, file, is_text);
+        if let Some(read) = extension {
+            read?;
+            self.read += 1;
+            return Ok(());
+        }
         match kind {
             Kind::Go => {
                 if let Err(why) = go::read(self, file) {

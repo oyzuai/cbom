@@ -31,6 +31,7 @@ ZIP reader.
 The cryptography reader lists the public keys and signing algorithms declared
 in CRX headers. It also reads signer algorithms and certificates in Firefox's
 `META-INF` PKCS #7 and COSE signatures and in VS Code's `.signature.p7s` files.
+PKCS #7 signatures use the same certificate and key reader as other signed files.
 These findings describe the signing metadata carried with the package.
 
 Disks, file systems and Flatpak apps are read here and there instead of from one end
