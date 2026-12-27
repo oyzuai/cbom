@@ -13,7 +13,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.20"],
-      "sources": ["https://github.com/golang/go/blob/go1.20/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -29,7 +29,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"],
-      "sources": ["https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -45,7 +45,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.20.7"],
-      "sources": ["https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -61,7 +61,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.20.8", "1.20.9", "1.20.10", "1.20.11", "1.20.12"],
-      "sources": ["https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -77,7 +77,7 @@
         "src/crypto/tls/notboring.go": "edccb44d87a5535fd64fe7e556187bc28b9e3faf"
       },
       "versions": ["1.20.13"],
-      "sources": ["https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -93,7 +93,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.20.14"],
-      "sources": ["https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -109,7 +109,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.21.0"],
-      "sources": ["https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -125,7 +125,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5"],
-      "sources": ["https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -141,7 +141,7 @@
         "src/crypto/tls/notboring.go": "edccb44d87a5535fd64fe7e556187bc28b9e3faf"
       },
       "versions": ["1.21.6"],
-      "sources": ["https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -157,7 +157,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11", "1.21.12", "1.21.13"],
-      "sources": ["https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -173,7 +173,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.22.0", "1.22.1", "1.22.2", "1.22.3", "1.22.4"],
-      "sources": ["https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -189,7 +189,7 @@
         "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
       },
       "versions": ["1.22.5", "1.22.6", "1.22.7", "1.22.8", "1.22.9", "1.22.10", "1.22.11", "1.22.12"],
-      "sources": ["https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.2", "TLS 1.3"],
       "groups": ["X25519", "P-256", "P-384", "P-521"]
     },
@@ -206,7 +206,7 @@
         "src/crypto/tls/notboring.go": "bdbc32e05b35ddee82b0414a200e1ef50c394a91"
       },
       "versions": ["1.23.0", "1.23.1", "1.23.2", "1.23.3", "1.23.4", "1.23.5", "1.23.6", "1.23.7", "1.23.8", "1.23.9", "1.23.10", "1.23.11", "1.23.12"],
-      "sources": ["https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/notboring.go"],
+      "sources": ["https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.2", "TLS 1.3"],
       "groups": ["X25519Kyber768Draft00", "X25519", "P-256", "P-384", "P-521"],
       "tls13-only": ["X25519Kyber768Draft00"],
