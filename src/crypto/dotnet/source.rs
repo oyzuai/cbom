@@ -1718,14 +1718,23 @@ impl Locals {
     }
 
     fn restore(&mut self, mark: usize) {
-        while self.undo.len() > mark {
-            let (name, old) = self.undo.pop().expect("a declaration");
+        self.restore_range(mark, self.undo.len());
+    }
+
+    fn restore_range(&mut self, start: usize, end: usize) {
+        for (name, old) in self.undo.drain(start..end).rev() {
             match old {
                 Some(value) => self.values.insert(name, value),
                 None => self.values.remove(&name),
             };
         }
     }
+}
+
+struct Scope {
+    end: usize,
+    mark: usize,
+    label_end: Option<usize>,
 }
 
 /// Goes through some code in the order that it runs.
@@ -1917,7 +1926,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn statements(&mut self) {
         let mark = self.locals.mark();
-        let mut scopes = Vec::<(usize, usize)>::new();
+        let mut scopes = Vec::<Scope>::new();
         let mut pending = None::<(usize, usize)>;
         while self.at < self.end {
             let before = self.at;
@@ -1925,20 +1934,42 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 self.at = self.end;
                 break;
             }
-            while scopes.last().is_some_and(|&(end, _)| end <= self.at) {
-                let (_, mark) = scopes.pop().expect("an open scope");
-                self.locals.restore(mark);
+            while scopes.last().is_some_and(|scope| scope.end <= self.at) {
+                let scope = scopes.pop().expect("an open scope");
+                if let Some(end) = scope.label_end {
+                    self.locals.restore_range(scope.mark, end);
+                } else {
+                    self.locals.restore(scope.mark);
+                }
             }
             if let Some((start, end)) = pending.filter(|&(start, _)| start <= self.at) {
                 pending = None;
                 if start < end && self.at < end {
-                    scopes.push((end, self.locals.mark()));
+                    scopes.push(Scope {
+                        end,
+                        mark: self.locals.mark(),
+                        label_end: None,
+                    });
                 }
             }
-            let limit = scopes.last().map_or(self.end, |&(end, _)| end);
+            let limit = scopes.last().map_or(self.end, |scope| scope.end);
             if let Some((start, end)) = self.statement_scope(limit) {
                 if start == self.at {
-                    scopes.push((end, self.locals.mark()));
+                    let mark = self.locals.mark();
+                    if self.is_word(CASE) {
+                        self.statement();
+                        scopes.push(Scope {
+                            end,
+                            mark,
+                            label_end: Some(self.locals.mark()),
+                        });
+                        continue;
+                    }
+                    scopes.push(Scope {
+                        end,
+                        mark,
+                        label_end: None,
+                    });
                 } else {
                     pending = Some((start, end));
                 }
@@ -1957,9 +1988,6 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let (start, end) = match self.what() {
             What::Sign(b'{') => (self.at, self.close() + 1),
             What::Name(CASE) => (self.at, self.section_end(head, limit)),
-            What::Name(DEFAULT) if self.ahead(1) == What::Sign(b':') => {
-                (self.at, self.section_end(head + 1, limit))
-            }
             What::Name(FOR | FOREACH | USING | WHILE | FIXED | LOCK)
                 if self.code.is(head, b'(') =>
             {
@@ -2095,6 +2123,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             What::Name(CASE) => {
                 self.at += 1;
                 self.pattern();
+                if self.is_word(WHEN) {
+                    self.at += 1;
+                    self.expression(None);
+                }
             }
             What::Name(GOTO) => self.at += 2,
             What::Name(DEFAULT) if self.ahead(1) == What::Sign(b':') => self.at += 2,
