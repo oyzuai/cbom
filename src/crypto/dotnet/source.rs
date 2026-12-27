@@ -469,6 +469,7 @@ impl<'a> Follower<'a> {
     fn libraries(&self, into: &mut Cryptography) {
         for (file, source) in self.files.iter().enumerate() {
             self.budget.begin(source.unit.size());
+            self.is_deep.set(false);
             for using in &self.usings[file] {
                 if self.budget.spend(4).is_none() {
                     break;
@@ -501,6 +502,9 @@ impl<'a> Follower<'a> {
             if self.budget.is_spent() {
                 into.missed(&source.path, SPENT);
             }
+            if self.is_deep.get() {
+                into.missed(&source.path, "has import names that are too long to read");
+            }
         }
     }
 
@@ -510,6 +514,7 @@ impl<'a> Follower<'a> {
             let part = self.words.text(*word);
             self.budget.spend(4 + part.len())?;
             if name.len() + part.len() >= 1 << 10 {
+                self.is_deep.set(true);
                 return None;
             }
             if !name.is_empty() {
@@ -532,6 +537,7 @@ impl<'a> Follower<'a> {
         while node != ROOT {
             self.budget.spend(4)?;
             if path.len() == MAX_LINE {
+                self.is_deep.set(true);
                 return None;
             }
             let place = &self.places[node as usize];
