@@ -48,3 +48,28 @@ function local(value, count) {
 }
 local("a", 10_000);
 """})
+
+JAVA = """\
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+class Derive {
+    private static final int COUNT = 10_000;
+
+    void keys(char[] word, byte[] material, int configured) throws Exception {
+        SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        factory.generateSecret(new PBEKeySpec(word, material, COUNT, 256));
+        factory.generateSecret(new PBEKeySpec(word, material, 1 << 16));
+        factory.generateSecret(new PBEKeySpec(word, material, configured));
+    }
+}
+"""
+JAVA_CLEAN = """\
+class Derive {
+    static int rounds(int value) {
+        return value;
+    }
+}
+"""
+archive("stretch-java-source", {"Derive.java": JAVA})
+archive("stretch-java-clean-source", {"Derive.java": JAVA_CLEAN})

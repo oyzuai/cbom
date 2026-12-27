@@ -137,3 +137,35 @@ fn node_reads_options_and_keeps_runtime_values_open() {
     assert_eq!(clean["detectors"][0]["state"], "covered");
     assert_eq!(clean["findings"]["cryptography"], json!([]));
 }
+
+#[test]
+fn java_reads_iterations_at_the_secret_factory_use() {
+    let name = "stretch-java-source.zip";
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/stretch-java-source.zip"),
+        name,
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let settings: Vec<_> = occurrences(&answer, "PBKDF2")
+        .iter()
+        .filter_map(|place| place.get("password_stretching"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        settings,
+        [
+            json!({"iterations": 10000}),
+            json!({"iterations": 65536}),
+            json!({"iterations": "chosen when it runs"}),
+        ]
+    );
+    let clean = walk::bytes(
+        include_bytes!("corpus/built/stretch-java-clean-source.zip"),
+        "stretch-java-clean-source.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    assert_eq!(clean["detectors"][0]["state"], "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}

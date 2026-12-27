@@ -6,6 +6,10 @@
       {"name": "scrypt", "kind": "password"},
       {"name": "Argon2", "kind": "password"}
     ],
+    "stretch-java-source": [
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "evidence": "source"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3466,6 +3470,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-java-source.zip",
+      "stack": "Java",
+      "shape": "Source with PBKDF2 key specifications",
+      "planted": ["stretch-java-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-java-clean-source.zip",
+      "stack": "Java",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-node.zip",
       "stack": "Node.js",

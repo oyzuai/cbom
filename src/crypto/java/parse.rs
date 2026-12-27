@@ -1982,17 +1982,20 @@ impl<'a> Parser<'a, '_> {
     /// Values with signs between them. Only what is added matters here.
     fn sum(&mut self) -> Result<Id> {
         let mut all = vec![self.unary()?];
+        let mut shift = None;
         // It says yes or no, or is a number that isn't told.
         let mut is_other = false;
         loop {
             match self.what() {
                 What::Sign(b'+') => {
                     self.next()?;
+                    is_other |= shift.is_some();
                     all.push(self.unary()?);
                 }
                 What::Sign(sign @ (b'*' | b'/' | b'%')) => {
                     self.next()?;
                     let by = self.unary()?;
+                    is_other |= shift.is_some();
                     let last = all.last_mut().ok_or(NOT_JAVA)?;
                     let node = match (self.unit.node(*last), self.unit.node(by)) {
                         (Node::Number(one), Node::Number(other)) if sign == b'*' => {
@@ -2002,6 +2005,28 @@ impl<'a> Parser<'a, '_> {
                     };
                     self.unit.nodes.push(node);
                     *last = self.unit.nodes.len() as Id - 1;
+                }
+                What::Sign(b'<')
+                    if self
+                        .tokens
+                        .get(self.at + 1)
+                        .is_some_and(|token| token.what == What::Sign(b'<')) =>
+                {
+                    self.next()?;
+                    self.next()?;
+                    let right = self.unary()?;
+                    if let [left] = all[..] {
+                        is_other |= shift.is_some();
+                        shift = match (self.unit.node(left), self.unit.node(right)) {
+                            (Node::Number(left), Node::Number(right)) => {
+                                Some(left.wrapping_shl(right as u32))
+                            }
+                            _ => None,
+                        };
+                        is_other |= shift.is_none();
+                    } else {
+                        is_other = true;
+                    }
                 }
                 What::Sign(b'-' | b'&' | b'|' | b'^' | b'<' | b'>' | LOGIC | COMPARES) => {
                     is_other = true;
@@ -2026,6 +2051,9 @@ impl<'a> Parser<'a, '_> {
         }
         if is_other {
             return Ok(self.node(Node::Unknown));
+        }
+        if let Some(shifted) = shift {
+            return Ok(self.node(Node::Number(shifted)));
         }
         if let [one] = all[..] {
             return Ok(one);

@@ -107,7 +107,10 @@ it is, and has a reader for each:
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
   Algorithms that a class does itself are told by the numbers in its code
-  (`java/numbers.rs`), with the same list as for programs. HKDF and its like have no
+  (`java/numbers.rs`), with the same list as for programs. At a PBKDF2
+  factory's `generateSecret` call, a `PBEKeySpec` built in the same method
+  supplies the iteration count. The factory type and its algorithm must resolve.
+  A spec from elsewhere gives an open iteration count. HKDF and its like have no
   such numbers. A class that takes a hash or HMAC of Java is known as one by what it or
   a method of it is called (`crypto/derivations.rs`), so not when names were shortened.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
