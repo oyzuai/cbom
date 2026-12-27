@@ -198,7 +198,8 @@ impl<'s, 'a> Syntax<'s, 'a> {
             // The Go spec gives an unparenthesized literal with a type name
             // the same opening brace as the statement's block.
             let literal = matches!(self.name(at), Some("map" | "struct" | "interface" | "func"))
-                || self.source.is(at, b'[') && (at == start || !self.ends_operand(at - 1));
+                || self.source.is(at, b'[')
+                    && (at == start || self.line_break(at) || !self.ends_operand(at - 1));
             if literal {
                 if let Some(end) = self.type_end(at, work)? {
                     at = if self.source.is(end, b'{') {
