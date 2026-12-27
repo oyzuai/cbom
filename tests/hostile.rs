@@ -108,6 +108,24 @@ fn packages_that_a_project_needs_are_no_settings() {
 }
 
 #[test]
+fn a_one_turns_a_setting_on() {
+    for (text, found) in [
+        ("use_ssl_authentication=1\nx=1\n", &["TLS"][..]),
+        ("smtp_tls=1\n", &["TLS"]),
+        ("use_ssl_authentication=0\n", &[]),
+        ("disable_ssl=1\n", &[]),
+        ("ssl_session_timeout=1\n", &[]),
+    ] {
+        setting_result("app.cfg", text, found, &[]);
+    }
+    let answer = scan("app.cfg", b"use_md5_authentication=1\n", Limits::default());
+    assert!(
+        unread(&answer).contains("use_md5_authentication"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn credential_settings_keep_algorithm_names_without_reporting_values() {
     let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
     for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {

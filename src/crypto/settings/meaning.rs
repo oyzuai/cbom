@@ -764,7 +764,7 @@ impl Reader<'_, '_> {
         } else {
             return match switch(value) {
                 Some(on) => self.switched(one, on),
-                None => false,
+                None => value == "1" && is_switch(low) && self.switched(one, true),
             };
         }
         true
@@ -1113,6 +1113,9 @@ impl Reader<'_, '_> {
             return;
         }
         if is_number(value) {
+            if value == "1" && is_switch(low) && one.is_crypto() {
+                self.missed(shown, line, UNKNOWN);
+            }
             return;
         }
         if is_open(value) {
@@ -1553,6 +1556,13 @@ pub(super) fn switch(value: &str) -> Option<bool> {
         "false" | "off" | "no" | "disabled" | "disable" | "none" | "never" => false,
         _ => return None,
     })
+}
+
+/// Whether a name is that of something to turn on, where `1` is no amount.
+fn is_switch(low: &str) -> bool {
+    let starts = ["use", "enable", "require", "force"];
+    let ends = ["tls", "ssl", "https", "enabled", "enable", "required"];
+    starts.iter().any(|start| low.starts_with(start)) || ends.iter().any(|end| low.ends_with(end))
 }
 
 /// A setting whose text is not looked through, by its name.
