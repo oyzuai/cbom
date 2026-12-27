@@ -33,7 +33,7 @@ pub(super) enum Origin {
     Banner,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Claim {
     kind: Kind,
     package: String,
@@ -256,6 +256,10 @@ fn known(kind: Kind, package: &str) -> bool {
             "Portable.BouncyCastle",
             "BouncyCastle",
             "Sodium.Core",
+            "System.Security.Cryptography",
+            "System.Security.Cryptography.Algorithms",
+            "System.Security.Cryptography.Cng",
+            "System.Security.Cryptography.OpenSsl",
         ]
         .iter()
         .any(|known| package.eq_ignore_ascii_case(known)),
@@ -420,9 +424,9 @@ impl Inventory {
             used.entry(claim).or_default();
         }
         let report = used
-            .into_iter()
-            .map(|(claim, assets)| (claim.clone(), assets))
-            .chain(inferred)
+            .iter()
+            .map(|(claim, assets)| (*claim, assets))
+            .chain(inferred.iter())
             .map(|(claim, assets)| {
                 json!({
                     "component": claim.component(!assets.is_empty()),
@@ -433,22 +437,15 @@ impl Inventory {
         (report, unread)
     }
 
-    fn at<'a>(&'a self, place: &Occurrence, work: &Budget) -> Option<Option<&'a Claim>> {
+    fn at(&self, place: &Occurrence, work: &Budget) -> Option<Option<&Claim>> {
         let npm = npm_symbol(place);
         let mut scope = place.location.as_str();
         loop {
             work.spend(scope.len() + 1)?;
             if let Some(npm) = npm {
                 let installed = format!("{scope}/node_modules/{npm}");
-                if let Some(claims) = self.by_scope.get(&installed) {
-                    let mut packages = claims.iter().filter(|claim| {
-                        claim.kind == Kind::Npm
-                            && claim.package == npm
-                            && claim.origin == Origin::Package
-                    });
-                    if let Some(first) = packages.next().filter(|_| packages.next().is_none()) {
-                        return Some(Some(first));
-                    }
+                if let Some(package) = self.installed(&installed, Kind::Npm, npm, work)? {
+                    return Some(Some(package));
                 }
             }
             let mut calls = Vec::new();
@@ -473,13 +470,51 @@ impl Inventory {
                 let matches = if calls.is_empty() { owners } else { calls };
                 // An occurrence that names only a namespace cannot choose between
                 // packages or versions that use it in the same scope.
-                return Some((matches.len() == 1).then(|| matches[0]));
+                let Some(claim) = matches.first().filter(|_| matches.len() == 1).copied() else {
+                    return Some(None);
+                };
+                if claim.origin == Origin::Assembly {
+                    if let Some((archive, _)) = scope.rsplit_once(".nupkg!/") {
+                        let package_scope = &scope[..archive.len() + ".nupkg!".len()];
+                        if let Some(package) =
+                            self.installed(package_scope, Kind::Nuget, &claim.package, work)?
+                        {
+                            return Some(Some(package));
+                        }
+                    }
+                }
+                return Some(Some(claim));
             }
             match scope.rsplit_once('/') {
                 Some((parent, _)) => scope = parent,
                 None => return Some(None),
             }
         }
+    }
+
+    fn installed(
+        &self,
+        scope: &str,
+        kind: Kind,
+        name: &str,
+        work: &Budget,
+    ) -> Option<Option<&Claim>> {
+        let mut found = None;
+        for claim in self.by_scope.get(scope).into_iter().flatten() {
+            work.spend(name.len() + claim.package.len() + 1)?;
+            if claim.origin != Origin::Package || claim.kind != kind {
+                continue;
+            }
+            let matches = if kind == Kind::Nuget {
+                claim.package.eq_ignore_ascii_case(name)
+            } else {
+                claim.package == name
+            };
+            if matches && found.replace(claim).is_some() {
+                return Some(None);
+            }
+        }
+        Some(found)
     }
 }
 

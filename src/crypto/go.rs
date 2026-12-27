@@ -726,6 +726,7 @@ mod tests {
                 release: Release::read(&format!("go1.{minor}")),
                 module: None,
                 debug: debug.to_owned(),
+                modules: String::new(),
             };
             build.groups().len()
         };
