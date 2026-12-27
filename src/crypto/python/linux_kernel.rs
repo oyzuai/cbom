@@ -1,6 +1,6 @@
 //! The addresses given to sockets whose family is AF_ALG.
 
-use super::{Asker, Evidence, Node, Term};
+use super::{Arg, Asker, Evidence, Node, Term};
 use crate::crypto::{linux_kernel as kernel, name, MORE_PLACES};
 
 impl Asker<'_, '_> {
@@ -8,7 +8,7 @@ impl Asker<'_, '_> {
         if !matches!(path, "socket.socket" | "socket.socket().bind") {
             return false;
         }
-        let Some(families) = self.arg(from, (0, "family")) else {
+        let Some(families) = self.arg(from, Arg(0, "family")) else {
             return false;
         };
         let known = families.iter().any(|family| match family {
@@ -34,7 +34,7 @@ impl Asker<'_, '_> {
         if path == "socket.socket" {
             return true;
         }
-        let Some(addresses) = self.arg((self.module, number), (0, "address")) else {
+        let Some(addresses) = self.arg((self.module, number), Arg(0, "address")) else {
             self.missed(kernel::CHOSEN);
             return true;
         };
