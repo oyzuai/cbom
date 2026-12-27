@@ -21,6 +21,7 @@ mod dotnet;
 mod go;
 mod java;
 mod knowledge;
+mod licence;
 mod marks;
 mod material;
 mod mobile;
@@ -57,6 +58,17 @@ const MAX_NAME: usize = 1 << 10;
 /// before it is copied, since a program can use one long name everywhere.
 fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
+}
+
+/// A text with `\n` for each `\r` that stands alone, which ends a line too in some
+/// languages. What is behind it isn't a part of a comment any more. Nothing moves.
+fn ended(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let is_alone = |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n');
+    if !(0..bytes.len()).any(is_alone) {
+        return bytes.into();
+    }
+    let ended = |(at, byte): (usize, &u8)| if is_alone(at) { b'\n' } else { *byte };
+    bytes.iter().enumerate().map(ended).collect()
 }
 
 /// The same for an answer that is read in a terminal.
@@ -945,6 +957,24 @@ const PACKAGES: &[&str] = &[
     "pnpm-lock.yaml",
 ];
 
+/// The licence of a project, or those of what is built into it, by the names that most
+/// tools give them.
+const LICENCES: &[&str] = &[
+    "copying",
+    "license",
+    "license.txt",
+    "notice",
+    "notice.txt",
+    "third-party-licenses",
+    "third-party-licenses.txt",
+    "third-party-notices",
+    "third-party-notices.txt",
+    "third_party_licenses.txt",
+    "third_party_notices.txt",
+    "thirdpartylicenses.txt",
+    "thirdpartynotices.txt",
+];
+
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
@@ -952,11 +982,6 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
         "manifest.mf",
         "pom.xml",
         "pom.properties",
-        "license",
-        "license.txt",
-        "notice",
-        "notice.txt",
-        "copying",
         "authors",
         "dependencies",
         "changelog",
@@ -969,6 +994,7 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
         || name.ends_with(".md.gotmpl")

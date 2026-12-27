@@ -21,6 +21,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
+    ended,
     material::Marks,
     node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
 };
@@ -611,6 +612,12 @@ fn code(
     is_page: bool,
 ) -> Look {
     let (path, budget) = (file.path, file.budget);
+    // Ruby and Perl have no other end of a line than `\n`.
+    let ended = match language {
+        Language::Php | Language::Lua => ended(bytes),
+        Language::Ruby | Language::Perl => bytes.into(),
+    };
+    let bytes = &*ended;
     let code = code::read(bytes, language, is_page, budget)?;
     for reason in &code.missed {
         into.missed(path, reason);

@@ -344,15 +344,15 @@ An answer says what wasn't read. These are the places that are known where it do
 so a file is said to be read completely and has cryptography that isn't listed.
 Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
-- C and C++ that connect with libcurl, and Rust source that connects with `reqwest`,
-  `ureq` and others that bring TLS themselves, aren't listed as using TLS (#40).
-- That the check of certificates is off isn't told in C, C++ and Rust, and not in the
-  files of nginx, Apache, npm and Git (#46). In Java source it isn't told if the code
-  of the check is in a variable or in another method (#111).
-- nginx that hands requests on to an `https` address, with nothing else of TLS in the
-  file, isn't listed as using TLS (#40).
-- In C and PHP source, a comment can hide the code behind it if its line ends with a
-  carriage return alone (#108).
+- C and C++ source that connects with a library that brings TLS itself is only listed
+  as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
+  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
+- That the check of certificates is off is told in C and C++ for libcurl, and in Rust
+  for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others.
+  It isn't told in the files of Apache, npm and Git (#46), nor in Java source if the code of
+  the check is in a variable or in another method (#111).
+- nginx doesn't check the certificate of a server behind it unless it is told to.
+  That is only listed where `proxy_ssl_verify off` is written (#46).
 - In C and C++ source, a call can be taken for a declaration if the braces of its
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't

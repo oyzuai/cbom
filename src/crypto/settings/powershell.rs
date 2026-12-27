@@ -523,6 +523,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     if reader.file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
     }
+    let whole = crate::crypto::ended(text.as_bytes());
+    let text = std::str::from_utf8(&whole).unwrap_or(text);
     // It takes the marks that word processors make for its own.
     let is_mark = |c: char| ('\u{2013}'..='\u{201e}').contains(&c);
     let plain = text.contains(is_mark).then(|| {

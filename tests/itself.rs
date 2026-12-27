@@ -1,0 +1,60 @@
+//! This program looks for the marks of others, so it has all of them in it. It must
+//! not take itself for one of those, and has to find what it does use.
+
+use serde_json::Value;
+use std::process::Command;
+
+#[test]
+fn finds_in_itself_what_it_uses_and_nothing_else() {
+    let program = env!("CARGO_BIN_EXE_oyzu-cbom");
+    let made = Command::new(program).args(["scan", program]).output();
+    let made = made.expect("it runs");
+    let said = String::from_utf8_lossy(&made.stderr);
+    for other in [
+        "packed",
+        "Node",
+        "Deno",
+        "Bun",
+        "single-file",
+        "Go program",
+        "built in,",
+    ] {
+        assert!(!said.contains(other), "{said}");
+    }
+    let bill: Value = serde_json::from_slice(&made.stdout).expect("a list");
+    let all = bill["components"].as_array().expect("components");
+    let found: Vec<&str> = all
+        .iter()
+        .filter(|one| one["type"] == "cryptographic-asset")
+        .filter_map(|one| one["name"].as_str())
+        .collect();
+    // Without optimization, what opens zip files still has the code for a password.
+    let used = |name: &&str| ["SHA-1", "SHA-256", "SHA-512", "ZipCrypto"].contains(name);
+    // An installer for a Mac says in one of these what is in it.
+    for name in ["SHA-1", "SHA-256", "SHA-512"] {
+        assert!(found.contains(&name), "{found:?} {said}");
+    }
+    assert!(found.iter().all(used), "{found:?} {said}");
+}
+
+/// A release has the licences of its libraries beside it, and those name what they do.
+#[test]
+fn takes_a_list_of_licences_for_no_setting() {
+    let folder = std::env::temp_dir().join(format!("oyzu-cbom-itself-{}", std::process::id()));
+    let of = |name: &str| {
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(
+            folder.join(name),
+            "sha2 0.11.3: MIT\nThe code for AES-256-GCM is that of its authors.\n",
+        )
+        .expect("a file");
+        let program = env!("CARGO_BIN_EXE_oyzu-cbom");
+        let made = Command::new(program).arg("scan").arg(&folder).output();
+        std::fs::remove_dir_all(&folder).expect("it is there");
+        String::from_utf8_lossy(&made.expect("it runs").stderr).into_owned()
+    };
+    let kept = of("THIRD-PARTY-LICENSES.txt");
+    assert!(!kept.contains("names cryptography"), "{kept}");
+    let other = of("settings.txt");
+    assert!(other.contains("names cryptography"), "{other}");
+}
