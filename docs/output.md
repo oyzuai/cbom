@@ -109,6 +109,21 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## What TLS and SSH offer by default
+
+The `oyzu-cbom:offers-by-default` property gives the upstream groups for one
+library version at one location. Its value is a JSON object. The
+`version-from` field names the file that supplied the version, and `source`
+links to the maker's release documentation or source. When the table
+distinguishes them, `provider` or `role` identifies which list applies.
+The TLS record says whether that offer includes `X25519MLKEM768`.
+
+The `oyzu-cbom:key-exchange-default` property explains an absent group list.
+For example, the version may be outside the table, a program may set groups in
+a way that the reader cannot follow, or the library may be that of the machine
+it runs on. These properties describe a library's offer. The peer and any
+distribution or runtime policy determine what gets used.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what

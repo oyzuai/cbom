@@ -701,6 +701,7 @@ impl<'a> Program<'a> {
         if offsets.is_empty() {
             return None;
         }
+        let mut could_set = false;
         for (index, function) in self.functions.iter().enumerate() {
             if !app(self.name(function.name)?) {
                 continue;
@@ -711,11 +712,13 @@ impl<'a> Program<'a> {
             self.addresses(start, code, |_, target| {
                 makes_config |= configs.iter().any(|config| config.address == target);
             });
-            if makes_config && offsets.iter().any(|&offset| self.writes_word(code, offset)) {
+            let writes_groups = offsets.iter().any(|&offset| self.writes_word(code, offset));
+            if makes_config && writes_groups {
                 return Some(true);
             }
+            could_set |= makes_config || writes_groups;
         }
-        Some(false)
+        (!could_set).then_some(false)
     }
 
     fn writes_word(&self, code: &[u8], offset: u32) -> bool {

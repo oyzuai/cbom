@@ -90,6 +90,22 @@ mod tests {
     use crate::crypto::knowledge::key_exchange::row;
 
     #[test]
+    fn a_release_banner_needs_the_protocol_identification_string() {
+        let cases: &[(&[u8], Option<&str>)] = &[
+            (b"\0OpenSSH_10.0p2\0", None),
+            (
+                b"\0SSH-%d.%d-%s%s%s\r\n\0OpenSSH_10.0p2\0OpenSSH_2.0\0",
+                Some("10.0p2"),
+            ),
+        ];
+        for &(bytes, expected) in cases {
+            let budget = Budget::new(1 << 20);
+            budget.begin(bytes.len());
+            assert_eq!(version(bytes, &budget), Ok(expected));
+        }
+    }
+
+    #[test]
     fn openssh_lists_the_kex_offered_by_each_verified_release() {
         let groups = |version| {
             row("OpenSSH", version).unwrap()["groups"]

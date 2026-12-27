@@ -5786,7 +5786,7 @@
     {
       "artifact": "rust-tls.zst",
       "stack": "Rust",
-      "shape": "Program that uses ring and rustls",
+      "shape": "Program that supplies the ring provider to rustls 0.23.49",
       "planted": [
         "rust-tls"
       ],

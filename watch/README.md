@@ -36,6 +36,9 @@ with a newer Java, .NET or Node.js. A newer patch release is a note, and a newer
 For Go TLS and OpenSSL, the release probes check the report against the version-specific
 [upstream defaults and sources](../knowledge/key-exchange-defaults.json).
 A new release can measure a difference without adding a default to the reader.
+The scheduled look also lists new x/crypto, rustls and OpenSSH tags that lack a
+verified row. It reads tags only for these libraries. A reviewer checks the
+maker's tagged source before adding a row.
 
 ## What it doesn't see
 

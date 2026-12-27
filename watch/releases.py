@@ -101,6 +101,24 @@ def openssl():
     return tags("openssl/openssl", r"openssl-(\d[\w.-]*)")
 
 
+DEFAULT_SOURCES = {
+    "golang.org/x/crypto": ("golang/crypto", r"(v\d+\.\d+\.\d+)"),
+    "OpenSSH": ("openssh/openssh-portable", r"V_(\d+_\d+_P\d+)"),
+    "rustls": ("rustls/rustls", r"v/(\d+\.\d+\.\d+)"),
+}
+
+
+def unverified_default(library, known):
+    """The latest release with no verified default. This only looks at tags."""
+    repository, pattern = DEFAULT_SOURCES[library]
+    versions = tags(repository, pattern)
+    if library == "OpenSSH":
+        versions = [version.lower().replace("_p", "p").replace("_", ".")
+                    for version in versions]
+    latest = max(versions, key=lambda version: key(version.removeprefix("v")), default=None)
+    return None if latest in known else latest
+
+
 def listed(library, settings):
     found = java(settings["only"]) if library == "java" else globals()[library]()
     versions = newest(found, settings)

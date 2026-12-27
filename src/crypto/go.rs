@@ -13,6 +13,7 @@ use super::{
     name, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
+use object::{Object, ObjectSection};
 use program::{Program, Use};
 pub(super) use source::{finish, module, read as source, Later};
 use std::{
@@ -74,11 +75,23 @@ impl<'a> Build<'a> {
     /// The version and the modules, each with its length before it. That is
     /// how Go writes them since 1.18.
     fn texts(file: &File<'a>) -> Option<Self> {
+        let object = object::File::parse(file.bytes).ok()?;
+        let section = object
+            .section_by_name(".go.buildinfo")
+            .or_else(|| object.section_by_name("__go_buildinfo"))
+            .or_else(|| {
+                (object.format() == object::BinaryFormat::Pe)
+                    .then(|| object.section_by_name(".data"))
+                    .flatten()
+            });
+        let data = section?.data().ok()?;
+        file.budget.spend(data.len())?;
         let at = AhoCorasick::new([crate::mark(&BUILD)])
             .ok()?
-            .find(file.bytes)?
+            .find_iter(data)
+            .find(|found| found.start() % 16 == 0)?
             .start();
-        let info = file.bytes.get(at..)?;
+        let info = data.get(at..)?;
         if info.get(15)? & 2 == 0 {
             return None;
         }
@@ -584,7 +597,8 @@ impl<'b> Seen<'_, 'b> {
                 )
             };
             let status = if protocol != tls() {
-                None
+                key_exchange::row(library, version)
+                    .map(|_| "program's SSH groups could not be checked")
             } else if self.build.sets_tls_policy() {
                 Some(key_exchange::PROGRAM)
             } else if key_exchange::row(library, version).is_some() {

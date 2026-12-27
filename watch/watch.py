@@ -11,6 +11,7 @@ but its own folder.
 import argparse
 import fnmatch
 import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -183,11 +184,24 @@ def write(libraries):
 
 
 def show(libraries):
+    defaults_to_check()
     for library, settings in libraries.items():
         for version in releases.listed(library, settings):
             before = read(state(library, version, settings))
             word = "never measured" if not before else "measured" if before["version"] == version else f"last measured {before['version']}"
             print(f"{settings['title']} {version}: {word}")
+
+
+def defaults_to_check():
+    table = read(KNOWLEDGE / "key-exchange-defaults.json")
+    for library in releases.DEFAULT_SOURCES:
+        try:
+            version = releases.unverified_default(library, table[library])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"couldn't list {library} releases for the defaults table: {error}", file=sys.stderr)
+            continue
+        if version:
+            print(f"{library} {version}: no verified key exchange default")
 
 
 def main():

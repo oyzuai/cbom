@@ -1,15 +1,18 @@
 //! Upstream offers for the precise release named by an artifact.
 
-use super::{list, parsed, text};
+use super::{list, text};
 use crate::crypto::{algorithms::tls, shown, Algorithm, Cryptography};
+use crate::{mark, turned};
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
-static TABLE: LazyLock<Value> = LazyLock::new(|| {
-    parsed(include_str!(
-        "../../../knowledge/key-exchange-defaults.json"
-    ))
-});
+const SIZE: usize = include_bytes!("../../../knowledge/key-exchange-defaults.json").len();
+// Source URLs look like crate paths to the Rust reader when it scans itself.
+static DATA: [u8; SIZE] = turned(include_bytes!(
+    "../../../knowledge/key-exchange-defaults.json"
+));
+static TABLE: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_slice(&mark(&DATA)).expect("the tests read the table"));
 
 const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";

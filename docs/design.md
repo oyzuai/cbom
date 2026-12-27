@@ -482,6 +482,8 @@ has to agree on a group.
 
 The Go reader uses the toolchain and module versions in Go build information.
 It leaves out a default for a replaced module and for a version with no row.
+For `x/crypto/ssh`, the module version is evidence in the finding. The reader
+leaves out a default while it cannot follow the program's `Config.KeyExchanges`.
 Build-time GODEBUG options that affect TLS take precedence. In amd64 and arm64
 programs the reader can recognize a write to `CurvePreferences` near a local
 `tls.Config` allocation. It says “set by the program, not followed” and leaves

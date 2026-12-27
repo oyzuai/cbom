@@ -80,6 +80,7 @@ def look(again):
     branch = waiting()
     take(branch)
     todo, broken = watch.fresh(None, again)
+    watch.defaults_to_check()
     names = " ".join(f"{library}={version}" for library, version in todo)
     print(f"New: {names or 'nothing'}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:

@@ -35,6 +35,11 @@ def file(*reasons):
 
 
 class Releases(unittest.TestCase):
+    def test_defaults_watch_only_reports_a_release_without_a_row(self):
+        with mock.patch.object(releases, "tags", return_value=["10_0_P2", "9_9_P1", "10_1_P1"]):
+            self.assertEqual(releases.unverified_default("OpenSSH", {"10.0p2"}), "10.1p1")
+            self.assertIsNone(releases.unverified_default("OpenSSH", {"10.1p1"}))
+
     def test_newest_of_each_line(self):
         go = ["1.27", "1.27.5", "1.27.10", "1.28rc1", "1.28beta2", "1.26.12", "1.25.9"]
         self.assertEqual(releases.newest(go, {"lines": 2, "keep": 3}), ["1.28rc1", "1.27.10", "1.26.12"])
@@ -317,6 +322,7 @@ class PullRequest(unittest.TestCase):
         self.fetched()
         listed = mock.Mock(side_effect=lambda library, settings: {"go": ["1.27.6"], "node": ["26.15.1"]}.get(library) or 1 / 0)
         with (mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}), mock.patch.object(releases, "listed", listed),
+              mock.patch.object(watch, "defaults_to_check"),
               mock.patch.object(watch, "MEASURED", self.checkout / "watch/measured")):
             self.assertEqual(publish.look(False), 1, "some publishers couldn't be reached")
             self.assertEqual(out.read_text(), "releases=go=1.27.6\nbranch=\n")
