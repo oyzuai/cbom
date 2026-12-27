@@ -1,5 +1,6 @@
 paths:
-  .github/workflows/ai-review.yml:
+  .github/workflows/ai-review.yml: &review_queue
     ignore:
       # actionlint 1.7.12 predates GitHub Actions' concurrency queue setting.
       - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
+  .github/workflows/ai-review-settle.yml: *review_queue

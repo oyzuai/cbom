@@ -1,0 +1,197 @@
+{
+ "age": {
+  "version": "1.4.0",
+  "about": "a Go program for Linux, with its helpers",
+  "url": "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz",
+  "sha256": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+  "source": {
+   "git": "https://github.com/FiloSottile/age",
+   "tag": "v1.4.0"
+  },
+  "answers": {
+   "ChaCha20": ["internal/stream/stream.go", "chacha20poly1305"],
+   "ECDH": ["tag/tag.go", "P-256"],
+   "Ed25519": ["agessh/agessh.go", "ed25519"],
+   "HKDF": ["primitives.go", "hkdf"],
+   "HMAC": ["primitives.go", "hmac"],
+   "ML-KEM": ["pq.go", "mlkem768x25519"],
+   "Poly1305": ["internal/stream/stream.go", "chacha20poly1305"],
+   "RSA": ["agessh/agessh.go", "rsa.EncryptOAEP"],
+   "SHA-256": ["primitives.go", "sha256"],
+   "SHA-512": ["agessh/agessh.go", "sha512.New()"],
+   "X25519": ["x25519.go", "curve25519"],
+   "scrypt": ["scrypt.go", "scrypt.Key"]
+  }
+ },
+ "rustic": {
+  "version": "0.12.0",
+  "about": "a Rust program for Linux. Its answers are those of its own library, rustic_core 0.14.0",
+  "url": "https://github.com/rustic-rs/rustic/releases/download/v0.12.0/rustic-v0.12.0-x86_64-unknown-linux-gnu.tar.gz",
+  "sha256": "8995d790c25edb457be0d0c3b0efc6423ee141939ac06f98d74a7da28c671474",
+  "source": {
+   "url": "https://static.crates.io/crates/rustic_core/rustic_core-0.14.0.crate",
+   "sha256": "51e447f0f0a43c7ad87be4c0bcf3390ad7169a0152f4ae523d23f3a0be360c00"
+  },
+  "answers": {
+   "AES": ["rustic_core-0.14.0/src/crypto/aespoly1305.rs", "Aes256CtrPoly1305Aes"],
+   "Poly1305": ["rustic_core-0.14.0/src/crypto/aespoly1305.rs", "Aes256CtrPoly1305Aes"],
+   "SHA-256": ["rustic_core-0.14.0/src/crypto/hasher.rs", "Sha256"],
+   "scrypt": ["rustic_core-0.14.0/src/repofile/keyfile.rs", "scrypt"]
+  }
+ },
+ "minisign": {
+  "version": "0.12",
+  "about": "a small C program for Linux, with its cryptography built in",
+  "url": "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz",
+  "sha256": "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73",
+  "source": {
+   "git": "https://github.com/jedisct1/minisign",
+   "tag": "0.12"
+  },
+  "answers": {
+   "BLAKE2": ["src/minisign.c", "crypto_generichash"],
+   "Ed25519": ["src/minisign.c", "crypto_sign_detached"],
+   "scrypt": ["src/minisign.c", "crypto_pwhash_scryptsalsa208sha256"]
+  }
+ },
+ "dropbear": {
+  "version": "2022.83-4",
+  "about": "an SSH server and client in C, as Ubuntu packs it. It asks a library outside of the package, libtomcrypt, for most of its cryptography",
+  "url": "http://archive.ubuntu.com/ubuntu/pool/universe/d/dropbear/dropbear-bin_2022.83-4_amd64.deb",
+  "sha256": "0bfdb3867d61c103062ac5b0d91b9ab82359db2b4c8be9698c5dd219ab91cdfb",
+  "source": {
+   "git": "https://github.com/mkj/dropbear",
+   "tag": "DROPBEAR_2022.83"
+  },
+  "answers": {
+   "AES": ["default_options.h", "#define DROPBEAR_AES256 1"],
+   "ChaCha20": ["default_options.h", "#define DROPBEAR_CHACHA20POLY1305 1"],
+   "DH": ["default_options.h", "#define DROPBEAR_DH_GROUP14_SHA256 1"],
+   "ECDH": ["default_options.h", "#define DROPBEAR_ECDH 1"],
+   "ECDSA": ["default_options.h", "#define DROPBEAR_ECDSA 1"],
+   "Ed25519": ["default_options.h", "#define DROPBEAR_ED25519 1"],
+   "HMAC": ["default_options.h", "#define DROPBEAR_SHA2_256_HMAC 1"],
+   "Poly1305": ["default_options.h", "#define DROPBEAR_CHACHA20POLY1305 1"],
+   "RSA": ["default_options.h", "#define DROPBEAR_RSA 1"],
+   "SHA-1": ["default_options.h", "#define DROPBEAR_SHA1_HMAC 1"],
+   "SHA-256": ["default_options.h", "#define DROPBEAR_SHA2_256_HMAC 1"],
+   "X25519": ["default_options.h", "#define DROPBEAR_CURVE25519 1"]
+  }
+ },
+ "cryptolib": {
+  "version": "2.2.0",
+  "about": "the Java library of Cryptomator, a jar with parts of Bouncy Castle inside",
+  "url": "https://repo1.maven.org/maven2/org/cryptomator/cryptolib/2.2.0/cryptolib-2.2.0.jar",
+  "sha256": "2a843cb74a077bfcab2239b1bd9bfc6db1f2a02f7a4a2ddfccefbb20ba555e7d",
+  "source": {
+   "git": "https://github.com/cryptomator/cryptolib",
+   "tag": "2.2.0"
+  },
+  "answers": {
+   "AES": ["src/main/java/org/cryptomator/cryptolib/common/CipherSupplier.java", "AES/GCM/NoPadding"],
+   "ECDSA": ["src/main/java/org/cryptomator/cryptolib/common/P384KeyPair.java", "SHA384withECDSA"],
+   "HMAC": ["src/main/java/org/cryptomator/cryptolib/common/MacSupplier.java", "HmacSHA256"],
+   "PBKDF2": ["src/main/java/org/cryptomator/cryptolib/common/Scrypt.java", "PBKDF2"],
+   "SHA-1": ["src/main/java/org/cryptomator/cryptolib/common/MessageDigestSupplier.java", "SHA-1"],
+   "SHA-256": ["src/main/java/org/cryptomator/cryptolib/common/MessageDigestSupplier.java", "SHA-256"],
+   "scrypt": ["src/main/java/org/cryptomator/cryptolib/common/Scrypt.java", "scrypt"]
+  }
+ },
+ "KeePass": {
+  "version": "2.62",
+  "about": "a C# program for Windows",
+  "url": "https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62.zip/download",
+  "sha256": "49b008e4ca9e9db9cb22e1173ec0f7676235b5309d7b47213cf81010cd1bbeed",
+  "source": {
+   "url": "https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62-Source.zip/download",
+   "sha256": "9c07b0539a013ee5e22b26fd806e472c1858bc2f3f7b3b4406f4404774263ac0"
+  },
+  "answers": {
+   "AES": ["KeePassLib/Cryptography/CryptoUtil.cs", "AesCryptoServiceProvider"],
+   "Argon2": ["KeePassLib/Cryptography/KeyDerivation/Argon2Kdf.cs", "Argon2Kdf"],
+   "BLAKE2": ["KeePassLib/Cryptography/Hash/Blake2b.cs", "Blake2b"],
+   "ChaCha20": ["KeePassLib/Cryptography/Cipher/ChaCha20Cipher.cs", "ChaCha20Cipher"],
+   "HMAC": ["KeePassLib/Cryptography/CryptoUtil.cs", "new HMACSHA256("],
+   "MD5": ["KeePass/Plugins/PlgxPlugin.cs", "MD5CryptoServiceProvider"],
+   "RSA": ["KeePass/Util/UpdateCheckEx.cs", "RSACryptoServiceProvider"],
+   "SHA-1": ["KeePassLib/Cryptography/HmacOtp.cs", "new HMACSHA1("],
+   "SHA-256": ["KeePassLib/Cryptography/CryptoUtil.cs", "new SHA256Managed("],
+   "SHA-512": ["KeePassLib/Cryptography/CryptoUtil.cs", "new SHA512Managed("],
+   "Salsa20": ["KeePassLib/Cryptography/Cipher/Salsa20Cipher.cs", "Salsa20Cipher"]
+  }
+ },
+ "kdbxweb": {
+  "version": "2.1.1",
+  "about": "a JavaScript package from npm, minified",
+  "url": "https://registry.npmjs.org/kdbxweb/-/kdbxweb-2.1.1.tgz",
+  "sha256": "cd6b153f713d79ef4d9e2a16135f96debaa65f031f6bea8ca6f6c9f46d26b48e",
+  "source": {
+   "git": "https://github.com/keeweb/kdbxweb",
+   "tag": "2.1.1"
+  },
+  "answers": {
+   "AES": ["lib/crypto/crypto-engine.ts", "AES-CBC"],
+   "ChaCha20": ["lib/crypto/chacha20.ts", "ChaCha20"],
+   "HMAC": ["lib/crypto/crypto-engine.ts", "HMAC"],
+   "SHA-256": ["lib/crypto/crypto-engine.ts", "SHA-256"],
+   "SHA-512": ["lib/crypto/crypto-engine.ts", "SHA-512"],
+   "Salsa20": ["lib/crypto/salsa20.ts", "Salsa20"]
+  }
+ },
+ "pyzipper": {
+  "version": "0.4.0",
+  "about": "a Python package from PyPI, which is its source",
+  "url": "https://files.pythonhosted.org/packages/1e/9a/db7b20df854ea3a7f25ee9d7bc31ff3ecce085843bcf4c06bd9c1dcc34e0/pyzipper-0.4.0-py3-none-any.whl",
+  "sha256": "aa7b8a0fe741d67aac36ead85f6e735af107b72f84e0775f2ed565fc0d3a2f02",
+  "source": {
+   "git": "https://github.com/danifus/pyzipper",
+   "tag": "v0.4.0"
+  },
+  "answers": {
+   "AES": ["pyzipper/zipfile_aes.py", "AES.new("],
+   "HMAC": ["pyzipper/zipfile_aes.py", "HMAC.new("],
+   "PBKDF2": ["pyzipper/zipfile_aes.py", "PBKDF2("],
+   "SHA-1": ["pyzipper/zipfile_aes.py", "SHA1Hash"]
+  }
+ },
+ "Aegis": {
+  "version": "3.4.3",
+  "about": "an Android app",
+  "url": "https://github.com/beemdevelopment/Aegis/releases/download/v3.4.3/aegis-v3.4.3.apk",
+  "sha256": "fa091c91912c0d56ec3553394fac4158f9a9d178e93bcbb35419601d788cb528",
+  "source": {
+   "git": "https://github.com/beemdevelopment/Aegis",
+   "tag": "v3.4.3"
+  },
+  "answers": {
+   "AES": ["app/src/main/java/com/beemdevelopment/aegis/crypto/CryptoUtils.java", "AES/GCM/NoPadding"],
+   "Argon2": ["app/src/main/java/com/beemdevelopment/aegis/ui/tasks/Argon2Task.java", "Argon2"],
+   "HMAC": ["app/src/main/java/com/beemdevelopment/aegis/otp/OtpInfo.java", "\"Hmac\" + _algorithm"],
+   "MD5": ["app/src/main/java/com/beemdevelopment/aegis/otp/MotpInfo.java", "MD5"],
+   "PBKDF2": ["app/src/main/java/com/beemdevelopment/aegis/importers/AuthyImporter.java", "PBKDF2WithHmacSHA1"],
+   "SHA-1": ["app/src/main/java/com/beemdevelopment/aegis/otp/OtpInfo.java", "SHA1"],
+   "SHA-256": ["app/src/main/java/com/beemdevelopment/aegis/crypto/otp/YAOTP.java", "SHA-256"],
+   "SHA-512": ["app/src/main/java/com/beemdevelopment/aegis/otp/OtpInfo.java", "SHA512"],
+   "Salsa20": ["app/src/main/java/com/beemdevelopment/aegis/crypto/bc/Salsa20Engine.java", "Salsa20Engine"],
+   "scrypt": ["app/src/main/java/com/beemdevelopment/aegis/crypto/bc/SCrypt.java", "SCrypt"]
+  }
+ },
+ "filebrowser": {
+  "version": "2.63.23",
+  "about": "a container image with a Go program on Alpine Linux",
+  "image": "filebrowser/filebrowser@sha256:a469ea076d4a1b4b1d86a41d130f2f536cd9da996a2b1fb39c0d7635f9d89b9a",
+  "source": {
+   "git": "https://github.com/filebrowser/filebrowser",
+   "tag": "v2.63.23"
+  },
+  "answers": {
+   "HMAC": ["http/auth.go", "SigningMethodHS256"],
+   "MD5": ["files/file.go", "crypto/md5"],
+   "SHA-1": ["files/file.go", "crypto/sha1"],
+   "SHA-256": ["files/file.go", "crypto/sha256"],
+   "SHA-512": ["files/file.go", "crypto/sha512"],
+   "TLS": ["cmd/root.go", "tls.VersionTLS12"],
+   "bcrypt": ["users/password.go", "bcrypt"]
+  }
+ }
+}
