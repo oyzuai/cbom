@@ -823,6 +823,25 @@ fn many_settings_take_no_long_time() {
         ),
         ("b.js", "rejectUnauthorized = ".repeat(100_000)),
         (
+            "a.c",
+            format!(
+                "void f() {{ {} }}",
+                "SSL_CTX_set_verify(a, SSL_VERIFY_NONE, 0);".repeat(20_000)
+            ),
+        ),
+        (
+            "b.c",
+            format!("void f() {{ {} }}", "SSL_set_verify(".repeat(50_000)),
+        ),
+        ("a.rs", "fn verify_server_cert(".repeat(50_000)),
+        (
+            "b.rs",
+            format!(
+                "fn f() {{ {} }}",
+                "a.set_verify(b); a.verify_hostname(c);".repeat(20_000)
+            ),
+        ),
+        (
             "a.java",
             format!(
                 "class A {{ void checkServerTrusted(X509Certificate[] a, String b) {{ {} }} }}",
@@ -953,6 +972,22 @@ fn nginx_in_front_of_another_server() {
 }
 
 #[test]
+fn apache_in_front_of_another_server() {
+    let site = |lines: &str| {
+        format!("<VirtualHost *:80>\nSSLProxyEngine on\n{lines}\nProxyPass / https://b.example/\n</VirtualHost>\n")
+    };
+    for (lines, expected) in [
+        ("SSLProxyVerify none", "off tls"),
+        ("SSLProxyVerify require", "tls"),
+        ("SSLProxyCheckPeerName off", "hostname-off tls"),
+        ("SSLProxyCheckPeerName on", "tls"),
+        ("SSLProxyVerify ${MODE}", "maybe tls"),
+    ] {
+        check("httpd.conf", &[(&site(lines), expected)]);
+    }
+}
+
+#[test]
 fn libcurl_in_c() {
     let program = |lines: &str| format!("void f(CURL *c, char *u, long n) {{ {lines} }}");
     let url = "curl_easy_setopt(c, CURLOPT_URL, \"https://a.b\");";
@@ -1027,4 +1062,119 @@ fn clients_in_rust() {
         unread.contains("only known when it runs, maybe with TLS"),
         "{answer}"
     );
+}
+
+#[test]
+fn other_libraries_in_c() {
+    let openssl = |method: &str, set: &str| {
+        format!("void f(int m) {{ SSL_CTX *c = SSL_CTX_new({method}()); {set} }}")
+    };
+    let none = "SSL_CTX_set_verify(c, SSL_VERIFY_NONE, NULL);";
+    let peer = "SSL_CTX_set_verify(c, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);";
+    let client = "TLS_client_method";
+    for (program, expected) in [
+        (openssl(client, none), "off tls"),
+        (openssl(client, "SSL_CTX_set_verify(c, 0, 0);"), "off tls"),
+        (openssl(client, peer), "tls"),
+        (
+            openssl(client, "SSL_CTX_set_verify(c, SSL_VERIFY_PEER, any);"),
+            "maybe tls",
+        ),
+        (openssl(client, "SSL_CTX_set_verify(c, m, NULL);"), "maybe tls"),
+        (
+            openssl(
+                client,
+                "SSL_CTX_set_verify(c, m ? SSL_VERIFY_NONE : SSL_VERIFY_PEER, NULL);",
+            ),
+            "maybe tls",
+        ),
+        // Few servers want to see who connects to them.
+        (openssl("TLS_server_method", none), "tls"),
+        (
+            openssl(client, &format!("{none} SSL_accept(s);")),
+            "maybe tls",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_config_defaults(&c, MBEDTLS_SSL_IS_CLIENT, 0, 0); mbedtls_ssl_conf_authmode(&c, MBEDTLS_SSL_VERIFY_NONE); }".into(),
+            "off",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_config_defaults(&c, MBEDTLS_SSL_IS_CLIENT, 0, 0); mbedtls_ssl_conf_authmode(&c, MBEDTLS_SSL_VERIFY_OPTIONAL); }".into(),
+            "maybe",
+        ),
+    ] {
+        check("a.c", &[(&program, expected)]);
+    }
+    check(
+        "a.cpp",
+        &[
+            (
+                "void f() { ctx.set_verify_mode(boost::asio::ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_peer); }",
+                "none",
+            ),
+            (
+                "void f() { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
+                "off",
+            ),
+            ("void f() { reply->ignoreSslErrors(); }", "off"),
+            ("void f() { reply->ignoreSslErrors(expected); }", "maybe"),
+            ("void f() { cpr::Get(u, cpr::VerifySsl{false}); }", "off"),
+            ("void f() { cpr::Get(u, cpr::VerifySsl(true)); }", "none"),
+            (
+                "void f() { cli.enable_server_certificate_verification(false); }",
+                "off",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn rustls_and_openssl_in_rust() {
+    let own = |body: &str| {
+        format!("impl ServerCertVerifier for Any {{ fn verify_server_cert(&self, c: &CertificateDer<'_>, n: &[u8; 3]) -> Result<ServerCertVerified, Error> {{ {body} }} }}")
+    };
+    let used = "fn f() { let c = ClientConfig::builder().dangerous().with_custom_certificate_verifier(v); }";
+    let accepts = "Ok(rustls::client::danger::ServerCertVerified::assertion())";
+    for (program, expected) in [
+        (own(accepts), "off tls"),
+        (format!("{} {used}", own(accepts)), "off tls"),
+        (
+            own("self.pinned(c)?; Ok(ServerCertVerified::assertion())"),
+            "maybe",
+        ),
+        (used.into(), "maybe"),
+        (
+            "trait V { fn verify_server_cert(&self, n: [u8; 3]) -> R; }".into(),
+            "none",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::NONE); }"
+                .into(),
+            "off",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::PEER); }"
+                .into(),
+            "none",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(mode); }".into(),
+            "maybe",
+        ),
+        (
+            "fn f() { let mut b = SslAcceptor::builder(m); b.set_verify(SslVerifyMode::NONE); }"
+                .into(),
+            "none",
+        ),
+        (
+            "fn f() { let c = k.configure(); c.verify_hostname(false); }".into(),
+            "hostname-off",
+        ),
+    ] {
+        check("a.rs", &[(&program, expected)]);
+    }
 }

@@ -412,6 +412,7 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         all: &all,
         nettle: source.contains("<nettle/"),
         reasons,
+        ends: None,
         chooses: false,
         is_unclear: false,
         in_names: false,
@@ -520,6 +521,8 @@ struct Reader<'a, 'b> {
     /// Its headers give short names to its functions.
     nettle: bool,
     reasons: BTreeSet<&'static str>,
+    /// Whether it connects to others and whether others connect to it, once that matters.
+    ends: Option<(bool, bool)>,
     chooses: bool,
     /// Whether a function that is known was taken for a declaration.
     is_unclear: bool,
@@ -1041,6 +1044,14 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         }
         let is_call = next == Some(&Sign(b'('));
+        if let Some((argument, checks)) = unchecked(word) {
+            // `VerifySsl{false}`
+            if is_call || word == "VerifySsl" && next == Some(&Sign(b'{')) {
+                let line = self.all[at].line;
+                let place = place(self.file, Evidence::Source, line, word, caller);
+                self.checks(at, argument, checks, place)?;
+            }
+        }
         // Without a call it can be a function that is handed on, or a type, a
         // size, or anything.
         if !is_call && !is_handed_on(word, next) {
@@ -1214,6 +1225,71 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
+    /// What other libraries are told of the check. One that isn't asked for by a server is
+    /// that of the other side's certificate, which few servers want to see.
+    fn checks(&mut self, at: usize, argument: usize, off: Checks, place: Occurrence) -> Option<()> {
+        let values = self.argument(at + 1, argument)?;
+        let mut is_off = false;
+        let mut is_unclear = false;
+        let groups = values.split(|value| matches!(value, Value::Or));
+        for group in groups.filter(|group| !group.is_empty()) {
+            let says = |ends: &[&str]| {
+                let is = |name: &str| ends.iter().any(|end| name.ends_with(end));
+                let mut names = group.iter();
+                names.any(|value| matches!(value, Value::Name(name) if is(name)))
+            };
+            let none = says(&[
+                "VERIFY_NONE",
+                "verify_none",
+                "VerifyNone",
+                "QueryPeer",
+                "false",
+            ]) || matches!(group, [Value::Number(0)]);
+            let some = says(&[
+                "VERIFY_PEER",
+                "VERIFY_REQUIRED",
+                "verify_peer",
+                "VerifyPeer",
+                "AutoVerifyPeer",
+                "true",
+            ]) || matches!(group, [Value::Number(1..)]);
+            is_off |= none && !some;
+            is_unclear |= none == some;
+        }
+        // Qt takes no errors at all, or a list of those that don't count.
+        if place.symbol == "ignoreSslErrors" {
+            is_off = values.is_empty();
+            is_unclear = !is_off;
+        }
+        // It has the last word on every certificate.
+        if place.symbol.ends_with("_set_verify") {
+            let callback = self.argument(at + 1, 2)?;
+            let is_none = |value: &Value| {
+                matches!(
+                    value,
+                    Value::Number(0) | Value::Or | Value::Name("NULL" | "nullptr")
+                )
+            };
+            is_unclear |= !is_off && !callback.iter().all(is_none);
+        }
+        let (client, server) = *self.ends.get_or_insert_with(|| {
+            let words = |is: fn(&str) -> bool| {
+                let mut all = self.all.iter();
+                all.any(|token| matches!(token.kind, Word(word) if is(word)))
+            };
+            (words(is_client), words(is_server))
+        });
+        if server && !client {
+            return Some(());
+        }
+        if is_unclear || is_off && server {
+            self.reasons.insert(MAYBE);
+        } else if is_off {
+            self.into.found_checked(off, place);
+        }
+        Some(())
+    }
+
     /// The values that an argument of a call can have, as far as this file tells.
     fn argument(&self, open: usize, wanted: usize) -> Option<Vec<Value<'a>>> {
         let (mut depth, mut index) = (0_usize, 0);
@@ -1278,6 +1354,43 @@ enum Value<'a> {
     Name(&'a str),
     /// What follows is given somewhere else, and takes the place of the others.
     Or,
+}
+
+/// The argument that says whether certificates are checked, and what is off without it.
+fn unchecked(word: &str) -> Option<(usize, Checks)> {
+    Some(match word {
+        "SSL_CTX_set_verify"
+        | "SSL_set_verify"
+        | "wolfSSL_CTX_set_verify"
+        | "wolfSSL_set_verify"
+        | "mbedtls_ssl_conf_authmode" => (1, Checks::Off),
+        // Boost and Asio, Qt, cpr, cpp-httplib.
+        "set_verify_mode"
+        | "setPeerVerifyMode"
+        | "ignoreSslErrors"
+        | "VerifySsl"
+        | "enable_server_certificate_verification" => (0, Checks::Off),
+        "enable_server_hostname_verification" => (0, Checks::HostnameOff),
+        _ => return None,
+    })
+}
+
+fn is_client(word: &str) -> bool {
+    const ENDS: &[&str] = &["_client_method", "_client", "SSL_connect", "_IS_CLIENT"];
+    const WORDS: &[&str] = &[
+        "BIO_new_ssl_connect",
+        "SSL_set_connect_state",
+        "SSLClient",
+        "connectToHostEncrypted",
+        "startClientEncryption",
+    ];
+    ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
+}
+
+fn is_server(word: &str) -> bool {
+    const ENDS: &[&str] = &["_server_method", "_server", "SSL_accept", "_IS_SERVER"];
+    const WORDS: &[&str] = &["SSL_set_accept_state", "SSLServer", "startServerEncryption"];
+    ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
 }
 
 /// Whether a word that isn't called looks like the name of a function: not all

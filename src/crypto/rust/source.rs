@@ -1253,6 +1253,52 @@ const CLIENTS: &[&str] = &[
     "ureq",
 ];
 
+/// Of the crate openssl, for one that connects and for one that others connect to.
+const CLIENT: &[&str] = &["SslConnector", "connect", "tls_client"];
+const SERVER: &[&str] = &["SslAcceptor", "accept", "tls_server"];
+
+/// Whether the method that begins here takes any certificate, which it does if all it
+/// does is to say so. Nothing if it is only declared.
+fn accepts(source: &Source, at: usize) -> Option<bool> {
+    const WORDS: &[&str] = &[
+        "Ok",
+        "ServerCertVerified",
+        "assertion",
+        "client",
+        "danger",
+        "return",
+        "rustls",
+        "tokio_rustls",
+        "verify",
+    ];
+    let (mut depth, mut inside, mut says, mut only) = (0_usize, false, false, true);
+    for token in &source.tokens[at..] {
+        if source.budget.spend(1).is_none() {
+            break;
+        }
+        match token.kind {
+            Kind::Sign(b'{') if depth == 0 => {
+                inside = true;
+                depth = 1;
+            }
+            Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+            Kind::Sign(b')' | b']' | b'}') => {
+                depth = depth.saturating_sub(1);
+                if inside && depth == 0 {
+                    return Some(says && only);
+                }
+            }
+            Kind::Sign(b';') if depth == 0 => return None,
+            Kind::Word(word) if inside => {
+                says |= word == "assertion";
+                only &= WORDS.contains(&word);
+            }
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
 /// The connections of a file that sends something with one of the [`CLIENTS`]. An address
 /// isn't followed to where it is used: that one stands in the same file is enough.
 fn connections(
@@ -1268,6 +1314,13 @@ fn connections(
     let is_client = |name: &str| CLIENTS.contains(&name) && !source.modules.contains(name);
     let mut client = named.find(|name| is_client(name));
     let (mut sends, mut checks) = (false, Vec::new());
+    // What a program does itself in place of the check of rustls.
+    let (mut takes_own, mut has_own) = (false, false);
+    let mut server = None;
+    let has = |wanted: &[&str]| {
+        let mut tokens = source.tokens.iter();
+        tokens.any(|token| matches!(token.kind, Kind::Word(word) if wanted.contains(&word)))
+    };
     for (at, token) in source.tokens.iter().enumerate() {
         let Kind::Word(word) = token.kind else {
             continue;
@@ -1281,7 +1334,42 @@ fn connections(
             sends |= matches!(after(2), Some(Kind::Word(name)) if is_lower(name))
                 && after(3) == Some(Kind::Sign(b'('));
         }
+        if word == "verify_server_cert" && at > 0 && source.kind(at - 1) == Some(Kind::Word("fn")) {
+            match accepts(source, at) {
+                Some(true) => checks.push((Checks::Off, token.line, word)),
+                Some(false) => into.missed(file.path, MAYBE),
+                None => continue,
+            }
+            has_own = true;
+        }
         if !is_method || after(1) != Some(Kind::Sign(b'(')) {
+            continue;
+        }
+        takes_own |= matches!(
+            word,
+            "with_custom_certificate_verifier" | "set_certificate_verifier"
+        );
+        // Of the crate openssl. What a server doesn't want to see is no check left out.
+        if word == "set_verify" {
+            let names =
+                || (2..8).map_while(|by| after(by).filter(|kind| *kind != Kind::Sign(b')')));
+            let server = *server.get_or_insert_with(|| has(SERVER) && !has(CLIENT));
+            if server || names().any(|kind| matches!(kind, Kind::Word("PEER"))) {
+                continue;
+            }
+            if names().any(|kind| kind == Kind::Word("NONE")) {
+                checks.push((Checks::Off, token.line, word));
+            } else {
+                into.missed(file.path, MAYBE);
+            }
+            continue;
+        }
+        if matches!(word, "set_verify_hostname" | "verify_hostname") {
+            match after(2) {
+                Some(Kind::Word("false")) => checks.push((Checks::HostnameOff, token.line, word)),
+                Some(Kind::Word("true")) => {}
+                _ => into.missed(file.path, MAYBE),
+            }
             continue;
         }
         sends |= matches!(word, "send" | "execute" | "call");
@@ -1299,6 +1387,9 @@ fn connections(
             Some(Kind::Word("false")) => {}
             _ => into.missed(file.path, MAYBE),
         }
+    }
+    if takes_own && !has_own {
+        into.missed(file.path, MAYBE);
     }
     let place = |line: u32, symbol: &str| Occurrence {
         evidence: Evidence::Source,
