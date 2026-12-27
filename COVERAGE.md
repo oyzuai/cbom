@@ -59,6 +59,9 @@ the lists under the table say what is known to go wrong.
 | Windows apps | Installer made by NSIS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Windows apps | Program that unpacks itself (7-Zip) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Windows apps | Program with cabinets in it and behind it | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Mac | pkg, with an install script and its signature | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Mac | dmg with HFS+, compressed with zlib | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
+| Mac | dmg with APFS, compressed with LZFSE | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | What Linux starts from (initramfs) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
 | Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – |
@@ -348,8 +351,6 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't
   told (#95). For other programs the answer always says that they were read in part.
-- What a gzip file has in its header besides the file, such as a comment, isn't told
-  (#89).
 - Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets
   and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,
   #114). So can the times, numbers and marks that a file system keeps of each file
@@ -427,12 +428,16 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a
-  change there isn't noticed. What is in them is read as it is.
+- The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx
+  disks are not checked, so a change there isn't noticed. What is in them is read
+  as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
-- What was deleted from a file system, and the extended attributes that a tar
-  has of its files, are not looked at.
+- What was deleted from a file system, such as in blocks that no file has, is not
+  looked at. Nor is what APFS keeps of older states of the disk, and of which
+  blocks are free. What stands behind the end of a file in its last block is
+  looked at in the file systems of macOS only.
+- The extended attributes that a tar has of its files are not looked at.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program,
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.
@@ -445,8 +450,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - The sums that packages keep of their files, such as `md5sums` in a deb and the
   digests in the headers of an rpm, are cryptography in use that isn't listed. So
   are the sums of files that Linux keeps in their attributes.
-- Frames that LZ4 and Zstandard tell every reader to skip are skipped without
-  saying so.
+- Times, sums, numbers and names that a file system, an image or a compressed file
+  has of its parts are not files, and nothing says that they weren't read. None
+  is longer than 32 bytes but for the names. A disk with many files has many of
+  them, though, which is more together (#115).
 - A name of a function, or a path that wasn't read, can have letters in the CycloneDX
   document that nobody sees or that turn the direction of a text (#59, #112). On the
   terminal and in SARIF they are written as numbers.

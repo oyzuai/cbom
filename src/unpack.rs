@@ -6,15 +6,20 @@
 //! Nothing that can't be read is passed over. Links, folders and devices have
 //! nothing to read, and are the only entries that are left out.
 
+mod apfs;
+mod apple;
 mod cab;
 pub mod compress;
 pub mod cpio;
 pub mod disk;
+pub mod dmg;
 mod ext;
 mod fat;
 mod flatpak;
+mod hfs;
 mod iso;
 mod layers;
+mod lzfse;
 mod lzo;
 mod lzx;
 mod machine;
@@ -29,9 +34,11 @@ mod signature;
 mod squashfs;
 mod tree;
 mod used;
+mod xar;
+mod xml;
 
 use crate::{Budget, SPENT};
-use disk::{Disk, Part, Pieces};
+use disk::{Disk, Part, Pieces, Runs, Spread};
 use std::{
     io::{self, Read},
     rc::Rc,
@@ -76,6 +83,9 @@ pub trait Out {
     fn hold(&mut self, bytes: u64) -> io::Result<()>;
     /// How much more may be taken.
     fn memory(&self) -> u64;
+    /// Something has so many bits that nothing can tell to be right or wrong. `false` once
+    /// all of those in the artifact have room for a key.
+    fn doubt(&mut self, bits: u64) -> bool;
 }
 
 /// Memory for one after the other, of which the largest counts.
@@ -102,6 +112,16 @@ fn attribute_name(file: &str, name: &str) -> String {
     }
 }
 
+/// Give out what is known of an extended attribute by its value.
+fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut dyn Out) {
+    let path = attribute_name(file, name);
+    match attribute::<()>(name, value) {
+        tree::Node::Unread(reason) => out.missed(&path, reason),
+        tree::Node::Bytes(bytes) => out.file(&path, &mut &bytes[..]),
+        _ => {}
+    }
+}
+
 /// An extended attribute of a file or a folder, by its whole name. Linux keeps the
 /// signatures of files in them, and programs whatever they like.
 fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
@@ -113,6 +133,10 @@ fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
         }
         ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => tree::Node::Nothing,
         ("security.evm", [2, ..]) if value.len() == 1 + 20 => tree::Node::Nothing,
+        // Of a program that has no place for one in itself.
+        ("com.apple.cs.CodeSignature", _) => tree::Node::Unread(SIGNATURE),
+        // How the Finder shows it, and where.
+        ("com.apple.FinderInfo", _) if value.len() == 32 => tree::Node::Nothing,
         ("security.capability", _) if value.len() <= 24 => tree::Node::Nothing,
         ("system.posix_acl_access" | "system.posix_acl_default", list) if is_access_list(list) => {
             tree::Node::Nothing
@@ -154,17 +178,25 @@ pub fn damaged() -> io::Error {
 /// What is known by how it begins, and can't be read.
 pub fn unknown(head: &[u8]) -> Option<&'static str> {
     const PACKED: &str = "is compressed in a way that is not read yet";
-    const KNOWN: [(&[u8], &str); 8] = [
+    const KNOWN: [(&[u8], &str); 14] = [
         // compress, pack, lzop, lzip and lrzip.
         (b"\x1f\x9d", PACKED),
         (b"\x1f\x1e", PACKED),
         (b"\x89LZO\0\r\n\x1a\n", PACKED),
         (b"LZIP", PACKED),
         (b"LRZI", PACKED),
+        // LZFSE, and archives of Apple with it.
+        (b"bvx2", PACKED),
+        (b"bvxn", PACKED),
+        (b"pbze", PACKED),
+        (b"AA01", ARCHIVE),
+        (b"YAA1", ARCHIVE),
+        (b"AEA1", ARCHIVE),
         (b"ADBd", APK),
         (b"ADBc", APK),
         (b"ADB.", APK),
     ];
+    const ARCHIVE: &str = "is an archive of Apple in its new form, which is not read yet";
     const APK: &str = "is a package of Alpine in its third form, which is not read yet";
     if is_microcode(head) {
         return Some("is microcode, which only the maker of the processor can read");
@@ -194,7 +226,8 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
             }
         }));
     }
-    let kinds: [Kind; 9] = [
+    let kinds: [Kind; 12] = [
+        (xar::is_xar, xar::read),
         (cab::is_cab, |disk, out| {
             cab::read(disk, &mut Default::default(), out)
         }),
@@ -208,6 +241,8 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
         (flatpak::is_flatpak, flatpak::read),
         (fat::is_fat, fat::read),
         (ext::is_ext, ext::read),
+        (hfs::is_hfs, hfs::read),
+        (apfs::is_apfs, apfs::read),
         (parts::is_divided, |disk, out| parts::read(disk, 0, out)),
     ];
     if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
@@ -226,7 +261,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 16] = [
+const UNREAD: [(u64, &[u8], &str); 13] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -264,17 +299,6 @@ const UNREAD: [(u64, &[u8], &str); 16] = [
         "is an exFAT file system, which is not read yet",
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
-    (32, b"NXSB", "is an APFS file system, which is not read yet"),
-    (
-        1024,
-        b"H+\0\x04",
-        "is an HFS+ file system, which is not read yet",
-    ),
-    (
-        1024,
-        b"HX\0\x05",
-        "is an HFS+ file system, which is not read yet",
-    ),
     (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,
@@ -297,6 +321,23 @@ const UNREAD: [(u64, &[u8], &str); 16] = [
 fn behind(disk: &dyn Disk, at: u64, out: &mut dyn Out) -> io::Result<()> {
     if has_content(disk, at, &out.meter())? {
         out.file(BEHIND, &mut Pieces::from(disk, at));
+    }
+    Ok(())
+}
+
+/// What stands behind the end of a file, in the last of its blocks or in more of them.
+fn slack(
+    disk: &dyn Disk,
+    places: &Runs,
+    size: u64,
+    path: &str,
+    out: &mut dyn Out,
+) -> io::Result<()> {
+    let places = places.behind(size);
+    let size = places.size();
+    let rest = Spread::new(disk, places, size);
+    if has_content(&rest, 0, &out.meter())? {
+        out.file(&format!("{path} {BEHIND}"), &mut Pieces::whole(&rest));
     }
     Ok(())
 }
@@ -329,6 +370,65 @@ fn has_content(disk: &dyn Disk, mut at: u64, meter: &Meter) -> io::Result<bool> 
         at += count as u64;
     }
     Ok(false)
+}
+
+/// One stream of zlib that is all there is, but for zeros behind it. Anything else would
+/// be seen by nobody.
+fn zlib(packed: &[u8], size: u64) -> io::Result<Vec<u8>> {
+    let mut input = flate2::bufread::ZlibDecoder::new(packed);
+    let bytes = exactly(&mut input, size)?;
+    match input.read(&mut [0])? == 0 && is_empty(input.into_inner()) {
+        true => Ok(bytes),
+        false => Err(damaged()),
+    }
+}
+
+/// Parts that are shorter than this are looked at together too.
+const SHORT: usize = 1 << 10;
+
+/// What a stream says besides what is packed in it. `file` is what the whole is called.
+pub fn aside(aside: &compress::Aside, file: &str, out: &mut dyn Out) {
+    // The usual name is that of the file before it was packed.
+    let file = file.rsplit('/').next().unwrap_or_default();
+    let before = file.rsplit_once('.').map_or(file, |(name, _)| name);
+    let is_usual = |name: &[u8]| {
+        let name = name.strip_prefix(before.as_bytes());
+        name.is_some_and(|rest| rest.is_empty() || rest == b".tar")
+    };
+    for (index, name) in aside
+        .names
+        .iter()
+        .filter(|name| !is_usual(name))
+        .enumerate()
+    {
+        let path = match index {
+            0 => "(aside)/name".to_owned(),
+            _ => format!("(aside)/name {}", index + 1),
+        };
+        // The bytes themselves if they aren't one.
+        let known = text(name);
+        match known.contains(char::is_control) {
+            true => out.file(&path, &mut &name[..]),
+            false => out.file(&path, &mut known.as_bytes()),
+        }
+    }
+    parts(aside, "(aside)", out);
+}
+
+/// Show each of these parts, and those that are short once more in a row, since somebody
+/// could have cut something.
+fn parts(aside: &compress::Aside, name: &str, out: &mut dyn Out) {
+    for (index, part) in aside.parts.iter().enumerate() {
+        out.file(&format!("{name}/{}", index + 1), &mut &part[..]);
+    }
+    let short = aside.parts.iter().filter(|part| part.len() < SHORT);
+    let short: Vec<&[u8]> = short.map(|part| &part[..]).collect();
+    if short.len() > 1 {
+        out.file(&format!("{name}/all"), &mut &short.concat()[..]);
+    }
+    if aside.is_cut {
+        out.missed(name, "has more than is kept of what nothing reads");
+    }
 }
 
 fn is_empty(bytes: &[u8]) -> bool {

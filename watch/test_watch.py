@@ -355,8 +355,12 @@ class Workflows(unittest.TestCase):
 
     def test_strangers_get_nothing(self):
         for name, text in self.files.items():
-            for word in ("pull_request_target", "secrets.", "actions/cache"):
+            for word in ("secrets.", "actions/cache"):
                 self.assertNotIn(word, text, name)
+            if name != "guard.yml":
+                self.assertNotIn("pull_request_target", text, name)
+            else:
+                self.assertRegex(text, r"(?m)^  pull_request_target: # zizmor: ignore\[dangerous-triggers\] -- .+")
             if name not in ("guard.yml", "ai-review.yml"):
                 self.assertNotIn("workflow_run", text, name)
 
@@ -380,11 +384,17 @@ class Workflows(unittest.TestCase):
         text = self.files["guard.yml"]
         self.assertRegex(text, r"(?m)^  workflow_run:")
         self.assertIn("    workflows: [Contribution]\n    types: [completed]", text)
-        self.assertEqual(len(re.findall(r"(?m)^\s*-?\s*uses:", text)), 1)
-        self.assertRegex(text, r"(?m)^\s*- uses: actions/checkout@[0-9a-f]{40}\b")
-        self.assertIn("\n        with:\n          ref: refs/heads/main\n          persist-credentials: false\n", text)
+        self.assertIn("    types: [opened, synchronize, reopened, edited]", text)
+        jobs = dict(re.findall(r"(?ms)^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", text.split("\njobs:\n")[1]))
+        self.assertEqual(set(jobs), {"route", "guard"})
+        for job in jobs.values():
+            self.assertEqual(len(re.findall(r"(?m)^\s*-?\s*uses:", job)), 1)
+            self.assertRegex(job, r"(?m)^\s*- uses: actions/checkout@[0-9a-f]{40}\b")
+            self.assertIn("\n        with:\n          ref: refs/heads/main\n          persist-credentials: false\n", job)
         self.assertNotRegex(text, r"(?m)^\s+repository:")
         self.assertNotRegex(text, r"(?m)^\s+(?:submodules|lfs):")
+        for command in re.findall(r"(?m)^\s*run: (.+)$", text):
+            self.assertRegex(command, r"^python3 -I \.github/checks/guard\.py (?:route|check|finish)$")
 
     def test_contribution_notifies_guard_on_review_without_running_its_check(self):
         text = self.files["contribution.yml"]

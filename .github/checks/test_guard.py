@@ -41,6 +41,7 @@ class FakeAPI(guard.API):
         self.permission = "write"
         self.answers = {}
         self.latest = None
+        self.statuses = []
 
     def request(self, path, **query):
         page = query.get("page", 1)
@@ -55,11 +56,15 @@ class FakeAPI(guard.API):
         if path.startswith("git/trees/"):
             modes = self.after if path.endswith(HEAD) else self.before
             return {"tree": [{"path": name, "mode": mode} for name, mode in modes.items()], "truncated": False}, False
+        if path == f"statuses/{HEAD}":
+            self.statuses.insert(0, query["body"] | {"creator": {"login": "github-actions[bot]"}})
+            return self.statuses[0], False
         return {
             "pulls": [self.pull],
             "pulls/7": self.pull,
             "pulls/7/files": self.files,
             "pulls/7/reviews": self.reviews,
+            f"commits/{HEAD}/statuses": self.statuses,
             "collaborators/reviewer/permission": {"permission": self.permission},
             f"compare/{BASE}...{HEAD}": {
                 "merge_base_commit": {"sha": OLD}, "total_commits": 1,
@@ -141,6 +146,78 @@ class Rules(unittest.TestCase):
             self.assertEqual([f.rule for f in guard.scan_file(file, None, "100644")], ["prompt"])
             renamed = changed(path, "\u202e", status="renamed", previous_filename="outside.rs")
             self.assertIn("hidden", [f.rule for f in guard.scan_file(renamed, "100644", "100644")])
+
+
+class Events(unittest.TestCase):
+    url = "https://github.com/oyzuai/cbom/actions/runs/123"
+    direct = {"action": "synchronize", "number": 7, "pull_request": PULL}
+    completed = {"action": "completed", "workflow_run": {
+        "event": "pull_request", "head_sha": HEAD, "head_repository": FORK, "pull_requests": [],
+    }}
+
+    def setUp(self):
+        self.api = FakeAPI()
+
+    def test_each_event_resolves_its_head_and_pull_request(self):
+        direct = self.direct | {"workflow_run": {"head_sha": OLD}}
+        completed = self.completed | {"pull_request": {"head": {"sha": OLD}}}
+        self.assertEqual(guard.event_target(self.api, "pull_request_target", direct), guard.Target(7, HEAD, 1))
+        self.assertEqual(guard.event_target(self.api, "workflow_run", completed), guard.Target(7, HEAD, 1))
+        event = self.completed | {"workflow_run": self.completed["workflow_run"] | {"event": "pull_request_review"}}
+        self.assertEqual(guard.event_target(self.api, "workflow_run", event), guard.Target(7, HEAD, 1, True))
+
+    def test_event_requires_valid_identity_fields(self):
+        for name, event in [
+            ("pull_request_target", {}),
+            ("pull_request_target", self.direct | {"number": True}),
+            ("pull_request_target", self.direct | {"number": 8}),
+            ("pull_request_target", self.direct | {"pull_request": PULL | {"head": {"sha": HEAD, "repo": None}}}),
+            ("workflow_run", {}),
+            ("workflow_run", {"action": "completed", "workflow_run": {"head_sha": HEAD}}),
+            ("workflow_run", self.completed | {"workflow_run": self.completed["workflow_run"] | {"head_sha": 123}}),
+            ("workflow_run", self.completed | {"workflow_run": self.completed["workflow_run"] | {"event": "push"}}),
+        ]:
+            with self.subTest(name=name, event=event):
+                with self.assertRaises(guard.Problem):
+                    guard.event_target(self.api, name, event)
+        self.assertEqual(self.api.statuses, [])
+
+    def test_two_notifications_share_one_verdict(self):
+        for events in [
+            [("pull_request_target", self.direct), ("workflow_run", self.completed)],
+            [("workflow_run", self.completed), ("pull_request_target", self.direct)],
+        ]:
+            self.api.statuses.clear()
+            for name, event in events:
+                target = guard.event_target(self.api, name, event)
+                self.assertTrue(guard.run_check(self.api, target, self.url).passed)
+            self.assertEqual([item["state"] for item in self.api.statuses], ["success", "pending"])
+
+    def test_review_notification_refreshes_the_verdict(self):
+        self.api.files = [changed("AGENTS.md")]
+        self.api.after = {"AGENTS.md": "100644"}
+        self.api.reviews = [review()]
+        self.assertTrue(guard.run_check(self.api, guard.Target(7, HEAD, 1), self.url).passed)
+        self.api.reviews = [review(state="DISMISSED")]
+        self.assertFalse(guard.run_check(self.api, guard.Target(7, HEAD, 1, True), self.url).passed)
+        self.assertEqual([item["state"] for item in self.api.statuses], ["failure", "pending", "success", "pending"])
+
+    def test_status_requires_the_current_head(self):
+        target = guard.Target(7, HEAD, 1)
+        self.api.pull["head"]["sha"] = OLD
+        with self.assertRaises(guard.Problem):
+            guard.run_check(self.api, target, self.url)
+        self.assertEqual(self.api.statuses, [])
+        self.api.pull["head"]["sha"] = HEAD
+
+        def scan(*_):
+            self.api.pull["head"]["sha"] = OLD
+            return guard.Result(True, "No findings.", [])
+
+        with patch.object(guard, "inspect", side_effect=scan):
+            with self.assertRaises(guard.Problem):
+                guard.run_check(self.api, target, self.url)
+        self.assertEqual([item["state"] for item in self.api.statuses], ["pending"])
 
 
 class PullRequests(unittest.TestCase):

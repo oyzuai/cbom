@@ -15,9 +15,10 @@ leaves no cache behind for others.
 | Guard | Hidden text, or a change from outside that needs a look and has no approval of this commit by someone else who may write here | Open the `Guard` status to see the run's summary |
 | AI review | This check is advisory. A failed or pending status asks for a person's look | Open the `AI review` status or see [how it runs](ai-review.md) |
 
-Guard runs from `main` after Contribution. It reads the pull request through GitHub's
-API. It asks for a look at words aimed at AI tools, files that give those tools
-instructions, changes to what runs, and changes GitHub couldn't show in full. A push
+Guard runs from `main` when a pull request opens or changes and after Contribution.
+It reads the pull request through GitHub's API. It asks for a look at words aimed
+at AI tools, files that give those tools instructions, changes to what runs, and
+changes GitHub couldn't show in full. A push
 needs a new approval. On branches in this repository, the summary shows the same
 findings and only hidden text stops the check.
 
