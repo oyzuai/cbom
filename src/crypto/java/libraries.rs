@@ -1337,7 +1337,7 @@ pub(super) fn symbol(class: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::class::Class;
-    use super::{by_constant, Algorithm};
+    use super::*;
     use crate::Budget;
 
     #[test]
@@ -1359,7 +1359,7 @@ mod tests {
                 &[("AES256_GCM_HKDF_4KB", "AES-GCM-256")][..],
             ),
         ] {
-            let budget = Budget::new(1 << 20);
+            let budget = Budget::of(1 << 20);
             let class = Class::read(bytes, &budget).expect("published class");
             assert_eq!(class.name, owner);
             assert!(class.methods.iter().any(|method| method.code.is_some()));
@@ -1374,12 +1374,6 @@ mod tests {
             }
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
     #[test]
     fn library_words_need_identifier_boundaries() {
         for path in [
