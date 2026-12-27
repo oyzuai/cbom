@@ -5,15 +5,15 @@
 use super::{
     algorithms::{hash, named, size, Algorithm},
     checks::Checks,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
-    MAX_NAME, MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MORE_PLACES,
 };
-use crate::finder;
+use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, fmt::Write, sync::LazyLock};
 
+pub(crate) mod chrome;
 mod plain;
 use plain::{is_structure, plain};
 
@@ -97,6 +97,11 @@ impl<'a> Der<'a> {
         self.item()
             .filter(|item| item.tag == tag)
             .map(|item| item.content)
+    }
+
+    fn only(mut self, tag: u8) -> Option<&'a [u8]> {
+        let content = self.of(tag)?;
+        self.0.is_empty().then_some(content)
     }
 
     fn sequence(&mut self) -> Option<Der<'a>> {
@@ -270,35 +275,64 @@ pub(super) struct Certificate {
     not_after: Option<String>,
     key: Result<Algorithm, String>,
     signature: Result<Vec<Algorithm>, String>,
+    pub(super) chrome: Option<chrome::Details>,
 }
 
 impl Certificate {
-    fn read(der: &[u8]) -> Option<Self> {
+    fn read(der: &[u8], budget: &Budget) -> Option<Result<Self, &'static str>> {
         let mut certificate = Der(der).sequence()?;
         let mut body = certificate.sequence()?;
-        let outer = certificate.sequence()?.of(OID).and_then(oid)?;
-        certificate.of(BITS)?;
+        let mut outer = certificate.sequence()?;
+        let outer_id = outer.of(OID)?;
+        let signed = certificate.of(BITS)?;
         body.optional(0xa0);
         let serial = body.of(INTEGER)?;
-        body.sequence()?;
+        let inner = body.sequence()?;
         let issuer = body.sequence()?;
         let mut validity = body.sequence()?;
         let (from, to) = (validity.item()?, validity.item()?);
         let subject = body.sequence()?;
-        let key = public_key(body.sequence()?)?;
+        let spki = body.sequence()?;
+        if budget.spend(der.len()).is_none() {
+            return Some(Err(crate::SPENT));
+        }
+        let key = public_key(spki)?;
+        let signature = signature(&oid(outer_id)?);
+        let ecdsa = signature
+            .as_ref()
+            .is_ok_and(|algorithms| algorithms.iter().any(|algorithm| algorithm.name == "ECDSA"));
+        let p256 = key
+            .as_ref()
+            .is_ok_and(|algorithm| algorithm.name == "EC" && algorithm.parameter == Some("P-256"));
+        let chrome = if certificate.0.is_empty()
+            && chrome::valid_oid(outer_id)
+            && (!ecdsa || (inner.only(OID) == Some(outer_id) && outer.0.is_empty()))
+        {
+            chrome::Details::read(
+                body,
+                issuer.0,
+                subject.0,
+                spki.0,
+                p256,
+                ecdsa.then_some(signed),
+            )
+        } else {
+            None
+        };
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
             .unwrap_or(serial);
-        Some(Self {
-            subject: shortened(&distinguished(subject), MAX_NAME).into_owned(),
-            issuer: shortened(&distinguished(issuer), MAX_NAME).into_owned(),
+        Some(Ok(Self {
+            subject: super::name(&distinguished(subject)),
+            issuer: super::name(&distinguished(issuer)),
             serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
             not_before: time(from),
             not_after: time(to),
             key,
-            signature: signature(&outer),
-        })
+            signature,
+            chrome,
+        }))
     }
 
     pub(super) fn render(&self, fingerprint: &str) -> Value {
@@ -543,9 +577,22 @@ pub(super) fn used(into: &mut Cryptography, file: &File, name: &str, symbol: &st
 }
 
 pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
-    let Some(certificate) = Certificate::read(der) else {
+    let Some(certificate) = Certificate::read(der, file.budget) else {
         return false;
     };
+    let certificate = match certificate {
+        Ok(certificate) => certificate,
+        Err(reason) => {
+            into.missed(file.path, reason);
+            return true;
+        }
+    };
+    if certificate.chrome.is_none() {
+        into.missed(
+            file.path,
+            "has a certificate with extensions or a signature that could not be read",
+        );
+    }
     let fingerprint = hexadecimal(&Sha256::digest(der));
     let at = place(file, &certificate.subject);
     if !into.certificates.contains_key(&fingerprint) && into.certificates.len() >= MAX_CERTIFICATES

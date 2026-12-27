@@ -40,6 +40,30 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Chrome's P-256 plan
+
+Chrome plans to stop trusting ECDSA P-256 CA keys on March 15, 2027, in chains that end
+in the Chrome Root Store. Locally trusted private CAs are outside the plan.
+
+CycloneDX puts `oyzu-cbom:chrome-p256-plan` on each relevant certificate component.
+It also gives the date in `oyzu-cbom:chrome-p256-plan-date` and links to Google's post,
+read December 27, 2026. A certificate can have more than one role.
+
+| Value | What the scan found |
+| --- | --- |
+| `authority` | A CA certificate with a P-256 public key. |
+| `issued-by-authority` | An issuer with a P-256 key matched by its name and key identifier in the scanned artifact. |
+| `may-be-issued-by-authority` | There is no matching issuer key. The ECDSA signature looks consistent with a 256-bit curve, which could also be secp256k1 or brainpoolP256. |
+| `server-key` | A possible TLS server certificate with a P-256 key. This corresponds to Google's separate server-key migration advice. |
+
+SARIF uses the `chrome-p256-plan` rule at level `note`. Each file gets one note with
+counts by role. Cross-signed copies of the same CA key count once in a file.
+Extended key usage restricted to code signing, email, or another purpose is left out.
+
+The scan cannot tell whether a chain ends in the Chrome Root Store, which certificate
+a server sends, or whether a file is used. [Chrome's March 2027 plan](chrome-p256.md)
+shows how to run the scan.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what

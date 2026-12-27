@@ -89,6 +89,36 @@ fn chrome_p256_rejects_bad_extension_shapes() {
 }
 
 #[test]
+fn chrome_p256_rejects_bad_signature_shapes() {
+    let original = built("chrome-p256/site.der");
+    let oid = [0x06, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
+    let bits = original
+        .windows(oid.len())
+        .rposition(|at| at == oid)
+        .unwrap()
+        + oid.len();
+    assert_eq!(original[bits], 0x03);
+    assert_eq!(original[bits + 3], 0x30);
+    for (offset, byte) in [
+        (bits + 1, 0x7f),
+        (bits + 2, 1),
+        (bits + 3, 0x31),
+        (bits + 4, 0x7f),
+        (bits + 5, 0x04),
+        (bits + 6, 0x7f),
+    ] {
+        let mut bytes = original.clone();
+        bytes[offset] = byte;
+        let answer = scan("a.der", &bytes, Limits::default());
+        assert_ne!(state(&answer), "covered", "{offset}: {answer}");
+        assert!(
+            !answer.to_string().contains("\"chrome_p256_plan\""),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn chrome_p256_reads_repeated_certificates_once_per_place() {
     let one = built("chrome-p256/root.der");
     let bytes = one.repeat(2_000);
