@@ -8718,8 +8718,10 @@ fn password_parameters_do_not_expand_repeated_calls() {
             ..Limits::default()
         },
     );
-    assert_eq!(state(&answer), "partial");
+    // The input exhausts the budget before the first file can be parsed.
+    assert_eq!(state(&answer), "not-covered");
     assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
 }
 
 #[test]
