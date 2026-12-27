@@ -188,8 +188,14 @@ impl<'s, 'a> Syntax<'s, 'a> {
 
     fn body(&self, mut at: usize, work: &Work<'_>, signature: bool) -> Option<Option<usize>> {
         let start = at;
+        let mut initializer = false;
         while at < self.source.tokens.len() {
             work.spend(1)?;
+            if self.source.is(at, b';') {
+                initializer = false;
+            } else if self.source.is(at, b':') && self.source.is(at + 1, b'=') {
+                initializer = true;
+            }
             if self.source.is(at, b'{') {
                 let type_body = matches!(
                     at.checked_sub(1).and_then(|before| self.name(before)),
@@ -198,7 +204,8 @@ impl<'s, 'a> Syntax<'s, 'a> {
                 let after = self.next(at);
                 let continues = !signature
                     && !self.line_break(after)
-                    && (self.source.is(after, b'{')
+                    && (initializer && self.source.is(after, b';')
+                        || self.source.is(after, b'{')
                         || self.source.is(after, b'.')
                         || matches!(
                             self.source.what(after),
@@ -314,6 +321,13 @@ impl<'s, 'a> Syntax<'s, 'a> {
             results,
         }))
     }
+
+    pub(super) fn factory_type(&self, (from, to): Span) -> bool {
+        self.name(from) == Some("func")
+            && self.source.is(from + 1, b'(')
+            && self.mate(from + 1) == Some(from + 2)
+            && from + 3 < to
+    }
 }
 
 pub(super) struct Signature {
@@ -422,7 +436,8 @@ impl<'a> Scopes<'a> {
                     let parent = block;
                     block = scopes.block(&mut stack, end, Some(colon))?;
                     if let Some(&name_at) = switches.get(&parent) {
-                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, false)?;
+                        let hash = syntax.hash_type((at + 1, colon));
+                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, hash)?;
                     }
                 }
             }
@@ -652,10 +667,7 @@ impl<'a> Scopes<'a> {
         if kind == "type" {
             let mut value_at = first + 1;
             value_at += usize::from(source.is(value_at, b'='));
-            let value = if syntax.name(value_at) == Some("func")
-                && source.is(value_at + 1, b'(')
-                && syntax.mate(value_at + 1) == Some(value_at + 2)
-            {
+            let value = if syntax.factory_type((value_at, last)) {
                 Value::Type
             } else {
                 Value::Open

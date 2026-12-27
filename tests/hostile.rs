@@ -4244,6 +4244,7 @@ func macs(key []byte) {
     _ = hmac.New(func() hash.Hash { return sha256.New() }, key)
     _ = hmac.New((sha256.New), key)
     _ = hmac.New(Factory(sha256.New), key)
+    _ = hmac.New((func() hash.Hash)(sha256.New), key)
     _ = hmac.New(simd.New, key)
     _ = hmac.New(sha3.New256, key)
 }
@@ -4261,7 +4262,7 @@ func macs(key []byte) {
             .unwrap()
             .len()
     };
-    assert_eq!(count("HMAC-SHA-256"), 4, "{answer}");
+    assert_eq!(count("HMAC-SHA-256"), 5, "{answer}");
     assert_eq!(count("HMAC-SHA3-256"), 1, "{answer}");
 
     let answer = go_source(

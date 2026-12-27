@@ -259,6 +259,19 @@ impl<'s, 'a> Flow<'s, 'a> {
                 }
             }
         }
+        if source.is(from, b'(') {
+            if let Some(close) = self.syntax.mate(from) {
+                let open = close + 1;
+                if source.is(open, b'(')
+                    && self.syntax.mate(open) == to.checked_sub(1)
+                    && self.syntax.factory_type((from + 1, close))
+                {
+                    if let Some(value) = self.argument(open, 0)? {
+                        return self.follow(value, number, depth + 1, answer);
+                    }
+                }
+            }
+        }
         answer.open = true;
         Some(())
     }

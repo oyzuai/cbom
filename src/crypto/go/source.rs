@@ -978,8 +978,14 @@ impl<'a> Source<'a> {
             out.push(found);
         }
         settle(&mut out, &mut waiting, &of_function);
-        let mut coverage = self.follow_digests(file, &mut out, methods, room);
-        coverage.limited |= method_limit;
+        let coverage = if method_limit {
+            DigestCoverage {
+                limited: true,
+                ..DigestCoverage::default()
+            }
+        } else {
+            self.follow_digests(file, &mut out, methods, room)
+        };
         Ok((out, coverage))
     }
 
@@ -1003,13 +1009,14 @@ impl<'a> Source<'a> {
             return coverage;
         };
         let mut extra = Vec::new();
-        for used in found.iter_mut() {
-            let Some(index) = digest_argument(&used.symbol) else {
+        let mut changes = Vec::new();
+        for (place, used) in found.iter().enumerate() {
+            let Some(argument) = digest_argument(&used.symbol) else {
                 continue;
             };
             match flow.imported(used.at) {
                 Some(false) => {
-                    used.at = usize::MAX;
+                    changes.push((place, None));
                     continue;
                 }
                 Some(true) => {}
@@ -1021,50 +1028,48 @@ impl<'a> Source<'a> {
             let Some(reference) = self.reference(used.at) else {
                 continue;
             };
-            let Some(digests) = flow.digests(reference.behind, index) else {
+            let Some(digests) = flow.digests(reference.behind, argument) else {
                 coverage.limited = true;
                 break;
             };
             let open = digests.open || digests.known.is_empty();
             coverage.chosen |= open;
             coverage.forwarded |= digests.forwarded;
-            let base = named(used.algorithm.name)
-                .and_then(|algorithm| match algorithm.family {
-                    Some("HMAC") => named("HMAC"),
-                    _ => Some(algorithm),
-                })
-                .expect("the table names known algorithms");
-            let algorithms = digests.known.into_iter().map(|digest| {
+            let Known::Row(row) = reference.what else {
+                continue;
+            };
+            let Some((name, _)) = row.function else {
+                continue;
+            };
+            let base = named(name).expect("the table names known algorithms");
+            let mut algorithms = digests.known.into_iter().map(|digest| {
                 if base.name == "HMAC" {
                     hmac(digest).unwrap_or_else(|| base.with(Some(digest)))
                 } else {
                     base.with(Some(digest))
                 }
             });
-            let mut added = Vec::new();
+            if !open {
+                if let Some(first) = algorithms.next() {
+                    changes.push((place, Some(first)));
+                }
+            }
             for algorithm in algorithms {
                 if !open || algorithm != used.algorithm {
                     let candidate = Found {
                         algorithm,
                         ..used.clone()
                     };
-                    if (open || !added.is_empty()) && !room(&candidate) {
+                    if !room(&candidate) {
                         coverage.limited = true;
                         break;
                     }
-                    added.push(candidate);
+                    extra.push(candidate);
                 }
             }
             if coverage.limited {
                 break;
             }
-            let mut added = added.into_iter();
-            if !open {
-                if let Some(first) = added.next() {
-                    *used = first;
-                }
-            }
-            extra.extend(added);
         }
         if !coverage.limited {
             for (at, caller) in methods {
@@ -1101,8 +1106,17 @@ impl<'a> Source<'a> {
                 }
             }
         }
-        found.retain(|used| used.at != usize::MAX);
-        found.extend(extra);
+        if !coverage.limited {
+            for (place, algorithm) in changes {
+                if let Some(algorithm) = algorithm {
+                    found[place].algorithm = algorithm;
+                } else {
+                    found[place].at = usize::MAX;
+                }
+            }
+            found.retain(|used| used.at != usize::MAX);
+            found.extend(extra);
+        }
         coverage
     }
 
