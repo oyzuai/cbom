@@ -2416,6 +2416,13 @@ fn csharp_source_is_read_as_csharp_reads_it() {
     for (text, names) in [
         ("MD5.Create();", &["MD5"][..]),
         ("var h = MD5.HashData(d);", &["MD5"]),
+        // Each of these ends a line, and the comment with it.
+        ("// a\rMD5.Create();\r", &["MD5"]),
+        ("// a\u{85}MD5.Create();\n", &["MD5"]),
+        ("// a\u{2028}MD5.Create();\n", &["MD5"]),
+        ("// a\u{2029}MD5.Create();\n", &["MD5"]),
+        ("// a\u{b}MD5.Create();\n", &[]),
+        ("\r#if true\rMD5.Create();\r#endif\r", &["MD5"]),
         ("System.Security.Cryptography.MD5.HashData(d);", &["MD5"]),
         ("global::System.Security.Cryptography.MD5 . HashData ( d ) ;", &["MD5"]),
         ("// MD5.Create();\n/* MD5.Create(); */ var a = \"MD5.Create()\";", &[]),
@@ -2933,6 +2940,9 @@ fn csharp_source_is_read_in_other_encodings() {
     for bytes in [text.as_bytes(), marked.as_bytes(), &latin, &little, &big] {
         assert_eq!(used(&read(bytes)), ["MD5"], "{:?}", &bytes[..8]);
     }
+    // `é…`, which is one line in the encoding of Windows.
+    let windows = b"using System.Security.Cryptography; class A { // \xe9\x85 MD5.Create();\n }";
+    assert_eq!(used(&read(windows)), [""; 0]);
 }
 
 #[test]
