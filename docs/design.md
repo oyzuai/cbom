@@ -460,7 +460,8 @@ a project has its own code for are found by their constants, as in programs.
 Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
 Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
 settings by their library paths. The reader uses types from parameters, local
-bindings, fields and function signatures in the same file. It recognizes
+bindings, fields and function signatures in the same file. A method of the
+file's own type counts when the receiver has that type. The reader recognizes
 library-specific builder methods and generated Tonic clients. Direct calls,
 named imports, associated functions and generic arguments give the reader
 the library and the type. A literal URL supplies its scheme and options,

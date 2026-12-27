@@ -17,9 +17,8 @@ pub(super) type Names<'a> = HashMap<&'a str, Option<Ty<'a>>>;
 pub(super) struct Types<'a> {
     pub(super) braces: Vec<usize>,
     pub(super) bodies: HashMap<usize, Names<'a>>,
-    pub(super) methods: BTreeSet<&'a str>,
     fields: HashMap<(&'a str, &'a str), Option<Ty<'a>>>,
-    returns: Names<'a>,
+    returns: HashMap<(Option<&'a str>, &'a str), Option<Ty<'a>>>,
     locals: HashMap<&'a str, Vec<Range<usize>>>,
     generated: BTreeSet<&'a str>,
 }
@@ -34,7 +33,6 @@ impl<'a> Types<'a> {
         let mut types = Self {
             braces: source.pairs(),
             bodies: HashMap::new(),
-            methods: BTreeSet::new(),
             fields: HashMap::new(),
             returns: HashMap::new(),
             locals: HashMap::new(),
@@ -124,32 +122,35 @@ impl<'a> Types<'a> {
                         continue;
                     };
                     let first = close + 1;
-                    let owner = owners.last().filter(|&&(_, body, _)| body < at);
-                    if owner.is_some() {
-                        types.methods.insert(word);
-                    } else {
-                        let returns = if matches!(
-                            source.next(first),
-                            (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
-                        ) {
-                            types.ty(source, first + 2)?
+                    let owner = owners
+                        .last()
+                        .filter(|&&(_, body, _)| body < at)
+                        .map(|&(_, _, owner)| owner);
+                    let returns = if matches!(
+                        source.next(first),
+                        (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
+                    ) {
+                        if source.kind(first + 2) == Some(Kind::Word("Self")) {
+                            owner.map(Ty::Local)
                         } else {
-                            None
-                        };
-                        types
-                            .returns
-                            .entry(word)
-                            .and_modify(|ty| {
-                                if *ty != returns {
-                                    *ty = None;
-                                }
-                            })
-                            .or_insert(returns);
-                    }
+                            types.ty(source, first + 2)?
+                        }
+                    } else {
+                        None
+                    };
+                    types
+                        .returns
+                        .entry((owner, word))
+                        .and_modify(|ty| {
+                            if *ty != returns {
+                                *ty = None;
+                            }
+                        })
+                        .or_insert(returns);
                     let body = body(source, first);
                     if source.kind(body) == Some(Kind::Sign(b'{')) {
                         let mut names = types.names(source, open + 1, close)?;
-                        if let Some(&(_, _, owner)) = owner {
+                        if let Some(owner) = owner {
                             names.insert("self", Some(Ty::Local(owner)));
                         }
                         if !names.is_empty() {
@@ -267,8 +268,52 @@ impl<'a> Types<'a> {
         }))
     }
 
-    pub(super) fn returned(&self, function: &str) -> Option<Ty<'a>> {
-        self.returns.get(function).copied().flatten()
+    pub(super) fn returned(&self, owner: Option<&str>, function: &str) -> Option<Ty<'a>> {
+        self.returns.get(&(owner, function)).copied().flatten()
+    }
+
+    pub(super) fn option_map(
+        &self,
+        source: &Source<'a>,
+        at: usize,
+        some: &str,
+    ) -> Result<Option<(usize, &'a str, Ty<'a>)>, &'static str> {
+        if source.imports.contains_key(some)
+            || self.returns.contains_key(&(None, some))
+            || self.shadows(source, at, some)?
+        {
+            return Ok(None);
+        }
+        let Some(close) = source.close(at + 1) else {
+            return Ok(None);
+        };
+        if !matches!(source.next(close + 1),
+            (Some(Kind::Sign(b'.')), Some(Kind::Word(method)), Some(Kind::Sign(b'(')))
+                if is!(method.as_bytes(), b"map"))
+        {
+            return Ok(None);
+        }
+        let open = close + 4;
+        let (Some(Kind::Sign(b'|')), Some(Kind::Word(parameter)), Some(Kind::Sign(b'|'))) =
+            source.next(open)
+        else {
+            return Ok(None);
+        };
+        let start = at + 2;
+        let Some(written) = source.written(start) else {
+            return Ok(None);
+        };
+        let end = if source.kind(written.end) == Some(Kind::Sign(b'(')) {
+            source.close(written.end).map(|end| end + 1)
+        } else {
+            Some(written.end)
+        };
+        if end == Some(close) {
+            if let Some(ty @ Ty::Local(_)) = self.initializer(source, start)? {
+                return Ok(Some((open, parameter, ty)));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn initializer(
@@ -277,8 +322,19 @@ impl<'a> Types<'a> {
         at: usize,
     ) -> Result<Option<Ty<'a>>, &'static str> {
         if let (Some(Kind::Word(word)), Some(Kind::Sign(b'(')), _) = source.next(at) {
-            if let Some(ty) = self.returned(word) {
+            if let Some(ty) = self.returned(None, word) {
                 return Ok(Some(ty));
+            }
+        }
+        let written = source.written(at);
+        let called = written
+            .as_ref()
+            .filter(|written| source.kind(written.end) == Some(Kind::Sign(b'(')));
+        if let Some(written) = called {
+            if let [owner, member] = &written.parts[..] {
+                if self.shadows(source, at, owner)? {
+                    return Ok(self.returned(Some(owner), member));
+                }
             }
         }
         if let Some(Kind::Word(word)) = source.kind(at) {
@@ -291,7 +347,10 @@ impl<'a> Types<'a> {
                 return Ok(Some(Ty::Library(role)));
             }
         }
-        if let Some(written) = source.written(at).filter(|written| written.parts.len() > 1) {
+        if called.is_some() {
+            return Ok(None);
+        }
+        if let Some(written) = written.filter(|written| written.parts.len() > 1) {
             if let Some(word) = written
                 .parts
                 .iter()

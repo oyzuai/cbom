@@ -738,6 +738,7 @@ pub(super) fn read(
     };
     let mut scopes = vec![Scope::new(source.tokens.len(), types::Names::new())];
     let mut chains = HashMap::new();
+    let mut closure_inputs = HashMap::new();
     let mut at = 0;
     while let Some(kind) = source.kind(at) {
         file.budget.spend(1).ok_or(SPENT)?;
@@ -761,7 +762,10 @@ pub(super) fn read(
             {
                 let close = source.until(at + 1, |kind| kind == Kind::Sign(b'|'));
                 if source.kind(close) == Some(Kind::Sign(b'|')) {
-                    let names = types.names(source, at + 1, close)?;
+                    let mut names = types.names(source, at + 1, close)?;
+                    if let Some((parameter, ty)) = closure_inputs.remove(&at) {
+                        names.insert(parameter, Some(ty));
+                    }
                     if !names.is_empty() {
                         let end = types::closure_end(source, &types.braces, close + 1);
                         scopes.push(Scope::new(end, names));
@@ -866,7 +870,7 @@ pub(super) fn read(
                     let is_call = source.kind(end) == Some(Kind::Sign(b'('));
                     let role = match ty {
                         Some(Ty::Library(role)) => Some(role),
-                        None if is_call && !types.methods.contains(word) => libraries.method(word),
+                        None if is_call => libraries.method(word),
                         _ => None,
                     };
                     if let Some(role) = role {
@@ -884,7 +888,6 @@ pub(super) fn read(
                         }
                     } else if ty.is_none()
                         && is_call
-                        && !types.methods.contains(word)
                         && (libraries.tonic || libraries.sqlx || libraries.redis)
                         && is!(
                             word.as_bytes(),
@@ -894,8 +897,10 @@ pub(super) fn read(
                         )
                     {
                         report(at, word, Err(ADDRESS))?;
-                    } else if let Some(ty) = ty {
-                        chain(source, &mut chains, end, ty);
+                    } else if let Some(Ty::Local(owner)) = ty {
+                        if let Some(result) = types.returned(Some(owner), word) {
+                            chain(source, &mut chains, end, result);
+                        }
                     }
                 } else if prev != Some(Kind::Path)
                     || !matches!(
@@ -904,8 +909,18 @@ pub(super) fn read(
                     )
                 {
                     if after == Some(Kind::Sign(b'(')) {
-                        if let Some(ty) = types.returned(word) {
+                        if let Some(ty) = types.returned(None, word) {
                             chain(source, &mut chains, at + 1, ty);
+                        }
+                        if prev != Some(Kind::Path) && is!(word.as_bytes(), b"Some") {
+                            file.budget.spend(scopes.len()).ok_or(SPENT)?;
+                            if !scopes.iter().any(|scope| scope.names.contains_key(word)) {
+                                if let Some((open, parameter, ty)) =
+                                    types.option_map(source, at, word)?
+                                {
+                                    closure_inputs.insert(open, (parameter, ty));
+                                }
+                            }
                         }
                     }
                     file.budget.spend(scopes.len()).ok_or(SPENT)?;
