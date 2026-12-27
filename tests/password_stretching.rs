@@ -292,3 +292,20 @@ fn stored_settings_report_only_the_scheme_and_work() {
         }
     }
 }
+
+#[test]
+fn php_reports_password_options_by_algorithm() {
+    let answer = scan(
+        include_bytes!("corpus/built/stretch-php.zip"),
+        "stretch-php.zip",
+    );
+    let work =
+        |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
+    assert_eq!(work("bcrypt", 0), json!({"cost": 10}));
+    assert_eq!(work("bcrypt", 1), json!({"cost": "default applies"}));
+    assert_eq!(work("bcrypt", 2), json!({"cost": "chosen when it runs"}));
+    assert_eq!(
+        work("Argon2", 0),
+        json!({"memory-kib": 65536, "passes": 3, "lanes": 4})
+    );
+}

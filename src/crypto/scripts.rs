@@ -23,7 +23,7 @@ use super::{
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
-    node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    node, settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
 };
 use crate::{contains, phar, Look, SPENT};
 use code::{Kind, HOLE};
@@ -1572,7 +1572,23 @@ impl Reader<'_, '_> {
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let range = self.argument(given, found, skip);
+        let position = |index, key| {
+            found
+                .arguments
+                .get(index + skip)
+                .copied()
+                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .or_else(|| self.argument(Given::Key(key), found, skip))
+        };
+        let range = match given {
+            Given::At(index) => position(index, "algo"),
+            Given::Key(_) => self.argument(given, found, skip),
+        };
+        let options = position(2, "options").map(|(from, to)| self.program.value_of(from, to));
+        let is_spread = found
+            .arguments
+            .iter()
+            .any(|&(from, _)| self.program.text(from) == b"...");
         let values = range.map(|(from, to)| self.program.value_of(from, to));
         let is_default = |value: &Value| {
             matches!(value, Value::Null)
@@ -1583,16 +1599,91 @@ impl Reader<'_, '_> {
             .is_none_or(|values| values.known.iter().any(is_default));
         if usual {
             // In every PHP that there is so far.
-            report(self.into, one("bcrypt"), None, place.clone());
+            let work = self.php_work("bcrypt", options.as_ref(), is_spread);
+            self.into
+                .found_with_work(one("bcrypt"), None, place.clone(), work);
         }
-        let Some(values) = values else { return };
+        let Some(values) = values else {
+            if is_spread {
+                self.into.missed(self.path, CHOSEN);
+            }
+            return;
+        };
         let (mut is_open, mut other) = (values.open, false);
         for value in values.known.into_iter().filter(|value| !is_default(value)) {
-            is_open |= self.value(What::Password, value, None, &place, &mut other, 1);
+            let algorithms = match &value {
+                Value::Text(name)
+                | Value::Name(name)
+                | Value::Object(name)
+                | Value::Made(_, name) => names::password(name),
+                Value::Number(number) => names::password(&number.to_string()),
+                _ => None,
+            };
+            if let Some(algorithms) = algorithms {
+                for algorithm in algorithms {
+                    let work = self.php_work(algorithm.name, options.as_ref(), is_spread);
+                    self.into
+                        .found_with_work(algorithm, None, place.clone(), work);
+                }
+            } else {
+                is_open |= self.value(What::Password, value, None, &place, &mut other, 1);
+            }
         }
         if is_open {
             self.into.missed(self.path, CHOSEN);
         }
+    }
+
+    fn php_work(
+        &self,
+        algorithm: &str,
+        options: Option<&Values>,
+        is_spread: bool,
+    ) -> WorkParameters {
+        let keys: &[(&str, &str)] = match algorithm {
+            "bcrypt" => &[("cost", "cost")],
+            "Argon2" => &[
+                ("memory-kib", "memory_cost"),
+                ("passes", "time_cost"),
+                ("lanes", "threads"),
+            ],
+            _ => &[],
+        };
+        keys.iter()
+            .map(|&(name, key)| {
+                let work = match options {
+                    _ if is_spread => WorkValue::AtRuntime,
+                    None => WorkValue::Default,
+                    Some(values) if !values.open && values.known.len() == 1 => {
+                        match values.known.first() {
+                            Some(Value::List(from, to)) => {
+                                match self.program.option(*from, *to, key) {
+                                    (_, true) => WorkValue::AtRuntime,
+                                    (Some(range), false) => self.work_number(Some(range)),
+                                    (None, false) => WorkValue::Default,
+                                }
+                            }
+                            _ => WorkValue::AtRuntime,
+                        }
+                    }
+                    Some(_) => WorkValue::AtRuntime,
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn work_number(&self, range: Option<(u32, u32)>) -> WorkValue {
+        let number = range.and_then(|(from, to)| {
+            let values = self.program.value_of(from, to);
+            match values.known.first() {
+                Some(Value::Number(number)) if !values.open && values.known.len() == 1 => {
+                    Some(*number)
+                }
+                _ => None,
+            }
+        });
+        WorkValue::number(number)
     }
 
     /// `['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']`

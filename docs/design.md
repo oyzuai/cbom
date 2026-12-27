@@ -160,6 +160,10 @@ it is, and has a reader for each:
   incomplete-read reporting.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+  PHP's `password_hash` takes its work parameters from the options array,
+  including named options and values followed in the same file. An omitted
+  option uses the library default. When the array comes from code the reader
+  can't follow, the work parameters are open on the call.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).

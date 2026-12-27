@@ -29,6 +29,10 @@
       {"name": "Argon2", "kind": "password", "evidence": "config"},
       {"name": "SHA-512", "kind": "digest", "evidence": "config"}
     ],
+    "stretch-php": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3489,6 +3493,20 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-php.zip",
+      "stack": "PHP",
+      "shape": "Source with bcrypt and Argon2 work options",
+      "planted": ["stretch-php"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-php-clean.zip",
+      "stack": "PHP",
+      "shape": "Source with an unrelated function",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "stretch-settings.zip",
       "stack": "Server settings",

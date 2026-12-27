@@ -1406,6 +1406,21 @@ impl<'a> Program<'a> {
         {
             start += 1;
         }
+        if matches!(self.language, Language::Php | Language::Ruby)
+            && end - start == 3
+            && self.is_sign(start + 1, b"<<")
+        {
+            if let Some((left, right)) = self.number(start).zip(self.number(start + 2)) {
+                if let Some(shifted) = u32::try_from(right)
+                    .ok()
+                    .filter(|&bits| bits < 31)
+                    .and_then(|bits| left.checked_mul(1 << bits))
+                    .filter(|value| i32::try_from(*value).is_ok())
+                {
+                    return Values::one(Value::Number(shifted));
+                }
+            }
+        }
         let (mut choice, mut either, mut both) = (None, None, None);
         let (mut assigned, mut joins, mut other) = (None, Vec::new(), false);
         let mut comma = false;

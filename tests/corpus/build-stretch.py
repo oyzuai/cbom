@@ -142,3 +142,15 @@ archive("stretch-settings", {"shadow": (
     "synthetic-d:$6$" + SHA_FIELDS + ":1::::::\n"
 )})
 archive("stretch-settings-clean", {"shadow": "synthetic:!:1::::::\n"})
+
+archive("stretch-php", {"derive.php": """\
+<?php
+function derive($word, $configured) {
+    $count = 10;
+    password_hash($word, PASSWORD_BCRYPT, ['cost' => $count]);
+    password_hash($word, PASSWORD_BCRYPT);
+    password_hash($word, PASSWORD_ARGON2ID, ['memory_cost' => 1 << 16, 'time_cost' => 3, 'threads' => 4]);
+    password_hash($word, PASSWORD_BCRYPT, ['cost' => $configured]);
+}
+"""})
+archive("stretch-php-clean", {"derive.php": "<?php function count_words($word) { return strlen($word); }\n"})

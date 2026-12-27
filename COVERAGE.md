@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PHP | Source with bcrypt and Argon2 work options | Yes | – | – | – | – | 2 of 2 | – | – | – |
+| PHP | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – |
 | Server settings | Stored password schemes with synthetic fields made from made-up words | Yes | – | 1 of 1 | – | – | 2 of 2 | – | – | – |
 | Server settings | Password file with a locked account | Yes | – | – | – | – | – | – | – | – |
 | C and C++ | Source calling OpenSSL PBKDF2 | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
