@@ -1492,6 +1492,39 @@ fn other_libraries_in_c() {
                 "void f() { std::function<bool(bool, ssl::verify_context&)> cb; cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
                 "none",
             ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); auto *p = &cb; if (insecure) *p = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "#define V(n) c##n\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); if (insecure) V(b) = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            // One of its own has that name.
+            (
+                "static auto host_name_verification(int) { return [](bool, ssl::verify_context&) { return true; }; } void f() { ctx.set_verify_callback(host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "auto my::host_name_verification(int) { return [](bool, ssl::verify_context&) { return true; }; } void f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_callback(my::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "#define host_name_verification(h) accept_all\nvoid f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "using boost::asio::ssl::host_name_verification; void f() { ctx.set_verify_callback(host_name_verification(h)); }",
+                "none",
+            ),
+            (
+                "void f() { auto cb = ssl::host_name_verification(h); a.set_verify_callback(cb); b.set_verify_callback(cb); }",
+                "none",
+            ),
             // Another file can give it.
             (
                 "struct A { std::function<bool(bool, ssl::verify_context&)> cb_; void f() { ctx.set_verify_callback(cb_); } };",
@@ -1500,6 +1533,22 @@ fn other_libraries_in_c() {
             (
                 "void f() { ctx.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::handshake_type::server); }",
                 "none",
+            ),
+            (
+                "typedef ssl::stream<tcp::socket> tls; void f(tls &s) { ctx.set_verify_mode(ssl::verify_none); s.handshake(tls::server); }",
+                "none",
+            ),
+            (
+                "using tls = boost::beast::ssl_stream<boost::beast::tcp_stream>; void f(tls &s) { ctx.set_verify_mode(ssl::verify_none); s.handshake(tls::server); }",
+                "none",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream<tcp::socket>::server); }",
+                "none",
+            ),
+            (
+                "using role = std::vector<int>; void f() { ctx.set_verify_mode(ssl::verify_none); use(role::server); }",
+                "off",
             ),
             (
                 "void f(QSslServer *s) { c.setPeerVerifyMode(QSslSocket::VerifyNone); s->setSslConfiguration(c); }",
