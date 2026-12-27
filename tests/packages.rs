@@ -287,7 +287,7 @@ fn a_packed_file_cannot_hide_what_it_says_besides() {
 #[test]
 fn where_a_part_ends_is_checked() {
     let content = tar(&[("c.txt", b"hello")]);
-    let place = "(aside)/1";
+    let place = "(aside)/";
     let gz = |extra: &[u8]| {
         let header = flate2::GzBuilder::new().extra(extra);
         let mut out = header.write(Vec::new(), flate2::Compression::fast());
@@ -298,10 +298,17 @@ fn where_a_part_ends_is_checked() {
         let size = gz(b"BC\x02\0\0\0").len() - 1 + more;
         gz(&[b"BC\x02\0", &(size as u16).to_le_bytes()[..]].concat())
     };
+    // Where the list of all files is, in the last part that has something.
+    let first = gzip(&content);
     let stargz = |at: usize| {
         let end = format!("SG\x16\0{at:016x}STARGZ");
-        [gzip(&content), gz(end.as_bytes())].concat()
+        flate2::GzBuilder::new()
+            .extra(end)
+            .write(Vec::new(), flate2::Compression::fast())
+            .finish()
+            .unwrap()
     };
+    let listed = |at: usize| [&first[..], &first, &stargz(at)].concat();
 
     let packed = frame(&content);
     let skipped = |mark: u8, bytes: &[u8]| {
@@ -311,22 +318,45 @@ fn where_a_part_ends_is_checked() {
     let size = |more: usize| ((packed.len() + more) as u32).to_le_bytes();
     let part = |more: usize| [&skipped(0x50, &size(more))[..], &packed].concat();
     let table = |more: usize| {
-        let row = [size(more), (content.len() as u32).to_le_bytes(), [7; 4]].concat();
-        let end = [2, 0, 0, 0, 0x80, 0xb1, 0xea, 0x92, 0x8f];
+        let row = [size(more), (content.len() as u32).to_le_bytes()].concat();
+        let end = [2, 0, 0, 0, 0, 0xb1, 0xea, 0x92, 0x8f];
         let table = skipped(0x5e, &[&row[..], &row, &end].concat());
         [&packed[..], &packed, &table].concat()
     };
-    let chunked = |at: u64| {
-        let numbers = [at, 5, 1000, 1, 3, 4, 99].map(u64::to_le_bytes);
+    // Two lists in frames that are skipped, and where they are.
+    let list = frame(b"{\"version\":1}");
+    let chunked = |at: u64, size: u64| {
+        let start = (packed.len() + 8) as u64;
+        let long = list.len() as u64;
+        let second = [start + long + 8, long, 13];
+        let numbers = [start + at, long, size, 1, second[0], second[1], second[2]];
+        let numbers = numbers.map(u64::to_le_bytes);
         let end = skipped(0x50, &[numbers.as_flattened(), b"GNUlInUx"].concat());
-        [&packed[..], &end].concat()
+        let list = skipped(0x50, &list);
+        [&packed[..], &list, &list, &end].concat()
     };
     for (right, wrong) in [
         ([sized(0), sized(0)].concat(), [sized(0), sized(1)].concat()),
-        (stargz(9), stargz(1 << 40)),
+        (listed(first.len()), listed(0)),
+        // Only the last one can be the end of everything.
+        (
+            listed(first.len()),
+            [listed(first.len()), stargz(2 * first.len())].concat(),
+        ),
+        (
+            table(0),
+            [
+                &table(0)[..],
+                &skipped(0x5e, &table(0)[2 * packed.len() + 8..]),
+            ]
+            .concat(),
+        ),
+        (chunked(0, 13), chunked(1, 13)),
+        (chunked(0, 13), chunked(0, 12)),
+        (chunked(0, 13), chunked(0, 1 << 40)),
+        (table(0), [&table(0)[..], &packed].concat()),
         ([part(0), part(0)].concat(), [part(0), part(1)].concat()),
         (table(0), table(1)),
-        (chunked(9), chunked(1 << 40)),
     ] {
         assert!(!unread(&scan("a.x", &right)).contains(place));
         is_reported("a.x", &wrong, place);

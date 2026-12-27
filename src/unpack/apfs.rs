@@ -38,6 +38,8 @@ type Each<'a> = dyn FnMut(&[u8], &[u8]) -> io::Result<()> + 'a;
 
 struct Container<'a> {
     disk: &'a dyn Disk,
+    /// The number of the newest change.
+    newest: u64,
     meter: Meter,
     block: u64,
     /// What stands where nothing is read, and the places of more of that in the trees.
@@ -78,6 +80,8 @@ impl<'a> Container<'a> {
                 None => number,
             };
             let node = self.block(place)?;
+            let (mut key_bytes, mut value_bytes) = (0, 0);
+            let (mut key_end, mut value_start) = (0, node.len());
             let (flags, level) = (u16_at(&node, 32), u16_at(&node, 34));
             // It gets nearer to the leaves with each step, so there is no way back.
             if below.is_some_and(|below| level >= below) {
@@ -120,12 +124,17 @@ impl<'a> Container<'a> {
                 let key = cut(keys + usize::from(key), key_size, 16);
                 // An entry that has only a key.
                 if value == u16::MAX {
+                    if let Some((_, key)) = key {
+                        self.aside.borrow_mut().add(key);
+                    }
                     continue;
                 }
                 let value = end.checked_sub(value.into());
                 let value = value.and_then(|value| cut(value, value_size, 16));
                 let ((key_at, key), (value_at, value)) = key.zip(value).ok_or_else(damaged)?;
                 used.extend([(key_at.start, key_at.end), (value_at.start, value_at.end)]);
+                (key_bytes, value_bytes) = (key_bytes + key.len(), value_bytes + value.len());
+                (key_end, value_start) = (key_end.max(key_at.end), value_start.min(value_at.start));
                 match is_leaf {
                     true => each(key, value)?,
                     false if level == 0 || value.len() < 8 => return Err(damaged()),
@@ -134,6 +143,30 @@ impl<'a> Container<'a> {
                         waiting.push((u64_at(value, 0), Some(level)));
                     }
                 }
+            }
+            // A volume's tree is named by numbers, and the maps by their places.
+            let kind = match (flags & 1, map) {
+                (1, None) => 0x4000_0002,
+                (_, None) => 0x4000_0003,
+                (1, _) => 2,
+                _ => 3,
+            };
+            let of = if map.is_some() { 14 } else { 11 };
+            // What is free is between the keys and the values, and what was freed is in a
+            // chain from one to the next.
+            let field = |at: usize| usize::from(u16_at(&node, at));
+            let (free, size) = (keys + field(44), field(46));
+            let is_free = free >= key_end
+                && free + size <= value_start.min(end)
+                && field(50) == free - keys - key_bytes.min(free - keys)
+                && field(54) == (end - free - size).saturating_sub(value_bytes)
+                && self.is_chain(&node, field(48), field(50), &|at| keys.checked_add(at))?
+                && self.is_chain(&node, field(52), field(54), &|at| end.checked_sub(at))?;
+            let is_known = self.is_head(&node, number, kind, of)
+                && node[40..42] == [0; 2]
+                && (is_free || is_empty(&node[44..56]));
+            if !is_known {
+                self.aside.borrow_mut().add(&node[..56]);
             }
             used.sort_unstable();
             let mut at = 0;
@@ -147,10 +180,45 @@ impl<'a> Container<'a> {
         Ok(())
     }
 
+    /// Whether what each block has in front is right: its sum, its number, when it was
+    /// written, and what it is.
+    fn is_head(&self, block: &[u8], number: u64, kind: u32, of: u32) -> bool {
+        is_whole(block)
+            && u64_at(block, 8) == number
+            && u64_at(block, 16) <= self.newest
+            && (u32_at(block, 24), u32_at(block, 28)) == (kind, of)
+    }
+
+    /// Whether the places that were freed in a node have this size together. Each of them
+    /// says where the next is.
+    fn is_chain(
+        &self,
+        node: &[u8],
+        mut at: usize,
+        size: usize,
+        place: &dyn Fn(usize) -> Option<usize>,
+    ) -> io::Result<bool> {
+        let mut left = size;
+        while at != usize::from(u16::MAX) {
+            self.meter.pay(16)?;
+            let bytes = place(at).and_then(|at| node.get(at..at + 4));
+            let length = bytes.map_or(0, |bytes| usize::from(u16_at(bytes, 2)));
+            if length == 0 || length > left {
+                return Ok(false);
+            }
+            left -= length;
+            at = bytes.map_or(0, |bytes| u16_at(bytes, 0).into());
+        }
+        Ok(left == 0)
+    }
+
     /// The map whose head is in this block.
     fn map(&self, at: u64, newest: u64, out: &mut dyn Out) -> io::Result<Map> {
         let head = self.block(at)?;
         self.aside.borrow_mut().add(&head[88..]);
+        if !self.is_head(&head, at, 0x4000_000b, 0) {
+            self.aside.borrow_mut().add(&head[..32]);
+        }
         let mut map = Map::default();
         self.tree(u64_at(&head, 48), None, &mut |key, value| {
             let (number, time) = (u64_at(key, 0), u64_at(key, 8));
@@ -244,10 +312,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     // For the one that is read, and the second fork of it, and what is left.
     out.hold(3 * Runs::MEMORY + Rest::MEMORY)?;
-    let container = Container {
+    let mut container = Container {
         disk,
         meter,
         block,
+        newest: 0,
         aside: RefCell::default(),
         rest: RefCell::default(),
     };
@@ -270,6 +339,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         return Err(damaged());
     }
     let newest = u64_at(&head, 16);
+    container.newest = newest;
     // Numbers of the system, and room for more of them.
     for part in [1000..1240, 1408..head.len()] {
         container.aside.borrow_mut().add(&head[part]);
@@ -284,6 +354,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         let about = container.block(place)?;
         if !about[32..].starts_with(b"APSB") {
             return Err(damaged());
+        }
+        if !container.is_head(&about, *number, 13, 0) {
+            container.aside.borrow_mut().add(&about[..32]);
         }
         let name = container.word(&about[704..960]).replace('/', ":");
         // Numbers of blocks and of changes, which are never that large.
@@ -386,6 +459,71 @@ struct Volume<'a, 'b> {
     attributes: HashMap<u64, Vec<(String, Value)>>,
 }
 
+/// What only says again what other entries do, or counts them.
+#[derive(Default)]
+struct Others {
+    /// Of a name of a file that has more of them: its number, the file, the folder.
+    links: Vec<(u64, u64, u64, String)>,
+    /// The numbers of such names, with the file, and where the names themselves have them.
+    files: Vec<(u64, u64)>,
+    named: Vec<u64>,
+    /// How many files have the same contents.
+    counts: Vec<(u64, u32)>,
+    /// How much is in a folder, and of which that is known.
+    sums: Vec<(u64, Vec<u8>)>,
+    folders: HashSet<u64>,
+}
+
+impl Others {
+    /// Show each that isn't about anything, or that is there twice.
+    fn check(self, volume: &Volume, aside: &dyn Fn(Option<&[u8]>)) {
+        let mut links = HashMap::new();
+        let mut names = HashSet::new();
+        for (number, file, folder, name) in &self.links {
+            let is_new = names.insert((file, folder, name));
+            if links.insert(*number, *file).is_some() || !is_new {
+                aside(Some(&number.to_le_bytes()));
+            }
+        }
+        let mut known = HashSet::new();
+        for (number, file) in self.files {
+            if links.get(&number) != Some(&file) || !known.insert(number) {
+                aside(Some(&[number.to_le_bytes(), file.to_le_bytes()].concat()));
+            }
+        }
+        for number in links.keys().filter(|number| !known.contains(number)) {
+            aside(Some(&number.to_le_bytes()));
+        }
+        for number in self.named {
+            if !links.contains_key(&number) {
+                aside(Some(&number.to_le_bytes()));
+            }
+        }
+        let mut contents: HashMap<u64, u32> = HashMap::new();
+        let files = volume.files.values().map(|file| file.contents);
+        let values = volume.attributes.values().flatten();
+        let values = values.filter_map(|(_, value)| match value {
+            Value::There(number, _) => Some(*number),
+            Value::Here(_) => None,
+        });
+        for number in files.chain(values) {
+            *contents.entry(number).or_default() += 1;
+        }
+        for (number, count) in self.counts {
+            // None is left for one that comes again.
+            if contents.remove(&number).is_none_or(|most| count > most) {
+                aside(Some(&count.to_le_bytes()));
+            }
+        }
+        let mut folders = self.folders;
+        for (number, sums) in self.sums {
+            if !folders.remove(&number) {
+                aside(Some(&sums));
+            }
+        }
+    }
+}
+
 fn volume(
     container: &Container,
     about: &[u8],
@@ -406,6 +544,7 @@ fn volume(
     let mut names = Vec::new();
     // Names that are there once more: of what, and in which folder if that is said.
     let mut again: Vec<(u64, Option<u64>, String)> = Vec::new();
+    let mut others = Others::default();
     let aside = |bytes: Option<&[u8]>| {
         container.aside.borrow_mut().add(bytes.unwrap_or_default());
     };
@@ -446,6 +585,9 @@ fn volume(
                     if !is_known {
                         aside(Some(field));
                     }
+                    if kind == 10 {
+                        others.folders.insert(u64_at(field, 0));
+                    }
                 }
                 let file = File {
                     contents: u64_at(value, 8),
@@ -478,17 +620,17 @@ fn volume(
             5 => {
                 behind(key, 16);
                 let name = named(value, 10, u16_at(value, 8).into())?;
-                again.push((number, Some(u64_at(value, 0)), name));
+                let above = u64_at(value, 0);
+                others
+                    .links
+                    .push((u64_at(key, 8), number, above, name.clone()));
+                again.push((number, Some(above), name));
             }
             // How many files have these contents.
             6 => {
                 behind(key, 8);
                 behind(value, 4);
-            }
-            // How they are encrypted. Without a password they aren't.
-            7 => {
-                behind(key, 8);
-                behind(value, 24);
+                others.counts.push((number, u32_at(value, 0)));
             }
             8 => {
                 behind(key, 16);
@@ -511,12 +653,18 @@ fn volume(
                     false => name(10, u16_at(key, 8).into())?,
                 };
                 for (kind, field) in container.fields(value, 18)? {
-                    if (kind, field.len()) != (1, 8) {
-                        aside(Some(field));
+                    match (kind, field.len()) {
+                        (1, 8) => others.named.push(u64_at(field, 0)),
+                        _ => aside(Some(field)),
                     }
                 }
                 match u16_at(value, 16) & 15 {
-                    4 => _ = folders.insert(u64_at(value, 0), (number, name)),
+                    4 => {
+                        let before = folders.insert(u64_at(value, 0), (number, name));
+                        if let Some((_, name)) = before {
+                            aside(Some(name.as_bytes()));
+                        }
+                    }
                     _ => names.push((number, name, u64_at(value, 0))),
                 }
             }
@@ -524,12 +672,15 @@ fn volume(
             10 => {
                 behind(key, 8);
                 behind(value, 32);
+                others.sums.push((number, value.to_vec()));
             }
             // To which file one of its names belongs.
             12 => {
                 behind(key, 8);
                 behind(value, 8);
+                others.files.push((number, u64_at(value, 0)));
             }
+            // Such as how something is encrypted, which nothing here is.
             _ => {
                 behind(key, 8);
                 aside(Some(value));
@@ -538,6 +689,7 @@ fn volume(
         Ok(())
     })?;
     container.lost(&map)?;
+    others.check(&volume, &aside);
     {
         // The folder on top of all has a name that is in no folder.
         let known = folders

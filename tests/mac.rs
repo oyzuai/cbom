@@ -259,11 +259,14 @@ fn what_a_file_system_has_besides_files_is_shown() {
         (
             find(&apfs, &text(8)),
             &text(15),
-            "3 times, such as in a.apfs!/text 0",
+            "4 times, such as in a.apfs!/text 0",
         ),
     ] {
         assert!(!before.contains(place), "{place}: {before}");
-        is_reported("a.apfs", &changed(apfs.clone(), at, to), place);
+        let bytes = changed(apfs.clone(), at, to);
+        let is_block = at / BLOCK != find(&apfs, b"Text.") / BLOCK;
+        let bytes = if is_block { summed(bytes, at) } else { bytes };
+        is_reported("a.apfs", &bytes, place);
     }
 }
 
@@ -433,6 +436,116 @@ fn damaged_file_systems() {
 fn changed(mut bytes: Vec<u8>, at: usize, to: &[u8]) -> Vec<u8> {
     bytes[at..at + to.len()].copy_from_slice(to);
     bytes
+}
+
+/// The same with the right sum in front of the block of APFS that this is in.
+fn summed(bytes: Vec<u8>, at: usize) -> Vec<u8> {
+    let start = at / 4096 * 4096;
+    let (mut one, mut two) = (0_u64, 0_u64);
+    for word in bytes[start + 8..start + 4096].as_chunks().0 {
+        one = (one + u64::from(u32::from_le_bytes(*word))) % 0xffff_ffff;
+        two = (two + one) % 0xffff_ffff;
+    }
+    let low = 0xffff_ffff - (one + two) % 0xffff_ffff;
+    let high = 0xffff_ffff - (one + low) % 0xffff_ffff;
+    changed(bytes, start, &(high << 32 | low).to_le_bytes())
+}
+
+/// What each node of a tree says of itself, and what an entry says again of others.
+#[test]
+fn a_tree_cannot_say_anything_else() {
+    const BLOCK: usize = 4096;
+    let secret = &[7; 8];
+    let find = |bytes: &[u8], what: &[u8]| {
+        let found = bytes.windows(what.len()).position(|window| window == what);
+        found.unwrap()
+    };
+
+    // One with leaves and a node above them.
+    let hfs = image("scattered.img");
+    let before = unread(&scan("a.hfs", &hfs));
+    let catalog = number(&hfs, 1024 + 272 + 16) * 512;
+    let (place, records) = ("(catalog) (unused)", "(records)/1");
+    let node = |kind: [u8; 2]| {
+        let mut nodes = (catalog..hfs.len()).step_by(BLOCK);
+        nodes.find(|at| hfs[at + 8..at + 10] == kind).unwrap()
+    };
+    let (leaf, above) = (node([0xff, 1]), node([0, 2]));
+    let thread = find(&hfs[leaf..], &[0, 0, 0, 3, 0, 0, 0, 0]) + leaf + 2;
+    for (at, to, place) in [
+        // The node before, the height, and what is reserved.
+        (leaf + 4, &secret[..4], place),
+        (leaf + 9, &secret[..1], place),
+        (leaf + 12, &secret[..2], place),
+        (above + 4, &secret[..4], place),
+        (above + 9, &secret[..1], place),
+        (above + 12, &secret[..2], place),
+        // How many entries, the last leaf, how many nodes, and how many are free.
+        (catalog + 14 + 6, &secret[..4], place),
+        (catalog + 14 + 14, &secret[..4], place),
+        (catalog + 14 + 26, &secret[..4], place),
+        (catalog + 14 + 30, &secret[..2], place),
+        (thread + 2, &secret[..2], records),
+    ] {
+        assert!(!before.contains(place), "{place}: {before}");
+        is_reported("a.hfs", &changed(hfs.clone(), at, to), place);
+    }
+    // More pieces of a fork that is neither of the two, or of what isn't there.
+    let more = number(&hfs, 1024 + 192 + 16) * 512 + BLOCK + 14;
+    assert_eq!(hfs[more..more + 3], [0, 10, 0]);
+    assert!(!before.contains("(lost)"));
+    is_reported("a.hfs", &changed(hfs.clone(), more + 2, &[3]), "(lost)/");
+    let bad = changed(hfs.clone(), more + 4, &[0, 0, 0, 5]);
+    is_reported("a.hfs", &bad, "(lost)/5");
+
+    let apfs = image("links.apfs");
+    let before = unread(&scan("a.apfs", &apfs));
+    assert!(!before.contains(records), "{before}");
+    let blocks = (0..apfs.len()).step_by(BLOCK);
+    let node = |kind: u32, of: u32| {
+        let is = [kind.to_le_bytes(), of.to_le_bytes()].concat();
+        let found = blocks.clone().find(|at| apfs[at + 24..at + 32] == is);
+        found.unwrap()
+    };
+    let key = |number: u64, kind: u64| (number | kind << 60).to_le_bytes();
+    // The sum itself.
+    let leaf = node(3, 14);
+    is_reported("a.apfs", &changed(apfs.clone(), leaf, secret), records);
+    let other = 77_u64.to_le_bytes();
+    for start in [leaf, node(2, 14), node(0x4000_0002, 11), node(13, 0)] {
+        // Its number, and when it was written.
+        for (at, to) in [(8, &other[..]), (16, secret), (28, &secret[..4])] {
+            let bytes = changed(apfs.clone(), start + at, to);
+            is_reported("a.apfs", &summed(bytes, start), records);
+        }
+    }
+    for at in [44, 46, 48, 50, 52, 54] {
+        let bytes = changed(apfs.clone(), leaf + at, &secret[..2]);
+        is_reported("a.apfs", &summed(bytes, leaf), records);
+    }
+    for (what, to) in [
+        // The sums of a folder that no folder has.
+        (key(960, 10), key(961, 10)),
+        // The number of a name, for no name, or for another one.
+        (key(950, 12), key(77, 12)),
+        (key(951, 12), key(950, 12)),
+        // How many files have contents that nothing has.
+        (key(910, 6), key(77, 6)),
+    ] {
+        let at = find(&apfs, &what);
+        let bytes = changed(apfs.clone(), at, &to);
+        is_reported("a.apfs", &summed(bytes, at), records);
+    }
+    // How a file is encrypted, which it isn't. Without the entry that this was, the
+    // file has only zeros, and nothing leads to its block.
+    let at = find(&apfs, &key(911, 8));
+    let bytes = changed(apfs.clone(), at, &key(911, 7));
+    let place = "3 times, such as in a.apfs!/text 1";
+    is_reported("a.apfs", &summed(bytes, at), place);
+    // The number of a name, where the name is.
+    let at = find(&apfs, &[1, 2, 8, 0, 0xb6, 3]) + 4;
+    let bytes = changed(apfs.clone(), at, secret);
+    is_reported("a.apfs", &summed(bytes, at), records);
 }
 
 #[test]

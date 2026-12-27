@@ -173,8 +173,8 @@ def hfs(
         if now:
             leaves.append(now)
 
-        def one(entries, following, kind, height):
-            head, places = struct.pack(">IIbBHH", following, 0, kind, height, len(entries), 0), []
+        def one(entries, following, kind, height, before=0):
+            head, places = struct.pack(">IIbBHH", following, before, kind, height, len(entries), 0), []
             for entry in entries:
                 places.append(len(head))
                 head += entry
@@ -183,7 +183,8 @@ def hfs(
             return head.ljust(node - len(table), b"\0") + table
 
         nodes = [
-            one(leaf, index + 2 if index + 1 < len(leaves) else 0, -1, 1) for index, leaf in enumerate(leaves)
+            one(leaf, index + 2 if index + 1 < len(leaves) else 0, -1, 1, index)
+            for index, leaf in enumerate(leaves)
         ]
         root = 1 if leaves else 0
         if len(leaves) > 1:
@@ -194,7 +195,9 @@ def hfs(
             ">HIIIIHHIIHIBBI", min(len(leaves), 2), root, len(records), 1 if leaves else 0, len(leaves),
             node, 520, len(nodes) + 1, 0, 0, 0, 0, 0, 6
         )
-        head = one([about.ljust(106, b"\0"), bytes(128), bytes(node - 256)], 0, 1, 0)
+        bits = len(nodes) + 1
+        used = b"\xff" * (bits // 8) + bytes([0xFF00 >> bits % 8 & 0xFF])
+        head = one([about.ljust(106, b"\0"), bytes(128), used.ljust(node - 256, b"\0")], 0, 1, 0)
         return head + b"".join(nodes)
 
     def key(folder: int, name: str) -> bytes:
@@ -244,6 +247,11 @@ def hfs(
     rows.append(((2, "icon"), entry(903, 0o100644, fork=store(b"An icon.", 903, 0xFF))))
     for number in range(20):
         rows.append(((2, f"text {number}"), entry(910 + number, 0o100644, data=store(b"Text.", 910 + number))))
+    # The way back from a number to its name.
+    for (folder, name), made in list(rows):
+        text = name.encode("utf-16-be")
+        way = struct.pack(">HHIH", 2 + struct.unpack(">H", made[:2])[0], 0, folder, len(text) // 2)
+        rows.append(((struct.unpack(">I", made[8:12])[0], ""), way + text))
     rows.sort(key=lambda row: (row[0][0], row[0][1].lower()))
     catalog = store(btree([key(*place) + about for place, about in rows]))
     attributes = store(btree(attributes))
@@ -280,9 +288,9 @@ def apfs(
     block = 4096
     blocks: list[bytes] = [b""] * 8
 
-    def whole(data: bytes, number: int, kind: int, time: int = 5) -> bytes:
+    def whole(data: bytes, number: int, kind: int, time: int = 5, of: int = 0) -> bytes:
         """With the head that each block has, and its sum."""
-        data = (bytes(8) + struct.pack("<QQII", number, time, kind, 0) + data[32:]).ljust(block, b"\0")
+        data = (bytes(8) + struct.pack("<QQII", number, time, kind, of) + data[32:]).ljust(block, b"\0")
         one = two = 0
         for (word,) in struct.iter_unpack("<I", data[8:]):
             one = (one + word) % 0xFFFFFFFF
@@ -315,11 +323,12 @@ def apfs(
     def fits(rows: list[tuple[bytes, bytes]]) -> bool:
         return sum(len(key) + len(value) + 8 for key, value in rows) < block - 100
 
-    def omap(places: dict[int, int], number: int) -> int:
+    def omap(places: dict[int, int]) -> int:
+        """What is in no map has the place it is at for its number."""
         rows = [(struct.pack("<QQ", key, 5), struct.pack("<IIQ", 0, block, at)) for key, at in sorted(places.items())]
-        tree = store(whole(node(rows, 0, True, True), number + 1, 0x40000002))
+        tree = store(whole(node(rows, 0, True, True), len(blocks), 0x40000002, of=11))
         head = bytes(32) + struct.pack("<IIII", 0, 0, 0x40000002, 0x40000002) + struct.pack("<Q", tree)
-        return store(whole(head, number, 0x4000000B))
+        return store(whole(head, len(blocks), 0x4000000B))
 
     records: list[tuple[int, int, bytes, bytes]] = []
 
@@ -335,21 +344,29 @@ def apfs(
                 record(number, 8, struct.pack("<Q", start), struct.pack("<QQQ", size, store(piece), 0))
         return struct.pack("<QQQQQ", len(data), len(aligned(data, block)), 0, 0, 0)
 
-    def inode(folder, number, mode, stream=b"", flags=0) -> None:
+    def inode(folder, number, mode, stream=b"", flags=0, sums=0) -> None:
         value = struct.pack("<QQ32xQiIIIIIHH8x", folder, number, 0, 1, 0, 0, flags, 0, 0, mode, 0)
         value = value[:92]
         if stream:
             # The name comes first in the list of what is behind.
             value += struct.pack("<HH", 2, 56) + struct.pack("<BBHBBH", 4, 2, 5, 8, 0, 40)
             value += b"name\0".ljust(8, b"\0") + stream
+        elif sums:
+            value += struct.pack("<HHBBHQ", 1, 8, 10, 0, 8, sums)
         else:
             value += struct.pack("<HH", 0, 0)
         record(number, 3, b"", value)
 
-    def named(folder, name, number, kind) -> None:
+    def named(folder, name, number, kind, link=0) -> None:
+        """A file with more than one name has a number for each of them."""
         name = name.encode() + b"\0"
         size = struct.pack("<I", len(name) | 0x1234 << 10) if has_sums else struct.pack("<H", len(name))
-        record(folder, 9, size + name, struct.pack("<QQH", number, 0, kind))
+        value = struct.pack("<QQH", number, 0, kind)
+        if link:
+            value += struct.pack("<HHBBHQ", 1, 8, 1, 2, 8, link)
+            record(number, 5, struct.pack("<Q", link), struct.pack("<QH", folder, len(name)) + name)
+            record(link, 12, b"", struct.pack("<Q", number))
+        record(folder, 9, size + name, value)
 
     def attribute(number, name, value, flags=2) -> None:
         name = name.encode() + b"\0"
@@ -363,7 +380,9 @@ def apfs(
             else:
                 attribute(number, name, value)
 
-    inode(1, 2, 0o040755)
+    # How much is in the folder on top.
+    inode(1, 2, 0o040755, sums=960)
+    record(960, 10, b"", struct.pack("<QQQQ", 31, 150, 0, 1))
     attach(2, "")
     for folder, number, name, content in tree_of(files):
         attach(number, name)
@@ -383,8 +402,10 @@ def apfs(
     inode(2, 902, 0o120755)
     attribute(902, "com.apple.fs.symlink", leads + b"\0")
     for number in range(30):
-        named(2, f"text {number}", 910 + number, 8)
+        named(2, f"text {number}", 910 + number, 8, 0 if number else 950)
         inode(2, 910 + number, 0o100644, contents(910 + number, b"Text."))
+    named(2, "text again", 910, 8, 951)
+    record(910, 6, b"", struct.pack("<I", 1))
     records.sort(key=lambda row: (row[0], row[1], row[2][8:] if row[1] != 8 else row[2][8:16]))
 
     leaves, now = [], []
@@ -396,14 +417,14 @@ def apfs(
     leaves.append(now)
     places = {}
     for index, leaf in enumerate(leaves):
-        places[1100 + index] = store(whole(node(leaf, 0, False, False), 1100 + index, 3))
+        places[1100 + index] = store(whole(node(leaf, 0, False, False), 1100 + index, 3, of=14))
     root = [(leaf[0][0], struct.pack("<Q", 1100 + index)) for index, leaf in enumerate(leaves)]
-    places[1099] = store(whole(node(root, 1, True, False), 1099, 2))
+    places[1099] = store(whole(node(root, 1, True, False), 1099, 2, of=14))
     volume = bytes(32) + struct.pack("<4sIQQQ", b"APSB", 0, 0, 0, 9 if has_sums else 0)
-    volume = volume.ljust(128, b"\0") + struct.pack("<QQ", omap(places, 1050), 1099)
+    volume = volume.ljust(128, b"\0") + struct.pack("<QQ", omap(places), 1099)
     volume = volume.ljust(264, b"\0") + struct.pack("<Q", 1)
     volume = volume.ljust(704, b"\0") + b"Planted\0"
-    map_at = omap({1026: store(whole(volume, 1026, 13))}, 1040)
+    map_at = omap({1026: store(whole(volume, 1026, 13))})
 
     def head(newest: bool) -> bytes:
         """An older one has its map where nothing is."""

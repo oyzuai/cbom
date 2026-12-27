@@ -14,7 +14,7 @@ use super::{
 use crate::shortened;
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io,
 };
 
@@ -31,7 +31,6 @@ const CATALOG: u32 = 4;
 const ALLOCATION: u32 = 6;
 const STARTUP: u32 = 7;
 const ATTRIBUTES: u32 = 8;
-const FIRST: u32 = 16;
 /// Where files are that have more than one name.
 const LINKED: &str = "HFS+ Private Data";
 
@@ -134,6 +133,20 @@ impl Node {
         (is_ordered && places[count] <= table).then_some(Self { bytes, places })
     }
 
+    /// Whether what is in front says what it is, and where it is among the others.
+    fn is_head(&self, before: u32, level: u16) -> bool {
+        let kind = match level {
+            // The first one of all, and those that go on with the map in it.
+            0 if before == 0 && self.places.len() == 4 => 1,
+            0 => 2,
+            1 => 0xff,
+            _ => 0,
+        };
+        big32(&self.bytes, 4) == before
+            && self.bytes[8..10] == [kind, level as u8]
+            && self.bytes[12..NODE] == [0; 2]
+    }
+
     fn kind(&self) -> u8 {
         self.bytes[8]
     }
@@ -162,6 +175,13 @@ impl Left {
         let bytes = node.get(place.clone()).unwrap_or_default();
         let at = number * node.len() as u64 + place.start as u64;
         self.0.add(at, bytes)
+    }
+
+    fn add_head(&mut self, node: &[u8], number: u64, is_known: bool) -> io::Result<()> {
+        match is_known {
+            true => Ok(()),
+            false => self.add(node, number, 0..NODE),
+        }
     }
 
     /// What stands behind the part of an entry that is known, and then all of the entry,
@@ -249,6 +269,7 @@ impl<'a> Volume<'a> {
     ) -> io::Result<()> {
         // Whoever reads the fork says if it has no place.
         let Ok(places) = self.places(number, kind, fork) else {
+            out.missed(path, BROKEN);
             return Ok(());
         };
         super::slack(self.disk, &places, fork.size, path, out)
@@ -281,6 +302,7 @@ impl<'a> Volume<'a> {
         let all = tree.size() / size;
         let read = |number: u32| bytes(&tree, u64::from(number) * size, size, &self.meter);
         let node = |number: u32| Node::new(read(number)?).ok_or_else(damaged);
+        let first_of_all = read(0)?;
         let mut seen = Used::new(all, 1, out)?;
         // For where the rest is.
         out.hold(Rest::MEMORY)?;
@@ -290,7 +312,8 @@ impl<'a> Volume<'a> {
             rest.0.add(all * size, &end)?;
         }
 
-        let mut next = first;
+        let (mut next, mut before) = (first, 0);
+        let mut entries = 0;
         while next != 0 {
             let leaf = node(next)?;
             // A chain that comes back goes round.
@@ -303,12 +326,17 @@ impl<'a> Volume<'a> {
                 rest.add_behind(&leaf.bytes, next.into(), at..at + entry.len(), known)?;
             }
             rest.add(&leaf.bytes, next.into(), leaf.free())?;
-            next = leaf.next();
+            rest.add_head(&leaf.bytes, next.into(), leaf.is_head(before, 1))?;
+            entries += leaf.places.len() as u32 - 1;
+            (before, next) = (next, leaf.next());
         }
 
-        // Those above the leaves say with which entry each of those below begins.
-        let mut waiting = vec![big32(&head, 16)];
-        while let Some(number) = waiting.pop() {
+        // Those above the leaves say with which entry each of those below begins. They are
+        // read one level after the other, each from its first to its last.
+        let (root, depth) = (big32(&head, 16), big16(&head, 14));
+        let mut waiting = VecDeque::from([(root, depth)]);
+        let mut above_it = (0, 0, 0);
+        while let Some((number, level)) = waiting.pop_front() {
             if number == 0 || u64::from(number) >= all || !seen.mark_one(number.into()) {
                 continue;
             }
@@ -326,14 +354,21 @@ impl<'a> Volume<'a> {
                     && has(&tree, below * size + NODE as u64, &entry[..length]);
                 let known = if is_key { length + 4 } else { 0 };
                 rest.add_behind(&above.bytes, number.into(), at..at + entry.len(), known)?;
-                waiting.push(below as u32);
+                waiting.push_back((below as u32, level.saturating_sub(1)));
             }
             rest.add(&above.bytes, number.into(), above.free())?;
+            let (before, height, next) = above_it;
+            let before = if height == level { before } else { 0 };
+            // The one before it names this one as the next, and the last of a level none.
+            let is_next = next == if before == 0 { 0 } else { number };
+            let is_head = above.is_head(before, level) && level <= 255 && is_next;
+            rest.add_head(&above.bytes, number.into(), is_head)?;
+            above_it = (number, level, above.next());
         }
 
         // The first one, and those that go on with which are used.
         let mut map = Vec::new();
-        let mut next = 0;
+        let (mut next, mut last) = (0, 0);
         while seen.mark_one(next.into()) {
             let bytes = read(next)?;
             let Some(about) = Node::new(bytes.clone()) else {
@@ -351,11 +386,19 @@ impl<'a> Volume<'a> {
                 rest.add(&about.bytes, 0, NOTES)?;
             }
             rest.add(&about.bytes, next.into(), about.free())?;
-            next = about.next();
+            rest.add_head(&about.bytes, next.into(), about.is_head(last, 0))?;
+            (last, next) = (next, about.next());
             if u64::from(next) >= all {
                 break;
             }
         }
+        // What the first one says of the tree.
+        let free = (0..all).filter(|number| !seen.is_marked(*number)).count() as u32;
+        let says = [(20, entries), (28, before), (36, all as u32), (40, free)];
+        if says.iter().any(|(at, is)| big32(&first_of_all, *at) != *is) {
+            rest.add(&first_of_all, 0, ABOUT)?;
+        }
+        rest.add(&first_of_all, 0, 44..46)?;
         for number in 0..all {
             if !seen.is_marked(number) {
                 self.meter.pay(64)?;
@@ -423,6 +466,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     volume.tree(EXTENTS, &fork, "(extents)", out, &mut |entry, out| {
         let about = entry.get(..76).ok_or_else(damaged)?;
         out.hold(ENTRY as u64)?;
+        aside.add(&about[3..4]);
         let pieces = pieces(&about[12..76], &mut aside);
         let known = more.entry((big32(about, 4), about[2])).or_default();
         known.push((big32(about, 8), pieces));
@@ -442,7 +486,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
 
     let mut folders: HashMap<u32, (u32, String)> = HashMap::new();
     let mut files = Vec::new();
-    let mut threads: Vec<(u32, u32, String)> = Vec::new();
+    let mut threads: Vec<(bool, u32, u32, String)> = Vec::new();
+    let mut ways = HashSet::new();
     let fork = Fork::new(&head[272..], &mut aside);
     volume.tree(CATALOG, &fork, "(catalog)", out, &mut |entry, out| {
         let length = usize::from(big16(entry, 0)) + 2;
@@ -482,9 +527,15 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             3 | 4 => {
                 aside.add(known.as_bytes());
                 let to = about.get(8..).and_then(name).ok_or_else(damaged)?;
+                aside.add(&about[2..4]);
+                let size = 10 + 2 * usize::from(big16(about, 8));
+                // There is one for each number.
+                if !ways.insert(folder) {
+                    aside.add(&about[..size]);
+                }
                 out.hold(to.len() as u64)?;
-                threads.push((folder, big32(about, 4), to));
-                10 + 2 * usize::from(big16(about, 8))
+                threads.push((big16(about, 0) == 3, folder, big32(about, 4), to));
+                size
             }
             _ => return Err(damaged()),
         };
@@ -496,10 +547,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             .map(|file| (file.number, (file.folder, &file.name)));
         let named: HashMap<u32, (u32, &String)> = named.collect();
         out.hold(64 * files.len() as u64)?;
-        for (number, above, name) in &threads {
+        for (is_folder, number, above, name) in &threads {
             let folder = folders.get(number).map(|(above, name)| (*above, name));
-            let known = [folder, named.get(number).copied()];
-            if !known.contains(&Some((*above, name))) {
+            let known = match is_folder {
+                true => folder,
+                false => named.get(number).copied(),
+            };
+            if known != Some((*above, name)) {
                 aside.add(name.as_bytes());
             }
         }
@@ -553,11 +607,19 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             show_value(&volume, &format!("(lost)/{number}"), &name, &value, out)?;
         }
     }
-    // The numbers before are those of the disk itself, such as for blocks that are broken.
+    // Those that the disk has for itself were read above.
     let known: HashSet<u32> = files.iter().map(|file| file.number).collect();
-    let is_lost = |number: &u32| *number >= FIRST && !known.contains(number);
-    let lost = volume.more.keys().map(|(number, _)| *number);
-    let lost: BTreeSet<u32> = lost.filter(is_lost).collect();
+    let is_known = |number: &u32| match *number {
+        EXTENTS | CATALOG | ALLOCATION | STARTUP | ATTRIBUTES => true,
+        number => known.contains(&number),
+    };
+    let is_lost = |(number, kind): &&(u32, u8)| !matches!(kind, 0 | 0xff) || !is_known(number);
+    let lost = volume
+        .more
+        .keys()
+        .filter(is_lost)
+        .map(|(number, _)| *number);
+    let lost: BTreeSet<u32> = lost.collect();
     for number in lost {
         out.missed(
             &format!("(lost)/{number}"),

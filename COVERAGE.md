@@ -401,8 +401,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 files, dmg images, packages, cabinets and vhdx disks are not
-  checked, so a change there isn't noticed. What is in them is read as it is.
+- The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx
+  disks are not checked, so a change there isn't noticed. What is in them is read
+  as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, such as in blocks that no file has, is not

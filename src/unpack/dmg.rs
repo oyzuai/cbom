@@ -170,11 +170,10 @@ fn is_sum(sum: &[u8]) -> bool {
 }
 
 /// The number that a disk image has for itself, and settings of the image, which are a few
-/// numbers between many zeros. There is one of each, but for the sums of the parts.
+/// numbers between many zeros. There is one of each.
 fn is_setting(kind: &str, data: &[u8], count: usize) -> bool {
     let has_most = |most: usize| data.iter().filter(|byte| **byte != 0).count() <= most;
     match kind {
-        "cSum" => data.len() == 10 && count <= 128,
         "uuid" => data.len() == 16 && count == 1,
         "plst" | "size" => has_most(12) && count == 1,
         _ => false,

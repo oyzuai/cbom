@@ -1671,8 +1671,9 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files, dmg images, packages, cabinets and vhdx disks are not\n\
-         \x20 checked, so a change there isn't noticed. What is in them is read as it is.\n\
+         - The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx\n\
+         \x20 disks are not checked, so a change there isn't noticed. What is in them is read\n\
+         \x20 as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, such as in blocks that no file has, is not\n\
