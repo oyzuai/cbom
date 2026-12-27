@@ -442,11 +442,12 @@ a terminal: the name of an instruction, and of a command the program.
 
   ![Layer members are read separately and combined in archive order. A scan that reaches a shared limit restarts with the serial walker.](image-layers.svg)
 
-  Each layer has a fresh detector. Tar layers can be read on workers, up to the number
-  of available cores. The walk absorbs the results in archive-member order, which
-  preserves the first location of each diagnostic. Only after that does it follow
-  links, finish the detector and use manifest order to resolve whiteouts and
-  replacements. Archives inside workers use the serial reader.
+  Each layer has a fresh detector. Tar layers can be read on workers, as many as there
+  are cores and at most four, because each holds what its layer told. The walk absorbs
+  the results in archive-member order, which preserves the first location of each
+  diagnostic. Only after that does it follow links, finish the detector and use manifest
+  order to resolve whiteouts and replacements. Archives inside workers use the serial
+  reader.
 
   | Scope | How the layer walk applies the limit |
   | --- | --- |

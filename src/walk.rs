@@ -231,7 +231,7 @@ fn run_mode(
     let pool = parallel.then(|| Arc::new(Pool::new(limits.held)));
     let counts = parallel.then(|| Arc::new(Counts::default()));
     let threads = if parallel {
-        std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        std::thread::available_parallelism().map_or(1, |cores| cores.get().min(MAX_WORKERS))
     } else {
         1
     };
@@ -294,6 +294,10 @@ struct Walk<'a, 'b> {
     cache: Option<Arc<Kept>>,
     reused: usize,
 }
+
+/// Layers read at once. Each has a detector of its own, whose memory the pool doesn't
+/// count, so a machine with many cores must not hold as many of them.
+const MAX_WORKERS: usize = 4;
 
 #[derive(Default)]
 struct Counts {
