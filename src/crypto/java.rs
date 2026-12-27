@@ -1870,7 +1870,7 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// The parts of the text that this call has the marks of, with what is
     /// given for them. `None` if it can't be told which text that is.
     fn own_parts(&self, call: &Call<'a>) -> Option<Vec<&'a str>> {
-        let recipe = self.recipe(call)?;
+        let recipe = self.recipe_text(call)?;
         let budget = self.file.budget;
         budget.spend(1 + recipe.len() / 4)?;
         let mut parts: Vec<_> = recipe.split('\u{1}').collect();
@@ -1896,10 +1896,10 @@ impl<'a, 'b> Reading<'a, 'b> {
                     _
                 ))
             )
-            && self.recipe(call).is_none()
+            && self.recipe_text(call).is_none()
     }
 
-    fn recipe(&self, call: &Call) -> Option<&'a str> {
+    fn recipe_text(&self, call: &Call) -> Option<&'a str> {
         let Constant::String(text) = self.class.get(*self.class.binding(call.index)?.first()?)
         else {
             return None;
