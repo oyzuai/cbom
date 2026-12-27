@@ -724,11 +724,13 @@ impl<'a> Program<'a> {
                 could_set = true;
                 break;
             }
-            let mut makes_config = false;
-            self.addresses(start, code, |_, target| {
-                makes_config |= configs.iter().any(|config| config.address == target);
+            let mut config_at = None;
+            self.addresses(start, code, |at, target| {
+                if config_at.is_none() && configs.iter().any(|config| config.address == target) {
+                    config_at = Some(at);
+                }
             });
-            if makes_config {
+            if config_at.is_some() {
                 self.calls(start, code, |_, target| {
                     if self
                         .functions
@@ -744,18 +746,18 @@ impl<'a> Program<'a> {
                 });
             }
             for &offset in &offsets {
-                let (writes, slice) = self.writes_slice(code, offset);
+                let (writes, slice) = self.writes_slice(code, offset, config_at);
                 if let Some(empty) = slice {
                     if !empty {
                         if assignments.len() < 128 {
-                            assignments.push((start, function, makes_config));
+                            assignments.push((start, function, config_at.is_some()));
                         } else {
                             could_set = true;
                         }
                     }
                     break;
                 }
-                could_set |= makes_config && writes;
+                could_set |= writes;
             }
         }
         let mut choices: Vec<_> = assignments
@@ -772,7 +774,12 @@ impl<'a> Program<'a> {
 
     /// A complete header is a pointer, a length and a capacity on the same base.
     /// A known zero length still selects the upstream default.
-    fn writes_slice(&self, code: &[u8], offset: u32) -> (bool, Option<bool>) {
+    fn writes_slice(
+        &self,
+        code: &[u8],
+        offset: u32,
+        config_at: Option<usize>,
+    ) -> (bool, Option<bool>) {
         const NEAR: usize = 128;
         let mut seen = false;
         let mut empty = false;
@@ -782,7 +789,8 @@ impl<'a> Program<'a> {
             if !matches!(part, 0 | 8 | 16) {
                 return None;
             }
-            seen = true;
+            // Stores before the local type reference can be to a different object.
+            seen |= config_at.is_some_and(|start| at >= start);
             let fields = &mut fields[base];
             fields[(part / 8) as usize] = Some((at, is_zero));
             if fields

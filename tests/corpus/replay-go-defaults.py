@@ -50,7 +50,7 @@ PUBLISHED = (
     ("miniserve 0.35.0", "rustls", CONDA + "miniserve-0.35.0-hf19af3b_0.conda",
      "05039885b08a5a03ef9d7d71559cc2a997e7265128d637a14ee7296cac5a734c", ("miniserve",)),
     ("cargo-edit 0.13.13", "rustls", CONDA + "cargo-edit-0.13.13-hb17b654_0.conda",
-     "284d83470eecdebb934ecfd4f4d14a55061779d7c35e40378ec36d48c7e780ba", ("cargo-add",)),
+     "284d83470eecdebb934ecfd4f4d14a55061779d7c35e40378ec36d48c7e780ba", ("cargo-upgrade",)),
     ("wasm-pack 0.15.2", "rustls", CONDA + "wasm-pack-0.15.2-hf19af3b_0.conda",
      "e54e6ebd2b037ba2290b5612592a81196c0af1b4951986313066cb44de3b8f8e", ("wasm-pack",)),
     ("Trunk 0.22.3", "rustls", CONDA + "trunk-0.22.3-hf19af3b_0.conda",
@@ -62,12 +62,24 @@ PUBLISHED = (
     ("OpenSSL 3.0.13 (Ubuntu)", "OpenSSL",
      "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3_amd64.deb",
      "6cde53feabd28f26586a4db2ffb9fc84e7b0598aee15b33bee907b6392a92d24", ("libssl.so.3", "libcrypto.so.3")),
-    ("OpenJDK 11.0.1", "SunJSSE", CONDA + "openjdk-11.0.1-hacce0ff_1021.tar.bz2",
-     "7021daa8d92a9b57d50d13fa56cddf7b", ("release",)),
-    ("OpenJDK 11.0.8", "SunJSSE", CONDA + "openjdk-11.0.8-hacce0ff_0.tar.bz2",
-     "d0d3c041ff831a127fc6ac03c1d7b976", ("release",)),
-    ("OpenJDK 11.0.9.1", "SunJSSE", CONDA + "openjdk-11.0.9.1-hc6918da_3.tar.bz2",
-     "a62ab405ad53bc419246f2b3b0968dcc", ("release",)),
+    ("OpenJDK 11.0.1", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk11-binaries/releases/download/jdk-11.0.1%2B13/OpenJDK11U-jdk_x64_linux_hotspot_11.0.1_13.tar.gz",
+     "22bd2f1a2e0cb6e4075967bfeda4a960b0325879305aa739a0ba2d6e5cd4c3e2", ("release",)),
+    ("OpenJDK 11.0.8", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk11-binaries/releases/download/jdk-11.0.8%2B10/OpenJDK11U-jre_x64_linux_hotspot_11.0.8_10.tar.gz",
+     "98615b1b369509965a612232622d39b5cefe117d6189179cbad4dcef2ee2f4e1", ("release",)),
+    ("OpenJDK 11.0.9.1", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk11-binaries/releases/download/jdk-11.0.9.1%2B1/OpenJDK11U-jre_x64_linux_hotspot_11.0.9.1_1.tar.gz",
+     "73ce5ce03d2efb097b561ae894903cdab06b8d58fbc2697a5abe44ccd8ecc2e5", ("release",)),
+    ("OpenJDK 12.0.2", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk12-binaries/releases/download/jdk-12.0.2%2B10/OpenJDK12U-jre_x64_linux_hotspot_12.0.2_10.tar.gz",
+     "1e43c4129272d49f7d3c25b6054d5f1140a7168864d9a9b965f9295adc62e44b", ("release",)),
+    ("OpenJDK 13", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk13-binaries/releases/download/jdk-13%2B33/OpenJDK13U-jre_x64_linux_hotspot_13_33.tar.gz",
+     "73800a0d7c4e81df408a8518d282aa2c001ce4ee15541574c639dfc3564f708f", ("release",)),
+    ("OpenJDK 13.0.1", "SunJSSE",
+     GITHUB + "/AdoptOpenJDK/openjdk13-binaries/releases/download/jdk-13.0.1%2B9/OpenJDK13U-jre_x64_linux_hotspot_13.0.1_9.tar.gz",
+     "5bd06d9df1f76d953658fbe36812809b43e2d9dd00093e023aded64846f7af5a", ("release",)),
     ("OpenJDK 11.0.15", "SunJSSE",
      GITHUB + "/adoptium/temurin11-binaries/releases/download/jdk-11.0.15%2B10/OpenJDK11U-jre_x64_linux_hotspot_11.0.15_10.tar.gz",
      "22831fd097dfb39e844cb34f42064ff26a0ada9cd13621d7b8bca8e9b9d3a5ee", ("release",)),
@@ -92,9 +104,8 @@ def fetch(address, packed, expected):
             if size is not None and int(size) > MOST:
                 raise ValueError(f"oversized release asset: {packed.name}")
             copy(response, packed)
-    digest = hashlib.sha256 if len(expected) == 64 else lambda: hashlib.md5(usedforsecurity=False)
     with packed.open("rb") as source:
-        if hashlib.file_digest(source, digest).hexdigest() != expected:
+        if hashlib.file_digest(source, "sha256").hexdigest() != expected:
             raise ValueError(f"release digest changed: {packed.name}")
 
 
@@ -233,7 +244,9 @@ def main():
         version, after, current = report(args.head, path, library)
         print(f"| [{label}]({address}) | {platform} | {library} | {version} | {before} | {after} |", flush=True)
         lost = previous - current
-        if library == "SunJSSE" and label in ("OpenJDK 11.0.1", "OpenJDK 11.0.8", "OpenJDK 11.0.9.1"):
+        if library == "SunJSSE" and label in (
+            "OpenJDK 11.0.1", "OpenJDK 11.0.8", "OpenJDK 11.0.9.1", "OpenJDK 12.0.2"
+        ):
             lost -= {"X25519", "X448"}
         if lost:
             losses.append(f"{label}: {', '.join(sorted(lost))}")
@@ -249,7 +262,9 @@ def main():
         if case[0].startswith("MinIO"):
             compare(case[0] + " (SSH)", case[1], "golang.org/x/crypto", case[3], case[4])
     required = {"Prometheus 2.34.0", "OpenSSL 3.5.10 (conda-forge)", "OpenSSL 3.0.13 (Ubuntu)",
-                "OpenSSH 9.6p1", "gh v2.108.0 (SSH)", "rclone v1.76.1 (SSH)"}
+                "OpenSSH 9.6p1", "gh v2.108.0 (SSH)", "rclone v1.76.1 (SSH)",
+                "OpenJDK 11.0.1", "OpenJDK 11.0.8", "OpenJDK 11.0.9.1", "OpenJDK 11.0.15",
+                "OpenJDK 12.0.2", "OpenJDK 13", "OpenJDK 13.0.1"}
     if losses or required - verified:
         raise SystemExit(f"Lost groups: {losses}. Required offers missing: {sorted(required - verified)}")
 

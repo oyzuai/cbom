@@ -3,6 +3,76 @@
   "Go without a version": {"groups": ["X25519", "P-256", "P-384", "P-521"], "sources": ["https://github.com/golang/go/blob/go1.17.6/src/crypto/tls/common.go"]},
   "crypto/tls": [
     {
+      "first": "go1.12",
+      "last": "go1.12.17",
+      "tags": ["go1.12", "go1.12.1", "go1.12.2", "go1.12.3", "go1.12.4", "go1.12.5", "go1.12.6", "go1.12.7", "go1.12.8", "go1.12.9", "go1.12.10", "go1.12.11", "go1.12.12", "go1.12.13", "go1.12.14", "go1.12.15", "go1.12.16", "go1.12.17"],
+      "blobs": {
+        "src/crypto/tls/common.go": "f695528fe07c190e2da5c0ea27afd783d611ff61",
+        "src/crypto/tls/handshake_client.go": "e760fbf2c1a227cc0e3e3f5e337a5b52d7ffcdfe",
+        "src/crypto/tls/handshake_server.go": "4f4b60ae2cea8566c11947fa79deaec0f04d2662"
+      },
+      "versions": ["1.12", "1.12.1", "1.12.2", "1.12.3", "1.12.4", "1.12.5", "1.12.6", "1.12.7", "1.12.8", "1.12.9", "1.12.10", "1.12.11", "1.12.12", "1.12.13", "1.12.14", "1.12.15", "1.12.16", "1.12.17"],
+      "sources": ["https://github.com/golang/go/blob/go1.12.17/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.12.17/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.12.17/src/crypto/tls/handshake_server.go", "https://go.dev/doc/go1.12#tls_1_3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2"]
+    },
+    {
+      "first": "go1.13",
+      "last": "go1.13.15",
+      "tags": ["go1.13", "go1.13.1", "go1.13.2", "go1.13.3", "go1.13.4", "go1.13.5", "go1.13.6", "go1.13.7", "go1.13.8", "go1.13.9", "go1.13.10", "go1.13.11", "go1.13.12", "go1.13.13", "go1.13.14", "go1.13.15"],
+      "blobs": {
+        "src/crypto/tls/common.go": "ef0b38584876c6b91ce445296959e893a8406268",
+        "src/crypto/tls/handshake_client.go": "ed000eb6192a06b948d1b35f4bfbdeca05150a2c",
+        "src/crypto/tls/handshake_server.go": "a3d8848caf9c354b69b7360ba626fe8ed8ce69c4"
+      },
+      "versions": ["1.13", "1.13.1", "1.13.2", "1.13.3", "1.13.4", "1.13.5", "1.13.6", "1.13.7", "1.13.8", "1.13.9", "1.13.10", "1.13.11", "1.13.12", "1.13.13", "1.13.14", "1.13.15"],
+      "sources": ["https://github.com/golang/go/blob/go1.13.15/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.13.15/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.13.15/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.14",
+      "last": "go1.14.15",
+      "tags": ["go1.14", "go1.14.1", "go1.14.2", "go1.14.3", "go1.14.4", "go1.14.5", "go1.14.6", "go1.14.7", "go1.14.8", "go1.14.9", "go1.14.10", "go1.14.11", "go1.14.12", "go1.14.13", "go1.14.14", "go1.14.15"],
+      "blobs": {
+        "src/crypto/tls/common.go": "c3de0b3deed7432f3884098bf3c22994862805ff",
+        "src/crypto/tls/handshake_client.go": "4fb528cc9bf9fe046eaae60948e142da939fff77",
+        "src/crypto/tls/handshake_server.go": "b16415a03c238326a3004f43c1df8eb206f7529e"
+      },
+      "versions": ["1.14", "1.14.1", "1.14.2", "1.14.3", "1.14.4", "1.14.5", "1.14.6", "1.14.7", "1.14.8", "1.14.9", "1.14.10", "1.14.11", "1.14.12", "1.14.13", "1.14.14", "1.14.15"],
+      "sources": ["https://github.com/golang/go/blob/go1.14.15/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.14.15/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.14.15/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.15",
+      "last": "go1.15.15",
+      "tags": ["go1.15", "go1.15.1", "go1.15.2", "go1.15.3", "go1.15.4", "go1.15.5", "go1.15.6", "go1.15.7", "go1.15.8", "go1.15.9", "go1.15.10", "go1.15.11", "go1.15.12", "go1.15.13", "go1.15.14", "go1.15.15"],
+      "blobs": {
+        "src/crypto/tls/common.go": "e8d009137ac9fe4a95326fe05ea658dd4f02b26c",
+        "src/crypto/tls/handshake_client.go": "46b0a770d5309436660038f77b3f6d08e32eaa60",
+        "src/crypto/tls/handshake_server.go": "16d3e643f0b28ed45936142e6dacdb56385ee480"
+      },
+      "versions": ["1.15", "1.15.1", "1.15.2", "1.15.3", "1.15.4", "1.15.5", "1.15.6", "1.15.7", "1.15.8", "1.15.9", "1.15.10", "1.15.11", "1.15.12", "1.15.13", "1.15.14", "1.15.15"],
+      "sources": ["https://github.com/golang/go/blob/go1.15.15/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.15.15/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.15.15/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "go1.16",
+      "last": "go1.16.15",
+      "tags": ["go1.16", "go1.16.1", "go1.16.2", "go1.16.3", "go1.16.4", "go1.16.5", "go1.16.6", "go1.16.7", "go1.16.8", "go1.16.9", "go1.16.10", "go1.16.11", "go1.16.12", "go1.16.13", "go1.16.14", "go1.16.15"],
+      "blobs": {
+        "src/crypto/tls/common.go": "eec6e1ebbd9060559637c9d2476046b2665a4bed",
+        "src/crypto/tls/handshake_client.go": "e684b21d527223e850e8a74d802e9ac0521e9753",
+        "src/crypto/tls/handshake_server.go": "9c3e0f636ea7b548776ad75bf7ff112c65e7c571"
+      },
+      "versions": ["1.16", "1.16.1", "1.16.2", "1.16.3", "1.16.4", "1.16.5", "1.16.6", "1.16.7", "1.16.8", "1.16.9", "1.16.10", "1.16.11", "1.16.12", "1.16.13", "1.16.14", "1.16.15"],
+      "sources": ["https://github.com/golang/go/blob/go1.16.15/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.16.15/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.16.15/src/crypto/tls/handshake_server.go"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
       "first": "go1.17",
       "last": "go1.17.13",
       "tags": ["go1.17", "go1.17.1", "go1.17.2", "go1.17.3", "go1.17.4", "go1.17.5", "go1.17.6", "go1.17.7", "go1.17.8", "go1.17.9", "go1.17.10", "go1.17.11", "go1.17.12", "go1.17.13"],
