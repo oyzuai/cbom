@@ -247,6 +247,11 @@ def hfs(
     rows.append(((2, "icon"), entry(903, 0o100644, fork=store(b"An icon.", 903, 0xFF))))
     for number in range(20):
         rows.append(((2, f"text {number}"), entry(910 + number, 0o100644, data=store(b"Text.", 910 + number))))
+    # How many entries a folder has.
+    for at, (place, made) in enumerate(rows):
+        if made[:2] == b"\0\1":
+            count = sum(folder == struct.unpack(">I", made[8:12])[0] for (folder, _), _ in rows)
+            rows[at] = (place, made[:4] + struct.pack(">I", count) + made[8:])
     # The way back from a number to its name.
     for (folder, name), made in list(rows):
         text = name.encode("utf-16-be")
@@ -423,6 +428,16 @@ def apfs(
         inode(2, 910 + number, 0o100644, contents(910 + number, b"Text."))
     named(2, "text again", 910, 8, 951)
     record(910, 6, b"", struct.pack("<I", 1))
+    # How many entries a folder has, and how many names a file.
+    for at, (number, kind, key, value) in enumerate(records):
+        if kind == 3:
+            is_folder = value[80:82] == struct.pack("<H", 0o040755)
+            named_by = [row for row in records if row[1] == 9]
+            if is_folder:
+                count = sum(row[0] == number for row in named_by)
+            else:
+                count = sum(row[3][:8] == struct.pack("<Q", number) for row in named_by)
+            records[at] = (number, kind, key, value[:56] + struct.pack("<i", count) + value[60:])
     records.sort(key=lambda row: (row[0], row[1], row[2][8:] if row[1] != 8 else row[2][8:16]))
 
     leaves, now = [], []

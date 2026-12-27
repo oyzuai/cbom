@@ -1745,7 +1745,8 @@ the lists under the table say what is known to go wrong.
          \x20 are the sums of files that Linux keeps in their attributes.\n\
          - Times, sums, numbers and names that a file system, an image or a compressed file\n\
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
-         \x20 is longer than 32 bytes but for the names.\n",
+         \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
+         \x20 them, though, which is more together (#115).\n",
     );
     out
 }

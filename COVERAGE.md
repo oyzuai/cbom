@@ -425,4 +425,5 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   are the sums of files that Linux keeps in their attributes.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
-  is longer than 32 bytes but for the names.
+  is longer than 32 bytes but for the names. A disk with many files has many of
+  them, though, which is more together (#115).

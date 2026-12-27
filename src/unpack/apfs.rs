@@ -98,12 +98,20 @@ impl<'a> Container<'a> {
             }
             let is_leaf = flags & 2 != 0;
             let is_fixed = flags & 4 != 0;
+            // Only what is on top of all is the root, which has more than the others.
+            if (flags & 1 != 0) != below.is_none() {
+                return Err(damaged());
+            }
+            let is_level = below.is_none_or(|below| level + 1 == below)
+                && is_leaf == (level == 0)
+                && is_fixed == map.is_none()
+                && flags & !7 == 0;
             let count = u32_at(&node, 36) as usize;
             let table = 56 + usize::from(u16_at(&node, 40));
             let keys = table + usize::from(u16_at(&node, 42));
             // The root has something about all of the tree at its end.
             let end = node.len() - if flags & 1 != 0 { 40 } else { 0 };
-            if flags & 1 != 0 && below.is_none() {
+            if below.is_none() {
                 about = node[end..].to_vec();
             }
             if is_leaf {
@@ -194,6 +202,7 @@ impl<'a> Container<'a> {
             }
             let is_known = is_head(&node, number, kind, of)
                 && is_time
+                && is_level
                 && node[40..42] == [0; 2]
                 && (is_free || is_empty(&node[44..56]));
             if !is_known {
@@ -311,14 +320,14 @@ fn is_head(block: &[u8], number: u64, kind: u32, of: u32) -> bool {
         && (u32_at(block, 24), u32_at(block, 28)) == (kind, of)
 }
 
-/// Whether the numbers of these changes could be anything else. Most of what is written
-/// together has the same, so what they say is only where the next is another one, and
-/// which. Whatever takes no more than 32 bytes to write like that can't hold a key.
-fn has_room(changes: &[u64]) -> bool {
+/// In how many bits the numbers of these changes can be written, of which nobody can tell
+/// if they are right. Most of what is written together has the same, so all that they say
+/// is where the next is another one, and which.
+fn room(changes: &[u64]) -> u64 {
     let bits = |number: u64| u64::from(u64::BITS - number.leading_zeros());
     let most = changes.iter().copied().max().unwrap_or(0);
     let others = changes.windows(2).filter(|pair| pair[0] != pair[1]).count();
-    (others as u64 + 1) * (bits(most) + bits(changes.len() as u64)) > 32 * 8
+    (others as u64 + 1) * (bits(most) + bits(changes.len() as u64))
 }
 
 impl Container<'_> {
@@ -408,6 +417,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let newest = u64_at(&head, 16);
     // Numbers of the system, and room for more of them.
+    container.changes.borrow_mut().push(newest);
     // What only a disk of two kinds has, or one that is made smaller, or a test.
     let parts_of_it = [56..64, 1000..1264, 1280..1296, 1344..1384, 1408..head.len()];
     for part in parts_of_it {
@@ -472,7 +482,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     container.lost(&map)?;
     let changes = container.changes.take();
-    if has_room(&changes) {
+    if !out.doubt(room(&changes)) {
         let changes: Vec<u8> = changes.into_iter().flat_map(u64::to_le_bytes).collect();
         out.file("(changes)", &mut &changes[..]);
     }
@@ -549,15 +559,24 @@ struct Others {
     /// How much is in a folder, and of which that is known.
     sums: Vec<(u64, Vec<u8>)>,
     folders: HashSet<u64>,
+    /// How many names a file has or are in a folder, as they say, and as there are.
+    children: BTreeMap<u64, u32>,
+    names: HashMap<u64, u32>,
+    /// How large a file is once it is unpacked.
+    unpacked: BTreeMap<u64, u64>,
 }
 
 impl Others {
     /// Show each that isn't about anything, or that is there twice.
-    fn check(self, volume: &Volume, aside: &dyn Fn(Option<&[u8]>)) {
+    fn check(self, volume: &Volume, names: &[(u64, String, u64)], aside: &dyn Fn(Option<&[u8]>)) {
+        let mut files_named: HashMap<u64, u32> = HashMap::new();
+        for (_, _, number) in names {
+            *files_named.entry(*number).or_default() += 1;
+        }
         let mut links = HashMap::new();
-        let mut names = HashSet::new();
+        let mut known_names = HashSet::new();
         for (number, file, folder, name) in &self.links {
-            let is_new = names.insert((file, folder, name));
+            let is_new = known_names.insert((file, folder, name));
             if links.insert(*number, *file).is_some() || !is_new {
                 aside(Some(&number.to_le_bytes()));
             }
@@ -590,6 +609,29 @@ impl Others {
             // None is left for one that comes again.
             if contents.remove(&number).is_none_or(|most| count > most) {
                 aside(Some(&count.to_le_bytes()));
+            }
+        }
+        for (number, count) in self.children {
+            // Those of a folder are counted by its number above, and those of a file here.
+            let is_folder = volume
+                .files
+                .get(&number)
+                .is_some_and(|file| file.mode == 0o040_000);
+            let known = if is_folder { &self.names } else { &files_named };
+            if known.get(&number).copied().unwrap_or(0) != count {
+                aside(Some(&count.to_le_bytes()));
+            }
+        }
+        for (number, size) in self.unpacked {
+            let list = volume.attributes.get(&number).into_iter().flatten();
+            let known = list
+                .filter(|(name, _)| name == apple::PACKED)
+                .find_map(|(_, value)| match value {
+                    Value::Here(value) => Some(u64_at(value, 8)),
+                    Value::There(..) => None,
+                });
+            if size != 0 && known != Some(size) {
+                aside(Some(&size.to_le_bytes()));
             }
         }
         let mut folders = self.folders;
@@ -648,7 +690,11 @@ fn volume(
         match u64_at(key, 0) >> 60 {
             3 => {
                 behind(key, 8);
+                aside(value.get(52..56));
+                aside(value.get(60..64));
                 aside(value.get(82..84));
+                others.children.insert(number, u32_at(value, 56));
+                others.unpacked.insert(number, u64_at(value, 84));
                 for (kind, field) in container.fields(value, 92)? {
                     let is_known = match (kind, field.len()) {
                         (4, length) => {
@@ -676,6 +722,9 @@ fn volume(
             }
             4 => {
                 let name = name(10, u16_at(key, 8).into())?;
+                if u16_at(value, 0) & !7 != 0 {
+                    aside(value.get(..2));
+                }
                 let content = match u16_at(value, 0) & 1 {
                     0 => {
                         let length = usize::from(u16_at(value, 2));
@@ -717,6 +766,7 @@ fn volume(
                 if encrypted != number {
                     aside(value.get(16..24));
                 }
+                aside(value.get(7..8));
                 let size = u64_at(value, 0) & ((1 << 56) - 1);
                 let pieces = volume.extents.entry(number).or_default();
                 let piece = pieces.insert(u64_at(key, 8), (u64_at(value, 8), size));
@@ -735,6 +785,8 @@ fn volume(
                         _ => aside(Some(field)),
                     }
                 }
+                aside(value.get(17..18));
+                *others.names.entry(number).or_default() += 1;
                 match u16_at(value, 16) & 15 {
                     4 => {
                         let before = folders.insert(u64_at(value, 0), (number, name));
@@ -766,7 +818,7 @@ fn volume(
         Ok(())
     })?;
     container.lost(&map)?;
-    others.check(&volume, &aside);
+    others.check(&volume, &names, &aside);
     {
         // The folder on top of all has a name that is in no folder.
         let known = folders
@@ -1057,14 +1109,13 @@ mod tests {
     fn changes_cannot_hold_a_key() {
         // What a disk image has: a few changes, each of which wrote many blocks.
         let usual: Vec<u64> = (0..2000).map(|block| 3 + block / 400).collect();
-        assert!(!has_room(&[]));
-        assert!(!has_room(&usual));
+        assert!(room(&usual) < 128);
         // 48 bytes, by 7, by 1 and by half of one.
         let large: Vec<u64> = (1..=7).map(|part| (part << 48) + part).collect();
-        assert!(has_room(&large));
+        assert!(room(&large) > 256);
         let small: Vec<u64> = (0..48).map(|part| part * 5).collect();
-        assert!(has_room(&small));
+        assert!(room(&small) > 256);
         let halves: Vec<u64> = (0..96).map(|part| part * 7 % 16).collect();
-        assert!(has_room(&halves));
+        assert!(room(&halves) > 256);
     }
 }

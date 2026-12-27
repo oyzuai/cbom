@@ -496,6 +496,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     volume.tree(EXTENTS, &fork, "(extents)", out, &mut |entry, out| {
         let about = entry.get(..76).ok_or_else(damaged)?;
         out.hold(ENTRY as u64)?;
+        if big16(about, 0) != 10 {
+            aside.add(&about[..2]);
+        }
         aside.add(&about[3..4]);
         let pieces = pieces(&about[12..76], &mut aside);
         let known = more.entry((big32(about, 4), about[2])).or_default();
@@ -518,6 +521,8 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let mut files = Vec::new();
     let mut threads: Vec<(bool, u32, u32, String)> = Vec::new();
     let mut ways = HashSet::new();
+    // How many entries each folder has, and how many of them are folders.
+    let mut counts: Vec<(u32, u32, u32)> = Vec::new();
     let fork = Fork::new(&head[272..], &mut aside);
     volume.tree(CATALOG, &fork, "(catalog)", out, &mut |entry, out| {
         let length = usize::from(big16(entry, 0)) + 2;
@@ -530,7 +535,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         let size = match big16(about, 0) {
             1 => {
                 let about = about.get(..88).ok_or_else(damaged)?;
-                aside.add(&about[84..]);
+                aside.add(&about[2..3]);
+                aside.add(&about[80..83]);
+                counts.push((big32(about, 8), big32(about, 4), big32(about, 84)));
                 let before = folders.insert(big32(about, 8), (folder, known));
                 if let Some((_, name)) = before {
                     aside.add(name.as_bytes());
@@ -539,7 +546,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             }
             2 => {
                 let about = about.get(..248).ok_or_else(damaged)?;
+                aside.add(&about[2..3]);
                 aside.add(&about[4..8]);
+                aside.add(&about[80..83]);
                 aside.add(&about[84..88]);
                 files.push(File {
                     folder,
@@ -586,6 +595,25 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             if known != Some((*above, name)) {
                 aside.add(name.as_bytes());
             }
+        }
+    }
+
+    let (mut all, mut above) = (HashMap::new(), HashMap::new());
+    for (folder, _) in folders.values() {
+        *all.entry(*folder).or_insert(0) += 1;
+        *above.entry(*folder).or_insert(0) += 1;
+    }
+    for file in &files {
+        *all.entry(file.folder).or_insert(0) += 1;
+    }
+    for (number, entries, inner) in counts {
+        let is = |known: &HashMap<u32, u32>| known.get(&number).copied().unwrap_or(0);
+        if entries != is(&all) {
+            aside.add(&entries.to_be_bytes());
+        }
+        // Not every disk counts these.
+        if inner != 0 && inner != is(&above) {
+            aside.add(&inner.to_be_bytes());
         }
     }
 

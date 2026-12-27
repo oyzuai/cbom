@@ -123,6 +123,7 @@ fn run(
         limits,
         left: &left,
         held: 0,
+        doubts: 0,
         files: 0,
         budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
         size: 0,
@@ -144,6 +145,8 @@ struct Walk<'a, 'b> {
     /// How many more bytes may be read.
     left: &'a Cell<u64>,
     held: u64,
+    /// The bits of what nothing can check, in all of it.
+    doubts: u64,
     files: usize,
     budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
@@ -156,6 +159,9 @@ struct Walk<'a, 'b> {
 
 /// Counts what comes through against what may still be read. It fails at the
 /// limit: ending there would look like the end of the file.
+/// A private key in a file takes 48 bytes or more.
+const MAX_DOUBTS: u64 = 32 * 8;
+
 struct Metered<'a, R> {
     input: R,
     left: &'a Cell<u64>,
@@ -276,6 +282,11 @@ impl unpack::Out for Files<'_, '_, '_> {
 
     fn memory(&self) -> u64 {
         self.walk.limits.held.saturating_sub(self.walk.held)
+    }
+
+    fn doubt(&mut self, bits: u64) -> bool {
+        self.walk.doubts = self.walk.doubts.saturating_add(bits);
+        self.walk.doubts <= MAX_DOUBTS
     }
 }
 

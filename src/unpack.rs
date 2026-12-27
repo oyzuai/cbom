@@ -83,6 +83,9 @@ pub trait Out {
     fn hold(&mut self, bytes: u64) -> io::Result<()>;
     /// How much more may be taken.
     fn memory(&self) -> u64;
+    /// Something has so many bits that nothing can tell to be right or wrong. `false` once
+    /// all of those in the artifact have room for a key.
+    fn doubt(&mut self, bits: u64) -> bool;
 }
 
 /// Memory for one after the other, of which the largest counts.

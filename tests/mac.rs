@@ -209,7 +209,7 @@ fn what_a_file_system_has_besides_files_is_shown() {
         (leaf + BLOCK - 2 * count - 2 - 8, "(catalog) (unused)"),
         (attributes + 120, "(attributes) (unused)"),
         (find(&hfs, b"Text.") + 100, " (behind the end)"),
-        (folder + 80, "(records)/1"),
+        (folder + 80, "(records)/"),
         (HEAD + 600, "(head)"),
         (end - 300, "(end)"),
         (end - 900, "(end)/head"),
@@ -480,6 +480,8 @@ fn a_tree_cannot_say_anything_else() {
         nodes.find(|at| hfs[at + 8..at + 10] == kind).unwrap()
     };
     let (leaf, above) = (node([0xff, 1]), node([0, 2]));
+    let folder = leaf + 14 + 2 + usize::from(hfs[leaf + 15]);
+    assert_eq!(hfs[folder..folder + 2], [0, 1]);
     let thread = find(&hfs[leaf..], &[0, 0, 0, 3, 0, 0, 0, 0]) + leaf + 2;
     for (at, to, place) in [
         // The node before, the height, and what is reserved.
@@ -501,6 +503,8 @@ fn a_tree_cannot_say_anything_else() {
         (catalog + 14 + 37, &secret[..1], place),
         (catalog + 14 + 38, &secret[..4], place),
         (thread + 2, &secret[..2], records),
+        // How many entries the first folder has.
+        (folder + 4, &secret[..2], records),
     ] {
         assert!(!before.contains(place), "{place}: {before}");
         is_reported("a.hfs", &changed(hfs.clone(), at, to), place);
@@ -510,6 +514,7 @@ fn a_tree_cannot_say_anything_else() {
     assert_eq!(hfs[more..more + 3], [0, 10, 0]);
     assert!(!before.contains("(lost)"));
     is_reported("a.hfs", &changed(hfs.clone(), more + 2, &[3]), "(lost)/");
+    is_reported("a.hfs", &changed(hfs.clone(), more, &[7]), records);
     let bad = changed(hfs.clone(), more + 4, &[0, 0, 0, 5]);
     is_reported("a.hfs", &bad, "(lost)/5");
     // Those of the disk itself have no second fork, and the first is known before these.
@@ -545,6 +550,37 @@ fn a_tree_cannot_say_anything_else() {
             let bytes = changed(apfs.clone(), start + at, to);
             is_reported("a.apfs", &summed(bytes, start), records);
         }
+    }
+    // A node below the root that has the mark of one, and then 40 bytes of its own.
+    let mut lower = Vec::new();
+    for (start, kind) in [(leaf, 2_u32), (node(0x4000_0003, 11), 0x4000_0002)] {
+        let bytes = changed(apfs.clone(), start + 32, &[apfs[start + 32] | 1]);
+        let bytes = summed(changed(bytes, start + 24, &kind.to_le_bytes()), start);
+        is_reported("a.apfs", &bytes, "damaged");
+        lower.push(start);
+    }
+    // The root without it, marks that nobody knows, and the wrong level.
+    let root = node(2, 14);
+    let bytes = changed(apfs.clone(), root + 32, &[apfs[root + 32] & !1]);
+    is_reported("a.apfs", &summed(bytes, root), "damaged");
+    for start in lower {
+        for at in [33, 34] {
+            let bytes = changed(apfs.clone(), start + at, &[0x80]);
+            let found = unread(&scan("a.apfs", &summed(bytes, start)));
+            assert!(
+                found.contains(records) || found.contains("damaged"),
+                "{found}"
+            );
+        }
+    }
+    // How many names a file has, how it is encrypted, and its size if it was packed.
+    let file = find(
+        &apfs,
+        &[2_u64.to_le_bytes(), 912_u64.to_le_bytes()].concat(),
+    );
+    for at in [53, 56, 60, 84] {
+        let bytes = changed(apfs.clone(), file + at, &secret[..2]);
+        is_reported("a.apfs", &summed(bytes, file), records);
     }
     // An older change than the one that the map says.
     let bytes = changed(apfs.clone(), leaf + 16, &[4]);
@@ -605,6 +641,14 @@ fn a_tree_cannot_say_anything_else() {
     let mut bytes = summed(bytes, head);
     let nothing = unread(&scan("a.apfs", &bytes));
     assert!(!nothing.contains(records), "{nothing}");
+    // One alone could be right. More of them in one artifact have room for a key.
+    assert!(!nothing.contains("(changes)"), "{nothing}");
+    let disks = [
+        ("1.apfs", &bytes[..]),
+        ("2.apfs", &bytes),
+        ("3.apfs", &bytes),
+    ];
+    is_reported("a.zip", &made::zip(&disks), "!/(changes)");
     let maps = (0..apfs.len()).step_by(BLOCK);
     let maps = maps.filter(|at| apfs[at + 24..at + 32] == [3, 0, 0, 0x40, 11, 0, 0, 0]);
     for (part, map) in maps.enumerate() {
