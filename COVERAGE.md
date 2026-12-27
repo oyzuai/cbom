@@ -31,6 +31,8 @@ the lists under the table say what is known to go wrong.
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Go | Source with digest wrappers | Yes | – | 4 of 4 | – | – | – | – | – | – |
+| Go | Source with ordinary wrappers | Yes | – | – | – | – | – | – | – | – |
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
