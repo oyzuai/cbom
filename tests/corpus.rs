@@ -400,7 +400,13 @@ fn source_says_what_ships() {
         all_files(&corpus.join(&joined.source), &mut files);
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
-            let name = file.strip_prefix(&corpus).unwrap().to_str().unwrap();
+            let name = file
+                .strip_prefix(&corpus)
+                .unwrap()
+                .iter()
+                .map(|part| part.to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             for (index, line) in text.lines().enumerate() {
                 if let Some((_, answer)) = line.split_once("ships: ") {
                     let answer = answer.split_whitespace().next().unwrap();
@@ -434,6 +440,46 @@ fn source_says_what_ships() {
             }
         }
     }
+}
+
+#[test]
+fn reports_paths_with_slashes() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reported-paths");
+    let source = Path::new("source folder");
+    let nested = source.join("nested");
+    fs::create_dir_all(folder.join(&nested)).unwrap();
+    fs::write(
+        folder.join(nested.join("hash#one.c")),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+
+    let command = || {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&folder).arg("scan");
+        command
+    };
+    let bill = command().arg("--source").arg(source).output().unwrap();
+    assert!(bill.status.success());
+    let bill = String::from_utf8(bill.stdout).unwrap();
+    assert!(bill.contains("source folder/nested/hash#one.c"), "{bill}");
+
+    let report = command()
+        .args(["--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(
+        report.contains("source%20folder/nested/hash%23one.c"),
+        "{report}"
+    );
+
+    let missing = command().arg(nested.join("missing.c")).output().unwrap();
+    assert!(!missing.status.success());
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(error.contains("source folder/nested/missing.c:"), "{error}");
 }
 
 #[test]
@@ -545,7 +591,9 @@ fn tls_of_java_goes_by_its_runtime() {
     // `watch/probes/java/Client.java`, compiled for Java 17.
     let class = include_bytes!("made/Client.class");
     let answer = |version: Option<&str>| {
-        let folder = std::env::temp_dir().join(format!("{}-{version:?}", std::process::id()));
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-java-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("Client.class"), class).unwrap();
         if let Some(version) = version {
@@ -1848,8 +1896,9 @@ fn no_two_lists_have_one_name() {
 fn tls_of_a_script_goes_by_its_node() {
     let script = include_bytes!("../watch/probes/node/client.js");
     let answer = |version: Option<&str>, openssl: &str| {
-        let folder = format!("{}-node-{version:?}{openssl}", std::process::id());
-        let folder = std::env::temp_dir().join(folder);
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-node-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("client.js"), script).unwrap();
         if let Some(version) = version {
