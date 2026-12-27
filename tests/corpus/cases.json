@@ -39,6 +39,30 @@
         "kind": "certificate"
       }
     ],
+    "beam": [
+      {"name": "AES-GCM-128", "kind": "cipher"},
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "TLS", "kind": "protocol"}
+    ],
+    "beam-indirect": [
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
+    "beam-old": [
+      {"name": "AES-CBC-128", "kind": "cipher"},
+      {"name": "HMAC-SHA-1", "kind": "digest"},
+      {"name": "MD5", "kind": "digest"},
+      {"name": "RC4", "kind": "cipher"},
+      {"name": "TLS", "kind": "protocol"}
+    ],
+    "beam-current": [
+      {"name": "AES-GCM-256", "kind": "cipher"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "MD5", "kind": "digest"},
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "TLS", "kind": "protocol"}
+    ],
     "go-wrappers": [
       {"name": "SHA-256", "kind": "digest"},
       {"name": "SHA-384", "kind": "digest"},
@@ -6079,6 +6103,64 @@
         "an algorithm is chosen when it runs",
         "connects to an address that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "cbom_planted.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "BEAM module",
+      "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "Elixir.CbomIndirect.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "Elixir module compiled from apply and capture syntax",
+      "planted": ["beam-indirect"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_clean.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "BEAM module without calls to cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "old.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "OTP 25 module calling legacy crypto and httpc",
+      "planted": ["beam-old"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cur.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "OTP 25 module with crypto imports and captures",
+      "planted": ["beam-current"],
+      "coverage": "partial",
+      "unread": ["algorithm is chosen when it runs"]
+    },
+    {
+      "artifact": "plain.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "OTP 25 ordinary callbacks and dynamic module",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_planted.ez",
+      "stack": "Elixir and Erlang",
+      "shape": "OTP application archive",
+      "planted": ["beam@cbom_planted.beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_planted-hex.tar",
+      "stack": "Elixir and Erlang",
+      "shape": "Hex package with a BEAM module and source",
+      "planted": ["beam@cbom_planted.beam"],
+      "coverage": "partial",
+      "unread": ["source code is not read yet"]
     },
     {
       "artifact": "joined-kotlin.jar",

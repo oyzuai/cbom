@@ -15,6 +15,7 @@ mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
 mod android;
+mod beam;
 mod checks;
 mod dart;
 mod derivations;
@@ -334,6 +335,7 @@ enum Kind {
     Plist,
     /// Dart that is only compiled in part.
     Dart,
+    Beam,
     Go,
     GoSource,
     Java,
@@ -650,6 +652,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "erlang",
             "native",
             "webassembly",
             "rust",
@@ -786,6 +789,7 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Dart => dart::unfinished(self, file)?,
+            Kind::Beam => beam::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -1138,6 +1142,27 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension == "beam" || beam::is_beam(bytes) {
+        return Kind::Beam;
+    }
+    if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
+        return Kind::Other("Elixir or Erlang source code is not read yet");
+    }
+    if matches!(extension, "app" | "rel")
+        && beam::release_manifest(extension, bytes)
+        && settings::is_text(bytes)
+    {
+        return Kind::Inert;
+    }
+    if extension == "appup"
+        || extension == "boot" && beam::release_boot(bytes)
+        || matches!(name, "sys.config" | "vm.args")
+    {
+        return Kind::Other("Erlang release metadata or settings are not read yet");
+    }
+    if extension == "ez" {
+        return Kind::Other("is not an OTP application archive that can be read");
+    }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }
