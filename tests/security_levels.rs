@@ -383,6 +383,17 @@ fn unspecified_variants_do_not_inherit_levels() {
             None,
         );
     }
+    for (name, primitive, family) in [
+        ("RC2-CBC-40", "block-cipher", "RC2"),
+        ("RC4-40", "stream-cipher", "RC4"),
+    ] {
+        check(
+            finding(name, primitive, Some(family), Some("40")),
+            None,
+            Some(0),
+            None,
+        );
+    }
 }
 
 #[test]

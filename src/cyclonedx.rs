@@ -88,19 +88,6 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
         "components": components, "dependencies": dependencies, "compositions": compositions});
     bill["serialNumber"] = json!(serial(&bill));
-    // Published reference data does not change the identity of an existing bill.
-    let assets = bill["components"].as_array_mut().expect("it was just made");
-    for (asset, uses) in assets[artifacts.len()..].iter_mut().zip(merged.values()) {
-        let crypto = &mut asset["cryptoProperties"];
-        if let Some(algorithm) = crypto.get_mut("algorithmProperties") {
-            let details = security_levels::of(uses[0].2);
-            let oid = details.oid;
-            details.write_levels(algorithm);
-            if let Some(oid) = oid {
-                crypto["oid"] = json!(oid);
-            }
-        }
-    }
     bill
 }
 
@@ -381,7 +368,13 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if !functions.is_empty() {
                 algorithm.insert("cryptoFunctions".to_owned(), json!(functions));
             }
-            json!({"assetType": "algorithm", "algorithmProperties": algorithm})
+            let mut crypto = json!({"assetType": "algorithm", "algorithmProperties": algorithm});
+            let details = security_levels::of(first);
+            if let Some(oid) = details.oid {
+                crypto["oid"] = json!(oid);
+            }
+            details.write_levels(&mut crypto["algorithmProperties"]);
+            crypto
         }
     };
     let mut occurrences = Vec::new();

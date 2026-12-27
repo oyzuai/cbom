@@ -888,7 +888,6 @@ pub(super) fn spelled(text: &str) -> Vec<Known> {
         "argon2d" | "argon2i" | "argon2id" => "Argon2",
         "blake2bmac" => "BLAKE2b",
         "blake2smac" => "BLAKE2s",
-        "blake2b-160" | "blake2b-256" | "blake2b-384" | "blake2b-512" => "BLAKE2b",
         "chacha20-poly1305" => "ChaCha20-Poly1305",
         "xchacha20-poly1305" => "XChaCha20-Poly1305",
         "cmac" => "CMAC",

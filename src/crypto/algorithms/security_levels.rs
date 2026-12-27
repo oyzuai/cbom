@@ -56,11 +56,46 @@ pub(crate) fn of(finding: &Value) -> Details {
         ("EC", _) | (_, Some("ECDSA" | "ECDH" | "EdDSA" | "SM2")) => {
             elliptic_curve(base, parameter)
         }
+        ("ChaCha20", _) if matches!(parameter, None | Some("256")) => {
+            // RFC 8439 §4 gives the classical strength of the cipher.
+            details(Some(256), None, None)
+        }
+        (_, Some("DES")) => {
+            // FIPS 46-3 §3 (Explanation) gives 56 key bits without parity.
+            let classical = matches!(parameter, None | Some("56")).then_some(56);
+            details(classical, Some(0), None)
+        }
+        (_, Some("3DES")) => {
+            // FIPS 46-3, Triple Data Encryption Algorithm, p. 16; SP 800-57 Part 1 Rev. 5 Table 2.
+            let classical = match parameter {
+                Some("2-key" | "112") => Some(80),
+                Some("3-key" | "168") => Some(112),
+                _ => None,
+            };
+            details(classical, Some(0), None)
+        }
+        (_, Some("RC2" | "RC4")) if parameter == Some("40") => {
+            // RFC 2246 Appendix C gives the 40-bit effective key bounds.
+            details(None, Some(0), None)
+        }
         // SP 800-57 Part 1 Rev. 5 §5.6.1 and Table 2.
-        // The classical FFC rows require both L and N. A finding can only name L.
-        (_, Some("DSA" | "FFDH")) => details(None, Some(0), None),
+        // A modulus size alone does not identify a finite-field parameter set.
+        (_, Some("DSA")) => details(None, Some(0), None),
+        (_, Some("FFDH")) => details(parameter.and_then(ffdhe_strength), Some(0), None),
         _ => Details::default(),
     }
+}
+
+pub(super) fn ffdhe_strength(group: &str) -> Option<u16> {
+    // SP 800-56A Rev. 3 Appendix D, Table 26 (maximum of each supported range).
+    Some(match group {
+        "ffdhe2048" => 112,
+        "ffdhe3072" => 128,
+        "ffdhe4096" => 152,
+        "ffdhe6144" => 176,
+        "ffdhe8192" => 200,
+        _ => return None,
+    })
 }
 
 fn rsa(name: &str, parameter: Option<&str>) -> Details {
@@ -71,8 +106,14 @@ fn rsa(name: &str, parameter: Option<&str>) -> Details {
         Some("2048") => Some(112),
         // SP 800-57 Part 1 Rev. 5 Table 2 (IFC).
         Some("3072") => Some(128),
+        // SP 800-56B Rev. 2 §6.3, Table 2.
+        Some("4096") => Some(152),
+        // SP 800-56B Rev. 2 §6.3, Table 2.
+        Some("6144") => Some(176),
         // SP 800-57 Part 1 Rev. 5 Table 2 (IFC).
         Some("7680") => Some(192),
+        // SP 800-56B Rev. 2 §6.3, Table 2.
+        Some("8192") => Some(200),
         // SP 800-57 Part 1 Rev. 5 Table 2 (IFC).
         Some("15360") => Some(256),
         _ => None,
@@ -165,12 +206,6 @@ fn aes(name: &str, parameter: Option<&str>) -> Details {
             "2.16.840.1.101.3.4.1.43",
         ],
         // NIST CSOR, AES.
-        "AES-CFB" => [
-            "2.16.840.1.101.3.4.1.4",
-            "2.16.840.1.101.3.4.1.24",
-            "2.16.840.1.101.3.4.1.44",
-        ],
-        // NIST CSOR, AES.
         "AES-GCM" => [
             "2.16.840.1.101.3.4.1.6",
             "2.16.840.1.101.3.4.1.26",
@@ -183,7 +218,8 @@ fn aes(name: &str, parameter: Option<&str>) -> Details {
             "2.16.840.1.101.3.4.1.47",
         ],
         // The AES-KW name covers wrap with and without padding.
-        "AES" | "AES-CTR" | "AES-EAX" | "AES-KW" | "AES-OCB" => {
+        // AES-CFB findings collapse the feedback widths (NIST CSOR, CFBParameters).
+        "AES" | "AES-CFB" | "AES-CTR" | "AES-EAX" | "AES-KW" | "AES-OCB" => {
             return details(Some(bits), Some(category), None);
         }
         // NIST SP 800-38E §4 and RFC 8452 §6 name these by the underlying AES key size.
@@ -241,31 +277,43 @@ fn by_name(name: &str) -> Option<Details> {
         "SLH-DSA-SHAKE-256s" => details(None, Some(5), Some("2.16.840.1.101.3.4.3.30")),
         // FIPS 205 Table 2; NIST CSOR, SLH-DSA.
         "SLH-DSA-SHAKE-256f" => details(None, Some(5), Some("2.16.840.1.101.3.4.3.31")),
-        // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
-        "SHA-224" => details(Some(112), None, Some("2.16.840.1.101.3.4.2.4")),
+        // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
+        "SHA-224" => details(Some(112), Some(0), Some("2.16.840.1.101.3.4.2.4")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
         "SHA-256" => details(Some(128), Some(2), Some("2.16.840.1.101.3.4.2.1")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
         "SHA-384" => details(Some(192), Some(4), Some("2.16.840.1.101.3.4.2.2")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
         "SHA-512" => details(Some(256), None, Some("2.16.840.1.101.3.4.2.3")),
-        // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
-        "SHA-512/224" => details(Some(112), None, Some("2.16.840.1.101.3.4.2.5")),
+        // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
+        "SHA-512/224" => details(Some(112), Some(0), Some("2.16.840.1.101.3.4.2.5")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
         "SHA-512/256" => details(Some(128), None, Some("2.16.840.1.101.3.4.2.6")),
-        // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
-        "SHA3-224" => details(Some(112), None, Some("2.16.840.1.101.3.4.2.7")),
+        // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
+        "SHA3-224" => details(Some(112), Some(0), Some("2.16.840.1.101.3.4.2.7")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
         "SHA3-256" => details(Some(128), Some(2), Some("2.16.840.1.101.3.4.2.8")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST PQC Call §4.A.5; NIST CSOR, SHA.
         "SHA3-384" => details(Some(192), Some(4), Some("2.16.840.1.101.3.4.2.9")),
         // SP 800-57 Part 1 Rev. 5 Table 3; NIST CSOR, SHA.
         "SHA3-512" => details(Some(256), None, Some("2.16.840.1.101.3.4.2.10")),
-        // FIPS 202 Table 4 gives only an upper bound for SHA-1 collisions.
-        "SHA-1" => details(None, None, Some("1.3.14.3.2.26")), // RFC 3279 §2.1.3
-        "MD2" => details(None, None, Some("1.2.840.113549.2.2")), // RFC 3279 §2.1.1
-        "MD4" => details(None, None, Some("1.2.840.113549.2.4")), // RFC 1320 §1
-        "MD5" => details(None, None, Some("1.2.840.113549.2.5")), // RFC 3279 §2.1.2
+        // FIPS 202 Table 4 bounds SHA-1 collision strength below 80; RFC 3279 §2.1.3.
+        "SHA-1" => details(None, Some(0), Some("1.3.14.3.2.26")),
+        // RFC 6149 §6 (collisions); RFC 3279 §2.1.1 (OID).
+        "MD2" => details(None, Some(0), Some("1.2.840.113549.2.2")),
+        // RFC 6150 §6.1 (collisions); RFC 1320 §1 (OID).
+        "MD4" => details(None, Some(0), Some("1.2.840.113549.2.4")),
+        // RFC 6151 §2.1 (collisions); RFC 3279 §2.1.2 (OID).
+        "MD5" => details(None, Some(0), Some("1.2.840.113549.2.5")),
+        // RFC 7693 §4 (collision strengths and OIDs).
+        "BLAKE2b-160" => details(Some(80), Some(0), Some("1.3.6.1.4.1.1722.12.2.1.5")),
+        "BLAKE2b-256" => details(Some(128), None, Some("1.3.6.1.4.1.1722.12.2.1.8")),
+        "BLAKE2b-384" => details(Some(192), None, Some("1.3.6.1.4.1.1722.12.2.1.12")),
+        "BLAKE2b-512" => details(Some(256), None, Some("1.3.6.1.4.1.1722.12.2.1.16")),
+        "BLAKE2s-128" => details(Some(64), Some(0), Some("1.3.6.1.4.1.1722.12.2.2.4")),
+        "BLAKE2s-160" => details(Some(80), Some(0), Some("1.3.6.1.4.1.1722.12.2.2.5")),
+        "BLAKE2s-224" => details(Some(112), Some(0), Some("1.3.6.1.4.1.1722.12.2.2.7")),
+        "BLAKE2s-256" => details(Some(128), None, Some("1.3.6.1.4.1.1722.12.2.2.8")),
         // RFC 8018 §B.1.1.
         "HMAC-SHA-1" => details(None, None, Some("1.2.840.113549.2.7")),
         // RFC 8018 §B.1.2.
