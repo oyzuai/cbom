@@ -58,9 +58,27 @@ and left no AI review status, the status says `Not reviewed: an earlier try
 did not finish` and stays pending. A run that cannot start admission also
 leaves a pending status.
 
-The admission job reserves at most one automatic review per head and base. A maintainer
-can start another attempt after the earlier run ends. Each attempt counts
-toward three per pull request and thirty across the repository in a rolling day.
+The admission job reserves at most one automatic review per head and base.
+A maintainer can start another review after the earlier run ends. Admission
+checks these limits in order over the previous 24 hours.
+
+| Limit | Review starts counted |
+| --- | --- |
+| 3 per pull request | All starts for that pull request |
+| 5 per outside account | All starts for that account's pull requests from forks |
+| 30 across the repository | All starts |
+
+The account limit uses the pull request opener's numeric GitHub account ID
+across forks and pull requests. Reviews of branches in this repository and
+older records without account IDs count only toward the pull request and
+repository limits. A maintainer's manual dispatch bypasses the account
+limit and counts toward it when reviewing a fork. The pull request and
+repository limits also apply to manual dispatches.
+
+If the account limit is reached, the status stays pending and says
+`Not reviewed: this account had 5 AI reviews today`. A new push can start a
+review when the account is below the limit again.
+
 Admission reads the latest record of review starts from this workflow on
 `main` and checks its receipt. When history is unavailable, the status stays
 pending. Keep the history for at least 45 days and let it expire on schedule.

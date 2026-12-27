@@ -256,10 +256,16 @@ def review_scope(target):
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
-def day_at_limit(entries, pull, now):
+def daily_limit_reason(entries, pull, account, now, *, manual):
     cutoff = now - timedelta(days=1)
-    day = [number for number, _, _, _, issued in entries if moment(issued) >= cutoff]
-    return len(day) >= 30 or day.count(pull) >= 3
+    day = [entry for entry in entries if moment(entry[4]) >= cutoff]
+    if sum(entry[0] == pull for entry in day) >= 3:
+        return "daily review limit reached"
+    if account is not None and not manual and sum(entry[5:] == [account] for entry in day) >= 5:
+        return "this account had 5 AI reviews today"
+    if len(day) >= 30:
+        return "daily review limit reached"
+    return None
 
 
 def latest_artifact(api, name, cutoff, runs):
@@ -306,7 +312,12 @@ def reservation_history(api, now):
     if not isinstance(entries, list) or not 1 <= len(entries) <= (HISTORY_DAYS + 1) * 30:
         raise Problem("Reservation history unavailable.")
     previous = None
-    for number, head, scope, run_id, issued in entries:
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) not in (5, 6):
+            raise Problem("Reservation history unavailable.")
+        number, head, scope, run_id, issued = entry[:5]
+        if len(entry) == 6:
+            checked_id(entry[5])
         if not isinstance(issued, str):
             raise Problem("Reservation history unavailable.")
         stamp = moment(issued)
@@ -322,8 +333,8 @@ def reservation_history(api, now):
 
 
 def reservation_run(entries, target):
-    key = (target["pull"], target["head"], review_scope(target))
-    return next((run for pull, head, scope, run, _ in reversed(entries) if (pull, head, scope) == key), None)
+    key = [target["pull"], target["head"], review_scope(target)]
+    return next((entry[3] for entry in reversed(entries) if entry[:3] == key), None)
 
 
 def ai_statuses(api, target):
@@ -413,8 +424,14 @@ def prepare(api, folder):
     if int(os.environ["GITHUB_RETENTION_DAYS"]) < HISTORY_DAYS:
         output(reason="review reservations need at least 45 days of retention")
         return
-    if day_at_limit(entries, target["pull"], now):
-        output(reason="daily review limit reached")
+    try:
+        account = checked_id(pull["user"]["id"]) if external(pull) else None
+    except (Problem, KeyError, TypeError):
+        output(reason="pull request account unavailable")
+        return
+    reason = daily_limit_reason(entries, target["pull"], account, now, manual=manual)
+    if reason:
+        output(reason=reason)
         return
     changes = get_changes(api, pull)
     tree = api.get(f"git/trees/{target['base']}", recursive=1)
@@ -425,8 +442,11 @@ def prepare(api, folder):
     payload = make_input(pull, changes, main)
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=HISTORY_DAYS)
-    entries = [entry for entry in entries if moment(entry[-1]) >= cutoff]
-    entries.append([target["pull"], target["head"], scope, int(os.environ["GITHUB_RUN_ID"]), now.isoformat()])
+    entries = [entry for entry in entries if moment(entry[4]) >= cutoff]
+    entry = [target["pull"], target["head"], scope, int(os.environ["GITHUB_RUN_ID"]), now.isoformat()]
+    if account is not None:
+        entry.append(account)
+    entries.append(entry)
     save(folder / "input.json", {"target": target, "payload": payload})
     save(folder / "slot.json", target | {"providers": selected, "issued": now.isoformat(),
                                         "history": {"entries": entries}})
