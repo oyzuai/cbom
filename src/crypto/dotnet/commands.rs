@@ -298,7 +298,7 @@ impl Notes {
                 self.starts(what.clone(), at);
                 what
             }
-            ("Interaction", "Shell") => {
+            ("Microsoft.VisualBasic.Interaction", "Shell") => {
                 self.starts(first, at);
                 Text::Open
             }

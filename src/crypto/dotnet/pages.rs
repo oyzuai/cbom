@@ -589,7 +589,22 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     let (tokens, gap) = fence(&mut stream, b'}', words, budget)?;
                     code.push(Form::Members, tokens, gap)?;
                 }
-                "page" | "model" | "inherits" | "namespace" | "inject" | "layout" | "typeparam"
+                "inject" => {
+                    let line_end = remainder.find('\n').unwrap_or(remainder.len());
+                    let (mut tokens, gap) =
+                        csharp(remainder[..line_end].trim(), line, words, budget)
+                            .map_err(as_razor)?;
+                    if tokens.len() < 2
+                        || !matches!(tokens.last().map(|token| token.what), Some(What::Name(_)))
+                    {
+                        code.gap.get_or_insert(RAZOR);
+                    } else {
+                        tokens.push(sign(b';'));
+                        code.push(Form::Members, tokens, gap)?;
+                    }
+                    stream.take(name.len() + line_end);
+                }
+                "page" | "model" | "inherits" | "namespace" | "layout" | "typeparam"
                 | "implements" | "addTagHelper" | "removeTagHelper" | "tagHelperPrefix"
                 | "preservewhitespace" => {
                     let line_end = remainder.find('\n').unwrap_or(remainder.len());

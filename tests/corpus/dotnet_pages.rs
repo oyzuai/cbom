@@ -254,3 +254,66 @@ fn razor_reads_expressions_in_markup_inside_a_code_block() {
     assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
     assert_eq!(findings(&answer).len(), 3, "{answer}");
 }
+
+#[test]
+fn visual_basic_keeps_xml_text_out_of_source_members() {
+    let source = r#"Imports System.Security.Cryptography
+Class Sample
+    Sub Markup()
+        Dim value = <example>
+Sub InTheText()
+SHA1.Create()
+End Sub
+</example>
+    End Sub
+    Sub Readable()
+        SHA256.Create()
+    End Sub
+End Class"#;
+    let answer = read("Sample.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert_eq!(findings(&answer).len(), 1, "{answer}");
+    assert_eq!(
+        findings(&answer)[0]["occurrences"][0]["caller"],
+        "Sample.Readable",
+        "{answer}"
+    );
+}
+
+#[test]
+fn visual_basic_reads_iterators_operators_events_and_block_lambdas() {
+    let source = r#"Imports System
+Imports System.Collections.Generic
+Imports System.Security.Cryptography
+Class Sample
+    Public Iterator Function Items() As IEnumerable(Of SHA256)
+        Yield SHA256.Create()
+    End Function
+    Public Shared Operator +(a As Sample, b As Sample) As Sample
+        SHA384.Create()
+        Return a
+    End Operator
+    Public Custom Event Changed As EventHandler
+        AddHandler(value As EventHandler)
+            SHA512.Create()
+        End AddHandler
+        RemoveHandler(value As EventHandler)
+        End RemoveHandler
+        RaiseEvent(sender As Object, args As EventArgs)
+        End RaiseEvent
+    End Event
+    Public Sub Read()
+        Dim make = Function()
+                       Return SHA384.Create()
+                   End Function
+    End Sub
+End Class"#;
+    let answer = read("Sample.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let actual = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .filter_map(|place| place["line"].as_u64())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(actual, [6, 9, 14, 23].into(), "{answer}");
+}

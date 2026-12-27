@@ -192,36 +192,44 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 The Visual Basic reader (`src/crypto/dotnet/basic.rs`) lowers statements and
 declarations to the tokens used by the .NET source resolver. It ignores case,
 reads bracketed identifiers, explicit and implicit line continuations, `'` and
-`REM` comments, doubled quotation marks, `&` concatenation and base-prefixed
-integer literals. It reads namespace and type imports and aliases, including
-unconditional `Import Include` items in the nearest `.vbproj`. XML namespace
-imports have no effect on .NET type binding. The project's root namespace is
-used for caller names in the join.
+`REM` comments, straight and curly string delimiters, doubled quotation marks,
+`&` concatenation and base-prefixed integers. For a qualified name it tries
+the namespaces brought into scope by imports, including SDK defaults. It reads
+aliases and unconditional `Import Include` items in the nearest `.vbproj`.
+The project's root namespace is used for caller names in the join.
 
-It reads typed and inferred locals, fields and parameters, constructors,
-qualified and unqualified calls with parentheses, known parameterless member
-calls without them, and relative members of a `With` receiver. A name by itself
-does not establish its owner. Late-bound `Object` members, `AddressOf`,
-unsupported casts, lambdas, query and XML expressions, and conditional
-compilation branches are reported as unread. It does not evaluate MSBuild
-conditions or imported project files. Other declarations and expressions that
-cannot be lowered are reported as unread.
+It reads properties and their accessors, attributes on declarations and
+parameters, inheritance and interface lists, iterators, operator bodies and event
+accessors. The expression reader follows casts, `If(...)`, lambdas, initializers
+and the expressions in loop bounds, cases, locks and exception filters. It reads
+`Else If` as `ElseIf` and carries a `With` receiver into relative member accesses.
+It sends Visual Basic commands through the same command reader as C#.
+
+When a block is malformed, the reader reports it and resumes at a subsequent
+declaration whose lexical boundary is known. Calls keep the path, member and
+line where they were written. Strings and XML text are never parsed as member
+declarations. Late binding, query expressions, XML literals, conditional
+compilation and expressions whose syntax or owner cannot be followed are reported
+as unread. MSBuild conditions and imported project files are not evaluated.
 
 The page reader (`src/crypto/dotnet/pages.rs`) extracts statements and
 expressions from `<% %>`, `<%= %>`, `<%: %>` and `<%# %>`, including in
-attributes, and members from `<script runat="server">`. It reads inline
-`.ashx` handler declarations and `Import` directives. In Web Forms, a
+attributes, and members from `<script runat="server">`. It reads master pages,
+application files, inline `.ashx` handlers and `Import` directives. In Web Forms, a
 recognized `Language` directive or server script attribute establishes C#
 or Visual Basic. Missing, unsupported or conflicting languages, expression
-builders and external server script bodies are reported as unread.
+builders and external server script bodies are reported as unread. Reading the
+language and import defaults from `web.config` and recognizing a closing delimiter
+inside a Web Forms string still need support.
 
 In `.cshtml` and `.razor`, C# expressions use `@name` or `@(expression)`,
 render code uses `@{ }`, and members use `@code` or `@functions`. The reader
 also reads `@using` directives, including folder imports, and directive
-attribute expressions such as `@onclick`. It reads balanced `@if`, `@for` and
-`@foreach` blocks with markup. Razor comments and literal markup are skipped. Unclear transitions
-between markup and code, unsupported directives, and component attributes
-whose binding requires a compiler are reported as unread. Findings keep the
+attribute expressions such as `@onclick`. It reads typed `@inject` members,
+markup and expressions inside `@{ }`, and balanced `@if`, `@for` and
+`@foreach` blocks. Razor comments and literal markup are skipped. It reports
+unread transitions, including `@switch`, `@try`, `@do`, and templates in
+`@code`. It reports component values that require parameter binding. Findings keep the
 page path and original line. A generated page whose source name cannot be
 matched to the assembly uses the join's ordinary `unknown` result.
 

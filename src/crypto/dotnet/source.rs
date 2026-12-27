@@ -44,6 +44,7 @@ const WORK_PER_BYTE: u64 = 8;
 /// What starts a program, and what says how.
 const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
+const INTERACTION: &str = "Microsoft.VisualBasic.Interaction";
 
 /// The namespaces of libraries that use cryptography for who calls them, or are
 /// for nothing else. Source that only names them doesn't say what they do.
@@ -339,7 +340,11 @@ fn read_basic_project(
                         .find(|attr| attr.name.eq_ignore_ascii_case(name))
                         .map(|attr| attr.value.as_str())
                 };
-                if name.eq_ignore_ascii_case("Project") && value("Sdk").is_some() {
+                if name.eq_ignore_ascii_case("Project")
+                    && value("Sdk").is_some_and(|sdk| {
+                        sdk == "Microsoft.NET.Sdk" || sdk.starts_with("Microsoft.NET.Sdk.")
+                    })
+                {
                     if let Some(import) = basic::import(
                         "System",
                         &mut files.words,
@@ -369,6 +374,26 @@ fn read_basic_project(
                             ) {
                                 Ok(Some(import)) => project.imports.push(import),
                                 Ok(None) => {}
+                                Err(SPENT) => return Err(SPENT),
+                                Err(_) => incomplete = true,
+                            }
+                        }
+                    } else if let Some(remove) = value("Remove") {
+                        if conditional {
+                            incomplete = true;
+                        } else {
+                            match basic::path(
+                                remove,
+                                &mut files.words,
+                                &mut files.basic_names,
+                                file.budget,
+                            ) {
+                                Ok(path) => {
+                                    file.budget.spend(project.imports.len() * 4).ok_or(SPENT)?;
+                                    project.imports.retain(|import| {
+                                        !matches!(import, Using::Basic(import) if import.path == path)
+                                    });
+                                }
                                 Err(SPENT) => return Err(SPENT),
                                 Err(_) => incomplete = true,
                             }
@@ -640,6 +665,7 @@ struct Follower<'a> {
     inner: RefCell<Vec<(u32, Word)>>,
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
+    basic_unbound: Cell<bool>,
 }
 
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
@@ -671,7 +697,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
     if basic_commands || has("CreateObject") {
-        all.words.number("Interaction");
+        all.words.number(INTERACTION);
         let microsoft = place(&mut places, &mut below, ROOT, all.words.number("Microsoft"));
         place(
             &mut places,
@@ -720,16 +746,25 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         hashed: RefCell::default(),
         inner: RefCell::default(),
         reached: RefCell::default(),
+        basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
     follower.declare(&all.projects, &all.globals, &all.basic_projects);
     let mut is_spent = vec![false; all.sources.len()];
+    let mut unbound = vec![false; all.sources.len()];
     follower.libraries(into);
     for step in [Follower::ciphers, Follower::uses] {
         for (at, source) in all.sources.iter().enumerate() {
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
+            follower.basic_unbound.set(false);
             step(&mut follower, into, at);
+            if follower.basic_unbound.get() && !std::mem::replace(&mut unbound[at], true) {
+                into.missed(
+                    &source.path,
+                    "has a Visual Basic name in a cryptography namespace that is not resolved",
+                );
+            }
             if follower.is_deep.get() {
                 into.missed(&source.path, "has code that goes too deep to be read");
             }
@@ -929,6 +964,24 @@ impl<'a> Follower<'a> {
         place.known.is_some() || !place.kinds.is_empty()
     }
 
+    fn in_cryptography(&self, mut node: Node) -> bool {
+        let Some(crypto) = ["System", "Security", "Cryptography"]
+            .iter()
+            .try_fold(ROOT, |node, name| {
+                self.below(node, self.words.find(name)?, 0)
+            })
+        else {
+            return false;
+        };
+        while node != ROOT && self.budget.spend(4).is_some() {
+            if node == crypto {
+                return true;
+            }
+            node = self.places[node as usize].up;
+        }
+        false
+    }
+
     fn type_of(&self, node: Node) -> Type {
         let place = &self.places[node as usize];
         match place.known {
@@ -1074,6 +1127,26 @@ impl<'a> Follower<'a> {
             false => self.walk(file, node, written, 0),
         };
         let found = found.filter(|found| self.is_type(*found));
+        if self.files[file].basic && found.is_none() {
+            if let Some(end) = written
+                .path
+                .iter()
+                .position(|word| self.words.text(*word) == "Cryptography")
+            {
+                if self.budget.spend(4 + end).is_some() {
+                    let namespace = Written {
+                        path: written.path[..=end].to_vec(),
+                        ..Written::default()
+                    };
+                    if self
+                        .walk(file, node, &namespace, 0)
+                        .is_some_and(|node| self.in_cryptography(node))
+                    {
+                        self.basic_unbound.set(true);
+                    }
+                }
+            }
+        }
         let mut out = match found {
             Some(found) => self.type_of(found),
             None => {
@@ -3338,7 +3411,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if self.all.files[self.file].basic
             && matches!(self.all.words.text(name), "Shell" | "CreateObject")
         {
-            if let Some(interaction) = self.all.words.find("Interaction") {
+            if let Some(interaction) = self.all.words.find(INTERACTION) {
                 let owner = Value::kind(Type::of(Is::Outside(interaction)));
                 return self.call(&owner, name, types, line);
             }
@@ -3429,8 +3502,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .and_then(|name| self.all.below(ROOT, name, 0))
                     .zip(self.all.words.find("VisualBasic"))
                     .and_then(|(root, name)| self.all.below(root, name, 0));
-                let is_known = matches!(text, "Uri" | PROCESS | STARTS)
-                    || text == "Interaction" && visual_basic == Some(space);
+                if text == "Interaction" && visual_basic == Some(space) {
+                    if let Some(owner) = self.all.words.find(INTERACTION) {
+                        return Value::kind(Type::of(Is::Outside(owner)));
+                    }
+                }
+                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
+                if !is_known && self.all.files[self.file].basic && self.all.in_cryptography(space) {
+                    self.all.basic_unbound.set(true);
+                }
                 if !is_known && self.all.files[self.file].basic && self.all.words.is_telling(name) {
                     self.untold(&Type::of(Is::Outside(name)), "member", line);
                 }
@@ -3790,7 +3870,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// what it gives back.
     fn outside(&mut self, on: &Value, name: &str, given: &Given, line: u32) -> Option<Value> {
         let kind = self.kind(&on.of);
-        if (kind, name) == ("Interaction", "CreateObject") {
+        if (kind, name) == (INTERACTION, "CreateObject") {
             if let Some(reader) = &mut self.reader {
                 reader.into.missed(
                     &reader.place.location,

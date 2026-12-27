@@ -164,6 +164,7 @@ enum Kind {
     Word,
     Escaped,
     Text,
+    Xml,
     Number,
     Sign,
     Break,
@@ -189,6 +190,7 @@ impl Part<'_> {
 
 fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Part<'a>>, bool)> {
     let mut out = Vec::new();
+    let mut start = 0;
     while !text.is_empty() {
         if out.len() == MAX_PARTS {
             return Err(SPENT);
@@ -196,6 +198,14 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
         let first = text.chars().next().ok_or(BROKEN)?;
         let nd = |c: char| !name(c);
         let word_end = || text.find(nd).unwrap_or(text.len());
+        if first == '<'
+            && text[1..].starts_with(char::is_alphabetic)
+            && out
+                .last()
+                .is_some_and(|part: &Part<'_>| part.is("(") || part.is(","))
+        {
+            budget.spend(out.len() - start).ok_or(SPENT)?;
+        }
         let (kind, len) = match first {
             '\n' => (Kind::Break, 1),
             c if c.is_whitespace() => {
@@ -205,6 +215,20 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
             '\'' | '\u{2018}' | '\u{2019}' => {
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
+            }
+            '<' if text[1..].starts_with(char::is_alphabetic)
+                && out.last().is_some_and(|part: &Part<'_>| {
+                    part.is("=")
+                        || part.is("return")
+                        || (part.is("(") || part.is(","))
+                            && !member_head(&out[start..])
+                            && !out.get(start).is_some_and(|head| head.is("<"))
+                }) =>
+            {
+                let Some(len) = xml_literal(text, budget)? else {
+                    return Ok((out, true));
+                };
+                (Kind::Xml, len)
             }
             quote @ ('"' | '\u{201c}' | '\u{201d}') => {
                 let mut at = quote.len_utf8();
@@ -281,11 +305,41 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
             line,
         });
         text = &text[len..];
+        if kind == Kind::Break {
+            start = out.len();
+        }
         line += out.last().map_or(0, |part| {
             part.text.bytes().filter(|&byte| byte == b'\n').count() as u32
         });
     }
     Ok((out, false))
+}
+
+fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
+    use crate::crypto::settings::xml::{Event, Xml};
+    let mut xml = Xml::new(text);
+    let mut open = 0_usize;
+    let mut previous = text.len();
+    while let Some(event) = xml.next() {
+        let remaining = xml.remaining();
+        budget.spend(previous - remaining + 8).ok_or(SPENT)?;
+        previous = remaining;
+        match event {
+            Ok(Event::Open { .. }) => open += 1,
+            Ok(Event::Text(..)) => {}
+            Ok(Event::Close) => {
+                open = open.checked_sub(1).ok_or(BROKEN)?;
+                if open == 0 {
+                    return Ok(Some(text.len() - remaining));
+                }
+            }
+            Err(()) => return Ok(None),
+        }
+        if open > MAX_DEPTH {
+            return Err(SPENT);
+        }
+    }
+    Ok(None)
 }
 
 fn number(text: &str) -> What {
@@ -1432,6 +1486,8 @@ impl<'a> Lower<'a> {
         let mut constructing = false;
         let mut assigned = false;
         let mut resume = 0;
+        let mut initializer = false;
+        let mut braces = Vec::new();
         for (at, &part) in parts.iter().enumerate() {
             if at < resume {
                 continue;
@@ -1554,6 +1610,10 @@ impl<'a> Lower<'a> {
                             "nameof" => Some(NAMEOF),
                             "gettype" => Some(TYPEOF),
                             "global" if next.is_some_and(|part| part.is(".")) => Some(GLOBAL),
+                            "with" if next.is_some_and(|part| part.is("{")) => {
+                                initializer = true;
+                                continue;
+                            }
                             "addressof" => continue,
                             "and" | "or" | "andalso" | "orelse" | "xor" | "not" | "mod" | "is"
                             | "isnot" => {
@@ -1608,6 +1668,11 @@ impl<'a> Lower<'a> {
                     self.push(What::Text(word), line);
                 }
                 Kind::Number => self.push(number(part.text), line),
+                Kind::Xml => {
+                    self.gap
+                        .get_or_insert("has a Visual Basic XML literal that is not read");
+                    self.word(NULL, line);
+                }
                 Kind::Sign => {
                     let sign = match part.text {
                         "(" if next.is_some_and(|part| part.is("of")) => {
@@ -1630,6 +1695,20 @@ impl<'a> Lower<'a> {
                                 b')'
                             }
                         }
+                        "{" => {
+                            braces.push(initializer.then_some(parens));
+                            initializer = false;
+                            b'{'
+                        }
+                        "}" => {
+                            braces.pop();
+                            b'}'
+                        }
+                        "." if braces.last() == Some(&Some(parens))
+                            && previous.is_some_and(|part| part.is("{") || part.is(",")) =>
+                        {
+                            continue;
+                        }
                         "." if previous.is_some_and(|part| part.is("global")) => SCOPE,
                         "." if at == 0
                             || previous.is_some_and(|part| {
@@ -1649,6 +1728,12 @@ impl<'a> Lower<'a> {
                         }
                         "&" => b'+',
                         "&=" | "+=" | "-=" => CHANGES,
+                        "=" if braces.last() == Some(&Some(parens))
+                            && at >= 2
+                            && parts[at - 2].is(".") =>
+                        {
+                            b'='
+                        }
                         "=" if !value && parens == 0 && !assigned => {
                             assigned = true;
                             b'='

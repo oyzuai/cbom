@@ -45,6 +45,10 @@ impl<'a> Xml<'a> {
         self.line
     }
 
+    pub(in crate::crypto) fn remaining(&self) -> usize {
+        self.rest.len()
+    }
+
     /// The next bytes, which are then behind.
     fn take(&mut self, length: usize) -> &'a str {
         let (taken, rest) = self.rest.split_at(length);
