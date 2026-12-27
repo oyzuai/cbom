@@ -26,62 +26,91 @@ const RESOURCE: &str = "loads code from a resource when it runs";
 #[derive(Default)]
 pub(super) struct Legacy {
     calls: bool,
-    names: Option<bool>,
+    names: Option<LegacyNames>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LegacyNames {
+    Plain,
+    Calls,
+    Code,
 }
 
 impl Legacy {
     pub(super) fn see(&mut self, class: &Class, method: &Member, flow: &Flow) -> Option<()> {
         if let Some(names) = flow.puts.get(&Source::Parameter(0)).filter(|_| {
-            self.names != Some(true)
+            self.names != Some(LegacyNames::Code)
                 && method.is_static()
                 && method.kind == "([Ljava/lang/String;)V"
         }) {
-            self.names = Some(legacy(class, names)?);
+            self.names = self.names.max(Some(legacy(class, names)?));
         }
         Some(())
     }
 
     pub(super) fn finish(&self, into: &mut Cryptography, path: &str) {
-        if self.calls && self.names != Some(false) {
-            into.missed(path, LEGACY);
+        if self.calls {
+            if self.names == Some(LegacyNames::Code) {
+                into.missed(path, CODE);
+            }
+            if self.names != Some(LegacyNames::Plain) {
+                into.missed(path, LEGACY);
+            }
         }
     }
 }
 
-fn legacy(class: &Class, names: &Value) -> Option<bool> {
+fn legacy(class: &Class, names: &Value) -> Option<LegacyNames> {
     let cryptographic_class = || {
         crypto_class_in(class, |class| {
             CRYPTOGRAPHY.iter().any(|group| class.starts_with(group))
         })
     };
+    let mut kind = LegacyNames::Plain;
     for source in names.sources() {
         class.budget.spend(1)?;
-        match source {
-            Source::Unknown => return Some(true),
-            Source::Text(name) if intrinsic(name) || named_property(name) => return Some(true),
-            Source::Text("<$constructor$>") if cryptographic_class()? => return Some(true),
-            Source::Text(name) if legacy_clue(class, name)? => return Some(true),
-            _ => {}
+        if kind == LegacyNames::Calls
+            && !matches!(source, Source::Text(target) if code_selector(target))
+        {
+            continue;
+        }
+        let clue = match source {
+            Source::Unknown => LegacyNames::Calls,
+            Source::Text(name) if intrinsic(name) || named_property(name) => LegacyNames::Calls,
+            Source::Text("<$constructor$>") if cryptographic_class()? => LegacyNames::Calls,
+            Source::Text(name) => legacy_clue(class, name)?,
+            _ => LegacyNames::Plain,
+        };
+        kind = kind.max(clue);
+        if kind == LegacyNames::Code {
+            break;
         }
     }
-    Some(false)
+    Some(kind)
 }
 
-fn legacy_clue(class: &Class, method: &str) -> Option<bool> {
+fn code_selector(method: &str) -> bool {
+    matches!(
+        method,
+        "evaluate" | "parse" | "run" | "me" | "x" | "xy" | "xyz" | "parseClass" | "eval" | "load"
+    )
+}
+
+fn legacy_clue(class: &Class, method: &str) -> Option<LegacyNames> {
     if method_selector(method) {
-        return Some(true);
+        return Some(LegacyNames::Calls);
     }
     let (address, command, algorithm) = candidates(method);
     let address = address || method == "text";
-    let loads_code = matches!(
-        method,
-        "evaluate" | "parse" | "run" | "me" | "x" | "xy" | "xyz" | "parseClass" | "eval" | "load"
-    );
+    let loads_code = code_selector(method);
     if !(address || command || algorithm || loads_code) {
-        return Some(false);
+        return Some(LegacyNames::Plain);
+    }
+    if loads_code && crypto_class_in(class, |owner| runtime_code(owner, method) == Some(CODE))? {
+        return Some(LegacyNames::Code);
     }
     if crypto_class_in(class, |class| known_reason(class, method).is_some())? {
-        return Some(true);
+        return Some(LegacyNames::Calls);
     }
     class.budget.spend(class.constants.len())?;
     for text in class.texts() {
@@ -90,10 +119,10 @@ fn legacy_clue(class: &Class, method: &str) -> Option<bool> {
             || command && command_name(text)
             || algorithm && is_name(text)
         {
-            return Some(true);
+            return Some(LegacyNames::Calls);
         }
     }
-    Some(false)
+    Some(LegacyNames::Plain)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1256,10 +1285,10 @@ fn runtime_code(owner: &str, name: &str) -> Option<&'static str> {
         | ("groovy/lang/GroovyClassLoader", "parseClass")
         | ("javax/script/ScriptEngine" | "javax/script/AbstractScriptEngine", "eval")
         | ("clojure/core$eval" | "clojure/core$load_string", "invoke" | "invokeStatic")
-        | ("clojure/lang/Compiler", "eval") => Some(CODE),
-        ("clojure/core$load", "invoke" | "invokeStatic")
-        | ("clojure/lang/Compiler", "load" | "loadFile")
-        | ("clojure/lang/RT", "load") => Some(RESOURCE),
+        | ("clojure/lang/Compiler", "eval" | "load" | "loadFile") => Some(CODE),
+        ("clojure/core$load", "invoke" | "invokeStatic") | ("clojure/lang/RT", "load") => {
+            Some(RESOURCE)
+        }
         _ => None,
     }
 }
