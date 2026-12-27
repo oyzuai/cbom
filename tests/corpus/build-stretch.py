@@ -29,3 +29,22 @@ def stretch(word, material, count):
 
 stretch("a", "b", 10_000)
 """})
+
+archive("stretch-node", {"derive.cjs": """\
+const { pbkdf2Sync, scryptSync, argon2Sync } = require("node:crypto");
+const count = 10_000;
+function keys(word, material, configured) {
+    pbkdf2Sync(word, material, count, 32, "sha256");
+    pbkdf2Sync(word, material, 0x4e20, 32, "sha256");
+    pbkdf2Sync(word, material, configured, 32, "sha256");
+    scryptSync(word, material, 32, {N: 1 << 16, blockSize: 8, p: 2});
+    scryptSync(word, material, 32, {});
+    argon2Sync("argon2id", {message: word, nonce: material, memory: 65536, passes: 3, parallelism: 4, tagLength: 32});
+}
+"""})
+archive("stretch-node-clean", {"derive.cjs": """\
+function local(value, count) {
+    return [value, count];
+}
+local("a", 10_000);
+"""})

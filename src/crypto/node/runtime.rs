@@ -100,7 +100,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let Some(finding) = into.findings.get_mut(&tls()) else {
         return;
     };
-    let mut paths = finding.places.all.keys().map(|place| &place.location);
+    let mut paths = finding.places.all.keys().map(|(place, _)| &place.location);
     let is_script = |path: &&String| SCRIPTS.iter().any(|end| path.ends_with(end));
     let Some(path) = paths.find(is_script).cloned() else {
         return;

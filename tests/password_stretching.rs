@@ -105,3 +105,35 @@ fn clean_python_calls_with_numbers_are_complete() {
     assert_eq!(answer["detectors"][0]["state"], "covered");
     assert_eq!(answer["findings"]["cryptography"], json!([]));
 }
+
+#[test]
+fn node_reads_options_and_keeps_runtime_values_open() {
+    let answer = scan(
+        include_bytes!("corpus/built/stretch-node.zip"),
+        "stretch-node.zip",
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let work =
+        |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
+    assert_eq!(work("PBKDF2", 0), json!({"iterations": 10000}));
+    assert_eq!(work("PBKDF2", 1), json!({"iterations": 20000}));
+    assert_eq!(
+        work("PBKDF2", 2),
+        json!({"iterations": "chosen when it runs"})
+    );
+    assert_eq!(work("scrypt", 0), json!({"n": 65536, "r": 8, "p": 2}));
+    assert_eq!(
+        work("scrypt", 1),
+        json!({"n": "default applies", "r": "default applies", "p": "default applies"})
+    );
+    assert_eq!(
+        work("Argon2", 0),
+        json!({"memory-kib": 65536, "passes": 3, "lanes": 4})
+    );
+    let clean = scan(
+        include_bytes!("corpus/built/stretch-node-clean.zip"),
+        "stretch-node-clean.zip",
+    );
+    assert_eq!(clean["detectors"][0]["state"], "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}

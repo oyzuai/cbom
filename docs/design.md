@@ -230,7 +230,11 @@ texts, patterns and markup, and `crypto/node/program.rs` finds what each name wa
 given. A name that can be something else too is open. An open name for the algorithm
 is reported as chosen when the program runs, and code that can't be taken apart is
 reported as not read. There is no full parser: only calls, names and values matter,
-so new syntax seldom gets in the way. A library bundled into an app loses its name
+so new syntax seldom gets in the way. Password stretching uses arguments of
+resolved Node crypto calls and selected package calls. It reads literal
+numbers, a single literal left shift, names with a known value, and named
+properties in known option objects. Unresolved options stay open at the call.
+A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 

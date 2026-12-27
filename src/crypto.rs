@@ -177,6 +177,10 @@ impl Places {
         self.add_with_work(place, Box::default(), checks, kept)
     }
 
+    fn size(place: &Occurrence, work: &[(&'static str, WorkValue)]) -> usize {
+        place.size() + size_of::<WorkParameters>() + size_of_val(work)
+    }
+
     fn add_with_work(
         &mut self,
         mut place: Occurrence,
@@ -188,7 +192,7 @@ impl Places {
         place.symbol = shown(&place.symbol);
         place.caller = place.caller.as_deref().map(shown);
         place.source = place.source.as_deref().map(shown);
-        let size = place.size() + size_of::<WorkParameters>() + size_of_val(&*work);
+        let size = Self::size(&place, &work);
         let key = (place, work);
         // The first few are what a reader needs most.
         let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;

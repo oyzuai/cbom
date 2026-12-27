@@ -1,5 +1,11 @@
 {
   "planted": {
+    "stretch-node": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3460,6 +3466,20 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-node.zip",
+      "stack": "Node.js",
+      "shape": "Source with PBKDF2 iterations and scrypt and Argon2 options",
+      "planted": ["stretch-node"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-node-clean.zip",
+      "stack": "Node.js",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "stretch-python.zip",
       "stack": "Python",

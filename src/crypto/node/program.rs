@@ -1628,6 +1628,19 @@ impl<'a> Program<'a> {
         if is_function {
             return Values::one(Value::Function(NONE));
         }
+        if end - start == 3
+            && self.text(start + 1) == b"<<"
+            && !self.text(start).ends_with(b"n")
+            && !self.text(start + 2).ends_with(b"n")
+        {
+            let number = self.number(start).zip(self.number(start + 2));
+            if let Some((left, right)) = number {
+                if left.unsigned_abs() <= (1 << 53) && right.unsigned_abs() <= (1 << 53) {
+                    let shifted = (left as i32).wrapping_shl(right as u32);
+                    return Values::one(Value::Number(i64::from(shifted)));
+                }
+            }
+        }
         let (mut comma, mut choice, mut either, mut both) = (None, None, None, None);
         let (mut assigned, mut plus, mut other) = (None, Vec::new(), false);
         let mut at = start;
