@@ -649,7 +649,12 @@ fn code(
         runs_module,
         ..
     } = reader;
-    let ends: Vec<_> = (0..bytes.len()).filter(|at| bytes[*at] == b'\n').collect();
+    let is_end = |at: &usize| match bytes[*at] {
+        b'\n' => true,
+        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
+        _ => false,
+    };
+    let ends: Vec<_> = (0..bytes.len()).filter(is_end).collect();
     let line = |token: u32| {
         let line = from.line + ends.partition_point(|end| *end < program.start(token));
         u32::try_from(line).ok()

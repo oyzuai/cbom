@@ -9,7 +9,7 @@
 //! A list is never kept. Its files are given on while it is read, so a long one
 //! takes time and no memory.
 
-use crate::{archive, shortened};
+use crate::{archive, mark, shortened, turned};
 use aho_corasick::AhoCorasick;
 use serde_core::{
     de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -371,14 +371,12 @@ impl<'de> Visitor<'de> for AsarEntry<'_, '_, '_, '_> {
     }
 }
 
-const MARKS: [&[u8]; 3] = [
-    b"\n---- Bun! ----\n",
-    b"d3n0l4nd",
-    // The end of it says whether anything was put into the program.
-    b"NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1",
-];
+static BUN_MARK: [u8; 16] = turned(b"\n---- Bun! ----\n");
+static DENO_MARK: [u8; 8] = turned(b"d3n0l4nd");
+/// The end of it says whether anything was put into the program.
+static NODE_FUSE: [u8; 48] = turned(b"NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1");
 /// What Node begins the packed script with.
-const NODE_MARK: [u8; 4] = [0x20, 0xda, 0x43, 0x01];
+static NODE_MARK: [u8; 4] = turned(&[0x20, 0xda, 0x43, 0x01]);
 
 /// Whether it starts like a program for Linux, Windows or a Mac. One for several
 /// kinds of Mac begins like a Java class, and has a small number where that has its
@@ -398,8 +396,10 @@ fn is_program(bytes: &[u8]) -> bool {
 /// The scripts in a program, and the other files beside them. Returns what is
 /// wrong.
 pub fn program(bytes: &[u8], each: &mut Each) -> Vec<&'static str> {
-    static SEARCH: LazyLock<AhoCorasick> =
-        LazyLock::new(|| AhoCorasick::new(MARKS).expect("a few fixed marks"));
+    static SEARCH: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        let marks = [&mark(&BUN_MARK)[..], &mark(&DENO_MARK), &mark(&NODE_FUSE)];
+        AhoCorasick::new(marks).expect("a few fixed marks")
+    });
     if !is_program(bytes) {
         return Vec::new();
     }
@@ -520,7 +520,7 @@ fn bun_file<'a>(data: &'a [u8], about: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
 /// of many texts that stand behind each other. The size of a list never looks like
 /// one.
 fn is_of_deno(bytes: &[u8], mark: usize) -> bool {
-    let after = &bytes[mark + MARKS[1].len()..];
+    let after = &bytes[mark + DENO_MARK.len()..];
     let is_text = |after: &[u8; 4]| after.iter().all(u8::is_ascii_graphic);
     matches!(bytes[..mark], [.., 0x48 | 0x49, 0xb8..=0xbf])
         || after.first_chunk().is_some_and(is_text)
@@ -558,10 +558,10 @@ fn deno(bytes: &[u8], start: usize, out: &mut Out) -> Result<(usize, bool), Stop
     })?;
     let (left, has_more) = (reading.out.left, reading.has_more());
     out.left = left;
-    if !rest.0.starts_with(MARKS[1]) {
+    if !rest.0.starts_with(&crate::mark(&DENO_MARK)) {
         return Err(Stop::Broken);
     }
-    Ok((bytes.len() - rest.0.len() + MARKS[1].len(), has_more))
+    Ok((bytes.len() - rest.0.len() + DENO_MARK.len(), has_more))
 }
 
 /// Modules that the source asks for by their address.
@@ -774,7 +774,7 @@ const NODE_FILES: usize = 8;
 const NODE_KNOWN: usize = 31;
 
 fn node(bytes: &[u8], out: &mut Out, wrong: &mut Vec<&'static str>) {
-    let search = AhoCorasick::new([NODE_MARK]).expect("one fixed mark");
+    let search = AhoCorasick::new([mark(&NODE_MARK)]).expect("one fixed mark");
     let mut lists = 0;
     // These four bytes can be anywhere, and are also in the code of Node.
     for found in search.find_iter(bytes) {

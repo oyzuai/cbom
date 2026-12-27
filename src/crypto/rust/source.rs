@@ -7,7 +7,12 @@ use super::{
     Found, Names, Whole, PIECES, TELLING,
 };
 use crate::{
-    crypto::{algorithms::Algorithm, marks, Cryptography, Evidence, File, Occurrence, MAX_NAME},
+    crypto::{
+        address::{is_tls, ADDRESS},
+        algorithms::Algorithm,
+        checks::{Checks, MAYBE},
+        marks, Cryptography, Evidence, File, Occurrence, MAX_NAME,
+    },
     shortened, Budget,
 };
 use std::{
@@ -1205,6 +1210,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             && !NEUTRAL.contains(&rest)
             && first != "rand"
     });
+    connections(into, file, &source, &tokens.constants, &tokens.lines)?;
     let includes = tokens.includes.then_some(INCLUDES);
     let hands_on = hands_on.then_some(HANDS_ON);
     for why in [hands_on, includes, source.open].into_iter().flatten() {
@@ -1232,6 +1238,175 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     if !found.is_empty() {
         into.rust.uses.push((file.path.to_owned(), found));
+    }
+    Ok(())
+}
+
+/// Crates that bring TLS themselves, and use it if an address says so.
+const CLIENTS: &[&str] = &[
+    "attohttpc",
+    "awc",
+    "isahc",
+    "minreq",
+    "reqwest",
+    "surf",
+    "ureq",
+];
+
+/// Whether the path that begins here is called, and makes or asks for a connection:
+/// `ureq::get(…)`, `reqwest::blocking::Client::new()`. `start` is what its first word
+/// stands for.
+fn connects(source: &Source, at: usize, start: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "Agent",
+        "AgentBuilder",
+        "Client",
+        "ClientBuilder",
+        "HttpClient",
+        "HttpClientBuilder",
+        "Request",
+        "RequestBuilder",
+        "Session",
+    ];
+    let mut path: Vec<&str> = start.split("::").collect();
+    let mut at = at + 1;
+    while path.len() < 16 && source.kind(at) == Some(Kind::Path) {
+        // `Client::<A>::new()` and the like are no names.
+        if let Some(Kind::Word(word)) = source.kind(at + 1) {
+            path.push(word);
+        }
+        at += 2;
+    }
+    let is_lower = |name: &&str| name.starts_with(|c: char| c.is_ascii_lowercase());
+    let Some((last, before)) = path.split_last() else {
+        return false;
+    };
+    source.kind(at) == Some(Kind::Sign(b'('))
+        && is_lower(last)
+        && match before.last() {
+            Some(of) => is_lower(of) || TYPES.contains(of),
+            None => false,
+        }
+}
+
+/// Whether an argument of the call that opens here is `true` or `false`, and nothing
+/// else.
+fn given(source: &Source, open: usize, wanted: usize) -> Option<bool> {
+    let (mut depth, mut index, mut at) = (0_usize, 0, open + 1);
+    while index < wanted {
+        source.budget.spend(1)?;
+        match source.kind(at)? {
+            Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+            Kind::Sign(b')' | b']' | b'}') => depth = depth.checked_sub(1)?,
+            Kind::Sign(b',') if depth == 0 => index += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    match (source.kind(at)?, source.kind(at + 1)?) {
+        (Kind::Word("true"), Kind::Sign(b')' | b',')) => Some(true),
+        (Kind::Word("false"), Kind::Sign(b')' | b',')) => Some(false),
+        _ => None,
+    }
+}
+
+/// The connections of a file that sends something with one of the [`CLIENTS`]. An address
+/// isn't followed to where it is used: that one stands in the same file is enough.
+fn connections(
+    into: &mut Cryptography,
+    file: &File,
+    source: &Source,
+    constants: &[u8],
+    lines: &[(usize, u32)],
+) -> Result<(), &'static str> {
+    file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
+    let imported = source.imports.values().flatten();
+    let mut named = imported.map(|import| import.target.split("::").next().unwrap_or_default());
+    let is_client = |name: &str| CLIENTS.contains(&name) && !source.modules.contains(name);
+    let mut client = named.find(|name| is_client(name));
+    let (mut sends, mut checks) = (false, Vec::new());
+    for (at, token) in source.tokens.iter().enumerate() {
+        let Kind::Word(word) = token.kind else {
+            continue;
+        };
+        let after = |by: usize| source.kind(at + by);
+        let before = at.checked_sub(1).and_then(|at| source.kind(at));
+        let is_method = before == Some(Kind::Sign(b'.'));
+        let in_path = before == Some(Kind::Path);
+        if !is_method && !in_path {
+            let imported = source.imports.get(word).into_iter().flatten();
+            let imported = imported.map(|import| &*import.target);
+            for start in imported.chain(is_client(word).then_some(word)) {
+                file.budget.spend(start.len() + 8).ok_or(crate::SPENT)?;
+                let first = start.split("::").next().unwrap_or_default();
+                if let Some(known) = CLIENTS.iter().find(|name| **name == first) {
+                    let connects = is_client(first) && connects(source, at, start);
+                    sends |= connects;
+                    client = client.or(connects.then_some(known));
+                }
+            }
+        }
+        let is_option = match word {
+            "DANGER_ACCEPT_INVALID_CERTS" => Some(Checks::Off),
+            "DANGER_ACCEPT_INVALID_HOSTS" => Some(Checks::HostnameOff),
+            _ => None,
+        };
+        // `SslOption::DANGER_ACCEPT_INVALID_CERTS` of isahc.
+        if let Some(off) = is_option.filter(|_| in_path && client.is_some()) {
+            checks.push((off, token.line, word));
+        }
+        let is_call = after(1) == Some(Kind::Sign(b'('));
+        sends |= is_method && is_call && matches!(word, "send" | "execute" | "call");
+        let off = match word {
+            "danger_accept_invalid_certs" | "tls_danger_accept_invalid_certs"
+            // Of ureq 3.
+            | "disable_verification" => Checks::Off,
+            "danger_accept_invalid_hostnames" | "tls_danger_accept_invalid_hostnames" => {
+                Checks::HostnameOff
+            }
+            _ => continue,
+        };
+        // `ClientBuilder::danger_accept_invalid_certs(builder, true)`
+        let value = match (is_method, in_path) {
+            (true, _) if is_call => given(source, at + 1, 0),
+            (_, true) if is_call => given(source, at + 1, 1),
+            // Handed on for others to call, or with types before what it is given.
+            (_, true) => None,
+            (true, _) if after(1) == Some(Kind::Path) => None,
+            _ => continue,
+        };
+        match value {
+            Some(true) => checks.push((off, token.line, word)),
+            Some(false) => {}
+            None => into.missed(file.path, MAYBE),
+        }
+    }
+    let place = |line: u32, symbol: &str| Occurrence {
+        evidence: Evidence::Source,
+        location: file.path.to_owned(),
+        line: Some(line),
+        symbol: symbol.to_owned(),
+        caller: None,
+        source: None,
+    };
+    for (off, line, symbol) in checks {
+        into.found_checked(off, place(line, symbol));
+    }
+    let Some(client) = client.filter(|_| sends) else {
+        return Ok(());
+    };
+    let (mut any, mut last) = (false, 0);
+    for (at, line) in lines {
+        let text = &constants[(*at).min(constants.len())..];
+        let is_tls = is_tls(text);
+        any |= is_tls || text.starts_with(b"http:");
+        if is_tls && last != *line {
+            into.found_checked(Checks::Unseen, place(*line, client));
+            last = *line;
+        }
+    }
+    if !any {
+        into.missed(file.path, ADDRESS);
     }
     Ok(())
 }
