@@ -74,10 +74,13 @@ impl Later {
         self.has.extend(has);
         let mut duplicate = 0;
         for (name, path) in needs {
-            if self.needs.contains_key(&name) {
-                duplicate += name.len() + path.len() + size_of::<String>();
-            } else {
-                self.needs.insert(name, path);
+            match self.needs.entry(name) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().len() + path.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(path);
+                }
             }
         }
         duplicate

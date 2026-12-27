@@ -79,10 +79,13 @@ impl Cryptography {
         first(&mut self.runtimes, runtimes);
         first(&mut self.nodes, nodes);
         for (key, place) in needed {
-            if self.needed.contains_key(&key) {
-                duplicate += key.0.len() + place.len() + size_of::<String>();
-            } else {
-                self.needed.insert(key, place);
+            match self.needed.entry(key) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().0.len() + place.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(place);
+                }
             }
         }
         self.launchers.extend(launchers);
