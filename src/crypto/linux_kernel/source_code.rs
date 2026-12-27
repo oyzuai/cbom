@@ -91,9 +91,7 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     if !interested(file.bytes) {
         return Ok(());
     }
-    let Ok(text) = std::str::from_utf8(file.bytes) else {
-        return Ok(());
-    };
+    let text = String::from_utf8_lossy(file.bytes);
     file.budget.spend(text.len()).ok_or(SPENT)?;
     let name = file.name().to_ascii_lowercase();
     let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
@@ -104,7 +102,39 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
     ) || text.starts_with("#!");
     let sql = extension == "sql";
-    let mut rest = text;
+    // In these a quote closes on its own line. In the others a text can go on.
+    let one_line = matches!(
+        extension,
+        "c" | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hh"
+            | "hpp"
+            | "hxx"
+            | "m"
+            | "mm"
+            | "java"
+            | "kt"
+            | "kts"
+            | "scala"
+            | "groovy"
+            | "gradle"
+            | "cs"
+            | "go"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "jsx"
+            | "ts"
+            | "mts"
+            | "cts"
+            | "tsx"
+            | "py"
+            | "lua"
+    );
+    let mut spent = false;
+    let mut rest = &*text;
     let tokens = std::iter::from_fn(|| loop {
         let bytes = rest.as_bytes();
         let byte = *bytes.first()?;
@@ -144,16 +174,34 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         }
         if matches!(byte, b'\'' | b'"' | 96) {
             let start = if bytes.starts_with(&[byte; 3]) { 3 } else { 1 };
-            let close = closing_quote(&bytes[start..], byte, start);
-            let token = close.map_or(Other, |end| Text(&rest[start..start + end]));
-            rest = close.map_or("", |end| &rest[start + end + start..]);
+            let ends = one_line && start == 1 && byte != 96;
+            let end = match closing_quote(&bytes[start..], byte, start, ends) {
+                Ok(end) => end,
+                Err(looked) => {
+                    // It opens nothing, as in `#error can't` or an unfinished file.
+                    spent = file.budget.spend(looked).is_none();
+                    rest = if spent { "" } else { &rest[start..] };
+                    return Some(Other);
+                }
+            };
+            let token = Text(&rest[start..start + end]);
+            rest = &rest[start + end + start..];
             return Some(token);
         }
         let word = |byte: &u8| {
             byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'$') || *byte >= 128
         };
         if word(&byte) {
-            let end = bytes.iter().take_while(|b| word(b)).count();
+            let mut end = bytes.iter().take_while(|b| word(b)).count();
+            // `10'000` in C++
+            while one_line
+                && byte.is_ascii_digit()
+                && bytes.get(end) == Some(&b'\'')
+                && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)
+            {
+                end += 1;
+                end += bytes[end..].iter().take_while(|b| word(b)).count();
+            }
             let (known, after) = rest.split_at(end);
             rest = after;
             return Some(if byte.is_ascii_digit() {
@@ -170,18 +218,30 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         rest = after;
         return Some(Sign(known));
     });
-    look(into, file, tokens, 0)
+    look(into, file, tokens, 0)?;
+    if spent {
+        return Err(SPENT);
+    }
+    Ok(())
 }
 
-fn closing_quote(bytes: &[u8], quote: u8, width: usize) -> Option<usize> {
+/// Where the text ends, or how far it was looked for.
+fn closing_quote(bytes: &[u8], quote: u8, width: usize, one_line: bool) -> Result<usize, usize> {
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         if byte == quote && bytes[at..].starts_with(&[quote; 3][..width]) {
-            return Some(at);
+            return Ok(at);
         }
-        at += 1 + usize::from(byte == b'\\');
+        if one_line && matches!(byte, b'\n' | b'\r') {
+            return Err(at);
+        }
+        at += match &bytes[at..] {
+            [b'\\', b'\r', b'\n', ..] => 3,
+            [b'\\', ..] => 2,
+            _ => 1,
+        };
     }
-    None
+    Err(bytes.len())
 }
 
 fn after_comment(mut rest: &str, nested: bool) -> &str {
@@ -394,6 +454,10 @@ fn assignment<'a>(tokens: &[Token<'a>], at: usize) -> Option<Token<'a>> {
         _ => return None,
     };
     let rest = &tail[start..];
+    // Lua needs nothing between two statements, and Rust can write `38 as i32`.
+    if let [value @ (Number(_) | Word(_)), Word(_), ..] = rest {
+        return Some(*value);
+    }
     let end = rest
         .iter()
         .position(|token| matches!(token, End | Sign(";" | "," | "}")))?;
