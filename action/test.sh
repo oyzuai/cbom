@@ -62,4 +62,82 @@ echo x >>"releases/v9.9.9/$name.tar.gz"
 run 1 "isn't the file that was released" ARTIFACT=clean.jar
 echo 9.9.9 >here/action/release.txt
 run 1 "isn't the file that was released" ARTIFACT=clean.jar
+
+# GitHub's side of code scanning, which says what is in the file `github`: the status of
+# the upload, and then of each time that it is asked.
+cat >server.py <<'END'
+import base64, gzip, http.server, json, sys
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        with open("asked", "a") as asked:
+            print(self.command, self.path, self.headers["Authorization"], file=asked)
+        if size:
+            body = json.loads(self.rfile.read(size))
+            body["sarif"] = json.loads(gzip.decompress(base64.b64decode(body["sarif"], validate=True)))
+            json.dump(body, open("given", "w"))
+        first, *rest = open("github").read().splitlines()
+        open("github", "w").write("\n".join(rest))
+        status, text = first.split(" ", 1)
+        self.send_response(int(status))
+        self.send_header("Content-Length", str(len(text)))
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    do_GET = do_POST = answer
+
+    def log_message(self, *_):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+open("port", "w").write(str(server.server_port))
+server.serve_forever()
+END
+python3 -I server.py &
+server=$!
+trap 'kill $server; rm -rf "$work"' EXIT
+for _ in $(seq 100); do [ -s port ] && break || sleep 0.1; done
+
+# upload EXPECTED-STATUS EXPECTED-TEXT ANSWERS [NAME=VALUE...]
+upload() {
+  local status=0 want=$1 text=$2
+  printf '%s\n' "$3" >github
+  shift 3
+  rm -f asked given
+  env GITHUB_API_URL="http://127.0.0.1:$(cat port)" GITHUB_REPOSITORY=a/b TOKEN=t0ken WAITS="0 0" \
+    GITHUB_SHA=1111 GITHUB_REF=refs/heads/main SARIF=lists/b.sarif "$@" \
+    bash "$here/upload.sh" >log 2>&1 || status=$?
+  if [ "$status" != "$want" ] || ! grep -qF -- "$text" log given; then
+    echo "FAILED: an upload with $* gives $status, and not $want with: $text" >&2
+    cat log >&2
+    exit 1
+  fi
+  ! grep -q t0ken log || { echo "FAILED: the token is shown" >&2; exit 1; }
+}
+
+taken='202 {"id": "47177e22-5596", "url": "x"}'
+pending='200 {"processing_status": "pending"}'
+complete='200 {"processing_status": "complete"}'
+upload 0 "has the list." "$taken"$'\n'"$pending"$'\n'"$complete"
+grep -qx "POST /repos/a/b/code-scanning/sarifs Bearer t0ken" asked
+grep -qx "GET /repos/a/b/code-scanning/sarifs/47177e22-5596 Bearer t0ken" asked
+python3 -I - <<'END'
+import json
+given = json.load(open("given"))
+assert given.pop("sarif") == json.load(open("lists/b.sarif"))
+assert given == {"commit_sha": "1111", "ref": "refs/heads/main", "tool_name": "oyzu-cbom"}, given
+END
+upload 0 "still at it" "$taken"$'\n'"$pending"$'\n'"$pending"
+upload 0 '"ref": "refs/heads/a\"b"' "$taken"$'\n'"$complete" GITHUB_REF='refs/heads/a"b'
+upload 1 "couldn't read the list" "$taken"$'\n''200 {"processing_status": "failed", "errors": ["no"]}'
+upload 1 "security-events: write" '403 {"message": "Resource not accessible by integration"}'
+upload 1 "(413)" '413 {"message": "too large"}'
+upload 1 "gave no number" '202 {}'
+# A pull request as it is merged, and its own last commit.
+git init -q own && git -C own -c user.name=a -c user.email=a@b commit -q --allow-empty -m a
+own=$(git -C own rev-parse HEAD)
+upload 0 '"ref": "refs/pull/7/head"' "$taken"$'\n'"$complete" GITHUB_REF=refs/pull/7/merge GIT_DIR=own/.git
+grep -qF "\"commit_sha\": \"$own\"" given
+upload 0 '"ref": "refs/pull/7/merge"' "$taken"$'\n'"$complete" GITHUB_REF=refs/pull/7/merge GITHUB_SHA="$own" GIT_DIR=own/.git
 echo "The action does what it says."

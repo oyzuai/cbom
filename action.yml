@@ -56,7 +56,9 @@ runs:
         HERE: ${{ github.action_path }}
       run: bash "$HERE/action/scan.sh"
     - if: inputs.code-scanning == 'true'
-      uses: github/codeql-action/upload-sarif@v4
-      with:
-        sarif_file: ${{ steps.scan.outputs.sarif }}
-        category: oyzu-cbom
+      shell: bash
+      env:
+        SARIF: ${{ steps.scan.outputs.sarif }}
+        TOKEN: ${{ github.token }}
+        HERE: ${{ github.action_path }}
+      run: bash "$HERE/action/upload.sh"
