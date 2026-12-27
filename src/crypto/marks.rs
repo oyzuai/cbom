@@ -1053,7 +1053,7 @@ mod tests {
     #[test]
     fn an_initial_state_without_sha_rounds_can_name_blake2b() {
         let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
-        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
         assert_eq!(names(&bytes), ["BLAKE2b"]);
     }
 
