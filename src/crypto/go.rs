@@ -286,7 +286,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     seen.functions(into);
     seen.modes(into);
     seen.protocols(into);
-    if let Some(program) = program.filter(|_| present[FUNCTIONS.len() + MODES.len() + CURVES.len()])
+    if let Some(program) = program
+        .as_ref()
+        .filter(|_| present[FUNCTIONS.len() + MODES.len() + CURVES.len()])
     {
         for (used, is_certain) in program.unchecked() {
             let evidence = match build.whose(used.caller) {
