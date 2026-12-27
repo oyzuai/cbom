@@ -25,13 +25,9 @@ const WRITES: &[&str] = &["SecTrustEvaluate", "SecTrustGetTrustResult"];
 const WRITES_LATER: &str = "SecTrustEvaluateAsync";
 /// Has the system trust what it didn't.
 const EXCEPTIONS: &str = "SecTrustSetExceptions";
-/// Has the system trust what these certificates signed.
-const ANCHORS: &str = "SecTrustSetAnchorCertificates";
-/// Give the certificates of the server. As anchors, they have it trust itself.
-const TAKES_OUT: &[&str] = &[
-    "SecTrustCopyCertificateChain",
-    "SecTrustGetCertificateAtIndex",
-];
+/// The types that the system asks with, and what leads from them to the server.
+const ASKS_WITH: &[&str] = &["URLAuthenticationChallenge", "URLProtectionSpace"];
+const LEADS_TO: &[&str] = &["protectionSpace", "serverTrust"];
 
 /// What a name says about the server.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,15 +42,17 @@ enum Says {
     Error,
 }
 
-/// Where the name is declared that is before the first point, if that is in the
-/// function, and all names: `challenge`, `protectionSpace`, `serverTrust`.
-type Server<'a> = (Option<u32>, Vec<&'a str>);
+/// Where the name is declared that is before the first point, and all names:
+/// `challenge`, `protectionSpace`, `serverTrust`.
+type Server<'a> = (u32, Vec<&'a str>);
 
 /// A function, and what its names say.
 pub(super) struct Trust<'o, 'a> {
     outline: &'o Outline<'a>,
     within: (u32, u32),
     names: Names<'a>,
+    /// Where the names are of what the function is given.
+    given: HashMap<&'a str, u32>,
     says: HashMap<&'a str, Says>,
     /// Where the system writes to a name, and up to where it did that.
     written: HashMap<&'a str, (u32, u32)>,
@@ -62,17 +60,57 @@ pub(super) struct Trust<'o, 'a> {
     pub asks: bool,
     /// About which server, if it is always the same one.
     about: Option<Server<'a>>,
-    /// The system was told to trust what it didn't, maybe by the server's certificate.
+    /// The system was told to trust what it didn't.
     has_exceptions: bool,
+}
+
+/// `challenge: URLAuthenticationChallenge`. What leads from it to the server is always the
+/// same.
+fn is_asked_with(outline: &Outline, name: u32) -> bool {
+    let kind = match outline.is(name + 2, "Foundation") {
+        true => name + 4,
+        false => name + 2,
+    };
+    outline.is(name + 1, ":") && ASKS_WITH.contains(&outline.word(kind))
+}
+
+/// The names of what a function is given, with where they are: `_ trust: SecTrust`.
+fn given_to<'a>(outline: &Outline<'a>, func: u32, code: u32) -> Option<HashMap<&'a str, u32>> {
+    let mut open = func + 1;
+    while open < code && !outline.is(open, "(") {
+        outline.budget.spend(1)?;
+        open += 1;
+    }
+    let mut names = HashMap::new();
+    if open >= code {
+        return Some(names);
+    }
+    for (label, (from, _)) in outline.given(open) {
+        outline.budget.spend(1)?;
+        let name = match label {
+            Some(_) => from - 2,
+            None => from + 1,
+        };
+        // `inout SecTrust` and `@autoclosure () -> SecTrust` can change.
+        let is_plain = outline.is(name + 1, ":")
+            && outline.kind(name + 2) == Some(Kind::Word)
+            && !outline.is(name + 2, "inout");
+        if is_plain {
+            names.insert(outline.word(name), name);
+        }
+    }
+    Some(names)
 }
 
 /// `None` is always too much work here.
 impl<'o, 'a> Trust<'o, 'a> {
-    pub fn new(outline: &'o Outline<'a>, within: (u32, u32)) -> Option<Self> {
+    /// `func` is where that word is, and `within` where the code is.
+    pub fn new(outline: &'o Outline<'a>, func: u32, within: (u32, u32)) -> Option<Self> {
         let mut trust = Self {
             outline,
             within,
             names: Names::new(outline, within)?,
+            given: given_to(outline, func, within.0)?,
             says: HashMap::new(),
             written: HashMap::new(),
             asks: false,
@@ -81,23 +119,16 @@ impl<'o, 'a> Trust<'o, 'a> {
         };
         let mut given = HashMap::new();
         let mut asked = Vec::new();
-        let mut anchors = Vec::new();
         for at in within.0..within.1 {
             outline.budget.spend(1)?;
             let word = outline.word(at);
             trust.has_exceptions |= word == EXCEPTIONS;
-            if word == ANCHORS && trust.is_call(at) {
-                anchors.push(at);
-            }
             if word.starts_with("SecTrust") && trust.is_call(at) {
                 trust.asks |= word.starts_with("SecTrustEvaluate");
                 if trust.answers(at, &mut given)? {
                     asked.push(at + 1);
                 }
             }
-        }
-        for call in anchors {
-            trust.has_exceptions |= !trust.is_known_anchor(call)?;
         }
         if !trust.asks || trust.has_exceptions {
             return Some(trust);
@@ -118,53 +149,19 @@ impl<'o, 'a> Trust<'o, 'a> {
         Some(trust)
     }
 
-    /// Whether the certificates that a server is checked by surely aren't its own: no name
-    /// that they come from has anything to do with it.
-    fn is_known_anchor(&self, call: u32) -> Option<bool> {
-        let outline = self.outline;
-        let first = (call + 2, self.part_end(call + 2)?);
-        let mut server: HashSet<&str> = (first.0..first.1).map(|at| outline.word(at)).collect();
-        if let Some((_, path)) = self.server(first)? {
-            server.extend(path);
-        }
-        let is_name = |at: u32| outline.kind(at) == Some(Kind::Word) && !outline.is(at - 1, ".");
-        let mut open = vec![(first.1 + 1, outline.other(call + 1))];
-        let mut seen = HashSet::new();
-        while let Some((from, to)) = open.pop() {
-            for at in from..to {
-                outline.budget.spend(1)?;
-                if !is_name(at) || outline.is(at, "self") {
-                    continue;
-                }
-                if server.contains(outline.word(at)) {
-                    return Some(false);
-                }
-                outline.budget.spend(64)?;
-                let Some(declared) = self.names.declared(outline, at)? else {
-                    continue;
-                };
-                if !seen.insert(declared.at) {
-                    continue;
-                }
-                match declared.value {
-                    Some(value) if self.names.is_constant(outline.word(at)) => open.push(value),
-                    _ => return Some(false),
-                }
-            }
-        }
-        Some(true)
-    }
-
     fn part_end(&self, from: u32) -> Option<u32> {
         let end = self.outline.other(from - 1);
         Some(self.find(from, end, ",")?.unwrap_or(end))
     }
 
     /// Which server an expression is about: `challenge.protectionSpace.serverTrust`,
-    /// also by another name.
+    /// also by another name. A property can have another one each time that it is read,
+    /// so only what the system gives and the constants of the function count.
     fn server(&self, (mut from, mut to): (u32, u32)) -> Option<Option<Server<'a>>> {
         let outline = self.outline;
         let mut path = Vec::new();
+        // The last constant on the way.
+        let mut found = None;
         for _ in 0..MAX_DEPTH {
             while from < to && outline.is(from, "(") && outline.other(from) + 1 == to {
                 outline.budget.spend(1)?;
@@ -181,11 +178,11 @@ impl<'o, 'a> Trust<'o, 'a> {
                         parts.push(word);
                         is_part = false;
                     }
-                    _ => return Some(None),
+                    _ => return Some(found),
                 }
             }
             if is_part {
-                return Some(None);
+                return Some(found);
             }
             path.splice(0..0, parts);
             // `(trust)`
@@ -193,18 +190,29 @@ impl<'o, 'a> Trust<'o, 'a> {
                 from += 1;
             }
             if !self.names.is_constant(path[0]) {
-                return Some(None);
+                return Some(found);
             }
-            let Some(declared) = self.names.declared(outline, from)? else {
-                return Some(Some((None, path)));
+            let (place, value) = match self.names.declared(outline, from)? {
+                Some(declared) => (declared.at, declared.value),
+                None => match self.given.get(path[0]) {
+                    Some(place) => (*place, None),
+                    None => return Some(found),
+                },
             };
-            match declared.value {
+            let is_known = path.len() == 1
+                || is_asked_with(outline, place)
+                    && path[1..].iter().all(|name| LEADS_TO.contains(name));
+            if is_known {
+                outline.budget.spend(path.len())?;
+                found = Some((place, path.clone()));
+            }
+            match value {
                 // `let trust = challenge.protectionSpace.serverTrust`
                 Some(value) if self.names.is_path(outline, value)? => {
                     (from, to) = value;
                     path.remove(0);
                 }
-                _ => return Some(Some((Some(declared.at), path))),
+                _ => return Some(found),
             }
         }
         Some(None)
@@ -849,13 +857,14 @@ impl<'o, 'a> Trust<'o, 'a> {
 
     /// Whether a function that says yes or no, or throws, takes every server, and
     /// whether that is certain. `None` within if it doesn't.
-    pub fn answers_all(&self, throws: bool, server: &'a str) -> Option<Option<bool>> {
+    pub fn answers_all(&self, throws: bool, name: u32) -> Option<Option<bool>> {
         let outline = self.outline;
+        let server = outline.word(name);
         let (from, to) = self.within;
         let mut can_refuse = false;
         let mut is_decided = true;
         let mut has_answer = false;
-        if self.asks && self.about != Some((None, vec![server])) {
+        if self.asks && self.about != Some((name, vec![server])) {
             return Some(Some(false));
         }
         for at in from..to {

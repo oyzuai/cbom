@@ -406,6 +406,131 @@ impl<'a> Names<'a> {
         Some(changes.iter().all(is_before))
     }
 
+    /// Whether a path is surely one of what comes with the app: `Bundle.main.path(…)`, or
+    /// a name for that.
+    fn is_in_bundle(&self, outline: &Outline, from: u32) -> Option<bool> {
+        // `Bundle.main.path(…)!`, but not `Bundle.main.path(…) ?? "there"`.
+        let is_bundle = |from: u32, to: u32| {
+            let mut at = from;
+            while at < to {
+                outline.budget.spend(1)?;
+                let is_part = outline.kind(at) == Some(Kind::Word)
+                    || matches!(outline.word(at), "." | "?." | "!" | "(");
+                if !is_part {
+                    return Some(false);
+                }
+                at = outline.next(at);
+            }
+            Some(outline.is(from, "Bundle"))
+        };
+        let mut to = from;
+        while !matches!(outline.word(to), "," | ")" | "") {
+            outline.budget.spend(1)?;
+            to = outline.next(to);
+        }
+        if is_bundle(from, to)? {
+            return Some(true);
+        }
+        let all = self
+            .all
+            .get(outline.word(from))
+            .map_or(&[][..], Vec::as_slice);
+        for one in all {
+            match one.value {
+                Some((from, to)) if one.is_constant && is_bundle(from, to)? => {}
+                _ => return Some(false),
+            }
+        }
+        let is_whole = outline.is(from + 1, "!") && to == from + 2 || to == from + 1;
+        Some(is_whole && !all.is_empty())
+    }
+
+    /// Whether a value has a word, or is a name for one that has it.
+    fn leads_to(&self, outline: &Outline, (from, to): Value, word: &str) -> Option<bool> {
+        for at in from..to {
+            outline.budget.spend(1)?;
+            let all = self
+                .all
+                .get(outline.word(at))
+                .map_or(&[][..], Vec::as_slice);
+            for one in all {
+                let (from, to) = one.value.unwrap_or_default();
+                outline.budget.spend(1 + to.saturating_sub(from) as usize)?;
+                if !(from..to).any(|at| outline.is(at, word)) {
+                    return Some(false);
+                }
+            }
+            if !all.is_empty() || outline.is(at, word) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// Whether every word in these values is known, and in those of the names in them.
+    fn are_known(
+        &self,
+        outline: &Outline<'a>,
+        mut open: Vec<Value>,
+        is_policy: bool,
+    ) -> Option<bool> {
+        let mut seen = HashSet::new();
+        while let Some((from, to)) = open.pop() {
+            for at in from..to {
+                outline.budget.spend(1)?;
+                let name = outline.word(at);
+                if outline.kind(at) != Some(Kind::Word) {
+                    // `forResource: "../Documents/server"` leaves the app, and what is put
+                    // into a text can do that too.
+                    let leaves =
+                        |text: &str| text.starts_with(['.', '/', '~']) || text.contains("/.");
+                    let is_hole = outline.kind(at) == Some(Kind::Hole);
+                    if is_hole || outline.text(at).is_some_and(leaves) {
+                        return Some(false);
+                    }
+                    continue;
+                }
+                let is_member = matches!(outline.word(at.saturating_sub(1)), "." | "?.");
+                let is_own = !is_member || outline.is(at.saturating_sub(2), "self");
+                if !is_own || !self.has(name) {
+                    let is_known = match name {
+                        "protectionSpace" | "host" if is_policy => is_member,
+                        _ if is_policy => POLICY_WORDS.contains(&name),
+                        // Not `Bundle(path: …)`.
+                        "Bundle" => outline.is(at + 1, ".") && outline.is(at + 2, "main"),
+                        "path" | "url" => is_member,
+                        // The app can have written what is at another path.
+                        "contentsOfFile" | "fileURLWithPath" => {
+                            self.is_in_bundle(outline, at + 2)?
+                        }
+                        _ => ANCHOR_WORDS.contains(&name),
+                    };
+                    if !is_known {
+                        return Some(false);
+                    }
+                    continue;
+                }
+                if !seen.insert(name) {
+                    continue;
+                }
+                let all = self.all.get(name).map_or(&[][..], Vec::as_slice);
+                outline.budget.spend(all.len())?;
+                for one in all {
+                    // `challenge: URLAuthenticationChallenge`, `forHost host: String`
+                    let is_given = is_policy
+                        && (super::is_asked_with(outline, one.at)
+                            || outline.is(one.at.saturating_sub(1), "forHost"));
+                    match one.value {
+                        _ if is_given => {}
+                        Some(value) if one.is_constant => open.push(value),
+                        _ => return Some(false),
+                    }
+                }
+            }
+        }
+        Some(true)
+    }
+
     /// Whether a value is only names with points between them.
     pub fn is_path(&self, outline: &Outline, (from, to): (u32, u32)) -> Option<bool> {
         outline.budget.spend(to.saturating_sub(from) as usize)?;
@@ -586,27 +711,97 @@ const CONDITIONS: &[&str] = &[
 const READ_BEFORE: &[&str] = &["!", "!=", "&&", ",", ":", ";", "=", "==", "?", "??", "||"];
 const READ_AFTER: &[&str] = &["!=", "&&", "==", "?", "??", "||"];
 
+/// Types of the system that a program can add to, or have its own of.
+const SYSTEM: &[&str] = &[
+    "Array",
+    "Bundle",
+    "CFArray",
+    "Data",
+    "NSArray",
+    "NSData",
+    "URL",
+    "URLAuthenticationChallenge",
+    "URLProtectionSpace",
+];
+/// What says by which certificates and by which rules a server is checked.
+const ANCHORS: &str = "SecTrustSetAnchorCertificates";
+const POLICIES: &str = "SecTrustSetPolicies";
+/// What else can be set without taking a server that wasn't taken before.
+const HARMLESS: &[&str] = &[
+    "SecTrustSetAnchorCertificatesOnly",
+    "SecTrustSetNetworkFetchAllowed",
+    "SecTrustSetOCSPResponse",
+    "SecTrustSetSignedCertificateTimestamps",
+];
+/// All that code needs to have a server checked for the host that it was asked for.
+const POLICY_WORDS: &[&str] = &[
+    "CFArray",
+    "CFString",
+    "NSString",
+    "SecPolicyCreateRevocation",
+    "SecPolicyCreateSSL",
+    "as",
+    "kSecRevocationRequirePositiveResponse",
+    "kSecRevocationUseAnyAvailableMethod",
+    "true",
+];
+/// What gives something of the app's own files.
+const GIVES: &[&str] = &[
+    "base64Encoded",
+    "contentsOf",
+    "contentsOfFile",
+    "fileURLWithPath",
+    "forResource",
+    "main",
+    "path",
+    "url",
+];
+/// All else that code needs to get certificates from the app's own files.
+const ANCHOR_WORDS: &[&str] = &[
+    "Any",
+    "AnyObject",
+    "Array",
+    "CFArray",
+    "CFData",
+    "Data",
+    "NSArray",
+    "NSData",
+    "SecCertificate",
+    "SecCertificateCreateWithData",
+    "URL",
+    "as",
+    "base64Encoded",
+    "contentsOf",
+    "false",
+    "forResource",
+    "kCFAllocatorDefault",
+    "main",
+    "nil",
+    "ofType",
+    "self",
+    "true",
+    "try",
+    "withExtension",
+];
+
 /// Types that an answer of the system has.
 const OURS: &[&str] = &["Bool", "CFError", "SecTrustResultType"];
 
 /// Whether a file has something of its own that is called like what asks the system.
 pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> {
     let mut types = HashSet::new();
-    let (mut anchors, mut takes_out) = (false, false);
+    let mut set = Vec::new();
     for at in 1..outline.count() {
         outline.budget.spend(1)?;
         let word = outline.word(at);
-        if word == super::EXCEPTIONS {
-            return Some(true);
-        }
-        if word == super::ANCHORS {
-            anchors = true;
+        if word.starts_with("SecTrustSet") && !HARMLESS.contains(&word) {
+            let is_known = matches!(word, ANCHORS | POLICIES);
             // `let set = SecTrustSetAnchorCertificates` is called by another name.
-            if !outline.is(at + 1, "(") || is_own_anchor(outline, at)? {
+            if !is_known || !outline.is(at + 1, "(") {
                 return Some(true);
             }
+            set.push(at);
         }
-        takes_out |= super::TAKES_OUT.contains(&word);
         let is_type = matches!(
             outline.keyword(at - 1),
             "class" | "struct" | "enum" | "actor"
@@ -615,7 +810,7 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
             types.insert(outline.word(at));
         }
     }
-    if anchors && takes_out {
+    if !set.is_empty() && !are_known(outline, &set)? {
         return Some(true);
     }
     // The types that are open here, and where they end.
@@ -626,7 +821,26 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
             open.pop();
         }
         let word = outline.word(at);
+        // `extension Bundle { func url(…) }` can give anything.
+        if open.last().is_some_and(|(_, name)| SYSTEM.contains(name)) {
+            let is_own = match outline.keyword(at) {
+                "init" => GIVES.contains(&outline.word(at + 2)),
+                _ => {
+                    matches!(outline.keyword(at - 1), "func" | "let" | "var")
+                        && (GIVES.contains(&word) || super::LEADS_TO.contains(&word))
+                }
+            };
+            if is_own {
+                return Some(true);
+            }
+        }
         match outline.keyword(at - 1) {
+            "var"
+                if super::LEADS_TO.contains(&word)
+                    && outline.is(at.saturating_sub(2), "override") =>
+            {
+                return Some(true);
+            }
             "func" if outline.kind(at) == Some(Kind::Sign) => {
                 let within = open.last().map_or("", |(_, name)| name);
                 if is_own_operator(outline, at, &types, within)? {
@@ -662,6 +876,9 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         };
         let is_type = !matches!(outline.keyword(at - 1), "func" | "let" | "var");
         if word.starts_with("SecTrust")
+            || word.starts_with("SecCertificate")
+            || word.starts_with("SecPolicy")
+            || SYSTEM.contains(&word)
             || super::EVALUATORS.contains(&word)
             || super::VALIDATES.iter().any(is_method)
             || is_type && OURS.contains(&word)
@@ -672,21 +889,34 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
     Some(false)
 }
 
-/// Whether the certificates that a server is checked by come from the server:
-/// `SecTrustSetAnchorCertificates(trust, chain(of: trust))`.
-fn is_own_anchor(outline: &Outline, call: u32) -> Option<bool> {
-    let (open, close) = (call + 1, outline.other(call + 1));
-    outline.budget.spend((close - open) as usize)?;
-    let Some(comma) = (open..close).find(|at| outline.is(*at, ",")) else {
-        return Some(true);
-    };
-    let is_name = |at: &u32| outline.kind(*at) == Some(Kind::Word) && !outline.is(*at, "self");
-    let server: HashSet<_> = (open..comma)
-        .filter(is_name)
-        .map(|at| outline.word(at))
-        .collect();
-    let mut value = (comma + 1..close).filter(is_name);
-    Some(value.any(|at| server.contains(outline.word(at))))
+/// Whether what servers are checked by is surely fine: certificates that come with the
+/// app, and the rules for the host that is asked about. Each word that says what they are
+/// is one of the system for that, or a constant whose value is made of such words.
+fn are_known(outline: &Outline, calls: &[u32]) -> Option<bool> {
+    let names = Names::new(outline, (0, outline.count()))?;
+    for is_policy in [false, true] {
+        let mut open = Vec::new();
+        for call in calls {
+            if outline.is(*call, POLICIES) != is_policy {
+                continue;
+            }
+            let end = outline.other(call + 1);
+            let mut at = call + 2;
+            while at < end && !outline.is(at, ",") {
+                outline.budget.spend(1)?;
+                at = outline.next(at);
+            }
+            // `[]` has no rule for the host.
+            if is_policy && !names.leads_to(outline, (at, end), "SecPolicyCreateSSL")? {
+                return Some(false);
+            }
+            open.push((at, end));
+        }
+        if !names.are_known(outline, open, is_policy)? {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// `import struct Shop.Kind` declares nothing.

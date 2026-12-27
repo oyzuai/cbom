@@ -205,6 +205,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
     let mut all = Vec::new();
     // The function that was begun last, with where its code is.
     let mut function: Option<(u32, u32)> = None;
+    let mut func = 0;
     // What is known of it, once that was asked.
     let mut known: Option<Taker> = None;
     for at in 0..outline.count() {
@@ -215,6 +216,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
         let word = outline.word(at);
         if word == "func" {
             function = code_of(outline, at)?;
+            func = at;
             known = None;
             if let Some(verdict) = evaluates(outline, at, function)? {
                 all.push(Off {
@@ -256,7 +258,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
             let verdict = match within {
                 Some(within) => {
                     if known.is_none() {
-                        known = Some(Taker::new(outline, within)?);
+                        known = Some(Taker::new(outline, func, within)?);
                     }
                     match &known {
                         Some(taker) => taker.takes_all(at)?,
@@ -353,8 +355,8 @@ fn evaluates(
         true => name,
         false => name + 1,
     };
-    let trust = Trust::new(outline, code)?;
-    trust.answers_all(throws, outline.word(name)).map(Some)
+    let trust = Trust::new(outline, func, code)?;
+    trust.answers_all(throws, name).map(Some)
 }
 
 /// A function that is asked about servers.
@@ -368,8 +370,8 @@ struct Taker<'o, 'a> {
 const MAX_NAMES: usize = 8;
 
 impl<'o, 'a> Taker<'o, 'a> {
-    fn new(outline: &'o Outline<'a>, within: (u32, u32)) -> Option<Self> {
-        let trust = Trust::new(outline, within)?;
+    fn new(outline: &'o Outline<'a>, func: u32, within: (u32, u32)) -> Option<Self> {
+        let trust = Trust::new(outline, func, within)?;
         Some(Self {
             is_certain: !trust.asks && has_no_question(outline, within)?,
             trust,

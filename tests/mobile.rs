@@ -1400,3 +1400,49 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
         }
     }
 }
+
+/// What one file of an app sets counts for the servers that another one asks about.
+#[test]
+fn swift_that_sets_what_servers_are_checked_by_in_another_file() {
+    let ask = "import Foundation\nclass A {\n\
+        func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {\n\
+        let t = challenge.protectionSpace.serverTrust!\n\
+        prepare(t)\n\
+        if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }\n}\n}\n";
+    let file = "SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\")!)!)!";
+    let set = "SecTrustSetAnchorCertificates";
+    for (helper, is_known) in [
+        ("func prepare(_ t: SecTrust) {}".to_owned(), true),
+        (
+            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}"),
+            true,
+        ),
+        (
+            format!("func prepare(_ t: SecTrust) {{ pin(t, SecTrustCopyCertificateChain(t)!) }}\nfunc pin(_ t: SecTrust, _ all: CFArray) {{ {set}(t, all) }}"),
+            false,
+        ),
+        (
+            format!("func prepare(_ t: SecTrust) {{ {set}(t, serverChain()) }}"),
+            false,
+        ),
+        // These have the certificates come from somewhere else.
+        (
+            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}\nextension Bundle {{ func path(forResource a: String, ofType b: String) -> String? {{ leaf }} }}"),
+            false,
+        ),
+        (
+            format!("func prepare(_ t: SecTrust) {{ {set}(t, [{file}] as CFArray) }}\nfunc SecCertificateCreateWithData(_ a: Int?, _ b: NSData) -> SecCertificate? {{ leaf }}"),
+            false,
+        ),
+        // It gives another server each time.
+        (
+            "func prepare(_ t: SecTrust) {}\nextension URLProtectionSpace { var serverTrust: SecTrust? { all.removeFirst() } }".to_owned(),
+            false,
+        ),
+    ] {
+        let helper = format!("import Security\n{helper}\n");
+        let files = [("a/Sources/A/a.swift", ask), ("a/Sources/A/b.swift", &*helper)];
+        let said = uses(&checkout(&files)).1;
+        assert_eq!(!said.contains("may turn the check of certificates off"), is_known, "{helper}: {said}");
+    }
+}

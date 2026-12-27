@@ -1426,7 +1426,7 @@ fn swift_that_asks_the_system() {
     let all = all.chain(ignored.iter().map(|code| (code, "maybe")));
     for (code, expected) in all.chain(not_asked.iter().map(|code| (code, "off"))) {
         let text = format!(
-            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C, \
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, \
              completionHandler: @escaping (URLSession.AuthChallengeDisposition, \
              URLCredential?) -> Void) {{\nlet t = challenge.protectionSpace.serverTrust!\n\
              var e: CFError?\n{code}\n}}\n}}\n"
@@ -1473,7 +1473,7 @@ fn swift_that_gives_its_answer_back() {
         ),
     ] {
         let text = format!(
-            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C) async -> {answer} {{\n\
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge) async -> {answer} {{\n\
              let t = challenge.protectionSpace.serverTrust!\n{code}\nreturn (.cancelAuthenticationChallenge, nil)\n}}\n}}\n"
         );
         check("a.swift", &[(&text, expected)]);
@@ -1557,20 +1557,206 @@ fn swift_whose_answer_is_about_another_server() {
         ),
         // By one that the app brings along.
         (
-            format!("{server}\nlet cert = SecCertificateCreateWithData(nil, data)!\n{anchors}(t, [cert] as CFArray)\n{is_ok}"),
+            format!("{server}\nlet file = Bundle.main.url(forResource: \"ca\", withExtension: \"der\")!\nlet cert = SecCertificateCreateWithData(nil, try! Data(contentsOf: file) as CFData)!\n{anchors}(t, [cert] as CFArray)\n{is_ok}"),
             "none",
         ),
         (
             format!("{server}\n{anchors}(t, pins as CFArray)\n{is_ok}"),
-            "none",
+            "maybe",
         ),
     ] {
         let text = format!(
-            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
              {code}\n}}\n}}\n"
         );
         check("a.swift", &[(&text, expected)]);
     }
+}
+
+#[test]
+fn swift_whose_server_can_be_another_one_each_time() {
+    let server = "challenge.protectionSpace.serverTrust!";
+    let ask = "SecTrustEvaluateWithError";
+    let take = "completionHandler(.useCredential, URLCredential(trust: self.t))";
+    let refuse = "completionHandler(.cancelAuthenticationChallenge, nil)";
+    let guard = format!("guard {ask}(self.t, nil) else {{ {refuse}; return }}");
+    for (code, more, expected) in [
+        (
+            format!("if {ask}(self.t, nil) {{\nself.t = {server}\n{take}\n}}"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("{guard}\nreset(challenge)\n{take}"),
+            "var t: SecTrust\nfunc reset(_ c: URLAuthenticationChallenge) { t = c.protectionSpace.serverTrust! }",
+            "maybe",
+        ),
+        (
+            format!("{guard}\n{take}"),
+            "var t: SecTrust { all.removeFirst() }",
+            "maybe",
+        ),
+        (
+            format!("let t = self.t\nguard {ask}(t, nil) else {{ return }}\n{take}"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("{guard}\nlet t = self.t\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust",
+            "maybe",
+        ),
+        (
+            format!("let box = Box()\nguard {ask}(box.t, nil) else {{ return }}\nbox.t = {server}\ncompletionHandler(.useCredential, URLCredential(trust: box.t))"),
+            "",
+            "maybe",
+        ),
+        (
+            format!("guard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust { all.removeFirst() }",
+            "maybe",
+        ),
+        // What the system gives stays the same.
+        (
+            format!("guard {ask}({server}, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: {server}))"),
+            "",
+            "none",
+        ),
+        (
+            format!("let space = challenge.protectionSpace\nguard let t = space.serverTrust, {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "",
+            "none",
+        ),
+        (
+            format!("let t = self.t\nguard {ask}(t, nil) else {{ return }}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+            "var t: SecTrust",
+            "none",
+        ),
+    ] {
+        let text = delegate(&code, more);
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_that_sets_what_servers_are_checked_by() {
+    let bundle = "SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\")!)!)!";
+    let set = "SecTrustSetAnchorCertificates";
+    for (anchors, more, expected) in [
+        ("serverChain()", String::new(), "maybe"),
+        ("Pins.anchors() as CFArray", String::new(), "maybe"),
+        (
+            "[SecCertificateCreateWithData(nil, leafData())!] as CFArray",
+            String::new(),
+            "maybe",
+        ),
+        (
+            "pins as CFArray",
+            "var pins: [SecCertificate] { chain() }".into(),
+            "maybe",
+        ),
+        (
+            "self.pins as CFArray",
+            "var pins: [SecCertificate] = []".into(),
+            "maybe",
+        ),
+        (
+            "pins as CFArray",
+            "let pins: [SecCertificate]\ninit(p: [SecCertificate]) { pins = p }".into(),
+            "maybe",
+        ),
+        // The app can have written that file.
+        (
+            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: \"/tmp/leaf\")!)!] as CFArray",
+            String::new(),
+            "maybe",
+        ),
+        (
+            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"ca\", ofType: \"der\") ?? \"leaf\")!)!] as CFArray",
+            String::new(),
+            "maybe",
+        ),
+        (
+            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle(path: \"leaves\")!.path(forResource: \"ca\", ofType: \"der\")!)!)!] as CFArray",
+            String::new(),
+            "maybe",
+        ),
+        (
+            "[SecCertificateCreateWithData(nil, NSData(contentsOfFile: Bundle.main.path(forResource: \"../leaf\", ofType: \"der\")!)!)!] as CFArray",
+            String::new(),
+            "maybe",
+        ),
+        (
+            "pins as CFArray",
+            format!("let pins = [{bundle}]"),
+            "none",
+        ),
+        (
+            "[SecCertificateCreateWithData(nil, Data(base64Encoded: \"MIIB\")! as CFData)!] as CFArray",
+            String::new(),
+            "none",
+        ),
+    ] {
+        let ask = "if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) }";
+        let server = "let t = challenge.protectionSpace.serverTrust!";
+        let text = delegate(&format!("{server}\n{set}(t, {anchors})\n{ask}"), &more);
+        check("a.swift", &[(&text, expected)]);
+
+        // Another function of the app does it.
+        let mut text = delegate(&format!("{server}\nHelper().prepare(t)\n{ask}"), "");
+        text += &format!("class Helper {{\n{more}\nfunc prepare(_ x: SecTrust) {{\n{set}(x, {anchors})\n}}\n}}\n");
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn swift_that_sets_the_rules_that_servers_are_checked_by() {
+    let host = "challenge.protectionSpace.host as CFString";
+    for (code, expected) in [
+        (
+            "SecTrustSetPolicies(t, SecPolicyCreateBasicX509())".to_owned(),
+            "maybe",
+        ),
+        (
+            "SecTrustSetPolicies(t, SecPolicyCreateSSL(true, nil))".into(),
+            "maybe",
+        ),
+        (
+            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(false, {host}))"),
+            "maybe",
+        ),
+        ("SecTrustSetPolicies(t, [] as CFArray)".into(), "maybe"),
+        (
+            "SecTrustSetPolicies(t, SecPolicyCreateSSL(true, host as CFString))".into(),
+            "maybe",
+        ),
+        ("SecTrustSetPolicies(t, policy(t))".into(), "maybe"),
+        (
+            "SecTrustSetOptions(t, .implicitAnchors)".into(),
+            "maybe",
+        ),
+        ("SecTrustSetVerifyDate(t, then)".into(), "maybe"),
+        (
+            format!("SecTrustSetPolicies(t, SecPolicyCreateSSL(true, {host}))"),
+            "none",
+        ),
+        (
+            format!("let host = {host}\nlet policy = SecPolicyCreateSSL(true, host)\nSecTrustSetPolicies(t, [policy] as CFArray)"),
+            "none",
+        ),
+        ("SecTrustSetNetworkFetchAllowed(t, false)".into(), "none"),
+    ] {
+        let code = format!("let t = challenge.protectionSpace.serverTrust!\n{code}\nif SecTrustEvaluateWithError(t, nil) {{ completionHandler(.useCredential, URLCredential(trust: t)) }}");
+        check("a.swift", &[(&delegate(&code, ""), expected)]);
+    }
+}
+
+/// A class that is asked about servers.
+fn delegate(code: &str, more: &str) -> String {
+    format!(
+        "import Foundation\nclass A {{\n{more}\nfunc urlSession(_ s: B, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (D, URLCredential?) -> Void) {{\n\
+         {code}\n}}\n}}\n"
+    )
 }
 
 #[test]
