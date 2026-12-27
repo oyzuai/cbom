@@ -701,9 +701,9 @@ impl<'a> Program<'a> {
         if offsets.is_empty() {
             return (Vec::new(), true);
         }
+        const MAX_TYPED_FUNCTIONS: usize = 4096;
         let mut could_set = false;
-        let mut typed_calls = std::collections::BTreeSet::new();
-        let mut assignments = Vec::new();
+        let mut typed = std::collections::BTreeMap::new();
         for (index, function) in self.functions.iter().enumerate() {
             let Some(function) = self.name(function.name) else {
                 could_set = true;
@@ -716,11 +716,7 @@ impl<'a> Program<'a> {
                 could_set = true;
                 continue;
             };
-            if self
-                .budget
-                .spend(code.len() * (2 + offsets.len()))
-                .is_none()
-            {
+            if self.budget.spend(code.len()).is_none() {
                 could_set = true;
                 break;
             }
@@ -730,41 +726,63 @@ impl<'a> Program<'a> {
                     config_at = Some(at);
                 }
             });
-            if config_at.is_some() {
-                self.calls(start, code, |_, target| {
-                    if self
-                        .functions
-                        .binary_search_by_key(&target, |one| one.start)
-                        .is_ok()
-                    {
-                        if typed_calls.len() < 4096 {
-                            typed_calls.insert(target);
-                        } else {
-                            could_set = true;
-                        }
+            let Some(at) = config_at else {
+                continue;
+            };
+            if typed.len() >= MAX_TYPED_FUNCTIONS && !typed.contains_key(&index) {
+                could_set = true;
+                continue;
+            }
+            typed.insert(index, Some(at));
+            if self.budget.spend(code.len()).is_none() {
+                could_set = true;
+                break;
+            }
+            self.calls(start, code, |_, target| {
+                if self.budget.spend(8).is_none() {
+                    could_set = true;
+                    return;
+                }
+                if let Ok(callee) = self
+                    .functions
+                    .binary_search_by_key(&target, |one| one.start)
+                {
+                    if typed.len() < MAX_TYPED_FUNCTIONS {
+                        typed.entry(callee).or_insert(None);
+                    } else if !typed.contains_key(&callee) {
+                        could_set = true;
                     }
-                });
+                }
+            });
+        }
+        let mut choices = Vec::new();
+        for (index, config_at) in typed {
+            let Some(function) = self.name(self.functions[index].name) else {
+                could_set = true;
+                continue;
+            };
+            if !app(function) {
+                continue;
+            }
+            let Some((_, code)) = self.code(index) else {
+                could_set = true;
+                continue;
+            };
+            if self.budget.spend(code.len() * offsets.len()).is_none() {
+                could_set = true;
+                break;
             }
             for &offset in &offsets {
-                let (writes, slice) = self.writes_slice(code, offset, config_at);
+                let (partial, slice) = self.writes_slice(code, offset, config_at);
                 if let Some(empty) = slice {
                     if !empty {
-                        if assignments.len() < 128 {
-                            assignments.push((start, function, config_at.is_some()));
-                        } else {
-                            could_set = true;
-                        }
+                        choices.push(function);
                     }
                     break;
                 }
-                could_set |= writes;
+                could_set |= partial;
             }
         }
-        let mut choices: Vec<_> = assignments
-            .into_iter()
-            .filter(|(start, _, makes_config)| *makes_config || typed_calls.contains(start))
-            .map(|(_, function, _)| function)
-            .collect();
         choices.sort_unstable();
         choices.dedup();
         could_set |= choices.len() > MOST;
