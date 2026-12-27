@@ -9,6 +9,21 @@ use std::collections::BTreeSet;
 
 const MAX_GROUPS: usize = 500;
 
+pub(super) fn selector(name: &str, tls: bool) -> bool {
+    [
+        "ecdhcurve",
+        "ecdhcurves",
+        "curvepreferences",
+        "tlsgroups",
+        "sslgroups",
+        "tlseecdhautocurves",
+        "tlsffdheautogroups",
+    ]
+    .iter()
+    .any(|end| name.ends_with(end))
+        || tls && (name.ends_with("curves") || name == "groups")
+}
+
 fn by_code(code: u16) -> Option<&'static str> {
     Some(match code {
         23 => "P-256",

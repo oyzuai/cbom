@@ -161,12 +161,14 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
 
 #[test]
 fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
-    let groups = "ffdhe2048:".repeat(4000);
-    let text = format!("curves = X25519MLKEM768:future-group\nconfig = Groups:{groups}\n");
-    let answer = scan("stunnel.conf", text.as_bytes(), Limits::default());
-    assert!(unread(&answer).contains("not known"));
-    assert!(unread(&answer).contains("more settings than are read"));
-    assert!(!unread(&answer).contains("future-group"));
+    for count in [501, 4000] {
+        let groups = "ffdhe2048:".repeat(count);
+        let text = format!("curves = X25519MLKEM768:future-group\nconfig = Groups:{groups}\n");
+        let answer = scan("stunnel.conf", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("not known"));
+        assert!(unread(&answer).contains("more settings than are read"));
+        assert!(!unread(&answer).contains("future-group"));
+    }
 
     let text = b"[service]\naccept = 443\n# curves = ffdhe8192\nconfig = Groups:ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
     let answer = scan("stunnel.conf", text, Limits::default());
@@ -373,6 +375,7 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
             "AES-GCM-128",
             "AES-GCM-256",
             "ECDH",
+            "ECDH-P-256",
             "RSA",
             "SHA-256",
             "SHA-384",
@@ -380,6 +383,7 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
             "Argon2",
             "ML-KEM-768",
             "ECDSA-P-256",
+            "X25519",
         ],
         &[],
     );

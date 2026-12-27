@@ -856,6 +856,16 @@
     ],
     "chart": [
       {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "3DES-CBC",
         "kind": "cipher",
         "evidence": "config"
@@ -1064,6 +1074,16 @@
       }
     ],
     "nginx": [
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "ECDH",
         "kind": "key exchange",

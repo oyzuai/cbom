@@ -98,7 +98,7 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – |
-| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – |
+| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | 1 of 1 | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – |
@@ -107,7 +107,7 @@ the lists under the table say what is known to go wrong.
 | Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – |
 | TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – |
-| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – |
 | stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – |
 | stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – |

@@ -441,8 +441,13 @@ impl Reader<'_, '_> {
         }
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);
+        let tls = setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            if generic || names_any(setting.name) || names_any(value) {
+            if generic
+                || super::tls_groups::selector(&low, tls)
+                || names_any(setting.name)
+                || names_any(value)
+            {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
             return;
@@ -480,7 +485,7 @@ impl Reader<'_, '_> {
         let one = One {
             low: &low,
             value,
-            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
+            tls,
             of: setting,
         };
         if self.by_name(&one) {
@@ -627,16 +632,7 @@ impl Reader<'_, '_> {
             "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
         ) {
             self.ciphers(one);
-        } else if ends(&[
-            "ecdhcurve",
-            "ecdhcurves",
-            "curvepreferences",
-            "tlsgroups",
-            "sslgroups",
-            "tlseecdhautocurves",
-            "tlsffdheautogroups",
-        ]) || one.tls && (low.ends_with("curves") || low == "groups")
-        {
+        } else if super::tls_groups::selector(low, one.tls) {
             self.groups(one);
         } else if ends(&["signaturealgorithms", "sigalgs"]) {
             self.schemes(one);
