@@ -1,6 +1,9 @@
 """Make the planted and clean password-stretching source archives."""
+import subprocess
+import sys
 from base64 import b64encode
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
 built = Path(__file__).resolve().parent / "built"
@@ -184,3 +187,30 @@ pub fn keys(word: &[u8], material: &[u8], configured: u32) {
 }
 """})
 archive("stretch-rust-clean-source", {"src/lib.rs": "pub fn count() -> u32 { 10_000 }\n"})
+
+# Optional compiler evidence, using JDK 25.0.5 and .NET SDK 10.0.100.
+# Run: python tests/corpus/build-stretch.py --compiled
+# Then scan the resulting files as data. Building them never runs them.
+if "--compiled" in sys.argv:
+    with TemporaryDirectory(prefix="stretch-fixtures-", dir=built.parent) as tmp:
+        work = Path(tmp)
+        java = work / "Derive.java"
+        java.write_text(JAVA, encoding="utf-8")
+        subprocess.run(
+            ["javac", "-g:source,lines", "--release", "17", "-d", str(work), str(java)],
+            check=True,
+        )
+        archive("stretch-java-classes", {"Derive.class": (work / "Derive.class").read_bytes()})
+        project = work / "Derive.csproj"
+        project.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+            '<TargetFramework>net10.0</TargetFramework>'
+            '</PropertyGroup></Project>\n',
+            encoding="utf-8",
+        )
+        (work / "Derive.cs").write_text(CSHARP, encoding="utf-8")
+        subprocess.run(
+            ["dotnet", "build", str(project), "-c", "Release", "-o", str(work / "out")],
+            check=True,
+        )
+        archive("stretch-dotnet-assembly", {"Derive.dll": (work / "out/Derive.dll").read_bytes()})

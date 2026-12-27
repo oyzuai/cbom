@@ -868,6 +868,17 @@ impl Asker<'_, '_> {
                 ("r", Arg(usize::MAX, "r"), false),
                 ("p", Arg(usize::MAX, "p"), false),
             ],
+            "Crypto.Protocol.KDF.PBKDF2" | "Cryptodome.Protocol.KDF.PBKDF2" => {
+                &[("iterations", Arg(3, "count"), true)]
+            }
+            "Crypto.Protocol.KDF.scrypt" | "Cryptodome.Protocol.KDF.scrypt" => &[
+                ("n", Arg(3, "N"), false),
+                ("r", Arg(4, "r"), false),
+                ("p", Arg(5, "p"), false),
+            ],
+            "Crypto.Protocol.KDF.bcrypt" | "Cryptodome.Protocol.KDF.bcrypt" => {
+                &[("cost", Arg(1, "cost"), false)]
+            }
             "cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC" => {
                 &[("iterations", Arg(3, "iterations"), false)]
             }
@@ -903,14 +914,31 @@ impl Asker<'_, '_> {
             .collect()
     }
 
-    fn work_value(&mut self, call: (u32, u32), arg: Arg, default: bool) -> WorkValue {
-        let Some(terms) = self.arg(call, arg) else {
-            return if default {
+    fn work_value(&mut self, (module, number): (u32, u32), arg: Arg, default: bool) -> WorkValue {
+        let args = &self.program.modules[module as usize].calls[number as usize].args;
+        let (mut index, mut may_shift, mut position) = (0, false, None);
+        let mut keyword = None;
+        for &(pass, value) in args {
+            match pass {
+                Pass::Spread => may_shift = true,
+                Pass::Place => {
+                    if index == arg.0 && !may_shift {
+                        position = Some(value);
+                    }
+                    index += 1;
+                }
+                Pass::Name(name) if self.program.names.text(name) == arg.1 => keyword = Some(value),
+                Pass::Name(_) => {}
+            }
+        }
+        let Some(value) = keyword.or(position) else {
+            return if default && !may_shift {
                 WorkValue::Default
             } else {
                 WorkValue::AtRuntime
             };
         };
+        let terms = self.told(module, value);
         let number = match terms.as_slice() {
             [Term::Int(number)] => Some(*number),
             _ => None,

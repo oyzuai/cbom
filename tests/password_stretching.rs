@@ -252,23 +252,16 @@ fn stored_settings_report_only_the_scheme_and_work() {
     let answer = scan(bytes, name);
     let work =
         |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
-    assert_eq!(
-        work("bcrypt", 0),
-        json!({"cost": 10, "scheme": "bcrypt-2y"})
+    assert!(work("bcrypt", 0) == json!({"cost": 10, "scheme": "bcrypt-2y"}));
+    assert!(
+        work("Argon2", 0)
+            == json!({
+                "version": 19, "memory-kib": 65536, "passes": 3, "lanes": 4, "scheme": "argon2id"
+            })
     );
-    assert_eq!(
-        work("Argon2", 0),
-        json!({
-            "version": 19, "memory-kib": 65536, "passes": 3, "lanes": 4, "scheme": "argon2id"
-        })
-    );
-    assert_eq!(
-        work("SHA-512", 0),
-        json!({"iterations": 5000, "scheme": "sha512crypt"})
-    );
-    assert_eq!(
-        work("SHA-512", 1),
-        json!({"iterations": "default applies", "scheme": "sha512crypt"})
+    assert!(work("SHA-512", 0) == json!({"iterations": 5000, "scheme": "sha512crypt"}));
+    assert!(
+        work("SHA-512", 1) == json!({"iterations": "default applies", "scheme": "sha512crypt"})
     );
 
     let artifact = Artifact {
@@ -283,12 +276,21 @@ fn stored_settings_report_only_the_scheme_and_work() {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut records = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("shadow").unwrap(), &mut records).unwrap();
+    let reports = [answer.to_string(), bill.to_string(), sarif.to_string()];
     for row in records.lines() {
         let field = row.split(':').nth(1).unwrap();
-        for secret in field.rsplit('$').take(2).filter(|value| value.len() > 12) {
-            for report in [&answer, &bill, &sarif] {
-                assert!(!report.to_string().contains(secret), "opaque field leaked");
-            }
+        let secrets: Vec<&str> = if field.starts_with("$2y$") {
+            let both = field.rsplit('$').next().unwrap();
+            let (first, last) = both.split_at(22);
+            vec![first, last]
+        } else {
+            field.rsplit('$').take(2).collect()
+        };
+        for secret in secrets {
+            assert!(
+                reports.iter().all(|report| !report.contains(secret)),
+                "opaque field leaked"
+            );
         }
     }
 }
@@ -355,4 +357,13 @@ fn rust_reads_resolved_password_calls_and_parameter_constructors() {
         all("Argon2"),
         [json!({"memory-kib": 65536, "passes": 3, "lanes": 4})]
     );
+}
+
+#[test]
+fn compiled_dotnet_uses_the_iteration_slot() {
+    let answer = scan(include_bytes!("corpus/built/Planted.dll"), "Planted.dll");
+    // The C# source passes 600,000 iterations and asks for 32 output bytes.
+    assert!(occurrences(&answer, "PBKDF2-SHA-256")
+        .iter()
+        .any(|place| { place["password_stretching"]["iterations"] == 600000 }));
 }

@@ -625,7 +625,7 @@ impl<'a> Source<'a> {
     fn work_args(&self, open: usize, end: usize) -> Option<Vec<Range<usize>>> {
         let mut arguments = Vec::new();
         let (mut start, mut depth) = (open + 1, 0_usize);
-        for at in start..end {
+        for at in open + 1..end {
             self.budget.spend(1)?;
             match self.kind(at)? {
                 Kind::Sign(b'(' | b'[' | b'{') => depth += 1,

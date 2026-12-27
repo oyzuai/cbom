@@ -8721,3 +8721,25 @@ fn password_parameters_do_not_expand_repeated_calls() {
     assert_eq!(state(&answer), "partial");
     assert!(unread(&answer).contains(oyzu_cbom::SPENT));
 }
+
+#[test]
+fn password_work_follows_a_resolved_call_and_reports_open_dispatch() {
+    let source = br#"import hashlib
+derive = getattr(hashlib, 'pbkdf2_' + 'hmac')
+derive("sha256", b"word", b"material", 0x2710)
+def pick(name):
+    return getattr(hashlib, name)("sha256", b"word", b"material", 10000)
+"#;
+    let answer = scan("dispatch.py", source, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("chosen when it runs"));
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.iter().any(|finding| {
+        finding["name"] == "PBKDF2"
+            && finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["password_stretching"]["iterations"] == 10000)
+    }));
+}

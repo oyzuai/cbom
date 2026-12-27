@@ -47,6 +47,7 @@ const DOTS: u8 = b'D';
 const STEP: u8 = b'S';
 const LOGIC: u8 = b'L';
 const COMPARES: u8 = b'C';
+const SHIFT_LEFT: u8 = b'I';
 /// `+=`, and the others like it.
 const ADDS: u8 = b'P';
 const SETS: u8 = b'O';
@@ -196,7 +197,7 @@ fn sign(rest: &[u8]) -> (usize, u8) {
         (b"&=", SETS),
         (b"|=", SETS),
         (b"^=", SETS),
-        (b"<<", LOGIC),
+        (b"<<", SHIFT_LEFT),
     ];
     let known = SIGNS.iter().find(|(text, _)| rest.starts_with(text));
     known.map_or((1, rest[0]), |(text, sign)| (text.len(), *sign))
@@ -2006,13 +2007,7 @@ impl<'a> Parser<'a, '_> {
                     self.unit.nodes.push(node);
                     *last = self.unit.nodes.len() as Id - 1;
                 }
-                What::Sign(b'<')
-                    if self
-                        .tokens
-                        .get(self.at + 1)
-                        .is_some_and(|token| token.what == What::Sign(b'<')) =>
-                {
-                    self.next()?;
+                What::Sign(SHIFT_LEFT) => {
                     self.next()?;
                     let right = self.unary()?;
                     if let [left] = all[..] {

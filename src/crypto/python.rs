@@ -466,6 +466,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
     if text.len() > MAX_SOURCE {
         return Err("is more Python in one file than is read".into());
     }
+    file.budget.spend(text.len()).ok_or(crate::SPENT)?;
     let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
     let words = || {
         let names = tokens
