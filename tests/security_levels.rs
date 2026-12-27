@@ -223,6 +223,169 @@ fn missing_parameters_do_not_supply_levels_or_identifiers() {
 }
 
 #[test]
+fn published_weak_variants_have_quantum_level_zero() {
+    for (name, classical, oid) in [
+        ("MD2", None, "1.2.840.113549.2.2"),
+        ("MD4", None, "1.2.840.113549.2.4"),
+        ("MD5", None, "1.2.840.113549.2.5"),
+        ("SHA-1", None, "1.3.14.3.2.26"),
+        ("SHA-224", Some(112), "2.16.840.1.101.3.4.2.4"),
+        ("SHA-512/224", Some(112), "2.16.840.1.101.3.4.2.5"),
+        ("SHA3-224", Some(112), "2.16.840.1.101.3.4.2.7"),
+    ] {
+        check(
+            finding(name, "hash", None, None),
+            classical,
+            Some(0),
+            Some(oid),
+        );
+    }
+    check(
+        finding("DES", "block-cipher", Some("DES"), None),
+        Some(56),
+        Some(0),
+        None,
+    );
+    for (parameter, classical) in [
+        (None, None),
+        (Some("112"), Some(80)),
+        (Some("168"), Some(112)),
+    ] {
+        let name = parameter.map_or_else(|| "3DES".to_owned(), |p| format!("3DES-{p}"));
+        check(
+            finding(&name, "block-cipher", Some("3DES"), parameter),
+            classical,
+            Some(0),
+            None,
+        );
+    }
+}
+
+#[test]
+fn larger_rsa_moduli_have_published_levels() {
+    for (parameter, bits) in [("4096", 152), ("6144", 176), ("8192", 200)] {
+        check(
+            finding(&format!("RSA-{parameter}"), "other", None, Some(parameter)),
+            Some(bits),
+            Some(0),
+            None,
+        );
+    }
+}
+
+#[test]
+fn named_finite_field_groups_have_levels_and_bare_moduli_do_not() {
+    for (group, bits) in [
+        ("ffdhe2048", 112),
+        ("ffdhe3072", 128),
+        ("ffdhe4096", 152),
+        ("ffdhe6144", 176),
+        ("ffdhe8192", 200),
+    ] {
+        check(
+            finding(
+                &format!("DH-{group}"),
+                "key-agree",
+                Some("FFDH"),
+                Some(group),
+            ),
+            Some(bits),
+            Some(0),
+            None,
+        );
+    }
+    check(
+        finding("DH-4096", "key-agree", Some("FFDH"), Some("4096")),
+        None,
+        Some(0),
+        None,
+    );
+}
+
+#[test]
+fn explicit_configuration_keeps_the_group_and_digest_variant() {
+    let name = "openssl.cnf";
+    let text = include_str!("corpus/src/settings/openssl/openssl.cnf")
+        .replace("X25519:P-521", "ffdhe4096")
+        .replace("default_md = sha384", "default_md = blake2b-256");
+    let mut detector = Cryptography::new([]);
+    let answer = walk::bytes(
+        text.as_bytes(),
+        name,
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings
+        .iter()
+        .any(|one| one["name"] == "TLS" && one["groups"] == json!(["ffdhe4096"])));
+    let (bill, _) = output(findings);
+    let components = bill["components"].as_array().unwrap();
+    for (name, classical, quantum) in [("DH-ffdhe4096", 152, Some(0)), ("BLAKE2b-256", 128, None)] {
+        let component = components
+            .iter()
+            .find(|one| one["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            levels(&component["cryptoProperties"]["algorithmProperties"]),
+            (Some(classical), quantum),
+        );
+    }
+}
+
+#[test]
+fn cfb_has_key_strengths_without_a_variant_identifier() {
+    let mut cfb = finding("AES-CFB-128", "block-cipher", Some("AES"), Some("128"));
+    cfb["mode"] = json!("cfb");
+    check(cfb, Some(128), Some(1), None);
+}
+
+#[test]
+fn named_blake2_variants_have_published_collision_strengths() {
+    for (name, bits, quantum, oid) in [
+        ("BLAKE2b-160", 80, Some(0), "1.3.6.1.4.1.1722.12.2.1.5"),
+        ("BLAKE2b-256", 128, None, "1.3.6.1.4.1.1722.12.2.1.8"),
+        ("BLAKE2s-224", 112, Some(0), "1.3.6.1.4.1.1722.12.2.2.7"),
+    ] {
+        check(
+            finding(name, "hash", Some("BLAKE2"), None),
+            Some(bits),
+            quantum,
+            Some(oid),
+        );
+    }
+}
+
+#[test]
+fn the_chacha20_cipher_has_its_published_classical_strength() {
+    check(
+        finding("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
+        Some(256),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn unspecified_variants_do_not_inherit_levels() {
+    for (name, primitive, family, parameter) in [
+        ("RC2", "block-cipher", "RC2", None),
+        ("RC4", "stream-cipher", "RC4", None),
+        ("SHAKE128", "xof", "SHA-3", Some("128")),
+        ("SHAKE256", "xof", "SHA-3", Some("256")),
+        ("BLAKE2b", "hash", "BLAKE2", None),
+        ("BLAKE2s", "hash", "BLAKE2", None),
+    ] {
+        check(
+            finding(name, primitive, Some(family), parameter),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+#[test]
 fn output_stays_deterministic_and_keeps_its_existing_bytes() {
     let mut gcm = finding("AES-GCM-128", "ae", Some("AES"), Some("128"));
     gcm["mode"] = json!("gcm");
@@ -250,22 +413,33 @@ fn output_stays_deterministic_and_keeps_its_existing_bytes() {
         "properties": [{"name": "oyzu-cbom:evidence", "value": "own-call"}]
     });
     assert_eq!(component.to_string(), before.to_string());
+}
+
+#[test]
+fn a_change_in_level_changes_the_bill_serial_number() {
+    let (mut bill, _) = output(&[finding("SHA-256", "hash", Some("SHA-2"), Some("256"))]);
     let serial = bill
         .as_object_mut()
         .unwrap()
         .remove("serialNumber")
         .unwrap();
+    assert_eq!(serial, serial_of(&bill));
+    bill["components"][1]["cryptoProperties"]["algorithmProperties"]["classicalSecurityLevel"] =
+        json!(129);
+    assert_ne!(serial, serial_of(&bill));
+}
+
+fn serial_of(bill: &Value) -> String {
     let mut digest = String::new();
     for byte in Sha256::digest(bill.to_string().as_bytes()) {
         write!(digest, "{byte:02x}").unwrap();
     }
-    let expected = format!(
+    format!(
         "urn:uuid:{}-{}-8{}-a{}-{}",
         &digest[..8],
         &digest[8..12],
         &digest[13..16],
         &digest[17..20],
         &digest[20..32]
-    );
-    assert_eq!(serial, expected);
+    )
 }
