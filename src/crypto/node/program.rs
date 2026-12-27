@@ -2,8 +2,9 @@
 //! every value that the file gives it somewhere, and is *open* when it can have
 //! another that isn't in the file.
 
+use super::super::algorithms::{names_secret, test_name};
 use super::tokens::{is_before_value, unescaped, Dialect, Kind, Token};
-use crate::Budget;
+use crate::{mark, turned, Budget};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -25,6 +26,12 @@ pub(super) enum Value {
     Function(u32),
     /// The object that the code belongs to, or a class of the file.
     Own,
+    Math,
+    MathRandom,
+    MathRound,
+    MathUnknown,
+    /// The generator call and whether its result crossed a function return.
+    Random(u32, bool),
 }
 
 pub(super) const HOLE: char = '\0';
@@ -65,7 +72,20 @@ impl Values {
             _ => None,
         })
     }
+
+    pub fn random(&self) -> Option<(u32, bool)> {
+        match (self.open, self.known.len(), self.known.first()) {
+            (false, 1, Some(Value::Random(call, returned))) => Some((*call, *returned)),
+            _ => None,
+        }
+    }
 }
+
+const MATH: [u8; 4] = turned(b"Math");
+const RANDOM: [u8; 6] = turned(b"random");
+const FLOOR: [u8; 5] = turned(b"floor");
+const CEIL: [u8; 4] = turned(b"ceil");
+const ROUND: [u8; 5] = turned(b"round");
 
 /// How many values of one name are told apart.
 const MAX_VALUES: usize = 64;
@@ -116,7 +136,7 @@ enum Base {
     Parameter(u32, u32),
     /// The text that names it. The path says which part.
     Import(u32),
-    Function,
+    Function(u32),
     Class,
     Open,
 }
@@ -207,6 +227,7 @@ pub(super) struct Program<'a> {
     hot: HashSet<u32>,
     /// What esbuild calls its own `require`, which can be any name.
     helper: Option<u32>,
+    math_changed: bool,
 }
 
 impl<'a> Program<'a> {
@@ -247,6 +268,7 @@ impl<'a> Program<'a> {
             circle: Cell::new(NONE),
             hot: HashSet::new(),
             helper: None,
+            math_changed: false,
         };
         program.find_words()?;
         program.find_scopes()?;
@@ -268,6 +290,42 @@ impl<'a> Program<'a> {
 
     pub fn count(&self) -> u32 {
         self.tokens.len() as u32
+    }
+
+    pub fn has_random_source(&self) -> bool {
+        !self.math_changed && self.has_word(&mark(&MATH))
+    }
+
+    pub fn generator_reaches(&self, value: Values, sink: u32) -> Option<u32> {
+        let (call, returned) = value.random()?;
+        let scope = |at: u32| self.function_scope(self.scope_of[at as usize]);
+        let is_test = |at| {
+            self.callers(at)
+                .iter()
+                .any(|name| test_name(self.text(*name)))
+        };
+        (!self.budget.is_spent()
+            && (returned || scope(call)? == scope(sink)?)
+            && !is_test(call)
+            && !is_test(sink))
+        .then_some(call)
+    }
+
+    pub fn named_generator(&self, index: u32) -> Option<u32> {
+        let word = self.text(index);
+        let from = if word == b"return" && !self.is_member(index) {
+            let name = self.callers(index).first().copied()?;
+            (names_secret(self.text(name), true) && !self.line_before(index + 1))
+                .then_some(index + 1)?
+        } else if self.text(index + 1) == b"="
+            && !self.is_member(index)
+            && names_secret(word, false)
+        {
+            index + 2
+        } else {
+            return None;
+        };
+        self.generator_reaches(self.value_of(from, self.value_end(from)), index)
     }
 
     pub fn kind(&self, index: u32) -> Option<Kind> {
@@ -292,6 +350,19 @@ impl<'a> Program<'a> {
 
     pub fn start(&self, index: u32) -> usize {
         self.tokens[index as usize].start as usize
+    }
+
+    fn line_before(&self, index: u32) -> bool {
+        let Some(next) = self.tokens.get(index as usize) else {
+            return true;
+        };
+        let before = self.tokens[index as usize - 1].end as usize;
+        let between = &self.bytes[before..next.start as usize];
+        self.budget.spend(between.len()).is_none()
+            || between.iter().any(|byte| matches!(byte, b'\n' | b'\r'))
+            || between
+                .windows(3)
+                .any(|c| matches!(c, [0xe2, 0x80, 0xa8 | 0xa9]))
     }
 
     pub fn pair(&self, index: u32) -> u32 {
@@ -714,6 +785,12 @@ impl<'a> Program<'a> {
             if self.kind(index) != Some(Kind::Name) {
                 continue;
             }
+            if self.text(index) == mark(&MATH) && self.is_reference(index) {
+                let (end, _) = self.members(index)?;
+                if self.given_by(end).is_some() {
+                    self.math_changed = true;
+                }
+            }
             if self.is_member(index) {
                 let is_own =
                     index >= 2 && matches!(self.text(index - 2), b"this" | b"_this" | b"exports");
@@ -1074,7 +1151,7 @@ impl<'a> Program<'a> {
                 own
             };
             let source = Source {
-                base: Base::Function,
+                base: Base::Function(number),
                 path: Vec::new(),
                 default: None,
             };
@@ -1270,7 +1347,8 @@ impl<'a> Program<'a> {
         (start..end).any(|at| match self.kind(at) {
             Some(Kind::Name) => {
                 (self.marks.is_member)(self.text(at))
-                    || self.text(at) == b"crypto" && self.is_reference(at)
+                    || (self.text(at) == b"crypto" || self.text(at) == mark(&MATH))
+                        && self.is_reference(at)
             }
             Some(Kind::Text) if self.before(at) == b"(" => {
                 self.modules.contains_key(self.quoted(at)) || self.is_module(at)
@@ -1357,6 +1435,7 @@ impl<'a> Program<'a> {
         match self.resolve(start) {
             Some(name) if self.hot.contains(&name) => return true,
             Some(_) => {}
+            None if text == mark(&MATH) => return true,
             None if matches!(
                 text,
                 b"crypto" | b"require" | b"import" | b"eval" | b"Function" | b"Object"
@@ -1507,7 +1586,7 @@ impl<'a> Program<'a> {
                 values.open = true;
                 break;
             }
-            values.add(self.source(source, name, depth));
+            values.add(self.source(source, depth));
         }
         self.asked.set(place);
         // What was told inside of a circle can lack what the rest of it adds.
@@ -1522,14 +1601,14 @@ impl<'a> Program<'a> {
         values
     }
 
-    fn source(&self, source: &Source, name: u32, depth: usize) -> Values {
+    fn source(&self, source: &Source, depth: usize) -> Values {
         let mut values = match source.base {
             Base::Value(start, end) => self.value(start, end, depth),
             Base::Import(text) => match self.decoded(self.quoted(text)) {
                 Some(name) => Values::one(Value::Module(module(&name), Vec::new())),
                 None => Values::open(),
             },
-            Base::Function => Values::one(Value::Function(name)),
+            Base::Function(function) => Values::one(Value::Function(function)),
             Base::Class => Values::one(Value::Own),
             Base::Parameter(function, index) => self.given(function, index, depth),
             Base::Open => Values::open(),
@@ -1630,6 +1709,7 @@ impl<'a> Program<'a> {
         }
         let (mut comma, mut choice, mut either, mut both) = (None, None, None, None);
         let (mut assigned, mut plus, mut other) = (None, Vec::new(), false);
+        let mut scale = None;
         let mut at = start;
         while at < end {
             if self.budget.spend(1).is_none() {
@@ -1644,6 +1724,7 @@ impl<'a> Program<'a> {
                     b"&&" => both = Some(at),
                     b"=" => assigned = assigned.or(Some(at)),
                     b"+" if at > start => plus.push(at),
+                    b"*" if scale.is_none() => scale = Some(at),
                     b"." | b"?." | b"!" | b":" | b"..." => {}
                     b"-" if at == start => {}
                     _ => other = true,
@@ -1689,6 +1770,24 @@ impl<'a> Program<'a> {
             return self.value(sign + 1, end, depth);
         }
         if other {
+            return Values::open();
+        }
+        if let Some(sign) = scale.filter(|_| plus.is_empty() && self.has_random_source()) {
+            let left = self.value(start, sign, depth);
+            let right = self.value(sign + 1, end, depth);
+            let number = |values: &Values| {
+                !values.open
+                    && values.known.len() == 1
+                    && matches!(values.known.first(), Some(Value::Number(_)))
+            };
+            if number(&right) && left.random().is_some() {
+                return left;
+            }
+            if number(&left) && right.random().is_some() {
+                return right;
+            }
+        }
+        if scale.is_some() {
             return Values::open();
         }
         if !plus.is_empty() {
@@ -1781,6 +1880,7 @@ impl<'a> Program<'a> {
                 _ => match self.resolve(start) {
                     Some(name) => self.name(name, depth),
                     None if text == b"exports" => Values::one(Value::Own),
+                    None if !self.math_changed && text == mark(&MATH) => Values::one(Value::Math),
                     // Node.js and browsers have it without asking for it.
                     None if text == b"crypto" => {
                         Values::one(Value::Module("crypto".into(), Vec::new()))
@@ -1922,6 +2022,26 @@ impl<'a> Program<'a> {
     ) -> Values {
         let first = arguments.first().copied();
         let name = self.text(last);
+        if !callee.open && callee.known.len() == 1 {
+            match callee.known.first() {
+                Some(Value::MathRandom) => return Values::one(Value::Random(start, false)),
+                Some(Value::MathRound) => {
+                    if let Some((from, to)) = first {
+                        let values = self.value(from, to, depth);
+                        if values.random().is_some() {
+                            return values;
+                        }
+                    }
+                    return Values::open();
+                }
+                Some(Value::Function(function)) if self.has_random_source() => {
+                    if let Some(call) = self.returned_generator(*function, depth) {
+                        return Values::one(Value::Random(call, true));
+                    }
+                }
+                _ => {}
+            }
+        }
         if start == last && is_asking(name) {
             let Some((start, end)) = first else {
                 return Values::open();
@@ -2008,6 +2128,21 @@ impl<'a> Program<'a> {
         values
     }
 
+    fn returned_generator(&self, function: u32, depth: usize) -> Option<u32> {
+        let (from, end) = self.functions.get(function as usize)?.body;
+        let (start, end) = if self.is_open(from, b"{") {
+            let start = from + 2;
+            if self.text(from + 1) != b"return" || self.line_before(start) {
+                return None;
+            }
+            (start, self.value_end(start).min(end - 1))
+        } else {
+            (from, end)
+        };
+        let (call, returned) = self.value(start, end, depth).random()?;
+        (!returned && (start..end).contains(&call)).then_some(call)
+    }
+
     /// A member of something that isn't known. Some have a name that nothing
     /// else has.
     fn guess(&self, name: &[u8]) -> Values {
@@ -2063,6 +2198,15 @@ impl<'a> Program<'a> {
                     found.open |= self.is_own_loose;
                     found
                 }
+                Value::Math if name == mark(&RANDOM) => Values::one(Value::MathRandom),
+                Value::Math
+                    if name == mark(&FLOOR) || name == mark(&CEIL) || name == mark(&ROUND) =>
+                {
+                    Values::one(Value::MathRound)
+                }
+                Value::MathRandom if matches!(name, b"call" | b"apply" | b"bind") => {
+                    Values::one(Value::MathUnknown)
+                }
                 // It is given back as it is by the calls that change nothing.
                 Value::Text(_) => Values::one(value.clone()),
                 _ => Values::open(),
@@ -2114,6 +2258,7 @@ impl<'a> Program<'a> {
             for value in &values.known {
                 out.add(match value {
                     Value::Module(..) => self.member(&Values::one(value.clone()), b"*", depth),
+                    Value::Math => Values::one(Value::MathUnknown),
                     _ => self.all(value, depth),
                 });
             }

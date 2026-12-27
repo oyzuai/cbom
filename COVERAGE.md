@@ -11,8 +11,6 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Generators used for secrets | Source ZIP | Yes | – | – | – | – | – | – | – | – | 5 of 5 |
-| Generators used for secrets | Clean source ZIP | Yes | – | – | – | – | – | – | – | – | – |
 | Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – | – |
 | Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – | – |
 | Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -177,6 +175,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
+| Generators used for secrets | Source ZIP | Yes | – | – | – | – | – | – | – | – | 5 of 5 |
+| Generators used for secrets | Clean source ZIP | Yes | – | – | – | – | – | – | – | – | – |
 
 ## Not found
 

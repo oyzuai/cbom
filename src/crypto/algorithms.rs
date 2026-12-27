@@ -73,6 +73,87 @@ impl Algorithm {
             _ => None,
         }
     }
+
+    pub(super) fn is_generator(self) -> bool {
+        matches!(self, MT19937 | MATH_RANDOM)
+    }
+}
+
+pub(super) const MT19937: Algorithm = Algorithm {
+    name: "MT19937",
+    primitive: None,
+    family: None,
+    parameter: None,
+    mode: None,
+};
+
+pub(super) const MATH_RANDOM: Algorithm = Algorithm {
+    name: "Math.random",
+    ..MT19937
+};
+
+pub(super) const GENERATOR_NOTE: &str = "Its documentation says it is not for secrets.";
+pub(super) const GENERATOR_CALL: &str =
+    "calls a random generator through a form that could not be read";
+
+/// Keep the list to credential names and specific qualified names. A name is
+/// considered only after the reader has resolved the source of the value.
+pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
+    use crate::turned;
+
+    const NAMES: &[&[u8]] = &[
+        &turned(b"password"),
+        &turned(b"token"),
+        &turned(b"otp"),
+        &turned(b"pin"),
+        &turned(b"secret"),
+        &turned(b"salt"),
+        &turned(b"nonce"),
+        &turned(b"iv"),
+        &turned(b"resettoken"),
+        &turned(b"authtoken"),
+        &turned(b"accesstoken"),
+        &turned(b"sessiontoken"),
+        &turned(b"sessionid"),
+        &turned(b"verificationcode"),
+        &turned(b"recoverycode"),
+        &turned(b"encryptionkey"),
+        &turned(b"signingkey"),
+        &turned(b"secretkey"),
+    ];
+    const VERBS: &[&[u8]] = &[
+        &turned(b"generate"),
+        &turned(b"create"),
+        &turned(b"make"),
+        &turned(b"issue"),
+        &turned(b"new"),
+    ];
+    if name.len() > 48 || !name.is_ascii() {
+        return false;
+    }
+    let name = name.strip_prefix(b"$").unwrap_or(name);
+    let mut folded = [0; 48];
+    let mut len = 0;
+    for byte in name.iter().filter(|&&byte| byte != b'_') {
+        folded[len] = !byte.to_ascii_lowercase();
+        len += 1;
+    }
+    let name = &folded[..len];
+    let names = std::hint::black_box(NAMES);
+    names.contains(&name)
+        || is_return
+            && std::hint::black_box(VERBS).iter().any(|verb| {
+                name.strip_prefix(*verb)
+                    .is_some_and(|rest| names.contains(&rest))
+            })
+}
+
+pub(super) fn test_name(word: &[u8]) -> bool {
+    const TEST: [u8; 4] = crate::turned(b"test");
+    word.strip_prefix(&crate::mark(&TEST)).is_some_and(|rest| {
+        rest.first()
+            .is_none_or(|byte| *byte == b'_' || byte.is_ascii_uppercase())
+    })
 }
 
 /// Name, primitive, family, parameter set.

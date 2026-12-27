@@ -19,7 +19,7 @@ mod table;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{size, ssh, tls, Algorithm},
+    algorithms::{size, ssh, tls, Algorithm, GENERATOR_CALL, MT19937},
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
@@ -660,10 +660,25 @@ fn code(
         for found in uses {
             reader.used(&found);
         }
+        if program.reads_generators() {
+            if let Some((api, call)) = program.named_generator(index) {
+                reader.generator(api, call);
+            }
+        }
         reader.word(index);
         reader.checks(index);
         reader.quoted(index);
         reader.loads(index);
+    }
+    if language == Language::Ruby {
+        for index in 0..program.shape.functions.len() as u32 {
+            if budget.spend(1).is_none() {
+                break;
+            }
+            if let Some((api, call)) = program.ruby_returned_generator(index) {
+                reader.generator(api, call);
+            }
+        }
     }
     reader.modules();
     reader.constants();
@@ -690,6 +705,11 @@ struct Reader<'a, 'b> {
 }
 
 impl Reader<'_, '_> {
+    fn generator(&mut self, api: &str, call: u32) {
+        let place = self.place(call, api.to_owned());
+        self.into.found(MT19937, None, place);
+    }
+
     fn place(&self, token: u32, symbol: String) -> Occurrence {
         let line = self
             .lines
@@ -872,6 +892,24 @@ impl Reader<'_, '_> {
         if self.program.budget.spend(64).is_none() {
             return;
         }
+        if self.program.language == Language::Ruby
+            && matches!(&*found.name, "send" | "public_send" | "__send__" | "method")
+        {
+            const RANDOM: [u8; 6] = crate::turned(b"Random");
+            const KERNEL: [u8; 6] = crate::turned(b"Kernel");
+            if found.class.as_deref().is_some_and(|class| {
+                (class.as_bytes() == crate::mark(&RANDOM)
+                    || class.as_bytes() == crate::mark(&KERNEL))
+                    && !self.is_own(class, &found.name, found.token)
+            }) && found.arguments.first().is_some_and(|(from, _)| {
+                const RAND: [u8; 4] = crate::turned(b"rand");
+                self.program
+                    .fixed(*from)
+                    .is_none_or(|name| name.as_bytes() == crate::mark(&RAND))
+            }) {
+                self.into.missed(self.path, GENERATOR_CALL);
+            }
+        }
         if let Some(found) = self.sent(found) {
             return self.used(&found);
         }
@@ -886,6 +924,41 @@ impl Reader<'_, '_> {
             }
             return;
         };
+        let inputs: &[Given] = match (self.program.language, class.as_str(), found.name.as_str()) {
+            (Language::Php, "", "openssl_encrypt" | "openssl_decrypt") => &[
+                Given::At(2),
+                Given::At(4),
+                Given::Key("passphrase"),
+                Given::Key("iv"),
+            ],
+            (Language::Php, "", "hash_hmac" | "hash_hmac_file") => {
+                &[Given::At(2), Given::Key("key")]
+            }
+            (Language::Php, "", "hash_pbkdf2") => &[
+                Given::At(1),
+                Given::At(2),
+                Given::Key("password"),
+                Given::Key("salt"),
+            ],
+            (Language::Ruby, "OpenSSL::HMAC", "digest" | "hexdigest" | "new") => &[Given::At(1)],
+            (Language::Ruby, "OpenSSL::PKCS5", "pbkdf2_hmac" | "pbkdf2_hmac_sha1") => {
+                &[Given::At(0), Given::At(1)]
+            }
+            (Language::Ruby, "OpenSSL::KDF", "pbkdf2_hmac" | "scrypt") => {
+                &[Given::At(0), Given::Key("salt")]
+            }
+            _ => &[],
+        };
+        for input in inputs {
+            if let Some((from, to)) = self.argument(*input, found, 0) {
+                if let Some((api, call)) = self
+                    .program
+                    .generator_reaches(self.program.value_of(from, to), found.token)
+                {
+                    self.generator(api, call);
+                }
+            }
+        }
         // A class that is only named says no more than its name.
         let is_told = matches!(
             row.2,

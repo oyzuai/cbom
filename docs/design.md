@@ -307,6 +307,41 @@ that chooses it when it runs. A library that isn't in the table is only seen whe
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
 
+### Generators used for secrets
+
+![How the readers report a generator used for a secret](secret-generators.svg)
+
+The readers use the same argument values they already follow for cryptography. A
+generator finding needs a known call and a result that reaches a selected destination.
+The destination can be an assignment such as `reset_token`, a return from a function
+such as `generateOtp`, or a password, key, salt or IV argument of a known cryptography
+call. Bare `key`, `code` and `session` names are too broad. A name beginning with
+`test_` or `test` followed by a capital letter is treated as a test function.
+
+| Reader | Forms it follows | Forms it reports as unread |
+| --- | --- | --- |
+| Python | `random.randint` and `random.Random().randint`, including resolved imports, aliases and literal `getattr`. A direct call to a local function can hand back the result. | A call through a computed `getattr(random, name)` when the name is unknown. |
+| JavaScript and TypeScript | The built-in `Math.random`, including an alias, optional calls and bracket names the reader can resolve. Local assignments and simple wrapper returns, plus multiplication by a numeric literal and `Math.floor`, `Math.ceil` or `Math.round`. | An unknown member called on the built-in `Math`, and `call`, `apply` or `bind` on the resolved `Math.random`. |
+| PHP | The global `rand` and `mt_rand`, including a resolved `use function` alias or a callable string resolved to the global function. Local assignments and explicit returns. | The existing coverage rules apply to dynamic code and calls into compiled code. A namespace fallback alone does not establish the global function. |
+| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. Local assignments and explicit or simple implicit returns. | Reflective calls on a known `Kernel` or `Random` receiver when they could call `rand`. |
+
+Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,
+whose implementation is up to the runtime. The finding says the generator's documentation
+does not recommend it for secrets. CycloneDX has `oyzu-cbom:generator-for-secrets` set to
+`false` and leaves out the primitive. The documentation for each generator explains why.
+
+- [Python 3.12 `random` warning](https://docs.python.org/3.12/library/random.html#:~:text=The%20pseudo%2Drandom%20generators%20of%20this%20module%20should%20not%20be%20used%20for%20security%20purposes)
+- [ECMAScript `Math.random` security note on MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random#:~:text=does%20not%20provide%20cryptographically%20secure%20random%20numbers)
+- [PHP `mt_rand` caution](https://www.php.net/manual/en/function.mt-rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values) and [PHP `rand` caution](https://www.php.net/manual/en/function.rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values)
+- [Ruby 3.4 `Random` security note](https://docs.ruby-lang.org/en/3.4/Random.html#:~:text=As%20this%20algorithm%20is%20not%20for%20cryptographical%20use)
+
+Silence does not mean there is no such generator use. An unresolved value, an
+unrecognized destination, or a name removed by a minifier can leave no generator
+finding. Runtime rebinding, unrecognized transforms and flows through other files are
+outside this check. A call form that the reader cannot read is reported as incomplete
+coverage when it has evidence of the generator receiver. Ordinary uses of a known
+generator, including shuffles and games, do not count as cryptography or as missed finds.
+
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 
 Python is read the other way around. Each file is parsed once (`lexer.rs`,

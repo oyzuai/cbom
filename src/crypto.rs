@@ -226,11 +226,16 @@ struct Finding {
 
 impl Finding {
     fn render(&self, algorithm: Algorithm, named: usize) -> Value {
-        let kind = match algorithm.primitive {
-            Some(_) => "algorithm",
-            None => "protocol",
+        let kind = if algorithm.primitive.is_some() || algorithm.is_generator() {
+            "algorithm"
+        } else {
+            "protocol"
         };
         let mut out = json!({"kind": kind, "name": algorithm.full_name()});
+        if algorithm.is_generator() {
+            out["generator_for_secrets"] = json!(false);
+            out["description"] = json!(algorithms::GENERATOR_NOTE);
+        }
         for (key, value) in [
             ("primitive", algorithm.primitive),
             ("family", algorithm.family),

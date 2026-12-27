@@ -300,6 +300,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     if let Some(word) = ["off", "hostname-off"].into_iter().find(|word| has(word)) {
         properties.push(property("certificate-check", word));
     }
+    if first["generator_for_secrets"] == false {
+        properties.push(property("generator-for-secrets", "false"));
+    }
     // In another artifact something else may use it.
     if uses
         .iter()
@@ -411,6 +414,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut out = json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
         "cryptoProperties": crypto, "evidence": {"occurrences": occurrences},
         "properties": properties});
+    if let Some(description) = first["description"].as_str() {
+        out["description"] = json!(description);
+    }
     // CycloneDX's word for what a program doesn't have when it runs.
     if ships.iter().eq(["not-found"].iter()) {
         out["scope"] = json!("excluded");

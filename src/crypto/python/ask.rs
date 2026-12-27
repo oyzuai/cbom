@@ -3,7 +3,10 @@
 use super::{
     super::{
         address::{Address, ADDRESS, HANDED},
-        algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+        algorithms::{
+            curve, hash, hmac, named, names_secret, size, ssh, test_name, tls, Algorithm,
+            GENERATOR_CALL, MT19937,
+        },
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
@@ -13,7 +16,7 @@ use super::{
     commands::{self, Settings, Takes},
     connections,
     derives::Derives,
-    flow::{is_table, Program, Term, Terms},
+    flow::{is_table, random_call, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node, ScopeKind},
     parser::Pass,
@@ -131,6 +134,7 @@ impl Asker<'_, '_> {
             self.missed(NAMES);
         }
         let evidence = self.unused();
+        self.named_generators(module);
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
@@ -217,6 +221,98 @@ impl Asker<'_, '_> {
                 }
             }
         }
+    }
+
+    fn named_generators(&mut self, module: &Module) {
+        self.program.steps = self.program.steps.saturating_sub(module.defs.len() as u64);
+        if self.program.steps == 0 {
+            return;
+        }
+        let mut sinks: Vec<_> = module
+            .defs
+            .iter()
+            .filter(|((_, name), _)| names_secret(self.program.names.text(*name).as_bytes(), false))
+            .collect();
+        sinks.sort_unstable_by_key(|((scope, name), _)| (*scope, name.0));
+        for (&(scope, _), values) in sinks {
+            // All definitions must agree before this name counts as a destination.
+            if let [value] = values.as_slice() {
+                self.generator(*value, scope);
+            }
+        }
+        for (scope, body) in module.scopes.iter().enumerate() {
+            if let ScopeKind::Function { returns, .. } = &body.kind {
+                if names_secret(self.program.names.text(body.name).as_bytes(), true) {
+                    for value in returns {
+                        self.generator(*value, scope as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn generator(&mut self, value: At, scope: u32) {
+        self.program.steps = self.program.steps.saturating_sub(1);
+        if self.program.steps == 0 {
+            return;
+        }
+        let module = &self.program.modules[self.module as usize];
+        let terms = self.program.terms(self.module, value);
+        let [Term::Library {
+            path,
+            from: Some((file, call)),
+        }] = terms.as_slice()
+        else {
+            return;
+        };
+        let Some(symbol) = self
+            .program
+            .names
+            .text(*path)
+            .strip_suffix("()")
+            .filter(|path| random_call(path))
+        else {
+            return;
+        };
+        if *file != self.module {
+            return;
+        }
+        let source = &module.calls[*call as usize];
+        let is_test = |at: u32| {
+            test_name(
+                self.program
+                    .names
+                    .text(module.scopes[at as usize].name)
+                    .as_bytes(),
+            )
+        };
+        if is_test(scope) || is_test(source.scope) {
+            return;
+        }
+        let symbol = symbol.to_owned();
+        if source.scope != scope {
+            let Node::Call(step) = module.nodes[value as usize] else {
+                return;
+            };
+            let wrapper = self
+                .program
+                .terms(self.module, module.calls[step as usize].function);
+            if !matches!(wrapper.as_slice(), [Term::Function { module, scope, .. }]
+                if *module == self.module && *scope == source.scope)
+            {
+                return;
+            }
+        }
+        let called = self.program.terms(self.module, source.function);
+        if !matches!(called.as_slice(), [Term::Library { path, .. }] if random_call(self.program.names.text(*path)))
+        {
+            return;
+        }
+        let previous = (self.line, self.scope);
+        (self.line, self.scope) = (source.line, source.scope);
+        let place = self.occurrence(&symbol, Evidence::OwnCall);
+        self.into.found(MT19937, None, place);
+        (self.line, self.scope) = previous;
     }
 
     /// The key derivations that the program does itself.
@@ -360,6 +456,14 @@ impl Asker<'_, '_> {
 
     /// Everything that an argument can be, if it is there.
     pub(super) fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
+        match self.argument(call, wanted) {
+            Ok(value) => Some(self.told(call.0, value)),
+            Err(true) => Some(vec![Term::Open].into()),
+            Err(false) => None,
+        }
+    }
+
+    fn argument(&self, call: (u32, u32), wanted: Arg) -> Result<At, bool> {
         let (module, number) = call;
         let asks = &self.program.modules[module as usize].calls[number as usize];
         let mut place = 0;
@@ -368,19 +472,19 @@ impl Asker<'_, '_> {
             match pass {
                 Pass::Place => {
                     if place == wanted.0 {
-                        return Some(self.told(module, *value));
+                        return Ok(*value);
                     }
                     place += 1;
                 }
                 Pass::Name(name) if self.program.names.text(*name) == wanted.1 => {
-                    return Some(self.told(module, *value));
+                    return Ok(*value);
                 }
                 Pass::Name(_) => {}
                 Pass::Spread => spread = true,
             }
         }
         // It could be in what is spread.
-        spread.then(|| vec![Term::Open].into())
+        Err(spread)
     }
 
     /// What the value can be, which is open if nothing is known of it.
@@ -532,6 +636,30 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        const DYNAMIC_RANDOM: [u8; 8] = crate::turned(b"random.*");
+        if path.as_bytes() == crate::mark(&DYNAMIC_RANDOM) {
+            return self.missed(GENERATOR_CALL);
+        }
+        let inputs: &[(usize, &str)] = match path {
+            "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
+            "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],
+            "hashlib.scrypt" => &[(0, "password"), (usize::MAX, "salt")],
+            "cryptography.hazmat.primitives.ciphers.algorithms.AES" => &[(0, "key")],
+            _ => &[],
+        };
+        if !inputs.is_empty()
+            && matches!(
+                self.program.terms(self.module, call.function).as_slice(),
+                [Term::Library { .. }]
+            )
+        {
+            let here = (self.module, number);
+            for &(index, name) in inputs {
+                if let Ok(value) = self.argument(here, Arg(index, name)) {
+                    self.generator(value, call.scope);
+                }
+            }
+        }
         if self.foreign(path, Some(from), Some((self.module, number))) {
             return;
         }

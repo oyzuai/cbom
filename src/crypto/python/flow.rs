@@ -54,6 +54,12 @@ pub(super) enum Term {
 
 pub(super) type Terms = Rc<Vec<Term>>;
 
+pub(super) fn random_call(path: &str) -> bool {
+    const MODULE: [u8; 14] = crate::turned(b"random.randint");
+    const INSTANCE: [u8; 23] = crate::turned(b"random.Random().randint");
+    path.as_bytes() == crate::mark(&MODULE) || path.as_bytes() == crate::mark(&INSTANCE)
+}
+
 /// More than one name ever stands for in a real program.
 pub(super) const MAX_TERMS: usize = 64;
 /// Parts of a name that are looked at for what it starts with.
@@ -887,9 +893,13 @@ impl<'p> Program<'p> {
                     }
                     return;
                 }
+                let from = if random_call(text) {
+                    Some(call)
+                } else {
+                    from.or(Some(call))
+                };
                 let path = format!("{text}()");
                 let path = self.names.of(&path);
-                let from = from.or(Some(call));
                 out.push(Term::Library { path, from });
             }
             Term::Class(module, class) => out.push(Term::Made(module, class)),
@@ -916,6 +926,15 @@ impl<'p> Program<'p> {
             out.push(match term {
                 Term::Int(number) => Term::Text(self.names.of(&number.to_string())),
                 Term::Text(_) | Term::Many(..) | Term::Values(..) | Term::Pairs(..) => *term,
+                Term::Library { path, .. }
+                    if self
+                        .names
+                        .text(*path)
+                        .strip_suffix("()")
+                        .is_some_and(random_call) =>
+                {
+                    *term
+                }
                 _ => Term::Open,
             });
         }

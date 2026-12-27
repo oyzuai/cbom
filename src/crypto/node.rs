@@ -14,7 +14,9 @@ mod tokens;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm},
+    algorithms::{
+        curve, hash, hmac, named, size, tls, token, Algorithm, GENERATOR_CALL, MATH_RANDOM,
+    },
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
@@ -902,6 +904,7 @@ impl Asked<'_> {
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        let has_generator = self.program.has_random_source();
         for index in 0..self.program.count() {
             if self.budget.spend(1).is_none() {
                 return;
@@ -912,6 +915,11 @@ impl Reader<'_> {
                     self.program.visit(index, &mut |found| uses.push(found));
                     for found in &uses {
                         self.used(found);
+                    }
+                    if has_generator {
+                        if let Some(call) = self.program.named_generator(index) {
+                            self.generator(call);
+                        }
                     }
                     self.code(index);
                     self.runs_wasm(index);
@@ -944,6 +952,10 @@ impl Reader<'_> {
                     .insert(format!("asks for {module:?}, and what for is not told"));
             }
         }
+    }
+
+    fn generator(&mut self, call: u32) {
+        self.add(MATH_RANDOM, None, MATH_RANDOM.name.to_owned(), call);
     }
 
     fn add(
@@ -1279,6 +1291,9 @@ impl Reader<'_> {
 
     fn used(&mut self, found: &Use) {
         let (callee, name) = (&found.callee, found.name);
+        if found.arguments.is_some() && callee.known.contains(&Value::MathUnknown) {
+            self.missed.insert(GENERATOR_CALL.to_owned());
+        }
         let (token, last) = (found.token, found.last);
         let arguments = found.arguments.as_deref();
         let mut asked = Asked {
@@ -1502,6 +1517,21 @@ impl Reader<'_> {
             return;
         }
         if module == "crypto" {
+            if !asked.is_open && self.program.has_random_source() {
+                let positions: &[usize] = match path[..] {
+                    ["createSecretKey"] => &[0],
+                    ["createHmac"] => &[1],
+                    ["createCipheriv" | "createDecipheriv"] => &[1, 2],
+                    ["subtle", "importKey"] => &[1],
+                    _ => &[],
+                };
+                for (start, end) in positions.iter().filter_map(|index| asked.place(*index)) {
+                    let value = self.program.value_of(start, end);
+                    if let Some(call) = self.program.generator_reaches(value, asked.token) {
+                        self.generator(call);
+                    }
+                }
+            }
             if asked.arguments.is_none() && matches!(path[..], [] | ["subtle"]) {
                 return self.handed_on(&module, asked);
             }

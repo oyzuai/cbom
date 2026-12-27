@@ -82,13 +82,18 @@ fn secret_generator_in_a_literal_subscript_is_reported() {
 
 #[test]
 fn repeated_secret_generator_calls_respect_the_file_budget() {
-    let bytes = b"const resetToken = Math.random();\n".repeat(75_000);
+    let bytes = b"let resetToken;\n"
+        .iter()
+        .copied()
+        .chain(b"resetToken = Math.random();\n".repeat(75_000))
+        .collect::<Vec<_>>();
     let limits = Limits {
         work: 20_000,
         ..Limits::default()
     };
     let answer = scan("many-tickets.js", &bytes, limits);
-    assert_eq!(state(&answer), "partial");
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
