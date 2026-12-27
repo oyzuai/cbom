@@ -136,6 +136,23 @@ const CLASSES: &[Class] = &[
         constants: &[],
     },
     Class {
+        owners: symbols!(b"io/jsonwebtoken/Claims"),
+        methods: &[Rule::new(
+            symbols!(
+                b"get",
+                b"getIssuer",
+                b"getSubject",
+                b"getAudience",
+                b"getExpiration",
+                b"getNotBefore",
+                b"getIssuedAt",
+                b"getId"
+            ),
+            QUIET,
+        )],
+        constants: &[],
+    },
+    Class {
         owners: symbols!(b"io/jsonwebtoken/Jwts"),
         methods: &[Rule::new(symbols!(b"builder"), QUIET).returning(JWT_BUILDER)],
         constants: &[],
@@ -312,6 +329,12 @@ const CLASSES: &[Class] = &[
             Rule::new(symbols!(b"<init>"), QUIET),
             Rule::new(symbols!(b"getSession"), QUIET).returning(JSCH_SESSION),
         ],
+        constants: &[],
+    },
+    // JSch 0.2.21. Logger hooks only control and receive log messages.
+    Class {
+        owners: symbols!(b"com/jcraft/jsch/Logger"),
+        methods: &[Rule::new(symbols!(b"isEnabled", b"log"), QUIET)],
         constants: &[],
     },
 ];

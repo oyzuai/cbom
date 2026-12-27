@@ -3981,7 +3981,11 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let named = |name: &str| {
             let name = name.replace('.', "/");
-            if libraries::is_accounted(&name) || library_of(&name).is_some() {
+            let family = library_of(&name);
+            if family == Some(BOUNCY_CASTLE) && libraries::is_bouncy_support(&name) {
+                return Named::Other;
+            }
+            if libraries::is_accounted(&name) || family.is_some() {
                 return Named::Library;
             }
             let mut groups = CRYPTOGRAPHY.iter();

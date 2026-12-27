@@ -5428,7 +5428,10 @@
       "unread": [
         "is a cryptography library",
         "an algorithm is chosen when it runs",
-        "looks up a method by a name that is chosen when it runs"
+        "looks up a method by a name that is chosen when it runs",
+        "uses org.bouncycastle.crypto.CryptoServicesRegistrar",
+        "uses org.bouncycastle.crypto.digests.GeneralDigest",
+        "uses org.bouncycastle.crypto.params.KeyParameter"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -5975,7 +5978,9 @@
       },
       "unread": [
         "an algorithm is chosen when it runs",
-        "connects to an address that is only known when it runs"
+        "connects to an address that is only known when it runs",
+        "uses org.bouncycastle.jsse.BCSSLParameters",
+        "uses org.bouncycastle.jsse.BCSSLSocket"
       ]
     },
     {

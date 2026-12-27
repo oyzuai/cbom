@@ -3054,6 +3054,11 @@ fn qualified_java_and_kotlin_library_types_are_reported() {
     }
     let ordinary = java_source("class A { void f() { example.vendor.Tool.run(); } }");
     assert_eq!(state(&ordinary), "covered", "{ordinary}");
+    let logging = java_source(
+        "class A { void f(com.jcraft.jsch.Logger logger) { logger.log(0, \"message\"); } }",
+    );
+    assert_eq!(state(&logging), "covered", "{logging}");
+    assert!(used(&logging).is_empty(), "{logging}");
 }
 
 #[test]
