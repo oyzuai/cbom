@@ -1,11 +1,13 @@
 """One text request and one checked JSON answer, using short-lived OIDC credentials."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException
 import json
 import os
-from time import monotonic, sleep
-from urllib.error import HTTPError
+import signal
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -14,6 +16,10 @@ from guard import NoRedirect
 
 MAX_OUTPUT = 16_000
 ATTEMPTS = 2
+ATTEMPT_SECONDS = 270
+OIDC_SECONDS = 20
+AUTH_SECONDS = 15
+RETRY_DELAY_SECONDS = 2
 MAX_FINDINGS = 100
 KINDS = ("prompt", "build", "code", "dependency", "data")
 SEVERITIES = ("critical", "high", "medium", "low")
@@ -31,6 +37,7 @@ SCHEMA = {
     }}},
 }
 TEMPORARY = "service unavailable"
+TIMED_OUT = "request timed out"
 WRONG_FORM = "no valid answer"
 REFUSED = "refused the review"
 CONFIG = "not configured"
@@ -81,6 +88,28 @@ class Answer:
     reason: str | None = None
 
 
+class TimeLimit(Exception):
+    pass
+
+
+@contextmanager
+def time_limit(seconds):
+    if not hasattr(signal, "setitimer"):
+        yield
+        return
+
+    def expired(*_):
+        raise TimeLimit
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def json_request(url, data=None, *, token=None, headers=None, timeout=20):
     headers = {"Accept": "application/json"} | (headers or {})
     if data is not None:
@@ -89,20 +118,24 @@ def json_request(url, data=None, *, token=None, headers=None, timeout=20):
         headers["Authorization"] = "Bearer " + token
     request = Request(url, data=None if data is None else json.dumps(data).encode(), headers=headers)
     try:
-        response = build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout)
-    except HTTPError as error:
-        response = error
+        with time_limit(timeout):
+            try:
+                response = build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=timeout)
+            except HTTPError as error:
+                response = error
+            with response:
+                raw = response.read(1_000_001)
+                try:
+                    value = json.loads(raw) if len(raw) <= 1_000_000 else {}
+                except (ValueError, RecursionError):
+                    value = {}
+                return response.code, value if isinstance(value, dict) else {}
+    except (TimeLimit, TimeoutError):
+        return 408, {}
+    except URLError as error:
+        return (408 if isinstance(error.reason, TimeoutError) else 0), {}
     except (OSError, HTTPException):
         return 0, {}
-    with response:
-        try:
-            raw = response.read(1_000_001)
-            value = json.loads(raw) if len(raw) <= 1_000_000 else {}
-        except (OSError, HTTPException):
-            return 0, {}
-        except (ValueError, RecursionError):
-            value = {}
-        return response.code, value if isinstance(value, dict) else {}
 
 
 def github_identity(audience):
@@ -111,7 +144,7 @@ def github_identity(audience):
     if urlsplit(url).scheme != "https" or not token:
         return None
     joiner = "&" if "?" in url else "?"
-    code, data = json_request(url + joiner + urlencode({"audience": audience}), token=token)
+    code, data = json_request(url + joiner + urlencode({"audience": audience}), token=token, timeout=OIDC_SECONDS)
     return data.get("value") if code == 200 else None
 
 
@@ -141,7 +174,9 @@ def baseline_error(provider, status, data):
             return MONTHLY
     if status in (401, 403):
         return AUTH
-    if status in (0, 408, 429) or 500 <= status < 600:
+    if status in (408, 504):
+        return TIMED_OUT
+    if status in (0, 429) or 500 <= status < 600:
         return TEMPORARY
     return REJECTED
 
@@ -224,24 +259,20 @@ def answer(provider, data):
     return check_findings(json.loads(texts[0])), None
 
 
-def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_delay=2):
-    deadline = monotonic() + 600
+def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_delay=RETRY_DELAY_SECONDS):
     reasons = []
     for provider in options:
         token = None
         reason = CONFIG
         if configured(provider, env):
-            token = access_token(provider, env, oidc, 15)
+            token = access_token(provider, env, oidc, AUTH_SECONDS)
             reason = AUTH
         if token:
             body = request_body(provider, instructions, text)
             headers = {"anthropic-version": "2026-10-21"} if provider.name == "Claude" else {}
             for attempt in range(ATTEMPTS):
-                timeout = min(120, deadline - monotonic())
-                if timeout <= 0:
-                    reason = TEMPORARY
-                    break
-                status, result = json_request(provider.endpoint, body, token=token, headers=headers, timeout=timeout)
+                status, result = json_request(provider.endpoint, body, token=token, headers=headers,
+                                              timeout=ATTEMPT_SECONDS)
                 try:
                     if status == 200:
                         usage = result.get("usage")

@@ -153,7 +153,7 @@ class Providers(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
         ask_job = workflow.split("\n  ask:\n")[1].split("\n  private:\n")[0]
         job, checkout, download, ask, upload = map(int, re.findall(r"timeout-minutes: (\d+)", ask_job))
-        per_provider = (2 * providers.AUTH_SECONDS + providers.ATTEMPTS * providers.ATTEMPT_SECONDS
+        per_provider = (providers.OIDC_SECONDS + providers.AUTH_SECONDS + providers.ATTEMPTS * providers.ATTEMPT_SECONDS
                         + (providers.ATTEMPTS - 1) * providers.RETRY_DELAY_SECONDS)
         self.assertLessEqual(review.PREPARE_SECONDS + len(providers.PROVIDERS) * per_provider
                              + review.DELIVERY_SECONDS, ask * 60)
@@ -181,16 +181,19 @@ class Providers(unittest.TestCase):
 
 
 class Pipeline(unittest.TestCase):
-
     def test_reserved_reviews_finish_and_manual_tries_use_quota(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
+        self.assertIn("\n  cancel-in-progress: false\n", workflow.split("\njobs:\n")[0])
         now = datetime.now(timezone.utc)
         slot = {"pull": 7, "head": HEAD, "created": now, "providers": ["Claude"], "run_status": "completed"}
         api = Mock()
         api.pages.return_value = []
-        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90"}
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90",
+                                                                                 "GITHUB_REPOSITORY_ID": "1"}
         cases = [
             ("workflow_run", [slot | {"run_status": "in_progress"}], {"duplicate": "true"}),
             ("workflow_run", [slot], {"reason": "an earlier try did not finish"}),
+            ("workflow_dispatch", [slot | {"run_status": "in_progress"}], {"duplicate": "true"}),
             ("workflow_dispatch", [slot], {"send": "true"}),
             ("workflow_dispatch", [slot] * 3, {"reason": "daily review limit reached"}),
         ]
@@ -238,6 +241,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(len(list(review.old_slots(api, now))), 1)
         api.get.assert_called_once_with("actions/runs/12")
         api.artifact_json.assert_called_once_with(recent, "slot.json")
+
     def payload(self, files=FILES, limit=300_000):
         changes = guard.Changes(files, [{"sha": HEAD, "commit": {"message": "A change"}}],
                                 {"old.rs": "100644"}, {"new.rs": "100644", "old.rs": "100644"}, [])
@@ -332,7 +336,8 @@ class Pipeline(unittest.TestCase):
 
     def test_slot_records_the_budget_for_the_sent_input(self):
         instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
-        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90"}
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90",
+                                                                                 "GITHUB_REPOSITORY_ID": "1"}
         api = Mock()
         api.pages.return_value = []
         api.get.side_effect = [{"tree": [], "truncated": False}, PULL]

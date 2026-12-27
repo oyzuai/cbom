@@ -14,12 +14,16 @@ from time import sleep
 
 from guard import Problem, checked_sha, escaped, find_pull, get_changes, patch_lines
 from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
+from review_providers import time_limit
 from review_transport import GitHub, recipient, seal, unseal
 
 
 MAX_INPUT = 300_000
 MONTHLY_BUDGET = 25_000_000  # Microdollars, separately for each provider.
-LEASE = timedelta(minutes=15)
+PREPARE_SECONDS = 120
+DELIVERY_SECONDS = 25
+REPORT_WAIT_SECONDS = 1500
+EARLIER_TRY = "an earlier try did not finish"
 SLOT = "cbom-ai-review-slot"
 WORKFLOW = ".github/workflows/ai-review.yml"
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -85,6 +89,8 @@ def resolve(api):
             return None
     else:
         run = event["workflow_run"]
+        if run.get("event") != "pull_request":
+            return None
         head = checked_sha(run["head_sha"])
         repo = int(run["head_repository"]["id"])
         if repo == int(os.environ["GITHUB_REPOSITORY_ID"]):
@@ -235,20 +241,23 @@ def slot_reservation(slot, provider):
     return cost if type(cost) is int and 0 < cost <= maximum else maximum
 
 
-def admission_reason(slots, pr, head, now):
-    if any(slot["head"] == head for slot in slots):
+def month_start(now):
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def admission_reason(slots, pr, head, now, *, retry=False):
+    if not retry and any(slot["head"] == head for slot in slots):
         return "head already reserved"
-    day = [slot for slot in slots if slot["created"] >= now - timedelta(days=1) - LEASE]
+    day = [slot for slot in slots if slot["created"] >= now - timedelta(days=1)]
     if len(day) >= 30 or sum(slot["pull"] == pr for slot in day) >= 3:
         return "daily review limit reached"
     return None
 
 
-def limit_slots(slots, pr, head, now, requested):
-    if reason := admission_reason(slots, pr, head, now):
+def limit_slots(slots, pr, head, now, requested, *, retry=False):
+    if reason := admission_reason(slots, pr, head, now, retry=retry):
         return [], reason
-    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    month_slots = [slot for slot in slots if slot["created"] + LEASE >= month]
+    month_slots = [slot for slot in slots if slot["created"] >= month_start(now)]
     available = []
     for provider in PROVIDERS:
         if provider.name not in requested:
@@ -259,18 +268,35 @@ def limit_slots(slots, pr, head, now, requested):
     return (available, None) if available else ([], "monthly limit reached")
 
 
-def old_slots(api):
+def old_slots(api, now=None):
     """Only admission artifacts made by this workflow running on main can reserve quota."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = min(month_start(now), now - timedelta(days=1))
+    repo = int(os.environ["GITHUB_REPOSITORY_ID"])
     for page in api.pages("actions/artifacts", name=SLOT):
         for item in page["artifacts"]:
-            if item["name"] != SLOT or item["expired"]:
+            origin = item.get("workflow_run")
+            if (item["name"] != SLOT or item["expired"] or not isinstance(origin, dict)
+                    or origin.get("head_repository_id") != repo or origin.get("head_branch") != "main"
+                    or type(origin.get("id")) is not int or not isinstance(item.get("created_at"), str)):
                 continue
-            run = api.get(f"actions/runs/{int(item['workflow_run']['id'])}")
+            try:
+                created = moment(item["created_at"])
+            except ValueError:
+                continue
+            if created.tzinfo is None or created < cutoff:
+                continue
+            run = api.get(f"actions/runs/{origin['id']}")
             if (run["path"].split("@", 1)[0] != WORKFLOW or run["head_branch"] != "main"
                     or run["event"] not in ("workflow_run", "workflow_dispatch")
-                    or run["head_repository"]["id"] != int(os.environ["GITHUB_REPOSITORY_ID"])):
+                    or run["head_repository"]["id"] != repo):
                 continue
-            yield api.artifact_json(item, "slot.json") | {"created": moment(item["created_at"])}
+            yield api.artifact_json(item, "slot.json") | {"created": created, "run_status": run.get("status")}
+
+
+def ai_statuses(api, head):
+    for page in api.pages(f"commits/{head}/statuses"):
+        yield from (status for status in page if status["context"] == "AI review")
 
 
 def output(**values):
@@ -293,6 +319,21 @@ def prepare(api, folder):
         return
     target = identity(pull)
     output(external="true", head=target["head"], pull=target["pull"])
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    slots = list(old_slots(api))
+    matching = [slot for slot in slots if slot["head"] == target["head"]]
+    if any(slot["run_status"] != "completed" for slot in matching):
+        output(duplicate="true")
+        return
+    if not manual:
+        statuses = list(ai_statuses(api, target["head"]))
+        if matching and not statuses:
+            output(reason=EARLIER_TRY)
+            return
+        if matching or any(status["description"] and not status["description"].startswith("Not reviewed: ")
+                           for status in statuses):
+            output(duplicate="true")
+            return
     selected = [provider.name for provider in PROVIDERS if configured(provider, os.environ)]
     if not selected:
         output(reason="not set up yet")
@@ -300,18 +341,8 @@ def prepare(api, folder):
     if int(os.environ["GITHUB_RETENTION_DAYS"]) < 45:
         output(reason="review reservations need at least 45 days of retention")
         return
-    slots = list(old_slots(api))
-    # A completed review stays attached to a commit after the reservation artifact expires.
-    for page in api.pages(f"commits/{target['head']}/statuses"):
-        if any(status["context"] == "AI review" and status["description"]
-               and not status["description"].startswith("Not reviewed: ") for status in page):
-            output(duplicate="true")
-            return
     now = datetime.now(timezone.utc)
-    reason = admission_reason(slots, target["pull"], target["head"], now)
-    if reason == "head already reserved":
-        output(duplicate="true")
-        return
+    reason = admission_reason(slots, target["pull"], target["head"], now, retry=manual)
     if reason:
         output(reason=reason)
         return
@@ -328,7 +359,7 @@ def prepare(api, folder):
     estimate = reservations(json_text(payload), review_instructions())
     requested = {name: estimate[name] for name in selected}
     now = datetime.now(timezone.utc)
-    allowed, reason = limit_slots(slots, target["pull"], target["head"], now, requested)
+    allowed, reason = limit_slots(slots, target["pull"], target["head"], now, requested, retry=manual)
     if reason:
         output(reason=reason)
         return
@@ -348,7 +379,7 @@ def matched_target(api):
     return target
 
 
-def ask_model(api, folder):
+def prepare_model(api, folder):
     run_id = os.environ["GITHUB_RUN_ID"]
     target = matched_target(api)
     if target is None:
@@ -370,14 +401,24 @@ def ask_model(api, folder):
     estimate = reservations(text, instructions)
     if any(estimate[provider.name] > slot_reservation(slot, provider) for provider in options):
         raise Problem("The review input exceeds its reservation.")
+    return target, source, key, text, options, instructions
+
+
+def ask_model(api, folder):
+    with time_limit(PREPARE_SECONDS):
+        prepared = prepare_model(api, folder)
+    if prepared is None:
+        return
+    target, source, key, text, options, instructions = prepared
     answer = ask(options, instructions, text, os.environ, print)
-    details = []
-    if answer.findings is None:
-        public = not_reviewed(answer.reason)
-    else:
-        public, details = classify(source["payload"], answer.findings)
-    boxed = seal({"target": target, "findings": details}, key["certificate"]) if details else None
-    save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
+    with time_limit(DELIVERY_SECONDS):
+        details = []
+        if answer.findings is None:
+            public = not_reviewed(answer.reason)
+        else:
+            public, details = classify(source["payload"], answer.findings)
+        boxed = seal({"target": target, "findings": details}, key["certificate"]) if details else None
+        save(folder / "report.json", {"target": target, "public": public, "sealed": boxed})
 
 
 def sarif(findings, target):
@@ -406,7 +447,8 @@ def deliver_private(api, folder):
         return
     private, certificate = recipient()
     save(folder / "recipient.json", {"target": target, "certificate": certificate.decode("ascii")})
-    boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json", wait=790)
+    boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json",
+                             wait=REPORT_WAIT_SECONDS)
     if boxed is None or boxed["target"] != target:
         raise Problem("The private review did not finish.")
     if not boxed["sealed"]:
@@ -458,15 +500,21 @@ def show(summary, result):
             summary.write(f"\n- <code>{escaped(item['file'])}</code> ({plain(item['reason'])})")
 
 
-def publish(api, folder):
-    target = matched_target(api)
-    if target is None:
-        return
-    reason = os.environ.get("READ_REASON", "") or "review did not finish"
+def status_target(api, reserved):
+    try:
+        return matched_target(api)
+    except Problem:
+        if not reserved:
+            raise
+        return None
+
+
+def status_report(api, target, reason):
     result = not_reviewed(reason)
     summary = StringIO()
     try:
-        boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json")
+        boxed = (api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json")
+                 if target is not None else None)
         if boxed is not None and boxed["target"] == target:
             result = boxed["public"]
             if boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success":
@@ -477,9 +525,26 @@ def publish(api, folder):
         result = not_reviewed("the review result could not be read")
         summary = StringIO()
         show(summary, result)
-    if matched_target(api) != target:
+    return result, summary
+
+
+def publish(api, folder):
+    reserved = os.environ.get("RESERVED") == "true"
+    target = status_target(api, reserved)
+    if target is None and not reserved:
         return
-    api.post(f"statuses/{target['head']}", {
+    reason = os.environ.get("READ_REASON", "") or "review did not finish"
+    result, summary = status_report(api, target, reason)
+    head = target["head"] if target is not None else checked_sha(os.environ["EXPECTED_HEAD"])
+    if reason == EARLIER_TRY:
+        if (any(slot["head"] == head and slot["run_status"] != "completed" for slot in old_slots(api))
+                or any(ai_statuses(api, head))):
+            return
+    if target is None or status_target(api, reserved) != target:
+        if not reserved:
+            return
+        result, summary = status_report(api, None, "pull request changed")
+    api.post(f"statuses/{head}", {
         "state": result["state"], "context": "AI review", "description": result["description"],
         "target_url": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
                       f"{int(os.environ['GITHUB_RUN_ID'])}",

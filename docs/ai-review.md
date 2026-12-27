@@ -1,8 +1,9 @@
 # AI review of pull requests from outside
 
-AI review starts after Contribution for a branch in another repository. A maintainer
-can also dispatch **Fork AI review** on `main` with an open pull request number.
-The status belongs to the exact head commit. A model's opinion never counts as approval.
+AI review starts after Contribution runs for a pull request event from a fork.
+A maintainer can also dispatch **Fork AI review** on `main` with an open pull
+request number. A later run leaves a started review running. The status belongs
+to the exact head commit. A model's opinion never counts as approval.
 
 ![The read, ask, private delivery and status jobs and their inputs](ai-review.svg)
 
@@ -14,8 +15,10 @@ make the review partial. No job checks out the pull request.
 **Ask** sends that value with the instructions from `main`. The model gets one
 user message and has no tools or prior conversation. Claude Opus 5.6 is first.
 GPT-6.2 Sol is the fallback when Claude cannot return a valid answer. Each
-request allows up to 16,000 output tokens, including reasoning. The job allows
-at most ten minutes for the review step and prints token counts.
+request allows up to 16,000 output tokens, including reasoning, and can run for
+270 seconds. On a timeout the review moves to the next provider. The Ask job
+allows 26 minutes for preparation, attempts at both providers and delivery of
+the report artifact. It prints token counts.
 
 **Private delivery** sends the model's sentences to Code Scanning on `main`.
 The job holds a one-use decryption key in memory. The run's artifacts can
@@ -31,11 +34,16 @@ When provenance is uncertain, the status points the maintainer to the private
 review without giving finding details. If delivery fails, the status says the
 details could not be delivered. It is pending unless a high or critical finding
 made it fail. Findings outside the supplied diff are dropped and counted. A
-changed head needs its own review.
+changed head needs its own review. If a prior reservation holder has stopped
+and left no AI review status, the status says `Not reviewed: an earlier try
+did not finish` and stays pending.
 
-The admission job reserves one review per head, up to three per pull request
-and thirty across the repository in a day. Each provider has its own monthly
-limit. The job uses the bytes in the input, instructions, and request framing
+The admission job reserves at most one automatic review per head. A maintainer
+can start another attempt after the earlier run ends. Each attempt counts
+toward three per pull request and thirty across the repository in a rolling day.
+Each provider has its own monthly limit. The admission job reads this
+repository's `main` reservations for the current UTC month or the past day.
+It uses the bytes in the input, instructions, and request framing
 as the upper bound for input tokens. It reserves that bound and the full
 output allowance for each possible attempt. Keep the reservation history for
 at least 45 days and let it expire on schedule. The reservation counts even if
