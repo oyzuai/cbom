@@ -6,6 +6,7 @@ use oyzu_cbom::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 fn finding(name: &str, primitive: &str, family: Option<&str>, parameter: Option<&str>) -> Value {
     let mut out = json!({
@@ -126,6 +127,12 @@ fn elliptic_curves_of_every_size_have_quantum_level_zero() {
         Some(0),
         Some("1.3.101.111"),
     );
+    check(
+        finding("EC-secp256k1", "other", None, Some("secp256k1")),
+        Some(128),
+        Some(0),
+        Some("1.3.132.0.10"),
+    );
     check(finding("EC", "other", None, None), None, Some(0), None);
     check(
         finding("SM2", "other", Some("SM2"), None),
@@ -209,7 +216,10 @@ fn output_stays_deterministic_and_keeps_its_existing_bytes() {
         .unwrap()
         .remove("serialNumber")
         .unwrap();
-    let digest = format!("{:x}", Sha256::digest(bill.to_string().as_bytes()));
+    let mut digest = String::new();
+    for byte in Sha256::digest(bill.to_string().as_bytes()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
     let expected = format!(
         "urn:uuid:{}-{}-8{}-a{}-{}",
         &digest[..8],
