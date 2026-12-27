@@ -189,3 +189,112 @@ fn a_known_call_can_name_a_library_without_guessing_a_version() {
         serde_json::json!(["crypto:algorithm:sha-256"])
     );
 }
+
+fn usage(component: &Value) -> Option<&str> {
+    component["properties"]
+        .as_array()?
+        .iter()
+        .find(|property| property["name"] == "oyzu-cbom:usage")?["value"]
+        .as_str()
+}
+
+#[test]
+fn python_imports_count_with_and_without_algorithm_calls() {
+    let requirements = &b"cryptography==44.0.0\nPyJWT==2.10.1\npynacl==1.5.0\n"[..];
+    for dir in ["", "deploy/"] {
+        let manifest = format!("{dir}requirements.txt");
+        let output = report(
+            &[
+                (manifest.as_str(), requirements),
+                (
+                    "app/main.py",
+                    b"import jwt\nimport nacl.utils\nfrom cryptography import x509\n",
+                ),
+            ],
+            true,
+        );
+        assert!(
+            libraries(&output).all(|library| usage(library).is_none()),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn npm_imports_resolve_with_the_full_package_name() {
+    let output = report(
+        &[
+            (
+                "package.json",
+                br#"{"dependencies":{"hash.js":"1.1.7","node-forge":"1.3.1"}}"#,
+            ),
+            (
+                "node_modules/hash.js/package.json",
+                br#"{"name":"hash.js","version":"1.1.7"}"#,
+            ),
+            (
+                "node_modules/hash.js/lib/index.js",
+                b"require('node:crypto').createHash('sha256')",
+            ),
+            (
+                "main.js",
+                b"import 'node-forge'; require('hash.js').sha256().update('abc').digest('hex');",
+            ),
+        ],
+        true,
+    );
+    assert!(
+        libraries(&output).all(|library| usage(library).is_none()),
+        "{output}"
+    );
+    assert!(
+        libraries(&output).any(|library| library["purl"] == "pkg:npm/hash.js@1.1.7"),
+        "{output}"
+    );
+}
+
+#[test]
+fn java_calls_keep_their_qualified_library_types() {
+    let output = report(&[
+        ("pom.xml", b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency><dependency><groupId>io.jsonwebtoken</groupId><artifactId>jjwt-api</artifactId><version>0.12.6</version></dependency></dependencies></project>"),
+        ("src/A.java", b"import org.bouncycastle.crypto.digests.MD5Digest; class A { void f(){ new MD5Digest(); io.jsonwebtoken.Jwts.SIG.HS256.key(); } }"),
+    ], true);
+    for name in ["bcprov-jdk18on", "jjwt-api"] {
+        let component = libraries(&output).find(|one| one["name"] == name).unwrap();
+        assert!(usage(component).is_none(), "{output}");
+        assert!(
+            dependency(&output, &component["bom-ref"])["provides"].is_array(),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn rust_generic_arguments_are_uses_of_their_crates() {
+    let output = report(&[
+        ("Cargo.toml", b"[package]\nname = 'sample'\nversion = '0.1.0'\n[dependencies]\nsha2 = '0.10'\nhmac = '0.12'\n"),
+        ("src/main.rs", b"fn main() { hmac::Hmac::<sha2::Sha256>::new_from_slice(b\"sample\"); }"),
+    ], true);
+    assert!(
+        libraries(&output).all(|library| library["name"] != "sha2" || usage(library).is_none()),
+        "{output}"
+    );
+}
+
+#[test]
+fn declaration_usage_requires_a_completed_source_reader() {
+    let manifest = (
+        "package.json",
+        &br#"{"dependencies":{"crypto-js":"4.2.0"}}"#[..],
+    );
+    let output = report(&[manifest], true);
+    assert!(
+        libraries(&output).all(|library| usage(library).is_none()),
+        "{output}"
+    );
+    let output = report(&[manifest, ("app.js", b"export const answer = 1;")], true);
+    assert!(
+        libraries(&output).any(|library| usage(library) == Some("declared-no-use-seen")),
+        "{output}"
+    );
+}
