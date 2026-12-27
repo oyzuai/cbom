@@ -23,6 +23,7 @@ mod java;
 mod knowledge;
 mod marks;
 mod material;
+pub(crate) use material::base64;
 mod native;
 mod node;
 mod plist;

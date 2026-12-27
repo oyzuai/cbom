@@ -6,6 +6,40 @@ use super::{
 };
 use std::io;
 
+/// Where a tree has something that nobody understood. Each piece of it has room behind its
+/// last entry, in which entries can be left that were deleted.
+#[derive(Default)]
+pub struct Rest {
+    places: Runs,
+    is_cut: bool,
+}
+
+impl Rest {
+    const MOST: usize = 1 << 16;
+    pub const MEMORY: u64 = Runs::MEMORY >> 4;
+
+    pub fn add(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        if super::is_empty(bytes) {
+            return Ok(());
+        }
+        self.is_cut |= self.places.count() >= Self::MOST;
+        match self.is_cut {
+            true => Ok(()),
+            false => self.places.add(Some(at), bytes.len() as u64),
+        }
+    }
+
+    pub fn show(self, disk: &dyn Disk, name: &str, out: &mut dyn Out) {
+        let size = self.places.size();
+        if size > 0 {
+            out.file(name, &mut Pieces::new(disk, self.places, size));
+        }
+        if self.is_cut {
+            out.missed(name, "is in more pieces than are kept");
+        }
+    }
+}
+
 /// Which parts of the file something in it points to, in sectors.
 pub struct Used {
     sectors: Vec<u64>,
@@ -36,6 +70,32 @@ impl Used {
             at += count;
         }
         Ok(())
+    }
+
+    /// Whether this one wasn't marked before.
+    pub fn mark_one(&mut self, number: u64) -> bool {
+        let is_new = number < self.size.div_ceil(self.sector) && !self.is_marked(number);
+        if is_new {
+            self.sectors[(number / 64) as usize] |= 1 << (number % 64);
+        }
+        is_new
+    }
+
+    pub fn is_marked(&self, number: u64) -> bool {
+        let word = self.sectors.get((number / 64) as usize);
+        word.is_some_and(|word| word >> (number % 64) & 1 == 1)
+    }
+
+    /// Whether these bits say the same, of which the highest in a byte comes first. There
+    /// can be more of them, which are zeros.
+    pub fn is_map(&self, bits: &[u8], meter: &Meter) -> io::Result<bool> {
+        meter.pay(8 * self.sectors.len() + bits.len())?;
+        let marked = self.sectors.iter().flat_map(|word| word.to_le_bytes());
+        let mut bits = bits.iter().map(|byte| byte.reverse_bits());
+        let is_same = marked
+            .into_iter()
+            .all(|byte| byte == bits.next().unwrap_or(0));
+        Ok(is_same && bits.all(|byte| byte == 0))
     }
 
     /// The first sector from here on that is marked, or that isn't.

@@ -1674,8 +1674,6 @@ the lists under the table say what is known to go wrong.
          \x20 function come from another file or a macro (#83).\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
          \x20 told (#95). For other programs the answer always says that they were read in part.\n\
-         - What a gzip file has in its header besides the file, such as a comment, isn't told\n\
-         \x20 (#89).\n\
          - Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets\n\
          \x20 and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,\n\
          \x20 #114). So can the times, numbers and marks that a file system keeps of each file\n\
@@ -1752,12 +1750,16 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 files, packages, cabinets and vhdx disks are not checked, so a\n\
-         \x20 change there isn't noticed. What is in them is read as it is.\n\
+         - The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx\n\
+         \x20 disks are not checked, so a change there isn't noticed. What is in them is read\n\
+         \x20 as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
-         - What was deleted from a file system, and the extended attributes that a tar\n\
-         \x20 has of its files, are not looked at.\n\
+         - What was deleted from a file system, such as in blocks that no file has, is not\n\
+         \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
+         \x20 blocks are free. What stands behind the end of a file in its last block is\n\
+         \x20 looked at in the file systems of macOS only.\n\
+         - The extended attributes that a tar has of its files are not looked at.\n\
          - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
@@ -1770,8 +1772,10 @@ the lists under the table say what is known to go wrong.
          - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
          \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
          \x20 are the sums of files that Linux keeps in their attributes.\n\
-         - Frames that LZ4 and Zstandard tell every reader to skip are skipped without\n\
-         \x20 saying so.\n\
+         - Times, sums, numbers and names that a file system, an image or a compressed file\n\
+         \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
+         \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
+         \x20 them, though, which is more together (#115).\n\
          - A name of a function, or a path that wasn't read, can have letters in the CycloneDX\n\
          \x20 document that nobody sees or that turn the direction of a text (#59, #112). On the\n\
          \x20 terminal and in SARIF they are written as numbers.\n\

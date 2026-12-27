@@ -1,0 +1,5 @@
+# Made for the tests, and used nowhere else.
+25a6e63f7f9001c5a98166e731cf184e3d8400f1:tests/corpus/src/settings/kubernetes/all.yaml:kubernetes-secret-yaml:68
+25a6e63f7f9001c5a98166e731cf184e3d8400f1:tests/corpus/src/settings/kubernetes/all.yaml:private-key:74
+25a6e63f7f9001c5a98166e731cf184e3d8400f1:tests/corpus/built/kubernetes.yaml:kubernetes-secret-yaml:68
+25a6e63f7f9001c5a98166e731cf184e3d8400f1:tests/corpus/built/kubernetes.yaml:private-key:74

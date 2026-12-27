@@ -143,3 +143,17 @@ pub fn is_cheap(name: &str, bytes: &[u8]) -> String {
     fs::remove_dir_all(folder).unwrap();
     said
 }
+
+/// The one in `corpus/cert.pem` is found at this place.
+pub fn has_certificate(name: &str, bytes: &[u8], place: &str) {
+    let answer = scan(name, bytes);
+    let mut found = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter();
+    let is_there = |one: &serde_json::Value| {
+        let text = one.to_string();
+        text.contains("rsa.example") && text.contains(place)
+    };
+    assert!(found.any(is_there), "{name} {place}: {answer}");
+}

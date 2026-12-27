@@ -1,0 +1,33 @@
+# What cargo-deny holds every dependency against, and every pull request with it.
+[graph]
+all-features = true
+
+[advisories]
+# Every known vulnerability fails, however bad it is. A library that nobody looks after
+# any more only does if we use it ourselves.
+version = 2
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+# Each allows any use as long as its text goes with the program. `release/notices.py` has
+# the same list for what is linked in.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "bzip2-1.0.6",
+  "CC0-1.0",
+  "MIT",
+  "MIT-0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
