@@ -2871,6 +2871,7 @@ impl<'a> Parser<'a, '_> {
             return Ok(None);
         };
         drop(paths);
+        self.budget.spend(8 * class.len()).ok_or(SPENT)?;
         let mut on = None;
         for part in class.split('.') {
             let part = self.number_of(part);
