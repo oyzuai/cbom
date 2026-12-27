@@ -1952,8 +1952,13 @@ fn chrome_p256_notes_group_a_bundle_and_qualify_an_unseen_issuer() {
 #[test]
 fn chrome_p256_accepts_an_empty_authority_key_identifier() {
     let artifact = include_bytes!("corpus/built/chrome-p256/empty-identifier.der");
-    let extension = [6, 3, 0x55, 0x1d, 35, 4, 2, 0x30, 0];
-    assert!(artifact.windows(extension.len()).any(|at| at == extension));
+    let oid = [6, 3, 0x55, 0x1d, 35];
+    let mut identifiers = artifact.windows(9).filter(|at| at.starts_with(&oid));
+    assert_eq!(
+        identifiers.next(),
+        Some(&[6, 3, 0x55, 0x1d, 35, 4, 2, 0x30, 0][..])
+    );
+    assert!(identifiers.next().is_none());
     let answer = scan("chrome-p256/empty-identifier.der", false);
     assert_eq!(answer["detectors"][0]["state"], "covered");
     let cert = findings(&answer)

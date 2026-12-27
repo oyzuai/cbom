@@ -41,6 +41,7 @@ extendedKeyUsage = emailProtection
 authorityKeyIdentifier = keyid:always
 [empty-identifier]
 basicConstraints = critical,CA:FALSE
+authorityKeyIdentifier = none
 [rsa-inventory]
 basicConstraints = critical,CA:FALSE
 2.5.29.35 = DER:30:03:80:7F:01
@@ -130,6 +131,7 @@ def empty_identifier(output, work, openssl):
     assert not extra
     _, extensions, extra = take(wrapper)
     assert not extra
+    assert bytes.fromhex("0603551d23") not in extensions
     aki = bytes.fromhex("30090603551d2304023000")
     extensions = item(0xa3, item(0x30, extensions + aki))
     tbs = item(0x30, fields[:len(fields) - len(tail)] + extensions)
