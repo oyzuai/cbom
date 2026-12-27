@@ -213,8 +213,9 @@ Android has is read too:
 - An app has the libraries it uses among its own classes, with nothing that says
   which these are. Well-known ones are told by their names, and others are taken for
   the app's own.
-- An app can say how its connections are secured (`network-security-config`). That
-  isn't understood yet, and is reported as not read.
+- Android's text network security configuration can name a SHA-256 pin of a TLS
+  public key. The settings reader reports the digest algorithm and TLS. A compiled
+  `network-security-config` resource still gives an unread reason.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
