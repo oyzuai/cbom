@@ -12,7 +12,9 @@ fn layer_answers_match_the_serial_walker() {
         let limits = Limits::default();
         let mut serial = Cryptography::new([]);
         let old = walk::artifact(&path, name, &mut [&mut serial], limits);
-        assert!(old["images"].as_array().is_some_and(|images| !images.is_empty()));
+        assert!(old["images"]
+            .as_array()
+            .is_some_and(|images| !images.is_empty()));
 
         let mut layers = Cryptography::new([]);
         let new = walk::artifact_layers(&path, name, &mut layers, limits);

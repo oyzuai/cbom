@@ -33,6 +33,9 @@ impl fmt::Display for Version {
 /// Each Node.js that is there, and where.
 pub(in crate::crypto) type Runtimes = BTreeMap<Version, String>;
 
+/// There are few in any artifact, and each is looked at again in the end.
+pub(in crate::crypto) const MOST: usize = 100;
+
 static OFFERS: LazyLock<Offers<Version>> = LazyLock::new(|| {
     static KNOWLEDGE: LazyLock<Value> =
         LazyLock::new(|| parsed(include_str!("../../../knowledge/node.json")));
@@ -59,8 +62,6 @@ fn version(program: &[u8]) -> Option<Version> {
 /// Whether a program is a Node.js, or has one in it, with OpenSSL built in. Where it
 /// takes the one of the system, that one decides what is offered.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
-    /// There are few in any artifact, and each is looked at again in the end.
-    const MOST: usize = 100;
     if into.nodes.len() >= MOST {
         return;
     }

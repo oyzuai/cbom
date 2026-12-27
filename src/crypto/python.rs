@@ -30,8 +30,7 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -41,8 +40,8 @@ struct Sym(u32);
 
 #[derive(Default)]
 struct Names {
-    numbers: HashMap<Rc<str>, Sym>,
-    texts: Vec<Rc<str>>,
+    numbers: HashMap<Arc<str>, Sym>,
+    texts: Vec<Arc<str>>,
     size: usize,
 }
 
@@ -52,7 +51,7 @@ impl Names {
             return *known;
         }
         let number = Sym(self.texts.len() as u32);
-        let text: Rc<str> = text.into();
+        let text: Arc<str> = text.into();
         self.size += text.len() + 64;
         self.texts.push(text.clone());
         self.numbers.insert(text, number);
@@ -81,6 +80,46 @@ pub(super) struct Later {
     compiled: Vec<(String, String, MadeFrom)>,
     /// Libraries for cryptography that a package needs, with who says so.
     needs: BTreeSet<(&'static str, String)>,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            names,
+            modules,
+            folders,
+            is_full,
+            loose,
+            sources,
+            compiled,
+            needs,
+        } = other;
+        if is_full || self.is_full {
+            return None;
+        }
+        let names = names
+            .texts
+            .iter()
+            .map(|name| self.names.of(name))
+            .collect::<Vec<_>>();
+        let symbol = |one: Sym| names[one.0 as usize];
+        if let Some(folders) = folders {
+            let ours = self
+                .folders
+                .get_or_insert_with(|| Folders::new(&mut self.names));
+            let locations = ours.absorb(folders, symbol);
+            self.modules.extend(modules.into_iter().map(|mut module| {
+                module.place = locations[module.place as usize];
+                module.remap(symbol);
+                module
+            }));
+        }
+        self.loose.extend(loose.into_iter().map(symbol));
+        self.sources.extend(sources);
+        self.compiled.extend(compiled);
+        self.needs.extend(needs);
+        Some(())
+    }
 }
 
 struct Source {

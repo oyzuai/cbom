@@ -169,6 +169,91 @@ pub(super) struct Later {
     lists: BTreeMap<Place, Option<commands::Command>>,
 }
 
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            program,
+            asks,
+            files,
+            origins,
+            last_call,
+            choices,
+            open,
+            mappings,
+            dexes,
+            left,
+            sources,
+            inherited,
+            present,
+            used,
+            commands,
+            lists,
+        } = other;
+        // Source and deferred Android reading use budgets and tables shared
+        // with the original walk.
+        if !sources.is_empty() || !dexes.is_empty() || left != 0 {
+            return None;
+        }
+        self.mappings.absorb(mappings)?;
+        let first_file = self.files.len();
+        let first_origin = u32::try_from(self.origins.len()).ok()?;
+        let names = self.program.absorb(program, first_origin)?;
+        let mut duplicate = 0;
+        for mut ask in asks {
+            ask.file += first_file;
+            for place in &mut ask.from {
+                *place = place.remap(&names);
+            }
+            self.asks.push(ask);
+        }
+        if !origins.is_empty() {
+            self.last_call = last_call;
+        }
+        self.files.extend(files);
+        self.origins.extend(origins);
+        for (archive, choices) in choices {
+            let known = self.choices.entry(archive).or_default();
+            if known.len() + choices.len() >= MAX_CHOICES {
+                return None;
+            }
+            known.extend(
+                choices.into_iter().map(|(algorithm, name, at)| {
+                    (algorithm, names[name as usize], at + first_origin)
+                }),
+            );
+        }
+        self.open.extend(open);
+        self.inherited.extend(
+            inherited
+                .into_iter()
+                .map(|(class, path)| (names[class as usize], path)),
+        );
+        self.present.extend(present);
+        for entry in used {
+            if self.used.contains(&entry) {
+                duplicate += entry.1.len() + 64 + size_of::<String>();
+            } else {
+                self.used.insert(entry);
+            }
+        }
+        self.commands
+            .extend(commands.into_iter().map(|mut command| {
+                command.remap(&names);
+                command
+            }));
+        for (place, mut command) in lists {
+            if let Some(command) = &mut command {
+                command.remap(&names);
+            }
+            self.lists
+                .entry(place.remap(&names))
+                .and_modify(|known| *known = None)
+                .or_insert(command);
+        }
+        Some(duplicate)
+    }
+}
+
 /// An Android file, until it is known which mapping is about it.
 struct Dex {
     path: String,

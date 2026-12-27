@@ -11,6 +11,7 @@
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
 //! Nothing of a private key is ever written but what kind it is.
 
+mod absorb;
 mod address;
 mod algorithms;
 mod android;

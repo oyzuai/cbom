@@ -54,6 +54,21 @@ impl Place {
             ..self
         }
     }
+
+    pub(super) fn remap(self, names: &[Name]) -> Self {
+        let Self {
+            class,
+            name,
+            kind,
+            part,
+        } = self;
+        Self {
+            class: names[class as usize],
+            name: names[name as usize],
+            kind: names[kind as usize],
+            part,
+        }
+    }
 }
 
 /// A text, and the number of where it is written.
@@ -138,6 +153,79 @@ pub(super) struct Texts {
 }
 
 impl Program {
+    pub(super) fn absorb(&mut self, other: Self, origins: u32) -> Option<Vec<Name>> {
+        let Self {
+            numbers: _,
+            names,
+            classes,
+            flows,
+            written,
+            open,
+            made_later,
+            joins,
+            kept,
+        } = other;
+        if self.kept.checked_add(kept)? > MAX_KEPT {
+            return None;
+        }
+        // Intern in the order the classes originally introduced their names.
+        let remapped: Vec<_> = names.iter().map(|name| self.number(name)).collect();
+        let name = |old: Name| remapped[old as usize];
+        let place = |old: Place| old.remap(&remapped);
+        let text = |(old, at): Written| (name(old), at + origins);
+        for (old, Class { above, declares }) in classes {
+            let class = self.classes.entry(name(old)).or_default();
+            class.above.extend(above.into_iter().map(name));
+            for ((method, kind), is_open) in declares {
+                *class
+                    .declares
+                    .entry((name(method), name(kind)))
+                    .or_default() |= is_open;
+            }
+        }
+        self.flows
+            .extend(flows.into_iter().map(|(from, to)| (place(from), place(to))));
+        self.written.extend(
+            written
+                .into_iter()
+                .map(|(to, value)| (place(to), text(value))),
+        );
+        self.open.extend(open.into_iter().map(place));
+        self.made_later.extend(
+            made_later
+                .into_iter()
+                .map(|(class, method)| (name(class), name(method))),
+        );
+        for (
+            _,
+            Join {
+                to,
+                mut pieces,
+                otherwise,
+            },
+        ) in joins
+        {
+            for piece in &mut pieces {
+                if let Piece::Any(texts, places) = piece {
+                    texts.iter_mut().for_each(|one| *one = text(*one));
+                    places.iter_mut().for_each(|one| *one = place(*one));
+                }
+            }
+            let to = place(to);
+            let otherwise = otherwise.into_iter().map(text).collect();
+            self.joins.insert(
+                to,
+                Join {
+                    to,
+                    pieces,
+                    otherwise,
+                },
+            );
+        }
+        self.kept += kept - names.iter().map(|name| 2 * name.len() + 64).sum::<usize>();
+        Some(remapped)
+    }
+
     pub(super) fn number(&mut self, name: &str) -> Name {
         if let Some(number) = self.numbers.get(name) {
             return *number;

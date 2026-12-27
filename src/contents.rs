@@ -22,6 +22,7 @@ const MAX_AROUND: usize = 32;
 pub struct Contents {
     known: HashMap<String, Content>,
     kept: usize,
+    peak: usize,
     /// How many files were found in others.
     pub inside: u64,
 }
@@ -36,6 +37,23 @@ pub struct Content {
 }
 
 impl Contents {
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            known,
+            kept,
+            peak,
+            inside,
+        } = other;
+        if self.kept + peak > MAX_KEPT || known.keys().any(|path| self.known.contains_key(path)) {
+            return None;
+        }
+        self.peak = self.peak.max(self.kept + peak);
+        self.kept += kept;
+        self.inside += inside;
+        self.known.extend(known);
+        Some(())
+    }
+
     /// What is known by this path, which is then free for what is read next.
     pub fn take(&mut self, path: &str) -> Option<Content> {
         let content = self.known.remove(path)?;
@@ -52,6 +70,7 @@ impl Contents {
     pub fn add(&mut self, path: &str, content: Content) {
         if self.kept + size(path) <= MAX_KEPT && !self.known.contains_key(path) {
             self.kept += size(path);
+            self.peak = self.peak.max(self.kept);
             self.known.insert(path.to_owned(), content);
         }
     }

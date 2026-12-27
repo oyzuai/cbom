@@ -34,6 +34,17 @@ struct Method {
 #[derive(Default)]
 pub(super) struct Mappings(BTreeMap<String, (String, String)>);
 
+impl Mappings {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self(mappings) = other;
+        if mappings.keys().any(|scope| self.0.contains_key(scope)) {
+            return None;
+        }
+        self.0.extend(mappings);
+        Some(())
+    }
+}
+
 /// Whether this is such a file, whatever it is called. Every line of one has the
 /// same form, and no other text does.
 pub(in crate::crypto) fn is_mapping(bytes: &[u8]) -> bool {

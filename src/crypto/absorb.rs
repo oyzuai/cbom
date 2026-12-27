@@ -1,0 +1,161 @@
+//! Put together detector states before running any artifact-wide analysis.
+
+use super::{
+    Cryptography, Finding, Places, Reasons, MAX_CERTIFICATES, MAX_KEPT, MAX_REASONS, MAX_SEEN,
+};
+use std::collections::BTreeMap;
+
+impl Cryptography {
+    pub(crate) fn for_layer(&self) -> Option<Self> {
+        (!self.is_source).then(|| Self {
+            packages: self.packages.clone(),
+            names_all: self.names_all,
+            ..Self::default()
+        })
+    }
+
+    /// The caller discards the attempt if the artifact would need its serial walk.
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            findings,
+            certificates,
+            keys,
+            packages,
+            java,
+            runtimes,
+            nodes,
+            native,
+            node,
+            python,
+            rust,
+            launchers,
+            needed,
+            texts,
+            assemblies,
+            read,
+            is_source,
+            names_all,
+            go,
+            dotnet,
+            shared,
+            unread,
+            notes,
+            kept,
+        } = other;
+        if is_source
+            || self.is_source
+            || self.names_all != names_all
+            || self.packages != packages
+            || self.kept.checked_add(kept)? > MAX_KEPT
+            || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
+            || self.unread.len() + unread.len() >= MAX_REASONS
+            || self.notes.len() + notes.len() >= MAX_REASONS
+            || self.runtimes.len() + runtimes.len() >= super::java::runtime::MOST
+            || self.nodes.len() + nodes.len() >= super::node::runtime::MOST
+        {
+            return None;
+        }
+        let mut duplicate = self.java.absorb(java)?;
+        duplicate += self.native.absorb(native);
+        self.node.absorb(node)?;
+        self.python.absorb(python)?;
+        self.rust.absorb(rust);
+        duplicate += self.go.absorb(go);
+        self.dotnet.absorb(dotnet)?;
+        self.shared.absorb(shared);
+        for (algorithm, found) in findings {
+            duplicate += self.findings.entry(algorithm).or_default().absorb(found)?;
+        }
+        for (key, (certificate, places)) in certificates {
+            let known = self
+                .certificates
+                .entry(key)
+                .or_insert_with(|| (certificate, Places::default()));
+            duplicate += known.1.absorb(places)?;
+        }
+        for (key, places) in keys {
+            duplicate += self.keys.entry(key).or_default().absorb(places)?;
+        }
+        first(&mut self.runtimes, runtimes);
+        first(&mut self.nodes, nodes);
+        for (key, place) in needed {
+            if self.needed.contains_key(&key) {
+                duplicate += key.0.len() + place.len() + size_of::<String>();
+            } else {
+                self.needed.insert(key, place);
+            }
+        }
+        self.launchers.extend(launchers);
+        for text in texts {
+            if self.texts.contains(&text) {
+                duplicate += text.len() + size_of::<String>();
+            } else {
+                self.texts.insert(text);
+            }
+        }
+        self.assemblies.extend(assemblies);
+        reasons(&mut self.unread, unread);
+        reasons(&mut self.notes, notes);
+        self.read += read;
+        self.kept += kept.checked_sub(duplicate)?;
+        Some(())
+    }
+}
+
+fn first<K: Ord, V>(into: &mut BTreeMap<K, V>, other: BTreeMap<K, V>) {
+    for (key, value) in other {
+        into.entry(key).or_insert(value);
+    }
+}
+
+fn reasons(into: &mut Reasons, other: Reasons) {
+    for (reason, (count, first)) in other {
+        into.entry(reason).or_insert((0, first)).0 += count;
+    }
+}
+
+impl Places {
+    fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self { all, checks } = other;
+        if self.all.len() + all.len() >= MAX_SEEN {
+            return None;
+        }
+        self.checks = self.checks.max(checks);
+        let mut duplicate = 0;
+        for (place, checks) in all {
+            if let Some(known) = self.all.get_mut(&place) {
+                duplicate += place.size();
+                *known = (*known).max(checks);
+            } else {
+                self.all.insert(place, checks);
+            }
+        }
+        Some(duplicate)
+    }
+}
+
+impl Finding {
+    fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            functions,
+            paddings,
+            groups,
+            set_groups,
+            suites,
+            versions,
+            protocols,
+            is_used_elsewhere,
+            places,
+        } = other;
+        let duplicate = self.places.absorb(places)?;
+        self.functions.extend(functions);
+        self.paddings.extend(paddings);
+        self.groups.extend(groups);
+        self.set_groups.extend(set_groups);
+        self.suites.extend(suites);
+        self.versions.extend(versions);
+        self.protocols.extend(protocols);
+        self.is_used_elsewhere |= is_used_elsewhere;
+        Some(duplicate)
+    }
+}

@@ -29,8 +29,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use table::{
     Ask, CONSTANTS, CRYPTO, CURVES, FAMILIES, LIBRARIES, NOBLE, PACKAGES, SAME, TLS, TOKEN_KEYS,
@@ -68,8 +67,56 @@ pub(super) struct Later {
     /// Maps whose script hasn't come yet, and how much they take.
     maps: HashMap<String, Vec<u8>>,
     size: usize,
+    peak: usize,
+    limited: bool,
     /// The paths of the maps that all scripts so far can have.
     expected: HashSet<u64>,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            open,
+            choices,
+            waiting,
+            maps,
+            size,
+            peak,
+            limited,
+            expected,
+        } = other;
+        if limited
+            || self.limited
+            || self.size + peak > MAX_MAPS
+            || !self.expected.is_disjoint(&expected)
+            || self
+                .maps
+                .keys()
+                .any(|path| expected.contains(&hash_of(path)))
+            || maps
+                .keys()
+                .any(|path| self.maps.contains_key(path) || self.expected.contains(&hash_of(path)))
+            || choices.iter().any(|(path, places)| {
+                self.choices
+                    .get(path)
+                    .is_some_and(|old| old.len() + places.len() >= MAX_CHOICES)
+            })
+        {
+            return None;
+        }
+        for (path, places) in choices {
+            self.choices.entry(path).or_default().extend(places);
+        }
+        for (path, places) in waiting {
+            self.waiting.entry(path).or_default().extend(places);
+        }
+        self.open.extend(open);
+        self.maps.extend(maps);
+        self.peak = self.peak.max(self.size + peak);
+        self.size += size;
+        self.expected.extend(expected);
+        Some(())
+    }
 }
 
 /// One find, with the places that its source map is asked for.
@@ -78,7 +125,7 @@ struct Waiting {
     place: Occurrence,
     at: map::Place,
     /// The names of the functions around it.
-    callers: Vec<(Rc<str>, map::Place)>,
+    callers: Vec<(Arc<str>, map::Place)>,
 }
 
 impl Waiting {
@@ -204,7 +251,10 @@ pub(super) fn map(into: &mut Cryptography, file: &File) {
     };
     if into.node.size + map.len() <= MAX_MAPS {
         into.node.size += map.len();
+        into.node.peak = into.node.peak.max(into.node.size);
         into.node.maps.insert(file.path.to_owned(), map);
+    } else {
+        into.node.limited = true;
     }
 }
 
@@ -235,7 +285,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
         }
         let names = one.callers.into_iter().map(|(name, place)| {
             let known = origin(&place).and_then(|origin| origin.name);
-            known.map_or(name, Rc::from)
+            known.map_or(name, Arc::from)
         });
         one.place.caller = named_well(names);
         one.found.report(into, one.place);
@@ -252,7 +302,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
 }
 
 /// The first name that says something. Short ones are made by tools.
-fn named_well(mut names: impl Iterator<Item = Rc<str>>) -> Option<String> {
+fn named_well(mut names: impl Iterator<Item = Arc<str>>) -> Option<String> {
     let name = names.find(|name| name.len() > 2);
     name.map(|name| name.to_string())
 }
@@ -668,7 +718,7 @@ fn code(
     };
     // Shortened before they are copied, and shared, since many finds can be in one
     // function.
-    let names: RefCell<HashMap<u32, Rc<str>>> = RefCell::default();
+    let names: RefCell<HashMap<u32, Arc<str>>> = RefCell::default();
     let name = |token: u32| {
         let mut names = names.borrow_mut();
         let name = names.entry(token).or_insert_with(|| {
@@ -720,7 +770,7 @@ fn code(
         let one = size_of::<Waiting>()
             + place.location.len()
             + place.symbol.len()
-            + callers.len() * size_of::<(Rc<str>, map::Place)>();
+            + callers.len() * size_of::<(Arc<str>, map::Place)>();
         let start = at(found.token).filter(|_| into.has_room(size + one));
         let Some(start) = start else {
             place.caller = named_well(callers.into_iter().map(&name));
@@ -1461,7 +1511,7 @@ impl Reader<'_> {
     }
 
     /// Something of a module that may be one for cryptography.
-    fn module(&mut self, module: &str, path: &[Rc<str>], asked: &mut Asked) {
+    fn module(&mut self, module: &str, path: &[Arc<str>], asked: &mut Asked) {
         let (module, part) = canonical(module);
         let mut path: Vec<&str> = part
             .as_deref()

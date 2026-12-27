@@ -142,6 +142,57 @@ pub(super) struct Module {
 }
 
 impl Module {
+    pub(super) fn remap(&mut self, symbol: impl Fn(Sym) -> Sym) {
+        for node in &mut self.nodes {
+            match node {
+                Node::Text(name)
+                | Node::Bytes(_, name)
+                | Node::Var(_, name)
+                | Node::Attr(_, name)
+                | Node::Import(_, name) => *name = symbol(*name),
+                Node::Int(_)
+                | Node::Bool(_)
+                | Node::Nothing
+                | Node::Open
+                | Node::Given
+                | Node::GetAttr(_, _)
+                | Node::Index(_, _)
+                | Node::Call(_)
+                | Node::Either(_, _)
+                | Node::List(_, _)
+                | Node::Dict(_, _)
+                | Node::Join(_, _)
+                | Node::Each(_)
+                | Node::Func(_)
+                | Node::Class(_)
+                | Node::Made(_)
+                | Node::OfType(_) => {}
+            }
+        }
+        for call in &mut self.calls {
+            for (pass, _) in &mut call.args {
+                if let Pass::Name(name) = pass {
+                    *name = symbol(*name);
+                }
+            }
+        }
+        for scope in &mut self.scopes {
+            scope.name = symbol(scope.name);
+            if let ScopeKind::Function { params, .. } = &mut scope.kind {
+                for (name, _) in params {
+                    *name = symbol(*name);
+                }
+            }
+        }
+        self.defs = std::mem::take(&mut self.defs)
+            .into_iter()
+            .map(|((scope, name), values)| ((scope, symbol(name)), values))
+            .collect();
+        for set in &mut self.sets {
+            set.name = set.name.map(&symbol);
+        }
+    }
+
     pub(super) fn part(&self, from: u32, count: u32) -> &[At] {
         let from = from as usize;
         &self.lists[from..from + count as usize]

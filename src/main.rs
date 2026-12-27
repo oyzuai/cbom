@@ -170,7 +170,11 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        let answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        let answer = if is_source {
+            walk::artifact(&path, &name, &mut [&mut detector], Limits::default())
+        } else {
+            walk::artifact_layers(&path, &name, &mut detector, Limits::default())
+        };
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));

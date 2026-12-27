@@ -40,6 +40,19 @@ pub(super) struct Command {
     pub at: Occurrence,
 }
 
+impl Command {
+    pub(super) fn remap(&mut self, names: &[program::Name]) {
+        self.from = self.from.map(|place| place.remap(names));
+        for part in self.words.iter_mut().flatten() {
+            if let Part::Any(_, places, _) = part {
+                for place in places {
+                    *place = place.remap(names);
+                }
+            }
+        }
+    }
+}
+
 /// How a call takes the program that it starts.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Takes {

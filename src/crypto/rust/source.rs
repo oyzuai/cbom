@@ -1078,6 +1078,21 @@ pub(in crate::crypto) struct Later {
     unknown: BTreeMap<String, String>,
 }
 
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) {
+        let Self {
+            manifests,
+            uses,
+            unknown,
+        } = other;
+        self.manifests.extend(manifests);
+        self.uses.extend(uses);
+        for (name, path) in unknown {
+            self.unknown.entry(name).or_insert(path);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Manifest {
     package: String,

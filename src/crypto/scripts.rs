@@ -241,6 +241,29 @@ pub(super) struct Later {
     strange: BTreeMap<(Language, String), (BTreeSet<String>, String)>,
 }
 
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) {
+        let Self {
+            constants,
+            waiting,
+            strange,
+        } = other;
+        for (name, (texts, open)) in constants {
+            let known = self.constants.entry(name).or_default();
+            known.0.extend(texts);
+            known.1 |= open;
+        }
+        self.waiting.extend(waiting);
+        for (name, (symbols, path)) in strange {
+            self.strange
+                .entry(name)
+                .or_insert_with(|| (BTreeSet::new(), path))
+                .0
+                .extend(symbols);
+        }
+    }
+}
+
 struct Waiting {
     language: Language,
     what: What,

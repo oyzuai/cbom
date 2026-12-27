@@ -84,6 +84,39 @@ fn is_known(path: &str) -> bool {
 }
 
 impl Links {
+    pub(crate) fn for_layer(&self) -> Self {
+        Self {
+            keys: self.keys.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            keys: _,
+            there,
+            links,
+            lost,
+            text,
+            archive,
+        } = other;
+        if self.there.len() + there.len() > MAX_PATHS || self.text + text > MAX_TEXT {
+            return None;
+        }
+        self.there.extend(there);
+        for (place, links) in links {
+            self.links.entry(place).or_default().extend(links);
+        }
+        for (archive, count) in lost {
+            *self.lost.entry(archive).or_default() += count;
+        }
+        self.text += text;
+        if archive.is_some() {
+            self.archive = archive;
+        }
+        Some(())
+    }
+
     fn top(&self, archive: &str) -> u64 {
         let around = archive.rsplit_once("!/").map_or("", |(around, _)| around);
         self.keys.hash_one(around)

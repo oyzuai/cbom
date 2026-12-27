@@ -195,6 +195,52 @@ pub(crate) fn is_blob(path: &str) -> bool {
 }
 
 impl Images {
+    pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            documents,
+            kept,
+            layers,
+            paths,
+            others,
+            whole,
+            parts,
+            twice,
+            blobs,
+            large,
+            parsed,
+            count,
+            unread,
+            images,
+        } = other;
+        if self.kept + kept > MAX_DOCUMENTS
+            || self.paths + paths >= MAX_PATHS
+            || self
+                .documents
+                .keys()
+                .any(|path| documents.contains_key(path))
+            || self.layers.keys().any(|path| layers.contains_key(path))
+            || self.whole.keys().any(|path| whole.contains_key(path))
+        {
+            return None;
+        }
+        self.kept += kept;
+        self.paths += paths;
+        self.parsed += parsed;
+        self.count += count;
+        self.twice.extend(parts.intersection(&self.parts).cloned());
+        self.documents.extend(documents);
+        self.layers.extend(layers);
+        self.others.extend(others);
+        self.whole.extend(whole);
+        self.parts.extend(parts);
+        self.twice.extend(twice);
+        self.blobs.extend(blobs);
+        self.large.extend(large);
+        self.unread.extend(unread);
+        self.images.extend(images);
+        Some(())
+    }
+
     /// A file or link of an archive.
     pub(crate) fn entry(&mut self, archive: &str, name: &str) {
         if !is_blob(archive) {

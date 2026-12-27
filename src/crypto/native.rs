@@ -68,6 +68,22 @@ pub(super) struct Later {
     has: BTreeSet<String>,
 }
 
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> usize {
+        let Self { needs, has } = other;
+        self.has.extend(has);
+        let mut duplicate = 0;
+        for (name, path) in needs {
+            if self.needs.contains_key(&name) {
+                duplicate += name.len() + path.len() + size_of::<String>();
+            } else {
+                self.needs.insert(name, path);
+            }
+        }
+        duplicate
+    }
+}
+
 pub(super) fn is_program(bytes: &[u8]) -> bool {
     [
         &b"\x7fELF"[..],

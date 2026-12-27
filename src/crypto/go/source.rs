@@ -129,6 +129,27 @@ pub(in crate::crypto) struct Later {
     unknown: BTreeMap<String, String>,
 }
 
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> usize {
+        let Self {
+            modules,
+            uses,
+            unknown,
+        } = other;
+        self.modules.extend(modules);
+        self.uses.extend(uses);
+        let mut duplicate = 0;
+        for (name, path) in unknown {
+            if self.unknown.contains_key(&name) {
+                duplicate += name.len() + path.len() + size_of::<String>();
+            } else {
+                self.unknown.insert(name, path);
+            }
+        }
+        duplicate
+    }
+}
+
 struct Pending {
     algorithm: Algorithm,
     function: Option<&'static str>,

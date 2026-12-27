@@ -9,6 +9,7 @@ use crate::{
     archive::{self, Entry},
     bundle,
     contents::{self, Content, Contents, Hashed},
+    crypto::Cryptography,
     image::{self, Images},
     links::{self, Links},
     packed, phar, shortened,
@@ -95,6 +96,21 @@ pub fn artifact(
     })
 }
 
+/// Read container layers with their own detector state and resolve the artifact once.
+pub fn artifact_layers(
+    path: &Path,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+) -> Value {
+    let read = |walk: &mut Walk| {
+        let root = path.canonicalize()?;
+        walk.top(path, name, &root)
+    };
+    run_mode(name, Readers::Layered(detector), limits, read)
+        .unwrap_or_else(|| artifact(path, name, &mut [detector], limits))
+}
+
 /// The same for an artifact in memory.
 pub fn bytes(
     bytes: &[u8],
@@ -117,11 +133,38 @@ fn run(
     limits: Limits,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Value {
+    run_mode(name, Readers::All(detectors), limits, read).expect("the serial walk has no retry")
+}
+
+enum Readers<'a, 'b> {
+    All(&'a mut [&'b mut dyn Detector]),
+    Layered(&'a mut Cryptography),
+}
+
+impl Readers<'_, '_> {
+    fn each(&mut self, mut read: impl FnMut(&mut dyn Detector)) {
+        match self {
+            Self::All(detectors) => detectors
+                .iter_mut()
+                .for_each(|detector| read(&mut **detector)),
+            Self::Layered(detector) => read(&mut **detector),
+        }
+    }
+}
+
+fn run_mode(
+    name: &str,
+    detectors: Readers<'_, '_>,
+    limits: Limits,
+    read: impl FnOnce(&mut Walk) -> io::Result<()>,
+) -> Option<Value> {
     let left = Cell::new(limits.total.min(FIRST_BYTES));
+    let retry = Cell::new(false);
     let mut walk = Walk {
         detectors,
         limits,
         left: &left,
+        retry: &retry,
         held: 0,
         doubts: 0,
         files: 0,
@@ -131,19 +174,21 @@ fn run(
         images: Images::default(),
         links: Links::default(),
     };
-    for detector in walk.detectors.iter_mut() {
-        detector.begin();
-    }
+    walk.detectors.each(|detector| detector.begin());
     walk.guarded(name, "could not be read", read);
+    if retry.get() {
+        return None;
+    }
     walk.follow();
-    walk.answer(name)
+    Some(walk.answer(name))
 }
 
 struct Walk<'a, 'b> {
-    detectors: &'a mut [&'b mut dyn Detector],
+    detectors: Readers<'a, 'b>,
     limits: Limits,
     /// How many more bytes may be read.
     left: &'a Cell<u64>,
+    retry: &'a Cell<bool>,
     held: u64,
     /// The bits of what nothing can check, in all of it.
     doubts: u64,
@@ -165,11 +210,12 @@ const MAX_DOUBTS: u64 = 32 * 8;
 struct Metered<'a, R> {
     input: R,
     left: &'a Cell<u64>,
+    retry: &'a Cell<bool>,
 }
 
 impl<R: Read> Read for Metered<'_, R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.left.get() == 0 && !into.is_empty() {
+        if self.retry.get() || self.left.get() == 0 && !into.is_empty() {
             return Err(io::Error::other(PAST_LIMIT));
         }
         let most = usize::try_from(self.left.get()).map_or(into.len(), |left| left.min(into.len()));
@@ -347,11 +393,12 @@ impl Walk<'_, '_> {
         for (path, reason) in images.resolve(&self.contents) {
             self.unread(&path, &reason);
         }
-        for detector in self.detectors.iter_mut() {
+        let files = self.files;
+        self.detectors.each(|detector| {
             let outcome = detector.finish();
             let mut state = outcome.state;
             let mut reason = outcome.reason;
-            if self.files == 0 && state == State::Covered {
+            if files == 0 && state == State::Covered {
                 state = State::NotCovered;
                 reason = Some("There was no file to read.".to_owned());
             }
@@ -365,7 +412,7 @@ impl Walk<'_, '_> {
             }
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
-        }
+        });
         let containers = self.contents.answer(artifact, &findings);
         let images = images.answer(&findings);
         let mut answer =
@@ -377,9 +424,8 @@ impl Walk<'_, '_> {
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
-        for detector in self.detectors.iter_mut() {
-            detector.unread(path, reason);
-        }
+        self.detectors
+            .each(|detector| detector.unread(path, reason));
     }
 
     /// Why reading failed: the limit, or else this.
@@ -484,6 +530,7 @@ impl Walk<'_, '_> {
         let mut input = Hashed::new(Metered {
             input,
             left: self.left,
+            retry: self.retry,
         });
         let read = self.open(path, &mut input, depth);
         // What stands behind the end of an archive belongs to its digest too.
@@ -712,9 +759,9 @@ impl Walk<'_, '_> {
 
     /// A file for the detectors. None of them has read it unless it says so.
     fn show(&mut self, path: &str, bytes: &[u8]) {
-        for detector in self.detectors.iter_mut() {
-            self.budget.begin(bytes.len());
-            let budget = &self.budget;
+        let budget = &self.budget;
+        self.detectors.each(|detector| {
+            budget.begin(bytes.len());
             let file = File {
                 path,
                 bytes,
@@ -722,11 +769,11 @@ impl Walk<'_, '_> {
             };
             let look = catch_unwind(AssertUnwindSafe(|| detector.file(&file)));
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
-            let spent = self.budget.is_spent().then(|| SPENT.into());
+            let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
                 detector.unread(path, &reason);
             }
-        }
+        });
     }
 
     /// Returns where the first file in it starts.
@@ -820,8 +867,59 @@ impl Walk<'_, '_> {
         }
         if image::is_blob(&path) {
             self.images.part(&path);
+            if let Readers::Layered(detector) = &self.detectors {
+                if let Some(layer) = detector.for_layer() {
+                    if self.layer(&path, input, depth + 1, layer).is_none() {
+                        self.retry.set(true);
+                    }
+                    return;
+                }
+            }
         }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
+    }
+
+    fn layer(
+        &mut self,
+        path: &str,
+        input: &mut dyn Read,
+        depth: usize,
+        mut detector: Cryptography,
+    ) -> Option<()> {
+        let mut readers: [&mut dyn Detector; 1] = [&mut detector];
+        let mut layer = Walk {
+            detectors: Readers::All(&mut readers),
+            limits: self.limits,
+            left: self.left,
+            retry: self.retry,
+            held: self.held,
+            doubts: self.doubts,
+            files: self.files,
+            budget: self.budget.clone(),
+            size: self.size,
+            contents: Contents::default(),
+            images: Images::default(),
+            links: self.links.for_layer(),
+        };
+        layer.guarded(path, DAMAGED, |walk| walk.stream(path, input, depth));
+        let Walk {
+            files,
+            doubts,
+            contents,
+            images,
+            links,
+            ..
+        } = layer;
+        let Readers::Layered(into) = &mut self.detectors else {
+            return None;
+        };
+        self.contents.absorb(contents)?;
+        self.images.absorb(images)?;
+        self.links.absorb(links)?;
+        into.absorb(detector)?;
+        self.files = files;
+        self.doubts = doubts;
+        Some(())
     }
 }
 
