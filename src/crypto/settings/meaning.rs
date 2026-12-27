@@ -13,7 +13,7 @@ use super::{
     },
     java,
     names::{self, Algorithms, Word},
-    word,
+    word, word_or_group,
 };
 use crate::shortened;
 use std::borrow::Cow;
@@ -46,7 +46,11 @@ pub(super) fn is_open(text: &str) -> bool {
 }
 
 pub(super) fn names_any(text: &str) -> bool {
-    text.contains(OPEN_NAMED) || word(text.as_bytes()).is_some()
+    if text.len() > MAX_VALUE {
+        word_or_group(text.as_bytes()).is_some()
+    } else {
+        text.contains(OPEN_NAMED) || word(text.as_bytes()).is_some()
+    }
 }
 
 /// Whether a name is about cryptography. The `sha` of a commit or an image is a
@@ -204,10 +208,20 @@ impl Reader<'_, '_> {
     pub(super) fn setting(&mut self, setting: &Setting) {
         let value = setting.value.trim().trim_matches(['"', '\'']).trim();
         let low = low(setting.name);
-        if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
+        if matches!(value, "" | "null" | "~" | "{}" | "[]")
+            || is_prose(&low)
+            || value.len() <= MAX_VALUE && is_hash(value)
+        {
             return;
         }
-        if checks::is_setting(&low) {
+        let one = One {
+            low: &low,
+            value,
+            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
+            of: setting,
+        };
+        let checks = checks::is_setting(&low);
+        if value.len() <= MAX_VALUE && checks {
             if is_open(value) {
                 return self.missed(setting.shown, setting.line, checks::MAYBE);
             }
@@ -219,7 +233,14 @@ impl Reader<'_, '_> {
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            if names_any(setting.name) || names_any(value) {
+            if checks
+                || one.is_crypto()
+                || one.tls_list().is_some()
+                || one.is_version()
+                || chooses(setting.name)
+                || names_any(setting.name)
+                || !is_hash(value) && word_or_group(value.as_bytes()).is_some()
+            {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
             return;
@@ -248,12 +269,7 @@ impl Reader<'_, '_> {
             self.tls(setting.shown, setting.line);
             return;
         }
-        let one = One {
-            low: &low,
-            value,
-            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
-            of: setting,
-        };
+        let one = One { value, ..one };
         if self.by_name(&one) {
             return;
         }
@@ -312,16 +328,25 @@ impl Reader<'_, '_> {
             let scheme = scheme.map(|(scheme, _)| scheme.to_ascii_lowercase());
             scheme.is_some_and(|scheme| SECURE.contains(&&*scheme))
         };
-        if value.split(',').take(MAX_ADDRESSES).any(is_secure) {
+        let mut addresses = value.split(',');
+        if addresses.by_ref().take(MAX_ADDRESSES).any(is_secure) {
             self.tls(shown, line);
+        } else if addresses.any(is_secure) {
+            self.missed(shown, line, TOO_MUCH);
         }
         if value.starts_with("http") {
             return;
         }
-        let parts = value.split(['?', '&', ';']).skip(1).take(MAX_ADDRESSES);
-        for (name, value) in parts.filter_map(|part| part.split_once('=')) {
+        let parts = value.split(['?', '&', ';']).skip(1);
+        for (index, part) in parts.enumerate() {
+            let Some((name, value)) = part.split_once('=') else {
+                continue;
+            };
             let low = low(name);
             if checks::is_setting(&low) || PARAMETERS.contains(&&*low) {
+                if index >= MAX_ADDRESSES {
+                    return self.missed(shown, line, TOO_MUCH);
+                }
                 self.setting(&Setting {
                     name,
                     value,
@@ -376,36 +401,13 @@ impl Reader<'_, '_> {
                 return true;
             }
         }
-        if ends(&[
-            "ciphers",
-            "ciphersuites",
-            "ciphersuite",
-            "cipherstring",
-            "cipherlist",
-        ]) || matches!(
-            low,
-            "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
-        ) {
-            self.ciphers(one);
-        } else if ends(&[
-            "ecdhcurve",
-            "ecdhcurves",
-            "curvepreferences",
-            "tlsgroups",
-            "sslgroups",
-        ]) || one.tls && (low.ends_with("curves") || low == "groups")
-        {
-            self.groups(one);
-        } else if ends(&["signaturealgorithms", "sigalgs"]) {
-            self.schemes(one);
-        } else if ends(&[
-            "sslpolicy",
-            "tlspolicy",
-            "sslnegotiationpolicy",
-            "securitypolicy",
-        ]) || one.tls && low == "policyname"
-        {
-            self.policy(one);
+        if let Some(list) = one.tls_list() {
+            match list {
+                TlsList::Ciphers => self.ciphers(one),
+                TlsList::Groups => self.groups(one),
+                TlsList::Schemes => self.schemes(one),
+                TlsList::Policy => self.policy(one),
+            }
         } else if one.is_version() {
             return self.versions(one);
         } else if low.ends_with("protocol") || low == "scheme" || low.ends_with("sslmode") {
@@ -484,12 +486,9 @@ impl Reader<'_, '_> {
     }
 
     fn groups(&mut self, one: &One) {
-        self.groups_of(one.value, one.of.shown, one.of.line);
-    }
-
-    pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
+        let Setting { shown, line, .. } = *one.of;
         self.tls(shown, line);
-        for word in value.split([':', ',', ' ', '/']) {
+        for word in one.value.split([':', ',', ' ', '/']) {
             // Newer ones mark what may be missing, and what to send first.
             let word = word.trim_start_matches(['?', '*']);
             if word.is_empty() || word.starts_with('-') {
@@ -799,11 +798,57 @@ struct One<'a, 's> {
     of: &'a Setting<'s>,
 }
 
+enum TlsList {
+    Ciphers,
+    Groups,
+    Schemes,
+    Policy,
+}
+
 impl One<'_, '_> {
     /// In a group about cryptography, only what chooses something is about it too.
     fn is_crypto(&self) -> bool {
         self.of.named && CHOICES.iter().any(|end| self.low.ends_with(end))
             || is_crypto(self.of.name)
+    }
+
+    fn tls_list(&self) -> Option<TlsList> {
+        let low = self.low;
+        let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
+        Some(
+            if ends(&[
+                "ciphers",
+                "ciphersuites",
+                "ciphersuite",
+                "cipherstring",
+                "cipherlist",
+            ]) || matches!(low, "cipher" | "sslcipher" | "tlscipher")
+            {
+                TlsList::Ciphers
+            } else if ends(&[
+                "ecdhcurve",
+                "ecdhcurves",
+                "curvepreferences",
+                "tlsgroups",
+                "sslgroups",
+                "tlsnamedgroups",
+            ]) || self.tls && (low.ends_with("curves") || low == "groups")
+            {
+                TlsList::Groups
+            } else if ends(&["signaturealgorithms", "sigalgs"]) {
+                TlsList::Schemes
+            } else if ends(&[
+                "sslpolicy",
+                "tlspolicy",
+                "sslnegotiationpolicy",
+                "securitypolicy",
+            ]) || self.tls && low == "policyname"
+            {
+                TlsList::Policy
+            } else {
+                return None;
+            },
+        )
     }
 
     /// It says how a connection with TLS ends here, so there is one.
@@ -1363,13 +1408,16 @@ fn is_hash(value: &str) -> bool {
             && text.bytes().all(|byte| byte.is_ascii_hexdigit())
     };
     is_hex(value)
-        || value.split_once([':', '-']).is_some_and(|(name, rest)| {
-            let is_kind = matches!(
-                &*name.to_ascii_lowercase(),
-                "md5" | "sha1" | "sha256" | "sha384" | "sha512"
-            );
-            is_kind && (is_hex(rest) || rest.len() >= 24 && !rest.contains([' ', '-', '_', ':']))
-        })
+        || value[..value.floor_char_boundary(7)]
+            .find([':', '-'])
+            .is_some_and(|at| {
+                let (name, rest) = (&value[..at], &value[at + 1..]);
+                let is_kind = ["md5", "sha1", "sha256", "sha384", "sha512"]
+                    .iter()
+                    .any(|kind| name.eq_ignore_ascii_case(kind));
+                is_kind
+                    && (is_hex(rest) || rest.len() >= 24 && !rest.contains([' ', '-', '_', ':']))
+            })
 }
 
 /// How a password is kept, by the start of what is kept of it. The programs that

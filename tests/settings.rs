@@ -32,6 +32,18 @@ fn names(answer: &Value) -> Vec<&str> {
     findings.map(|of| of["name"].as_str().unwrap()).collect()
 }
 
+#[test]
+fn openssl_groups_name_the_tls_groups() {
+    let answer = scan("openssl.cnf", "[server]\nGroups = X25519:P-256\n");
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["groups"], serde_json::json!(["P-256", "X25519"]));
+}
+
 /// Everything that this tool can write about a file.
 fn written(name: &str, text: &str) -> String {
     let answer = scan(name, text);

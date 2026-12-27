@@ -262,10 +262,6 @@ pub(super) fn setting(reader: &mut Reader, of: &Setting, path: &str, value: &str
         }
         return true;
     }
-    if ends(&["tlsnamedgroups"]) {
-        reader.groups_of(value, shown, line);
-        return true;
-    }
     if ends(&["sslalgorithm", "tlsalgorithm"]) {
         // RabbitMQ's client calls the version so.
         if let Some(version) = names::version(value, true) {

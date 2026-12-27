@@ -966,8 +966,38 @@ const LONGEST: usize = 20;
 /// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
 pub(super) fn word(line: &[u8]) -> Option<&'static str> {
+    name_in(line, false)
+}
+
+fn word_or_group(line: &[u8]) -> Option<&'static str> {
+    name_in(line, true)
+}
+
+fn name_in(line: &[u8], groups: bool) -> Option<&'static str> {
     let mut at = 0;
     while at < line.len() {
+        if groups {
+            if line[at] == meaning::OPEN_NAMED as u8 {
+                return Some("variable");
+            }
+            if (at == 0 || group_separator(line[at - 1])) && line[at].is_ascii_alphabetic() {
+                // Group names are short, even when the value is a long list.
+                let rest = &line[at..];
+                let end = rest
+                    .iter()
+                    .take(33)
+                    .take_while(|&&byte| !group_separator(byte))
+                    .count();
+                if end < 33 && rest[..end].iter().any(u8::is_ascii_digit) {
+                    if let Some(group) = std::str::from_utf8(&rest[..end])
+                        .ok()
+                        .and_then(names::group)
+                    {
+                        return Some(group);
+                    }
+                }
+            }
+        }
         let begins = line[at].is_ascii_alphanumeric()
             && (at == 0 || !line[at - 1].is_ascii_alphanumeric() || is_hump(line, at));
         if begins {
@@ -984,6 +1014,10 @@ pub(super) fn word(line: &[u8]) -> Option<&'static str> {
         at += 1;
     }
     None
+}
+
+fn group_separator(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || b"\"',:;/[](){}=!*?|".contains(&byte)
 }
 
 /// Where a new word starts without anything between: `useSha`.
