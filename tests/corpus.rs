@@ -748,6 +748,42 @@ fn java_source(text: &str, name: &str) -> Value {
 }
 
 #[test]
+fn a_java_hybrid_is_one_finding_even_at_an_aliased_call() {
+    for (source, file, name) in [
+        (
+            "import javax.crypto.KEM; class A { Object make() { return KEM.getInstance(\"X25519MLKEM768\"); } }",
+            "A.java",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "import javax.crypto.KEM as Encapsulator\nfun make() = Encapsulator.getInstance(\"SecP256r1MLKEM768\")",
+            "A.kt",
+            "secp256r1 + ML-KEM-768",
+        ),
+    ] {
+        let answer = java_source(source, file);
+        let found = findings(&answer);
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], name, "{answer}");
+        assert_eq!(found[0]["occurrences"].as_array().unwrap().len(), 1, "{answer}");
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+}
+
+#[test]
+fn a_legacy_java_name_keeps_its_identity_and_names_its_successor() {
+    let answer = java_source(
+        "import java.security.KeyPairGenerator;
+         class A { Object f() { return KeyPairGenerator.getInstance(\"Kyber768\", \"BCPQC\"); } }",
+        "A.java",
+    );
+    let found = findings(&answer);
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "Kyber768", "{answer}");
+    assert_eq!(found[0]["standardized_as"], "ML-KEM-768", "{answer}");
+}
+
+#[test]
 fn a_known_library_is_told_where_it_is_called() {
     let source = include_str!("corpus/src/java/known/ex/Known.java");
     let expected = uses(source);
