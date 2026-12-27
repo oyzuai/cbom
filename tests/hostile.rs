@@ -230,6 +230,11 @@ fn newer_signature_names_need_full_names_or_signature_context() {
         }
     }
     for (name, finding) in [
+        ("id-slh-dsa-sha2-128f", "SLH-DSA-SHA2-128f"),
+        (
+            "id-hash-slh-dsa-sha2-128s-with-sha256",
+            "HashSLH-DSA-SHA2-128s",
+        ),
         ("sphincs-sha2-128f-simple", "SPHINCS+-SHA2-128f-simple"),
         ("SPHINCS+_SHAKE_256s_robust", "SPHINCS+-SHAKE-256s-robust"),
         (

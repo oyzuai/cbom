@@ -9,6 +9,8 @@ const SPHINCS: &str = "SPHINCS+";
 
 // The canonical names and their parameters agree with the Java reader.
 const ALIASES: &[(&[u8], &str)] = &[
+    (&turned(b"id-hash-slh-dsa"), "HashSLH-DSA"),
+    (&turned(b"id-slh-dsa"), SLH),
     (&turned(b"hash-slh-dsa"), "HashSLH-DSA"),
     (&turned(b"hash_slh_dsa"), "HashSLH-DSA"),
     (&turned(b"hashslh-dsa"), "HashSLH-DSA"),
