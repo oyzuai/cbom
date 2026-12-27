@@ -157,13 +157,16 @@ with all its meanings, and the class is reported as one where it is chosen.
 
   The class reader also follows Scala objects, fields and captured lambda
   arguments. String builders and `StringConcatFactory` can join known pieces of
-  a name. Groovy's `IndyInterface` supplies the names of methods and constructors.
-  Clojure's `Reflector` supplies the class, method and argument array. The reader
-  resolves both to ordinary JVM calls when it can tell the target and arguments.
-  A constructor's result can also identify the receiver of a later call. Groovy
-  digest extensions on known text or byte arrays go through the same reader.
-  Calls with a name the reader looks for can leave an open result when the target
-  or algorithm is unknown. A name that depends on a `StringContext` library call
+  a name. Groovy's `IndyInterface` and runtime adapters supply names of methods,
+  constructors and properties. The reader follows the pieces of a Groovy
+  interpolated string in order. Clojure's `Reflector` supplies a receiver, a
+  member name and sometimes an argument array. Resolved targets go to the
+  ordinary JVM call reader. A constructor or a JCA factory can identify the
+  receiver of a later call. With an unknown receiver, a name such as
+  `setEnabledProtocols` is enough to report a gap. An ordinary name such as
+  `get` needs a clue in its arguments or a class that has the method.
+  Legacy Groovy call-site arrays with recognizable names are reported as unread.
+  A name that depends on a `StringContext` library call
   or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
   reported as unread, including Clojure source shipped in a jar on its own.
 

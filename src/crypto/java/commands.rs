@@ -59,7 +59,10 @@ const EXECUTOR: &str = "org/zeroturnaround/exec/ProcessExecutor";
 
 pub(super) fn starts(owner: &str, name: &str) -> Option<Takes> {
     match (owner, name) {
-        ("java/lang/Runtime", "exec") | (COMMAND_LINE, "parse") | (EXECUTOR, "commandSplit") => {
+        ("java/lang/Runtime", "exec")
+        | ("org/codehaus/groovy/runtime/ProcessGroovyMethods", "execute")
+        | (COMMAND_LINE, "parse")
+        | (EXECUTOR, "commandSplit") => {
             Some(Takes::Line)
         }
         ("java/lang/ProcessBuilder" | EXECUTOR, "<init>" | "command") => Some(Takes::Words),

@@ -215,10 +215,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
+    let mut legacy = false;
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
+                if !legacy && dispatch::legacy(&class, method, &flow).ok_or(SPENT)? {
+                    into.missed(file.path, dispatch::LEGACY);
+                    legacy = true;
+                }
                 let calls =
                     dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
@@ -1120,6 +1125,8 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
         | ("java/util/Objects", "requireNonNull", 1..=2)
         | ("java/util/Objects", "toString", 1)
         | ("java/lang/Object", "clone" | "toString", 1)
+        | (dispatch::ADAPTER, "createList", 1)
+        | (dispatch::ADAPTER, "asType", 2)
         | (TEXTS, "clone", 1) => (0, false),
         (
             "java/net/URL",
@@ -1503,6 +1510,19 @@ impl<'a, 'b> Reading<'a, 'b> {
                     from.places.insert(self.held(program, method, source)?);
                 }
                 Source::Made(at) => {
+                    if let Some(constructor) = method.flow.gstrings.get(&at) {
+                        let assembled = constructor.and_then(|constructor| {
+                            let pieces = self.gstring(method, constructor)?;
+                            self.whole_from(program, method, at, pieces)
+                        });
+                        if let Some(whole) = assembled {
+                            from.places.insert((whole.place, false));
+                            from.wholes.push(whole);
+                        } else {
+                            from.open = true;
+                        }
+                        continue;
+                    }
                     let given = method.given.get(&at).into_iter().flatten();
                     from.places.extend(given.map(|place| (*place, false)));
                     let is_address = method.flow.addresses.contains(&at);
@@ -1572,7 +1592,17 @@ impl<'a, 'b> Reading<'a, 'b> {
         } else {
             self.builder(method.flow, at, call)?
         };
-        if pieces.len() > MAX_PIECES {
+        self.whole_from(program, method, at, pieces)
+    }
+
+    fn whole_from(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        at: u32,
+        pieces: Vec<Result<String, Value<'a>>>,
+    ) -> Option<Whole<'a>> {
+        if self.depth.get() >= MAX_DEPTH || pieces.len() > MAX_PIECES {
             return None;
         }
         self.depth.set(self.depth.get() + 1);
@@ -1598,6 +1628,39 @@ impl<'a, 'b> Reading<'a, 'b> {
             place,
             pieces: pieces?,
         })
+    }
+
+    /// Groovy stores the text between values and the values in separate arrays.
+    fn gstring(
+        &self,
+        method: &Followed<'a, '_>,
+        constructor: u32,
+    ) -> Option<Vec<Result<String, Value<'a>>>> {
+        let flow = method.flow;
+        let [_, Value::One(Source::Made(values)), Value::One(Source::Made(strings))] =
+            flow.calls.get(&constructor)?.arguments.as_slice()
+        else {
+            return None;
+        };
+        if [values, strings].into_iter().any(|at| {
+            flow.scattered.contains(at) || method.loose.contains(at) || method.given.contains_key(at)
+        }) {
+            return None;
+        }
+        let count = flow.array_lengths.get(values).copied().flatten()?;
+        let parts = flow.array_lengths.get(strings).copied().flatten()?;
+        if count >= MAX_PIECES / 2 || parts != count + 1 {
+            return None;
+        }
+        self.file.budget.spend(parts + count)?;
+        let mut pieces = Vec::new();
+        for index in 0..parts as i32 {
+            pieces.push(Err(flow.placed.get(&(*strings, index))?.clone()));
+            if index < count as i32 {
+                pieces.push(Err(flow.placed.get(&(*values, index))?.clone()));
+            }
+        }
+        Some(pieces)
     }
 
     /// The pieces that newer compilers write as one text with marks in it.
@@ -3024,6 +3087,8 @@ fn only_reads(call: &Call) -> bool {
         "java/util/stream/Stream" => call.name == "of",
         "java/util/Collections" => call.name == "addAll",
         "java/io/PrintStream" => matches!(call.name, "print" | "println" | "printf" | "format"),
+        dispatch::ADAPTER => matches!(call.name, "createList" | "asType"),
+        dispatch::GSTRING => call.name == "<init>",
         "java/lang/Object" => matches!(call.name, "clone" | "equals" | "hashCode" | "getClass"),
         TEXTS => call.name == "clone",
         _ => matches!(call.name, "toArray" | "copyInto"),
@@ -3061,7 +3126,7 @@ fn reads_list(call: &Call, index: usize) -> bool {
 
 /// Nothing of the platform keeps a name and gives it back later.
 fn is_platform(class: &str) -> bool {
-    ["java/", "javax/", "kotlin/", "scala/"]
+    matches!(class, dispatch::ADAPTER | dispatch::GSTRING) || ["java/", "javax/", "kotlin/", "scala/"]
         .iter()
         .any(|platform| class.starts_with(platform))
 }
@@ -3113,8 +3178,8 @@ fn looked_up(flow: &Flow, call: &Call, budget: &Budget) -> Option<LookedUp> {
     if takes_none {
         return None;
     }
-    let mut names = method.sources();
-    let is_factory = names.any(|name| name == Source::Text("getInstance"));
+    budget.spend(method.sources().count())?;
+    let is_factory = method.sources().any(|name| matches!(name, Source::Text(name) if dispatch::intrinsic(name)));
     let is_open = method
         .sources()
         .any(|name| !matches!(name, Source::Text(_)));

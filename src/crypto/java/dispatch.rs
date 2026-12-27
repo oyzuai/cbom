@@ -1,8 +1,9 @@
 //! JVM calls whose target comes from Groovy or Clojure's runtime dispatch.
 
 use super::{
-    asks, chosen, commands, libraries, name, opened, plain_tls, types, Call, Class, Constant, Flow,
-    Member, Source, Value, CRYPTOGRAPHY, FACTORY_KIND, GROOVY_ENCODING, KEYS, OPEN, OTHERS, TEXT,
+    asks, chosen, commands, is_name, libraries, name, names, opened, plain_tls, types, Call,
+    Class, Constant, Flow, Member, Source, Value, ADDRESS, CHOSEN, CRYPTOGRAPHY, FACTORY_KIND,
+    GROOVY_ENCODING, KEYS, OPEN, OTHERS, RUNS, TEXT, TEXTS,
 };
 use crate::{crypto::Cryptography, Budget, File};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,11 +17,61 @@ const OBJECT: &str = "Ljava/lang/Object;";
 const CLASS: &str = "Ljava/lang/Class;";
 const CHARACTERS: &str = "Ljava/lang/CharSequence;";
 const BYTES: &str = "[B";
+pub(super) const ADAPTER: &str = "org/codehaus/groovy/runtime/ScriptBytecodeAdapter";
+pub(super) const GSTRING: &str = "org/codehaus/groovy/runtime/GStringImpl";
+const PROCESS: &str = "org/codehaus/groovy/runtime/ProcessGroovyMethods";
+const URL: &str = "java/net/URL";
+pub(super) const LEGACY: &str = "uses Groovy call-site arrays whose calls are not read";
 
-#[derive(Clone, Copy)]
+/// Older Groovy compilers put their method names in String[] initializers.
+pub(super) fn legacy(class: &Class, member: &Member, flow: &Flow) -> Option<bool> {
+    if !member.name.starts_with("$createCallSiteArray_") || member.kind != "([Ljava/lang/String;)V" {
+        return Some(false);
+    }
+    let Some(names) = flow.puts.get(&Source::Parameter(0)) else {
+        return Some(false);
+    };
+    let cryptographic_class = || crypto_class_in(class, |class| {
+        CRYPTOGRAPHY.iter().any(|group| class.starts_with(group))
+    });
+    for source in names.sources() {
+        class.budget.spend(1)?;
+        match source {
+            Source::Unknown => return Some(true),
+            Source::Text(name) if intrinsic(name) || named_property(name) => return Some(true),
+            Source::Text("<$constructor$>") if cryptographic_class()? => return Some(true),
+            Source::Text(name) if legacy_clue(class, name)? => return Some(true),
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
+fn legacy_clue(class: &Class, method: &str) -> Option<bool> {
+    let (address, command, algorithm) = candidates(method);
+    if !(address || command || algorithm) {
+        return Some(false);
+    }
+    if crypto_class_in(class, |class| known_reason(class, method).is_some())? {
+        return Some(true);
+    }
+    class.budget.spend(class.constants.len())?;
+    for text in class.texts() {
+        class.budget.spend(1 + text.len())?;
+        if address && names::is_address(text) || command && command_name(text) || algorithm && is_name(text) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Reflector {
     Constructor,
     Static,
+    Instance,
+    Member,
+    Field,
 }
 
 fn reflector(call: &Call) -> Option<Reflector> {
@@ -36,8 +87,20 @@ fn reflector(call: &Call) -> Option<Reflector> {
             "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
             | "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
         ) => Some(Reflector::Static),
+        ("clojure/lang/Reflector", "invokeInstanceMethod",
+            "(Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;") => Some(Reflector::Instance),
+        ("clojure/lang/Reflector", "invokeNoArgInstanceMember" | "invokeInstanceMember",
+            "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;"
+            | "(Ljava/lang/Object;Ljava/lang/String;Z)Ljava/lang/Object;") => Some(Reflector::Member),
+        ("clojure/lang/Reflector", "setInstanceField",
+            "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;") => Some(Reflector::Field),
         _ => None,
     }
+}
+
+fn packed_arguments(call: &Call) -> bool {
+    matches!(reflector(call), Some(Reflector::Constructor | Reflector::Static | Reflector::Instance))
+        || (call.owner == ADAPTER && matches!(call.name, "invokeMethodN" | "invokeMethodNSafe"))
 }
 
 struct Resolved<'a> {
@@ -61,7 +124,7 @@ impl<'a> Calls<'a> {
     ) -> Option<Self> {
         let budget = file.budget;
         budget.spend(flow.calls.len())?;
-        let escaped = if flow.calls.values().any(|call| reflector(call).is_some()) {
+        let escaped = if flow.calls.values().any(packed_arguments) {
             escaped_arrays(flow, budget)?
         } else {
             BTreeSet::new()
@@ -78,12 +141,14 @@ impl<'a> Calls<'a> {
         };
         for (&at, call) in &flow.calls {
             let outcome = if call.owner.is_empty()
-                && matches!(call.name, "invoke" | "init")
+                && matches!(call.name, "invoke" | "init" | "getProperty")
                 && class.bootstrap(call.index) == Some(BOOTSTRAP)
             {
                 method.groovy(&calls, at, call)
             } else if let Some(reflector) = reflector(call) {
                 method.clojure(&calls, at, call, reflector, &escaped)
+            } else if call.owner == ADAPTER {
+                method.adapter(&calls, call, &escaped)
             } else {
                 continue;
             };
@@ -98,7 +163,8 @@ impl<'a> Calls<'a> {
                     )?;
                     calls.0.insert(at, call);
                 }
-                Some(Outcome::Open) => chosen(into, file.path),
+                Some(Outcome::Open(CHOSEN)) => chosen(into, file.path),
+                Some(Outcome::Open(reason)) => into.missed(file.path, reason),
                 Some(Outcome::Other) => {}
                 None => into.missed(
                     file.path,
@@ -141,11 +207,12 @@ struct Method<'a, 'b> {
 
 enum Outcome<'a> {
     Call(Resolved<'a>),
-    Open,
+    Open(&'static str),
     Other,
 }
 
 impl<'a> Method<'a, '_> {
+
     fn groovy(&self, calls: &Calls, at: u32, call: &Call<'a>) -> Option<Outcome<'a>> {
         let [target, flags] = self.class.binding(call.index)? else {
             return None;
@@ -162,80 +229,78 @@ impl<'a> Method<'a, '_> {
             return None;
         };
         let (hint, kinds) = kinds.split_first()?;
+        let receiver_kind = self.kind(calls, receiver, hint);
+        let owner = self.owner(calls, receiver, hint);
+        let is_static = matches!(receiver, Value::One(Source::Class(_)));
         let is_constructor = call.name == "init";
         if is_constructor != (target == "<init>") {
             return None;
         }
-        let is_static = matches!(receiver, Value::One(Source::Class(_)));
-        let receiver_kind = self.kind(calls, receiver, hint);
-        let owner = match receiver {
-            Value::One(Source::Class(class)) => Some(*class),
-            _ if !is_constructor && receiver_kind != CLASS => receiver_kind
-                .strip_prefix('L')
-                .and_then(|kind| kind.strip_suffix(';')),
-            _ => None,
-        };
-        // Groovy adds these static library methods to text and byte arrays.
-        let extension_receiver = !is_static
-            && matches!(
-                receiver_kind,
-                TEXT | CHARACTERS
-                    | "Ljava/lang/StringBuilder;"
-                    | "Ljava/lang/StringBuffer;"
-                    | BYTES
-            );
-        if flags & 16 != 0 {
-            return Some(
-                if extension_receiver && matches!(target, "md5" | "sha256" | "digest") {
-                    Outcome::Open
-                } else {
-                    unresolved(owner, target)
-                },
-            );
-        }
-        if extension_receiver
-            && matches!(
-                (target, arguments.len()),
-                ("md5" | "sha256", 0) | ("digest", 1)
-            )
-        {
-            let kind = if receiver_kind == BYTES {
-                BYTES
-            } else {
-                CHARACTERS
+        if call.name == "getProperty" {
+            if target != "text" {
+                return Some(Outcome::Other);
+            }
+            return match owner {
+                Some(URL) => self.make(URL.to_owned(), "openStream", call.index, &[], OBJECT,
+                    call.arguments.clone()),
+                Some(_) => Some(Outcome::Other),
+                None => self.unresolved(None, "openStream", &call.arguments),
             };
+        }
+        let text = !is_static && matches!(receiver_kind,
+            TEXT | CHARACTERS | "Ljava/lang/StringBuilder;" | "Ljava/lang/StringBuffer;"
+                | "Lgroovy/lang/GString;" | "Lorg/codehaus/groovy/runtime/GStringImpl;");
+        if flags & 16 != 0 {
+            return match target {
+                "md5" | "sha256" | "digest" if text || receiver_kind == BYTES => {
+                    Some(Outcome::Open(CHOSEN))
+                }
+                "execute" if text => Some(Outcome::Open(RUNS)),
+                _ => self.unresolved(owner, target, &call.arguments),
+            };
+        }
+        if text && matches!((target, arguments.len()), ("toURL" | "execute", 0)) {
+            return if target == "toURL" {
+                self.make(URL.to_owned(), "<init>", call.index, &[TEXT], "V",
+                    vec![Value::One(Source::Made(at)), receiver.clone()])
+            } else {
+                self.make(PROCESS.to_owned(), "execute", call.index, &[TEXT], OBJECT,
+                    vec![receiver.clone()])
+            };
+        }
+        if target == "asType"
+            && receiver_kind == "Ljava/util/List;"
+            && matches!(arguments, [Value::One(Source::Class(TEXTS))])
+        {
+            return self.make(ADAPTER.to_owned(), target, call.index, &["Ljava/util/List;", CLASS],
+                OBJECT, call.arguments.clone());
+        }
+        if (text || !is_static && receiver_kind == BYTES)
+            && matches!((target, arguments.len()), ("md5" | "sha256", 0) | ("digest", 1))
+        {
+            let kind = if receiver_kind == BYTES { BYTES } else { CHARACTERS };
             let mut types = vec![kind];
             if let [argument] = arguments {
                 let kind = self.kind(calls, argument, kinds.first()?);
                 if !matches!(kind, TEXT | OBJECT) {
-                    return Some(Outcome::Open);
+                    return Some(Outcome::Open(CHOSEN));
                 }
                 types.push(TEXT);
             }
-            return self.make(
-                GROOVY_ENCODING.to_owned(),
-                target,
-                call.index,
-                &types,
-                TEXT,
-                call.arguments.clone(),
-            );
+            return self.make(GROOVY_ENCODING.to_owned(), target, call.index, &types, TEXT,
+                call.arguments.clone());
         }
-        let owner = match receiver {
-            Value::One(Source::Made(at))
-                if owner.is_none_or(|owner| owner == "java/lang/Object") =>
+        let Some(owner) = owner.filter(|_| !is_constructor || is_static) else {
+            return self.unresolved(None, target, &call.arguments);
+        };
+        if owner == self.class.name && intrinsic(target) {
+            self.budget.spend(self.class.methods.len() + self.class.above.len())?;
+            if self.class.above.iter().any(|class| matches!(*class, "groovy/lang/Closure" | "groovy/lang/Script"))
+                && !self.class.methods.iter().any(|method| method.name == target)
             {
-                calls
-                    .0
-                    .get(at)
-                    .filter(|made| made.name == "<init>")
-                    .map(|made| &*made.owner)
+                return Some(Outcome::Open(CHOSEN));
             }
-            _ => owner,
-        };
-        let Some(owner) = owner.filter(|owner| *owner != "java/lang/Object") else {
-            return Some(unresolved(None, target));
-        };
+        }
         self.budget.spend(1 + owner.len() + arguments.len())?;
         let owner = name(owner);
         let kinds = self.argument_kinds(calls, &owner, target, arguments, kinds.iter().copied());
@@ -248,14 +313,8 @@ impl<'a> Method<'a, '_> {
         } else {
             call.arguments.clone()
         };
-        self.make(
-            owner,
-            target,
-            call.index,
-            &kinds,
-            if is_constructor { "V" } else { back },
-            args,
-        )
+        self.make(owner, target, call.index, &kinds,
+            if is_constructor { "V" } else { back }, args)
     }
 
     fn clojure(
@@ -266,83 +325,204 @@ impl<'a> Method<'a, '_> {
         reflector: Reflector,
         escaped: &BTreeSet<u32>,
     ) -> Option<Outcome<'a>> {
-        let (receiver, target, carrier) = match (reflector, call.arguments.as_slice()) {
-            (Reflector::Constructor, [receiver, carrier]) => (receiver, Some("<init>"), carrier),
-            (Reflector::Static, [receiver, selector, carrier]) => {
-                let target = match selector {
-                    Value::One(Source::Text("new")) => Some("<init>"),
-                    Value::One(Source::Text(name)) => Some(*name),
-                    _ => None,
-                };
-                (receiver, target, carrier)
+        let (receiver, selector, carrier) = match (reflector, call.arguments.as_slice()) {
+            (Reflector::Constructor, [receiver, carrier]) => (receiver, None, Some(carrier)),
+            (Reflector::Static | Reflector::Instance, [receiver, selector, carrier]) =>
+                (receiver, Some(selector), Some(carrier)),
+            (Reflector::Member, [receiver, selector])
+            | (Reflector::Member, [receiver, selector, Value::One(Source::Number(0))]) =>
+                (receiver, Some(selector), None),
+            (Reflector::Field | Reflector::Member, [_, selector, ..]) => {
+                return Some(if text(selector).is_some_and(named_property) {
+                    Outcome::Open(CHOSEN)
+                } else {
+                    Outcome::Other
+                });
             }
             _ => return None,
         };
-        let owner = match receiver {
-            Value::One(Source::Class(owner) | Source::Text(owner)) => Some(*owner),
-            Value::One(Source::Made(at)) => self.flow.calls.get(at).and_then(|call| {
-                match (call.owner, call.name, call.arguments.as_slice()) {
-                    ("clojure/lang/RT", "classForName", [Value::One(Source::Text(owner))]) => {
-                        Some(*owner)
+        let instance = matches!(reflector, Reflector::Instance | Reflector::Member);
+        let owner = if instance {
+            self.owner(calls, receiver, OBJECT)
+        } else {
+            match receiver {
+                Value::One(Source::Class(owner) | Source::Text(owner)) => Some(*owner),
+                Value::One(Source::Made(at)) => self.flow.calls.get(at).and_then(|call| {
+                    match (call.owner, call.name, call.arguments.as_slice()) {
+                        ("clojure/lang/RT", "classForName", [Value::One(Source::Text(owner))]) =>
+                            Some(*owner),
+                        _ => None,
                     }
-                    _ => None,
-                }
-            }),
-            _ => None,
-        };
-        let owner = match owner {
-            Some(owner) => {
-                self.budget.spend(1 + owner.len())?;
-                Some(name(owner).replace('.', "/"))
+                }),
+                _ => None,
             }
-            None => None,
         };
+        let target = match (reflector, selector.and_then(text)) {
+            (Reflector::Constructor, _) | (Reflector::Static, Some("new")) => Some("<init>"),
+            (_, target) => target,
+        };
+        let args = carrier.map_or(Some(Vec::new()), |carrier| self.carrier(carrier, escaped));
         let Some(target) = target else {
-            return Some(
-                if owner.as_deref().is_none_or(|owner| {
-                    CRYPTOGRAPHY.iter().any(|prefix| owner.starts_with(prefix))
-                        || libraries::has_methods(owner)
-                }) {
-                    Outcome::Open
-                } else {
-                    Outcome::Other
-                },
-            );
+            return self.unknown_selector(owner);
         };
-        let Some(owner) = owner else {
-            return Some(unresolved(None, target));
+        let (owner, mut args) = match (owner, args) {
+            (Some(owner), Some(args)) => (owner, args),
+            (owner, args) => {
+                return self.unresolved(owner, target, args.as_deref().unwrap_or(&call.arguments));
+            }
         };
-        let Value::One(Source::Made(array)) = carrier else {
-            return Some(unresolved(Some(&owner), target));
-        };
-        let length = self.flow.array_lengths.get(array).copied().flatten();
-        let Some(length) = length.filter(|n| {
-            *n <= 255 && !escaped.contains(array) && !self.flow.scattered.contains(array)
-        }) else {
-            return Some(unresolved(Some(&owner), target));
-        };
-        self.budget.spend(1 + length)?;
-        let mut args: Vec<_> = (0..length as i32)
-            .map(|index| {
-                self.flow
-                    .placed
-                    .get(&(*array, index))
-                    .cloned()
-                    .unwrap_or(super::flow::UNKNOWN)
-            })
-            .collect();
+        self.budget.spend(1 + owner.len())?;
+        let owner = name(owner).replace('.', "/");
         let kinds = self.argument_kinds(calls, &owner, target, &args, std::iter::repeat(OBJECT));
         if target == "<init>" {
             args.insert(0, Value::One(Source::Made(at)));
+        } else if instance {
+            args.insert(0, receiver.clone());
         }
-        self.make(
-            owner,
-            target,
-            call.index,
-            &kinds,
-            if target == "<init>" { "V" } else { OBJECT },
-            args,
-        )
+        self.make(owner, target, call.index, &kinds,
+            if target == "<init>" { "V" } else { OBJECT }, args)
+    }
+
+    fn adapter(&self, calls: &Calls, call: &Call<'a>, escaped: &BTreeSet<u32>) -> Option<Outcome<'a>> {
+        let (receiver, selector, mut args) = match (call.name, call.arguments.as_slice()) {
+            ("getMethodPointer", [receiver, selector]) => {
+                let owner = self.owner(calls, receiver, OBJECT);
+                return if let Some(target) = text(selector) {
+                    self.unresolved(owner, target, &[])
+                } else {
+                    self.unknown_selector(owner)
+                };
+            }
+            ("invokeMethodN" | "invokeMethodNSafe", [_, receiver, selector, carrier]) => {
+                let owner = self.owner(calls, receiver, OBJECT);
+                let Some(args) = self.carrier(carrier, escaped) else {
+                    return if let Some(target) = text(selector) {
+                        self.unresolved(owner, target, &call.arguments)
+                    } else {
+                        self.unknown_selector(owner)
+                    };
+                };
+                let Some(target) = text(selector) else {
+                    return self.unknown_selector(owner);
+                };
+                (receiver, target.to_owned(), args)
+            }
+            ("setProperty" | "setPropertySafe" | "setGroovyObjectProperty" | "setGroovyObjectPropertySafe",
+                [value, _, receiver, selector]) => {
+                let Some(property) = text(selector) else {
+                    return self.unknown_selector(self.owner(calls, receiver, OBJECT));
+                };
+                let Some((first, rest)) = property.split_at_checked(1) else { return None };
+                if !first.as_bytes()[0].is_ascii_alphabetic() {
+                    return Some(Outcome::Other);
+                }
+                self.budget.spend(1 + property.len())?;
+                (receiver, format!("set{}{rest}", first.to_ascii_uppercase()), vec![value.clone()])
+            }
+            ("setPropertySpreadSafe" | "setGroovyObjectPropertySpreadSafe", [_, _, _, selector]) => {
+                return Some(if text(selector).is_some_and(named_property) {
+                    Outcome::Open(CHOSEN)
+                } else {
+                    Outcome::Other
+                });
+            }
+            _ => return Some(Outcome::Other),
+        };
+        let owner = self.owner(calls, receiver, OBJECT);
+        let Some(owner) = owner else {
+            return self.unresolved(None, &selector, &args);
+        };
+        self.budget.spend(1 + owner.len())?;
+        let owner = name(owner);
+        let kinds = self.argument_kinds(calls, &owner, &selector, &args, std::iter::repeat(OBJECT));
+        if !matches!(receiver, Value::One(Source::Class(_))) {
+            args.insert(0, receiver.clone());
+        }
+        let back = if call.kind.ends_with(")V") { "V" } else { OBJECT };
+        self.make(owner, &selector, call.index, &kinds, back, args)
+    }
+
+    fn carrier(&self, value: &Value, escaped: &BTreeSet<u32>) -> Option<Vec<Value<'a>>> {
+        let Value::One(Source::Made(array)) = value else {
+            return None;
+        };
+        let length = self.flow.array_lengths.get(array).copied().flatten()?;
+        if length > 255 || escaped.contains(array) || self.flow.scattered.contains(array) {
+            return None;
+        }
+        self.budget.spend(1 + length)?;
+        Some((0..length as i32).map(|index| {
+            self.flow.placed.get(&(*array, index)).cloned().unwrap_or(super::flow::UNKNOWN)
+        }).collect())
+    }
+
+    fn owner<'b>(&'b self, calls: &'b Calls, value: &Value<'a>, hint: &'b str) -> Option<&'b str> {
+        if let Value::One(Source::Class(class)) = value {
+            return Some(*class);
+        }
+        if let Value::One(Source::Made(at)) = value {
+            if let Some(call) = calls.0.get(at).filter(|call| call.name == "<init>") {
+                return Some(&call.owner);
+            }
+        }
+        let kind = self.kind(calls, value, hint);
+        if matches!(kind, OBJECT | CLASS) {
+            return None;
+        }
+        kind.strip_prefix('L')?.strip_suffix(';')
+    }
+
+    fn unknown_selector(&self, owner: Option<&str>) -> Option<Outcome<'a>> {
+        if let Some(owner) = owner {
+            self.budget.spend(1 + owner.len())?;
+            let owner = name(owner).replace('.', "/");
+            if CRYPTOGRAPHY.iter().any(|prefix| owner.starts_with(prefix))
+                || libraries::has_methods(&owner)
+            {
+                return Some(Outcome::Open(CHOSEN));
+            }
+        }
+        Some(Outcome::Other)
+    }
+
+    fn unresolved(&self, owner: Option<&str>, method: &str, args: &[Value]) -> Option<Outcome<'a>> {
+        self.budget.spend(1 + method.len() + owner.map_or(0, str::len))?;
+        if let Some(owner) = owner {
+            let owner = name(owner).replace('.', "/");
+            let reason = known_reason(&owner, method).or_else(|| {
+                (intrinsic(method) && libraries::by_call(&owner, method).is_some()).then_some(CHOSEN)
+            });
+            return Some(reason.map_or(Outcome::Other, Outcome::Open));
+        }
+        if intrinsic(method) {
+            return Some(Outcome::Open(CHOSEN));
+        }
+        let (opens_address, starts_command, takes_name) = candidates(method);
+        if !(opens_address || starts_command || takes_name) {
+            return Some(Outcome::Other);
+        }
+        for value in args {
+            for source in value.sources() {
+                self.budget.spend(1)?;
+                let Source::Text(text) = source else { continue };
+                self.budget.spend(text.len())?;
+                if starts_command && command_name(text) {
+                    return Some(Outcome::Open(RUNS));
+                }
+                if opens_address && names::is_address(text) {
+                    return Some(Outcome::Open(ADDRESS));
+                }
+                if takes_name && is_name(text) {
+                    return Some(Outcome::Open(CHOSEN));
+                }
+            }
+        }
+        let mut reason = None;
+        crypto_class_in(self.class, |class| {
+            reason = known_reason(class, method);
+            reason.is_some()
+        })?;
+        Some(reason.map_or(Outcome::Other, Outcome::Open))
     }
 
     fn kind<'b>(&'b self, calls: &'b Calls, value: &Value<'a>, hint: &'b str) -> &'b str {
@@ -385,7 +565,7 @@ impl<'a> Method<'a, '_> {
             .map(|(index, (value, hint))| {
                 let kind = self.kind(calls, value, hint);
                 // An erased first argument to a named factory may be a text held elsewhere.
-                if index == 0 && kind == OBJECT && takes_name {
+                if index == 0 && takes_name && matches!(kind, OBJECT | "Lgroovy/lang/GString;" | "Lorg/codehaus/groovy/runtime/GStringImpl;") {
                     TEXT
                 } else {
                     kind
@@ -403,7 +583,9 @@ impl<'a> Method<'a, '_> {
         back: &str,
         arguments: Vec<Value<'a>>,
     ) -> Option<Outcome<'a>> {
-        let length = 2 + back.len() + kinds.iter().map(|kind| kind.len()).sum::<usize>();
+        let factory = target == "getInstance" && asks(&owner, target, FACTORY_KIND, 1).is_some();
+        let back_len = if factory { owner.len() + 2 } else { back.len() };
+        let length = 2 + back_len + kinds.iter().map(|kind| kind.len()).sum::<usize>();
         self.budget
             .spend(1 + length + target.len() + arguments.len())?;
         if length > usize::from(u16::MAX) {
@@ -415,7 +597,13 @@ impl<'a> Method<'a, '_> {
             kind.push_str(item);
         }
         kind.push(')');
-        kind.push_str(back);
+        if factory {
+            kind.push('L');
+            kind.push_str(&owner);
+            kind.push(';');
+        } else {
+            kind.push_str(back);
+        }
         Some(Outcome::Call(Resolved {
             owner,
             name: name(target),
@@ -426,41 +614,62 @@ impl<'a> Method<'a, '_> {
     }
 }
 
-fn unresolved<'a>(owner: Option<&str>, method: &str) -> Outcome<'a> {
-    let known = match owner {
-        Some(owner) => {
-            asks(owner, method, FACTORY_KIND, 1).is_some()
-                || opened(owner, method).is_some()
-                || plain_tls(owner, method).is_some()
-                || commands::starts(owner, method).is_some()
-                || libraries::by_call(owner, method).is_some()
-                || (owner, method) == (GROOVY_ENCODING, "digest")
-        }
-        None => {
-            matches!(
-                method,
-                "getInstance" | "digest" | "getDefault" | "exec" | "uri"
-            ) || libraries::has_call_name(method)
-                || OTHERS.iter().any(|(_, name, ..)| *name == method)
-                || KEYS.iter().any(|(name, ..)| *name == method)
-                || OPEN.iter().any(|(_, names, _)| {
-                    names
-                        .iter()
-                        .any(|name| name.rsplit('.').next() == Some(method))
-                })
-        }
-    };
-    if known {
-        Outcome::Open
-    } else {
-        Outcome::Other
+
+fn text<'a>(value: &Value<'a>) -> Option<&'a str> {
+    match value {
+        Value::One(Source::Text(text)) => Some(*text),
+        _ => None,
     }
 }
 
+fn named_property(name: &str) -> bool {
+    matches!(name, "enabledProtocols" | "protocols")
+}
+
+fn candidates(method: &str) -> (bool, bool, bool) {
+    let address = matches!(method, "uri" | "toURL") || OPEN.iter().any(|(_, names, _)| {
+        names.iter().any(|symbol| symbol.rsplit('.').next() == Some(method))
+    });
+    let command = matches!(method, "exec" | "execute" | "command" | "commandSplit");
+    let algorithm = matches!(method, "get" | "create" | "digest" | "getDefault" | "<init>");
+    (address, command, algorithm)
+}
+
+/// Names that warrant a gap even when a compiler erased the receiver type.
+pub(super) fn intrinsic(method: &str) -> bool {
+    matches!(method, "getInstance" | "getDigest" | "getInitializedMac" | "setEnabledProtocols" | "setProtocols")
+        || KEYS.iter().any(|(name, ..)| *name == method)
+        || (method.len() < 64 && libraries::has_call_name(method))
+}
+
+fn crypto_class_in(class: &Class, mut matches: impl FnMut(&str) -> bool) -> Option<bool> {
+    class.budget.spend(class.constants.len())?;
+    Some(class.classes().any(&mut matches))
+}
+
+fn known_reason(owner: &str, method: &str) -> Option<&'static str> {
+    if commands::starts(owner, method).is_some() {
+        Some(RUNS)
+    } else if opened(owner, method).is_some() {
+        Some(ADDRESS)
+    } else {
+        (asks(owner, method, FACTORY_KIND, 1).is_some()
+            || plain_tls(owner, method).is_some()
+            || (owner, method) == (GROOVY_ENCODING, "digest")
+            || OTHERS.iter().any(|(class, name, ..)| *class == owner && *name == method))
+        .then_some(CHOSEN)
+    }
+}
+
+fn command_name(line: &str) -> bool {
+    line.split_ascii_whitespace().next().is_some_and(|word| {
+        matches!(word.rsplit(['/', '\\']).next(), Some("openssl" | "ssh" | "gpg" | "curl"))
+    })
+}
 fn escaped_arrays(flow: &Flow, budget: &Budget) -> Option<BTreeSet<u32>> {
     let mut escaped = BTreeSet::new();
     let arguments = flow.calls.values().flat_map(|call| {
-        let carrier = reflector(call).is_some() && !call.arguments.is_empty();
+        let carrier = packed_arguments(call) && !call.arguments.is_empty();
         let count = call.arguments.len() - usize::from(carrier);
         &call.arguments[..count]
     });
