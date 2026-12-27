@@ -26,7 +26,8 @@ the first time, most of it for building OpenSSL.
 | `hello.py` | Reads what that client offers, outside the box |
 | `reader.py` | Asks `oyzu-cbom` about the same uses and programs |
 | `watch.py`, `report.py` | Compare the two, and write `measured/` and `WATCHED.md` |
-| `service/` | Starts all of this every hour, and opens a pull request with the results |
+| `machine.sh`, `measure.sh` | Put gVisor on a new machine, and measure there as a user without rights |
+| `publish.py` | Says what is new, checks the results, and opens a pull request with them |
 | `decided.toml` | Names that have no algorithm, and why. Those of Go, Java, .NET and Node.js are in `knowledge/` |
 
 It also writes `knowledge/checked.json`: the releases with nothing open. `oyzu-cbom` has that
@@ -51,62 +52,40 @@ with a newer Java, .NET or Node.js. A newer patch release is a note, and a newer
 
 ## By itself
 
-`service/` has a timer for systemd that looks every hour. **It isn't turned on anywhere
-yet.** A look without anything new takes seconds, a release up to a minute, and OpenSSL
-up to ten, because it is built from source. All of them together took 23 minutes.
+[`watch.yml`](../.github/workflows/watch.yml) looks for new releases every three hours, on
+the machines that GitHub gives to public repositories. A look without anything new takes about
+a minute, and a new release some minutes more. OpenSSL takes longest, because it is built from source.
 
-| Part | Runs as | Has the keys | Runs releases |
+![Three jobs, each on a machine of its own: one looks, one runs the release in gVisor without a secret, and only the last one may write. A reviewer merges](on-github.svg)
+
+| Job | What it does | Runs releases | May |
 | --- | --- | --- | --- |
-| `cbom-watch-source` gets the program from `main`, and results that wait in a pull request | `cbom-publish` | Yes | No |
-| `cbom-watch` builds the reader and measures | `cbom-watch` | No | In the box |
-| `cbom-watch-publish` checks the results, and opens a pull request or adds to the open one | `cbom-publish` | Yes | No |
+| `look` | Asks the publishers what is new | No | Read |
+| `measure` | Builds the reader from `main`, and measures in the box | Yes | Read |
+| `publish` | Checks the results, and opens a pull request or adds to the open one | No | Push a branch, open a pull request, start the checks |
 
-So someone who breaks out of gVisor is a user without rights and without a key, who can only
-hand over files that are checked before anything uses them. They could still use the
-network that this user has.
+**What if a release breaks out of the box?** Then it is a user without rights
+([`measure.sh`](measure.sh)), on a machine that is thrown away. It can't become root or read the
+files of the job, and there is no secret to find. It still has that machine's network, and it can
+make up results. Those are read as data, held against a strict form, and shown in a pull request.
+The job that opens it runs on another machine, only with programs from `main`.
 
-![The App may only push branches and open pull requests, and a rule keeps it off main](sign-in.svg)
+**Nothing merges by itself.** The workflow has no step that merges. Its token could do so by
+the rights that it needs for pushing, so the rule
+[`only-owners-change-main`](../.github/rulesets/only-owners-change-main.json) takes that
+away for every workflow. [`only-owners-change-tags`](../.github/rulesets/only-owners-change-tags.json)
+does the same for tags. An owner imports both under Settings, Rules.
 
-**It signs in as a GitHub App**, because the organization doesn't allow deploy keys. The App
-is installed on `oyzuai/cbom` alone, and may write *Contents* and *Pull requests*. Each run
-gets a key that holds for an hour, and the step that only reads gets one that only reads.
+**Strangers can't reach it.** It never starts for a pull request. When it looks for results that
+wait, it passes over every fork, and it takes result files from a branch and never programs.
 
-Whoever can push a branch can also merge on GitHub, as far as the rules let them. The
-organization's rules want a pull request for `main` but no approval, so by themselves they
-wouldn't stop the App from merging its own. **Two rulesets of this repository have to**, and
-only the owners of the organization are exempt from them:
+It needs one setting: under Settings, Actions, General, *Allow GitHub Actions to create and
+approve pull requests*. To try it by hand, choose *Run workflow* on its page under Actions, with *again*
+to measure everything once more.
 
-- [`only-owners-change-main`](service/rules/only-owners-change-main.json): nobody else pushes
-  to `main` or merges into it.
-- [`only-owners-change-tags`](service/rules/only-owners-change-tags.json): nobody else makes,
-  moves or deletes a tag.
+GitHub tells whoever last changed the schedule when a run fails. It also stops the schedule
+after 60 days in which nothing happens in the repository, and says so on that page.
 
-The watch looks for both before every run, and stops if one is gone, if the App may bypass
-it, or if the App can do or reach more than this.
-
-The App can still push to any other branch or delete it, and change the text and files of a
-release whose tag is already there. No ruleset forbids that last one, so turn on immutable
-releases, which protect the files, before the first release here.
-
-On Ubuntu 24.04, as root and from a checkout:
-
-```
-sh watch/service/install.sh                          # installs, starts nothing
-/opt/cbom-watch/sign-in                              # asks for the App ID and its key, and tries them
-systemctl start cbom-watch.service                   # once, to try it
-systemctl enable --now cbom-watch.timer              # every hour
-sh watch/service/install.sh remove                   # takes all of it away
-```
-
-Before `sign-in`, an owner of the organization imports the two files under [Settings,
-Rules](https://github.com/oyzuai/cbom/settings/rules), and makes the App:
-
-1. [Create it](https://github.com/organizations/oyzuai/settings/apps/new?name=oyzu-cbom-release-watch&url=https%3A%2F%2Fgithub.com%2Foyzuai%2Fcbom&public=false&webhook_active=false&contents=write&pull_requests=write): the link has everything filled in.
-2. On the page that follows, note the App ID, and choose *Generate a private key*.
-3. Choose *Install App*, and *Only select repositories*: `cbom`.
-
-The installer first looks for git, OpenSSL, bzip2, curl, Python 3.12, gcc, make and Perl. If one
-is missing it says so and changes nothing. Then it makes the two users, puts gVisor and a
-released `oyzu` in `/opt/cbom-watch` if their checksums are right, lets gVisor make a
-sandbox where Ubuntu forbids it, and copies the four units. The watch uses that `oyzu` and
-no other. A run that fails shows in `systemctl --failed`; nothing sends an alert yet.
+[`checks.yml`](../.github/workflows/checks.yml) runs the tests for every pull request. GitHub doesn't
+start those by itself for a pull request that a workflow opened, so the watch starts them.
+For such a pull request GitHub also shows a second run that waits for approval. It would only do the same again.

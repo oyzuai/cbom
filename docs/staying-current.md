@@ -1,8 +1,8 @@
 # Staying current
 
-**Status: proposed on 24 December 2026. Step 1 is built for Go, Java and .NET, in
-[`knowledge/`](../knowledge), and step 2 in [`watch/`](../watch/README.md). Nothing starts the
-watch by itself yet.** The rest isn't built. What was tried by hand to check the idea is under [What a trial showed](#what-a-trial-showed).
+**Status: proposed on 24 December 2026. Step 1 is built for Go, Java, .NET and Node.js, in
+[`knowledge/`](../knowledge), and step 2 in [`watch/`](../watch/README.md), with a
+[schedule](../watch/README.md#by-itself) on GitHub's machines.** The rest isn't built. What was tried by hand to check the idea is under [What a trial showed](#what-a-trial-showed).
 
 ## Summary
 
@@ -44,7 +44,7 @@ The price of 3 is that a false alarm can stay for some days until someone has lo
 
 | Step | What it does | AI | Person |
 | --- | --- | --- | --- |
-| **Watch** | Asks registries and publishers for new versions, release candidates too. Hourly for language runtimes and TLS libraries, daily for the rest | No | No |
+| **Watch** | Asks registries and publishers for new versions, release candidates too. Every three hours for language runtimes and TLS libraries, daily for the rest | No | No |
 | **Measure** | Runs the release in a sealed box: which algorithms it names, and what it does when nobody chooses | No | No |
 | **Compare** | Holds that against what our reader says about the same program | No | No |
 | *Nothing differs* | *The version is marked as checked, and the loop ends here* | *No* | *No* |
@@ -105,9 +105,8 @@ about cryptography or are built on a library that is on the list, and it takes i
 packages from confirmed reports. The tool never sends home what it
 sees on anyone's machine.
 
-The public tool index already lists the releases of Go, Java, Node.js, Python, Rust and
-.NET every day, so the watch reads those from there. The platform's daily import of
-support dates has nothing we need: it knows when a version ends, not what is in it.
+Which releases there are comes from the publishers themselves, such as go.dev and the tags of
+OpenSSL's repository.
 
 ### The gate
 
@@ -269,16 +268,14 @@ is made from the same data files that the reader uses, so it can become a public
 
 ## Where it runs
 
-Actions are switched off for our repositories, and this repository is private. So the
-loop starts as a timer on our own development server, where other nightly checks run
-already. A publisher's release runs there in gVisor, as a user without rights and without
-the key: [watch/](../watch/README.md#by-itself) says how. What a stranger sent needs a
-virtual machine that shares nothing with the server's other work. Each step is a plain command, so it can move.
+On the machines that GitHub gives to public repositories. Each job gets a new one, which is
+thrown away afterwards, and anyone can read what a run did. What a publisher released runs
+there in gVisor, as a user without rights and in a job without a secret:
+[watch/](../watch/README.md#by-itself) says how. What a stranger sends in a report
+would run the same way. Each step is a plain command, so it can move.
 
-Once the repository is public, GitHub's own runners fit better: they are new machines
-each time, are free for public repositories, and let anyone check that the knowledge
-was signed by that job. The tool index works that way. Turning them on needs Micah's
-approval.
+Later, the job that publishes knowledge can sign it there, so that anyone can check that it came
+from this repository and not from somebody's computer.
 
 ## What a trial showed
 
@@ -306,7 +303,7 @@ Nothing was tried for the drafting, the gate or the reports.
 Each step is useful without the next one.
 
 1. **Knowledge as data**, with "checked up to" for each library, and the mistakes above
-   corrected. This changes the core, so it is agreed with those who work on the readers.
+   corrected. This changes the core, so it comes first.
    *Done when* a program from an unknown Go version is reported as not checked.
 2. **Watch, measure, compare** for Go, Java, .NET, Node.js and OpenSSL. No AI. It writes
    `WATCHED.md`. *Done when* it finds the mistakes above by itself on the version before
@@ -317,17 +314,14 @@ Each step is useful without the next one.
 4. **Signed knowledge and `update`**, when the tool becomes public.
 5. **Reports from people**, when the repository is public. *Done when* a real report is
    confirmed and answered by itself, and one with instructions in it changes nothing.
-6. **Earlier reports redone** on the platform. Its screens are designed in the design kit
-   first.
+6. **Earlier reports redone** on the platform.
 
-## What Micah decides
+## What is still to be decided
 
 - **Publishing without a person.** Before step 3: may knowledge that passed the gate and
   the review be merged and published by itself? Recommended: yes, for knowledge files
-  only. Our rules already let an independent agent review and merge, but not a program
-  that does it unattended.
-- **An API key with a monthly limit** for the calls to Claude, before step 3.
-- **GitHub's runners**, when the repository becomes public.
+  only. Until then, every change waits for a reviewer.
+- **Calls to Claude** need an API key with a monthly limit, before step 3.
 
 ## Not chosen
 

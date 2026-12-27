@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Tests of what doesn't need a release: python3 watch/test_watch.py"""
 
-import base64
+import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,14 +15,11 @@ from unittest import mock
 
 import box
 import hello
+import publish
 import reader
 import releases
 import report
 import watch
-
-sys.path.insert(0, str(Path(__file__).parent / "service"))
-import publish  # noqa: E402
-import signin  # noqa: E402
 
 
 def found(name, *places, **properties):
@@ -169,11 +167,17 @@ class Run(unittest.TestCase):
             measured = Path(folder) / "measured"
             listed = mock.Mock(side_effect=lambda library, settings: ["1.27.5"] if library == "go" else 1 / 0)
             result = {"library": "go", "names": {}, "new": [], "gaps": []}
-            arguments = mock.Mock(library=["java", "go"], version=None, again=False)
+            arguments = mock.Mock(library=["java", "go"], release=None, again=False)
             with (mock.patch.object(watch, "MEASURED", measured), mock.patch.object(releases, "listed", listed),
                   mock.patch.object(watch, "measure", return_value=result), mock.patch.object(watch, "write")):
                 self.assertEqual(watch.work(arguments), 1)
             self.assertEqual([path.name for path in measured.iterdir()], ["go-1.27.json"])
+
+    def test_a_release_by_name(self):
+        self.assertEqual(watch.named("java=25.0.5.1+2"), ("java", "25.0.5.1+2"))
+        for text in ("go", "go=", "rust=1.99.1", "go=1.27.5;id", "go=--again", "go=../x"):
+            with self.subTest(text), self.assertRaises(argparse.ArgumentTypeError):
+                watch.named(text)
 
 
 class Report(unittest.TestCase):
@@ -233,9 +237,6 @@ class PullRequest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.state, self.source, self.results = (self.folder / name for name in ("state", "source", "results"))
-        for path in (self.state, self.source, self.results):
-            path.mkdir()
         ours = self.folder / "ours"
         shutil.copytree(watch.HERE, ours / "watch", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(watch.KNOWLEDGE, ours / "knowledge")
@@ -244,25 +245,37 @@ class PullRequest(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "a", at=ours)
         self.origin = self.folder / "origin.git"
         self.git("clone", "--quiet", "--bare", str(ours), str(self.origin), at=self.folder)
-        self.opened = []
-        for patch in (mock.patch.object(publish, "ADDRESS", str(self.origin)), mock.patch.object(publish, "github", self.github)):
+        self.opened, self.others, self.checked = [], [], []
+        self.checkout = self.folder / "checkout"
+        for patch in (mock.patch.object(publish, "ADDRESS", str(self.origin)), mock.patch.object(publish, "github", self.github),
+                      mock.patch.object(publish, "CHECKOUT", self.checkout), mock.patch.dict(os.environ, {"GITHUB_TOKEN": "x"})):
             patch.start()
             self.addCleanup(patch.stop)
 
     def github(self, path, body=None):
+        if path.startswith("actions/"):
+            self.checked.append(body["ref"])
+            return None
         if body:
             self.opened.append(body)
             return {"html_url": "x"}
-        return [{"head": {"ref": one["head"], "repo": {"full_name": publish.REPOSITORY}}} for one in self.opened]
+        ours = [{"head": {"ref": one["head"], "repo": {"full_name": publish.REPOSITORY}}} for one in self.opened]
+        return self.others + ours
+
+    def fetched(self):
+        """A new machine with main, and the results that wait."""
+        shutil.rmtree(self.checkout, ignore_errors=True)
+        self.git("clone", "--quiet", str(self.origin), str(self.checkout), at=self.folder)
+        publish.take(publish.waiting())
+        return self.checkout / "watch/measured/go-1.27.json"
 
     def measured(self, version):
-        """What the watch does with the source that it got."""
-        publish.source(self.state, self.source)
-        for path in (self.source / "watch/measured").iterdir():
-            shutil.copy(path, self.results)
-        path = self.results / "go-1.27.json"
+        path = self.fetched()
         path.write_text(json.dumps({**json.loads(path.read_text()), "version": version}))
-        publish.publish(self.state, self.results)
+        results = self.folder / "results"
+        shutil.rmtree(results, ignore_errors=True)
+        publish.collect(path.parent, results)
+        publish.publish(results)
 
     def test_from_a_release_to_a_pull_request(self):
         before = self.git("rev-parse", "main", at=self.origin)
@@ -272,13 +285,13 @@ class PullRequest(unittest.TestCase):
         self.measured("1.27.7")
         self.assertEqual(len(self.opened), 1, "the second one goes with the first")
         branch = self.opened[0]["head"]
+        self.assertEqual(self.checked, [branch, branch])
         self.assertEqual(self.git("rev-list", "--count", f"main..{branch}", at=self.origin), "2")
         changed = self.git("diff", "--name-only", "main", branch, at=self.origin).split()
         self.assertEqual(changed, ["WATCHED.md", "knowledge/checked.json", "watch/measured/go-1.27.json"])
         self.assertIn("| Go | 1.27.7 |", self.git("show", f"{branch}:WATCHED.md", at=self.origin))
         self.assertEqual(self.git("rev-parse", "main", at=self.origin), before)
-        publish.source(self.state, self.source)
-        self.assertEqual(json.loads((self.source / "watch/measured/go-1.27.json").read_text())["version"], "1.27.7")
+        self.assertEqual(json.loads(self.fetched().read_text())["version"], "1.27.7")
 
     def test_programs_only_come_from_main(self):
         self.measured("1.27.6")
@@ -287,107 +300,61 @@ class PullRequest(unittest.TestCase):
         (other / "watch/watch.py").write_text("raise SystemExit('bad')")
         self.git("commit", "--quiet", "-am", "b", at=other)
         self.git("push", "--quiet", at=other)
-        publish.source(self.state, self.source)
-        self.assertNotIn("bad", (self.source / "watch/watch.py").read_text())
+        self.fetched()
+        self.assertNotIn("bad", (self.checkout / "watch/watch.py").read_text())
         self.measured("1.27.7")
         self.assertIn("| Go | 1.27.7 |", self.git("show", f"{self.opened[0]['head']}:WATCHED.md", at=self.origin))
 
+    def test_a_pull_request_of_a_stranger_is_none_of_ours(self):
+        ours = {"full_name": publish.REPOSITORY}
+        for name, home in [("watch/results-1", {"full_name": "a/cbom"}), ("watch/results-1", None),
+                           ("watch/results-$(id)", ours), ("watch/results-1\nreleases=x", ours), ("a", ours)]:
+            self.others = [{"head": {"ref": name, "repo": home}}]
+            self.assertEqual(publish.waiting(), "", name)
 
-class SignIn(unittest.TestCase):
-    """The answers are those that GitHub's documentation describes, and not real ones."""
+    def test_what_is_new(self):
+        out = self.folder / "out"
+        self.fetched()
+        listed = mock.Mock(side_effect=lambda library, settings: {"go": ["1.27.6"], "node": ["26.15.1"]}.get(library) or 1 / 0)
+        with (mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}), mock.patch.object(releases, "listed", listed),
+              mock.patch.object(watch, "MEASURED", self.checkout / "watch/measured")):
+            self.assertEqual(publish.look(False), 1, "some publishers couldn't be reached")
+            self.assertEqual(out.read_text(), "releases=go=1.27.6\nbranch=\n")
+            publish.look(True)
+            self.assertIn("releases=go=1.27.6 node=26.15.1\n", out.read_text())
 
-    @classmethod
-    def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(folder.cleanup)
-        cls.folder = Path(folder.name)
-        (cls.folder / "app").write_text("12345\n")
-        cls.openssl("genrsa", "-out", "key", "2048")
 
-    @classmethod
-    def openssl(cls, *arguments, **more):
-        return subprocess.run(["openssl", *arguments], cwd=cls.folder, check=True, capture_output=True, **more).stdout
-
-    def setUp(self):
-        self.asked = []
-        self.here = {"id": 7, "permissions": dict(signin.NEEDS)}
-        self.reached = [{"full_name": signin.REPOSITORY}]
-        self.rules = [{"type": "pull_request", "ruleset_id": 1}, {"type": "update", "ruleset_id": 2}]
-        self.ruleset = {"current_user_can_bypass": "never"}
-        self.tags = {**self.rule("only-owners-change-tags"), "id": 3, "current_user_can_bypass": "never"}
-        patch = mock.patch.object(signin, "ask", self.ask)
-        patch.start()
-        self.addCleanup(patch.stop)
-
-    def rule(self, name):
-        return json.loads((watch.HERE / f"service/rules/{name}.json").read_text())
-
-    def ask(self, path, bearer, body=None):
-        self.asked.append((path, body))
-        path = path.removeprefix(f"repos/{signin.REPOSITORY}/").split("?")[0]
-        return {"installation": self.here, "installation/repositories": {"repositories": self.reached},
-                "app/installations/7/access_tokens": {"token": f"token-{len(self.asked)}"},
-                "rules/branches/main": self.rules, "rulesets/2": self.ruleset, "rulesets/3": self.tags,
-                "rulesets": [{"id": 1, "target": "branch", "enforcement": "active"}, self.tags]}[path]
-
-    def refused(self, why):
-        with self.assertRaisesRegex(signin.Refused, why):
-            signin.sign_in(self.folder, write=True)
-        rights = [body["permissions"] for _, body in self.asked if body]
-        self.assertNotIn("contents", [name for one in rights for name in one], "no key that can do something")
-
-    def test_a_key_that_can_only_do_what_the_step_needs(self):
-        self.assertTrue(signin.sign_in(self.folder, write=False).startswith("token-"))
-        self.assertEqual(self.asked[-1][1], {"repositories": ["cbom"], "permissions": {"contents": "read", "pull_requests": "read"}})
-        signin.sign_in(self.folder, write=True)
-        self.assertEqual(self.asked[-1][1]["permissions"], {"contents": "write", "pull_requests": "write"})
-
-    def test_only_while_a_rule_keeps_it_off_main(self):
-        for answer in ({"current_user_can_bypass": "exempt"}, {"current_user_can_bypass": None}, {}):
-            self.ruleset = answer
-            self.refused("can never bypass")
-            self.asked = []
-        self.rules = self.rules[:1]
-        self.refused("no rule keeps the App from changing main")
-
-    def test_only_while_a_rule_keeps_it_off_tags(self):
-        some = {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}}
-        less = {"ref_name": {"include": ["~ALL"], "exclude": ["refs/tags/x"]}}
-        whole = self.tags
-        for change in ({"enforcement": "disabled"}, {"target": "branch"}, {"conditions": some}, {"conditions": less},
-                       {"rules": whole["rules"][:2]}, {"current_user_can_bypass": "exempt"}, {"current_user_can_bypass": None}):
-            self.tags = {**whole, **change}
-            self.asked = []
-            self.refused("from every tag")
-
+class Rules(unittest.TestCase):
     def test_the_rules_only_exempt_owners(self):
         owners = [{"actor_id": None, "actor_type": "OrganizationAdmin", "bypass_mode": "exempt"}]
         for name in ("main", "tags"):
-            rule = self.rule(f"only-owners-change-{name}")
+            rule = json.loads((watch.HERE.parent / f".github/rulesets/only-owners-change-{name}.json").read_text())
             self.assertEqual((rule["enforcement"], rule["bypass_actors"]), ("active", owners))
 
-    def test_an_app_that_can_do_or_reach_more(self):
-        self.reached.append({"full_name": "oyzuai/platform"})
-        self.refused("only be installed on oyzuai/cbom, and is on oyzuai/cbom, oyzuai/platform")
-        self.asked = []
-        self.here["permissions"]["administration"] = "write"
-        self.refused("has the permissions")
 
-    def test_the_signature_is_right(self):
-        text, _, signature = signin.statement(self.folder).rpartition(".")
-        header, body = (json.loads(base64.urlsafe_b64decode(part + "==")) for part in text.split("."))
-        self.assertEqual((header["alg"], body["iss"]), ("RS256", "12345"))
-        self.assertLess(body["exp"] - body["iat"], 600)
-        self.openssl("rsa", "-in", "key", "-pubout", "-out", "public")
-        (self.folder / "signature").write_bytes(base64.urlsafe_b64decode(signature + "=="))
-        self.openssl("dgst", "-sha256", "-verify", "public", "-signature", "signature", input=text.encode())
+class Workflows(unittest.TestCase):
+    """What would be easy to undo by accident."""
 
-    def test_half_a_key(self):
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "app").write_text("1")
-            (Path(folder) / "key").write_text("-----BEGIN RSA PRIVATE KEY-----\n")
-            with self.assertRaisesRegex(signin.Refused, "all of it"):
-                signin.statement(Path(folder))
+    def setUp(self):
+        self.files = {path.name: path.read_text() for path in (watch.HERE.parent / ".github/workflows").glob("*.yml")}
+
+    def test_every_action_is_a_commit(self):
+        for name, text in self.files.items():
+            for used in re.findall(r"uses: (\S+)", text):
+                self.assertRegex(used, r"^actions/[a-z-]+@[0-9a-f]{40}$", name)
+
+    def test_only_the_last_job_of_the_watch_may_write(self):
+        text = self.files["watch.yml"]
+        before, publishes = text.split("\n  publish:\n")
+        self.assertNotIn("write", re.sub("#.*", "", before))
+        self.assertNotIn("measure.sh", publishes)
+        self.assertIn("\npermissions: {}\n", text)
+        self.assertNotIn("pull_request:", text)
+
+    def test_strangers_get_nothing(self):
+        for name, text in self.files.items():
+            for word in ("pull_request_target", "workflow_run", "secrets.", "actions/cache"):
+                self.assertNotIn(word, text, name)
 
 
 @unittest.skipIf(os.getuid() == 0, "the box is only made by an ordinary user")
