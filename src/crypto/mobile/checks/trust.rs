@@ -7,8 +7,8 @@ use super::super::{
     code::Kind,
     outline::{Link, Outline},
 };
-pub(in crate::crypto::mobile) use names::is_replaced;
 use names::Names;
+pub(in crate::crypto::mobile) use names::{is_called, is_replaced};
 use std::collections::{HashMap, HashSet};
 
 /// How deep a condition is followed.
@@ -48,6 +48,15 @@ enum Says {
 /// Where the name is declared that is before the first point, if that is in the
 /// function, and all names: `challenge`, `protectionSpace`, `serverTrust`.
 type Server<'a> = (Option<u32>, Vec<&'a str>);
+
+/// Whether a credential only gets out if the system trusts the server.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Safe {
+    No,
+    /// By what the system is told to do with it.
+    Told,
+    Yes,
+}
 
 /// A function, and what its names say.
 pub(super) struct Trust<'o, 'a> {
@@ -755,12 +764,12 @@ impl<'o, 'a> Trust<'o, 'a> {
 
     /// Whether a credential that is made or used here only gets out if the system trusts
     /// the server, by where it is or by what is said with it.
-    pub fn is_safe(&self, at: u32, depth: usize) -> Option<bool> {
+    pub fn is_safe(&self, at: u32, depth: usize) -> Option<Safe> {
         let Some(depth) = depth.checked_sub(1) else {
-            return Some(false);
+            return Some(Safe::No);
         };
         if self.asks && self.decides(at)? {
-            return Some(true);
+            return Some(Safe::Yes);
         }
         let outline = self.outline;
         // `completionHandler(isTrusted ? .useCredential : .cancel…, credential)`
@@ -780,36 +789,39 @@ impl<'o, 'a> Trust<'o, 'a> {
         }
         if outline.is(open, "(") && open >= self.within.0 {
             let end = self.part_end(open + 1)?;
-            return Some(
-                end < at
-                    && self.is_handed_over(open)?
-                    && self.is_harmless((open + 1, end), depth)?,
-            );
+            let is_told = end < at
+                && self.is_handed_over(open)?
+                && self.is_harmless((open + 1, end), depth)?;
+            return Some(if is_told { Safe::Told } else { Safe::No });
         }
         // `let credential = URLCredential(trust: trust)`
         let name = at.saturating_sub(2);
         let word = outline.word(name);
         if !outline.is(at - 1, "=") || !self.names.is_steady(word) || !self.names.has(word) {
-            return Some(false);
+            return Some(Safe::No);
         }
         // `credential = …` can be about something outside of the function, that has the
         // name of one in here.
         let is_new = matches!(outline.keyword(name - 1), "let" | "var");
         let is_member = matches!(outline.word(name - 1), "." | "?.");
         if is_member || !is_new && self.names.declared(outline, name)?.is_none() {
-            return Some(false);
+            return Some(Safe::No);
         }
+        let mut safe = Safe::Yes;
         for other in self.within.0..self.within.1 {
             outline.budget.spend(1)?;
             let is_use = outline.word(other) == word
                 && outline.kind(other) == Some(Kind::Word)
                 && !outline.is(other + 1, "=")
                 && !matches!(outline.word(other - 1), "." | "let" | "var");
-            if is_use && !self.is_safe(other, depth)? {
-                return Some(false);
+            if is_use {
+                safe = safe.min(self.is_safe(other, depth)?);
+            }
+            if safe == Safe::No {
+                break;
             }
         }
-        Some(true)
+        Some(safe)
     }
 
     /// Whether what is in a bracket goes to the system as it is, and not to something

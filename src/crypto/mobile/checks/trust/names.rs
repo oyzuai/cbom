@@ -592,12 +592,7 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
             // `typealias Answer = Bool`
             "typealias" if open.is_empty() && is_ours(outline, at + 2) => return Some(true),
             "func" | "let" | "var" | "typealias" => {}
-            _ => {
-                if is_turned_around(outline, at)? {
-                    return Some(true);
-                }
-                continue;
-            }
+            _ => continue,
         }
         if outline.keyword(at - 1) == "extension" {
             continue;
@@ -702,26 +697,31 @@ fn is_own_operator(
     Some(false)
 }
 
-/// Whether the program calls what is meant for the system, and takes the answer itself:
-/// `urlSession(session, didReceive: challenge) { … }`. Handing its own handler on is fine.
-fn is_turned_around(outline: &Outline, at: u32) -> Option<bool> {
-    if !super::DELEGATES.contains(&outline.word(at)) || outline.keyword(at - 1) == "func" {
-        return Some(false);
+/// Whether a file uses a method that is there for the system to call, by a call or in any
+/// other way: `let ask = delegate.urlSession`. What it says goes to the program then.
+/// Most have something with the same name, such as a session.
+pub(in crate::crypto::mobile) fn is_called(outline: &Outline) -> Option<bool> {
+    for at in 1..outline.count() {
+        outline.budget.spend(1)?;
+        let is_name = outline.kind(at) == Some(Kind::Word);
+        if !is_name || !super::DELEGATES.contains(&outline.word(at)) {
+            continue;
+        }
+        let is_declared = matches!(outline.keyword(at - 1), "func" | "let" | "var");
+        // `urlSession: URLSession`, `with urlSession: URLSession`
+        let is_label = outline.is(at + 1, ":")
+            && (matches!(outline.word(at - 1), "(" | ",")
+                || outline.kind(at - 1) == Some(Kind::Word));
+        let is_set = outline.is(at + 1, "=");
+        // `webView?.load(request)`
+        let point = match outline.word(at + 1) {
+            "!" | "?" => at + 2,
+            _ => at + 1,
+        };
+        let is_asked = matches!(outline.word(point), "." | "?.") && !outline.is(point + 1, "self");
+        if !is_declared && !is_label && !is_set && !is_asked {
+            return Some(true);
+        }
     }
-    // `delegate.urlSession?(…)`
-    let open = match outline.is(at + 1, "(") {
-        true => at + 1,
-        false => at + 2,
-    };
-    if !outline.is(open, "(") {
-        return Some(false);
-    }
-    let close = outline.other(open);
-    outline.budget.spend(close.saturating_sub(open) as usize)?;
-    let has = |word: &str| (open..close).any(|at| outline.is(at, word));
-    let is_handed_on = close > open + 3
-        && outline.is(close - 1, "completionHandler")
-        && outline.is(close - 2, ":")
-        && outline.is(close - 3, "completionHandler");
-    Some(has("didReceive") && !is_handed_on)
+    Some(false)
 }
