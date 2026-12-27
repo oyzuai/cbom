@@ -55,4 +55,4 @@ until its file is read well: the next night tries that first.
 Its log, its jobs and what it leaves behind are public. None of them depends on what a
 target found. The job Report at the end fails while anything is open, and doesn't say
 where. The files kept for the next night are read again before that, with 5 seconds and
-600 MB for each. One that needs more is a find, and isn't kept.
+600 MB for each. One that needs more is a find, and isn't kept. Each job takes the same time.

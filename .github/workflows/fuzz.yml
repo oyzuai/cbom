@@ -92,7 +92,6 @@ jobs:
               break
             fi
           done
-          echo "$(find learned -type f | wc -l) files"
       # Their files are read again. Only the machine sees this, not the log.
       - name: Get what is still open
         env:
@@ -107,6 +106,8 @@ jobs:
               file: .most_recent_instance.location.path, line: .most_recent_instance.location.start_line}'
           done >"$RUNNER_TEMP/open"
           jq -s . "$RUNNER_TEMP/open" >"$RUNNER_TEMP/open.json"
+          # How long this takes would say how many there are.
+          [ "$SECONDS" -ge 120 ] || sleep $((120 - SECONDS))
       - name: Fuzz
         id: fuzz
         env:

@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from functools import cached_property
 from pathlib import Path
 
@@ -44,12 +44,15 @@ SECONDS, MEMORY = 25, 2048
 SECONDS_AGAIN, MEMORY_AGAIN = 5, 600
 # The largest file that is made. One program of Go is not far below.
 LARGEST = 3_200_000
-# The most letters of a file in an alert, and how many seconds each larger one and all of
-# them get to be made smaller.
-FITS, SHRINKING, SHRINKING_ALL = 60_000, 300, 900
-# A night always takes this many seconds longer than its fuzzing. So long may it take to
-# choose what is kept.
-AFTERWARDS, CHOOSING = 2_700, 1_200
+# The most letters of a file in an alert, and how many seconds each larger one gets to be
+# made smaller.
+FITS, SHRINKING = 60_000, 300
+# A night always takes this many seconds longer than its fuzzing. Choosing what is kept
+# may take so many of them, and nothing new begins in the last ones.
+AFTERWARDS, CHOOSING, LAST = 2_700, 1_200, 60
+# How many files that break the tool in the same way are kept for each name they can have.
+# One hole can bring tens of thousands in a night.
+OF_EACH = 10
 KINDS = {"crash": "breaks the tool", "timeout": "takes too long", "oom": "takes too much memory"}
 
 
@@ -109,11 +112,15 @@ def quick():
     return all(good for _, good in results)
 
 
-def place(target, content, text):
-    """The line of ours that it broke at, and what it said there."""
+def name_of(target, content):
     of = TARGETS[target]
     names = of["names"] + ([] if "pairs" in of else of.get("source", []))
-    read_as = f"Read as {names[content[0] % len(names)]}." if content else ""
+    return names[content[0] % len(names)] if content else "nothing"
+
+
+def place(target, content, text):
+    """The line of ours that it broke at, and what it said there."""
+    read_as = f"Read as {name_of(target, content)}."
     at = re.search(r"panicked at (\S+?):(\d+):\d+:\n(.*)", text)
     if not at:
         return "fuzz/targets.json", 1, read_as
@@ -127,39 +134,75 @@ def place(target, content, text):
 
 
 class Find:
-    """A file that breaks the tool, and where."""
+    """A file that breaks the tool, and where. That takes a look, if there is time for it."""
 
-    def __init__(self, target, path):
-        self.path, self.kind = path, path.name.split("-")[0]
-        self.target = target
-        content = path.read_bytes()
-        # Only one that breaks it says where. There can be hundreds of the slow ones.
-        text = self.read.stdout.decode(errors="replace") if self.kind == "crash" else ""
-        self.file, self.line, self.said = place(target, content, text)
+    def __init__(self, target, path, until):
+        self.target, self.path, self.until = target, path, until
+        self.kind = path.name.split("-")[0]
+        self.size = path.stat().st_size
+        # Only one that breaks it says where.
+        text = self.read.stdout.decode(errors="replace") if self.kind == "crash" and self.is_time else ""
+        self.file, self.line, self.said = place(target, path.read_bytes()[:1], text)
         # Numbers in what it says can be of the file. They don't make it another place.
         same = re.sub(r"\d+", "0", self.file + self.said)
         self.name = f"{self.kind}/{target}/{hashlib.sha256(same.encode()).hexdigest()[:12]}"
-        # It is packed, since it's put into a text.
-        self.packed = base64.b64encode(gzip.compress(content, mtime=0)).decode()
+
+    @property
+    def is_time(self):
+        return time.monotonic() < self.until
 
     @cached_property
     def read(self):
         return again(self.target, self.path)
 
-    @property
+    @cached_property
     def happens(self):
-        return self.read.returncode != 0
+        """Whether it does so once more, or None if nobody looked."""
+        return self.read.returncode != 0 if "read" in vars(self) or self.is_time else None
+
+    @cached_property
+    def packed(self):
+        # It's put into a text.
+        return base64.b64encode(gzip.compress(self.path.read_bytes(), mtime=0)).decode()
 
 
-def shrink(target, find, seconds):
+def smallest(target, folder):
+    """The smallest files of each kind and name. The others are deleted."""
+    alike = {}
+    for path in folder.iterdir():
+        with path.open("rb") as file:
+            alike.setdefault((path.name.split("-")[0], name_of(target, file.read(1))), []).append(path)
+    kept = []
+    for (kind, _), paths in alike.items():
+        paths.sort(key=lambda path: path.stat().st_size)
+        kept += paths[:OF_EACH] if kind in KINDS else []
+        for path in paths[OF_EACH if kind in KINDS else 0 :]:
+            path.unlink()
+    return kept
+
+
+def shrink(target, find):
     """The same find with a smaller file, if there is one that an alert can hold."""
+    seconds = min(SHRINKING, int(find.until - time.monotonic()))
+    if seconds < 1:
+        return find
     smaller = find.path.with_name(f"{find.path.name}.smaller")
     again(target, "-minimize_crash=1", f"-max_total_time={seconds}", f"-exact_artifact_path={smaller}", find.path)
     if smaller.is_file():
-        other = Find(target, smaller)
+        other = Find(target, smaller, find.until)
         if other.happens and other.name == find.name:
             return other
     return find
+
+
+def read_well(control):
+    """The files that a merge got through, by what it wrote down while it did."""
+    lines = control.read_text().splitlines() if control.is_file() else []
+    if len(lines) < 2:
+        return []
+    # How many files there are, how many of them are of the first folder, and their names.
+    files = lines[2 : 2 + int(lines[0])]
+    return [Path(files[int(line.split()[1])]) for line in lines[2 + len(files) :] if line.startswith("FT ")]
 
 
 def reopen(target, alerts, folder):
@@ -178,20 +221,22 @@ def reopen(target, alerts, folder):
     return files, others
 
 
-def report(target, found, dropped, alerts, folder, commit):
+def report(target, found, dropped, alerts, folder, commit, until):
     """What breaks the tool, once for each place, in the form that code scanning takes.
 
     An alert that isn't in here closes. So one that is open is in here until its file is
     read well. That a night didn't come across it again says nothing. One of DROPPED only
-    counts if it breaks the tool once more.
+    counts if it breaks the tool once more. When the time UNTIL is there, it stops looking
+    and says so.
     """
     opened, others = reopen(target, alerts, folder)
     places = {}
-    for find in (Find(target, path) for path in [*found, *dropped]):
-        places.setdefault(find.name, []).append(find)
-    for find in (Find(target, path) for path in opened):
-        if find.happens:
+    # Those that are open come first, so that there is time to see which of them can close.
+    for find in (Find(target, path, until) for path in opened):
+        if find.happens is not False:
             places.setdefault(find.name, []).append(find)
+    for find in (Find(target, path, until) for path in [*found, *dropped]):
+        places.setdefault(find.name, []).append(find)
 
     rules, results = {}, []
 
@@ -214,25 +259,23 @@ def report(target, found, dropped, alerts, folder, commit):
             }
         )
 
-    left = SHRINKING_ALL
     for name, finds in places.items():
-        finds.sort(key=lambda find: len(find.packed))
+        finds.sort(key=lambda find: find.size)
         find = next((find for find in finds[:3] if find.happens), None)
-        find = find or next((find for find in finds if find.path not in dropped), None)
+        find = find or next((find for find in finds if find.happens is None or find.path not in dropped), None)
         if not find:
             continue
-        if len(find.packed) > FITS and left > 0:
-            began = time.monotonic()
-            find = shrink(target, find, min(SHRINKING, int(left) + 1))
-            left -= time.monotonic() - began
+        if len(find.packed) > FITS:
+            find = shrink(target, find)
         how = f"base64 -d <<<'{find.packed}' | gunzip > found\nfuzz/run.py show {target} found"
         if len(find.packed) > FITS:
-            size = find.path.stat().st_size
-            how = f"# {size} bytes are too many to put here. Close this alert by hand.\nfuzz/run.py one {target} 300"
+            how = f"# {find.size} bytes are too many to put here. Close this alert by hand.\nfuzz/run.py one {target} 300"
         message = f"A file {KINDS[find.kind]} here. {find.said}"
         if len(finds) > 1:
             message += f" {len(finds)} files do this, and this is the smallest. Others may have another reason."
-        if not find.happens:
+        if find.happens is None:
+            message += " There was no time to read it once more."
+        elif not find.happens:
             message += " It didn't when it was read once more."
         add(name, f"At {commit}:\n\n```\n{how}\n```", message, find.file, find.line)
     for alert in others:
@@ -249,13 +292,12 @@ def night(target, minutes, learned, alerts, out):
     commit = subprocess.run(["git", "rev-parse", "HEAD"], check=True, stdout=subprocess.PIPE, text=True, cwd=HERE).stdout.strip()
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        found, dropped, smaller, earlier, more = (folder / name for name in ("found", "dropped", "smaller", "earlier", "more"))
+        found, dropped, smaller, more = (folder / name for name in ("found", "dropped", "smaller", "more"))
         for new in (found, dropped, smaller):
             new.mkdir()
-        # What it learns now may break the tool. So nothing is in LEARNED until that is
-        # checked, however this ends.
+        # What it learned may break the tool, earlier files too, since the tool is another one
+        # by now. So nothing is in LEARNED until that is checked, however this ends.
         learned.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(learned, earlier)
         shutil.move(learned, more)
         ignore = [f"-ignore_{kind}=1" for kind in ("crashes", "timeouts", "ooms")]
         limits = [f"-fork={os.cpu_count()}", f"-max_total_time={int(minutes) * 60}", f"-artifact_prefix={found}/"]
@@ -263,20 +305,33 @@ def night(target, minutes, learned, alerts, out):
             sys.exit("The fuzzer doesn't start.")
         began = time.monotonic()
         end = began + int(minutes) * 60 + AFTERWARDS
-        done = quietly(target, *ignore, *limits, more, CORPUS / target)
+        with ThreadPoolExecutor(1) as beside:
+            fuzzing = beside.submit(quietly, target, *ignore, *limits, more, CORPUS / target)
+            while not wait([fuzzing], timeout=60).done:
+                # They could fill the disk.
+                smallest(target, found)
+        done = fuzzing.result()
         is_whole = time.monotonic() - began >= int(minutes) * 60
         # Only what adds something is kept for the next night, and only what is read well
         # and soon. The others are finds.
         limit = ["timeout", "--kill-after=5", str(CHOOSING)]
-        merged = again(target, "-merge=1", f"-artifact_prefix={dropped}/", smaller, CORPUS / target, more, limit=limit)
-        files, slow = ([path for path in of.iterdir() if path.name.split("-")[0] in KINDS] for of in (found, dropped))
-        Path(out).write_text(json.dumps(report(target, files, slow, alerts, folder, commit), indent=1))
-        # Many slow files can use up the time. That would show, so it goes on with what it had.
-        shutil.copytree(smaller if merged.returncode == 0 else earlier, learned)
+        control = folder / "control"
+        into = [f"-merge_control_file={control}", f"-artifact_prefix={dropped}/", smaller]
+        if again(target, "-merge=1", *into, CORPUS / target, more, limit=limit).returncode == 0:
+            shutil.copytree(smaller, learned)
+        else:
+            # Many slow files can use up the time.
+            learned.mkdir()
+            for path in read_well(control):
+                if path.parent == more:
+                    shutil.copy(path, learned)
+        files, slow = smallest(target, found), smallest(target, dropped)
+        about = report(target, files, slow, alerts, folder, commit, end - LAST)
+        Path(out).write_text(json.dumps(about, indent=1))
         time.sleep(max(0, end - time.monotonic()))
     if not is_whole:
         sys.exit(f"The fuzzer itself stopped early, with {done.returncode}.")
-    print(f"{target}: done, knows {len(os.listdir(learned))} files")
+    print(f"{target}: done")
     return True
 
 
