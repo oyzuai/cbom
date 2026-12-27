@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 260" role="img" aria-labelledby="title">
+  <title id="title">Reading BEAM in releases and packages</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="700" height="260" rx="12" fill="#f8fafc"/>
+  <g fill="#ffffff" stroke="#64748b">
+    <rect x="26" y="28" width="168" height="56" rx="7"/>
+    <rect x="264" y="28" width="168" height="56" rx="7"/>
+    <rect x="502" y="28" width="172" height="56" rx="7"/>
+    <rect x="264" y="115" width="168" height="58" rx="7"/>
+    <rect x="502" y="115" width="172" height="58" rx="7"/>
+    <rect x="502" y="203" width="172" height="34" rx="7"/>
+  </g>
+  <g fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M194 56h69"/>
+    <path d="M432 56h69"/>
+    <path d="M348 84v30"/>
+    <path d="M588 84v30"/>
+    <path d="M588 173v29"/>
+    <path d="M348 173v47h153"/>
+  </g>
+  <g fill="#0f172a" font-family="sans-serif" font-size="13" text-anchor="middle">
+    <text x="110" y="51">Release, .ez or Hex<tspan x="110" dy="18">or a single .beam file</tspan></text>
+    <text x="348" y="51">Archive walker<tspan x="348" dy="18">opens members</tspan></text>
+    <text x="588" y="51">BEAM tables and code<tspan x="588" dy="18">bounded decoding</tspan></text>
+    <text x="348" y="140">Native reader<tspan x="348" dy="18">reads compiled NIFs</tspan></text>
+    <text x="588" y="140">Call target and operands<tspan x="588" dy="18">or an unread reason</tspan></text>
+    <text x="588" y="225">Scan report</text>
+  </g>
+</svg>

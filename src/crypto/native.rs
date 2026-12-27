@@ -461,7 +461,7 @@ fn found(
     if code.is_some() && calls.is_none() {
         reasons.insert(WORK);
     }
-    let mut by_name: HashMap<usize, Vec<calls::Call>> = HashMap::new();
+    let mut by_name: BTreeMap<usize, Vec<calls::Call>> = BTreeMap::new();
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }

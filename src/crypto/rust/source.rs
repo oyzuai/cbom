@@ -362,7 +362,7 @@ struct Written<'a> {
 struct Source<'a> {
     budget: &'a Budget,
     tokens: Vec<Token<'a>>,
-    imports: HashMap<&'a str, Vec<Import>>,
+    imports: BTreeMap<&'a str, Vec<Import>>,
     /// Paths of which everything was taken in.
     globs: BTreeSet<String>,
     /// Other names for a type, and what those say.
@@ -378,7 +378,7 @@ impl<'a> Source<'a> {
         let mut source = Self {
             budget,
             tokens,
-            imports: HashMap::new(),
+            imports: BTreeMap::new(),
             globs: BTreeSet::new(),
             aliases: HashMap::new(),
             numbers: HashMap::new(),

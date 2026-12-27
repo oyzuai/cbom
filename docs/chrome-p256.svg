@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="190" viewBox="0 0 700 190"
+     role="img" aria-labelledby="title description">
+  <title id="title">Chrome P-256 certificate findings</title>
+  <desc id="description">The X.509 reader checks certificate fields. Issuer matching uses the
+    certificates in the artifact. CycloneDX marks each certificate and SARIF summarizes each file.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#526477"/>
+    </marker>
+  </defs>
+  <g fill="#edf4fb" stroke="#526477">
+    <rect x="14" y="61" width="193" height="68" rx="6"/>
+    <rect x="253" y="61" width="193" height="68" rx="6"/>
+    <rect x="492" y="14" width="193" height="68" rx="6"/>
+    <rect x="492" y="108" width="193" height="68" rx="6"/>
+  </g>
+  <g fill="none" stroke="#526477" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M207 95 H249"/>
+    <path d="M446 85 H469 V48 H488"/>
+    <path d="M446 105 H469 V142 H488"/>
+  </g>
+  <g fill="#192b3b" font-family="sans-serif" font-size="14" text-anchor="middle">
+    <text x="110" y="88" font-weight="bold">X.509 reader</text>
+    <text x="110" y="110">Keys, extensions, signature</text>
+    <text x="349" y="88" font-weight="bold">Issuer matching</text>
+    <text x="349" y="110">Name and key identifier</text>
+    <text x="589" y="41" font-weight="bold">CycloneDX</text>
+    <text x="589" y="63">Roles on each certificate</text>
+    <text x="589" y="135" font-weight="bold">SARIF</text>
+    <text x="589" y="157">Counts by file</text>
+  </g>
+</svg>

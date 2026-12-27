@@ -4149,7 +4149,7 @@ impl<'a> Follower<'a> {
             let class = self.all.method(*method).class;
             self.unit(method.0).classes[class as usize].path
         });
-        let classes: HashSet<Name> = classes.collect();
+        let classes: BTreeSet<Name> = classes.collect();
         let first = classes.iter().filter(|class| {
             let line = self.line(**class);
             self.budget.spend(line.len());
