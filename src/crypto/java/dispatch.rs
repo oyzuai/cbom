@@ -52,6 +52,7 @@ pub(super) fn legacy(class: &Class, member: &Member, flow: &Flow) -> Option<bool
 
 fn legacy_clue(class: &Class, method: &str) -> Option<bool> {
     let (address, command, algorithm) = candidates(method);
+    let address = address || method == "text";
     if !(address || command || algorithm) {
         return Some(false);
     }
@@ -505,7 +506,9 @@ impl<'a> Method<'a, '_> {
                 let Some(property) = text(selector) else {
                     return self.unknown_selector(self.owner(calls, receiver, OBJECT));
                 };
-                let (first, rest) = property.split_at_checked(1)?;
+                let Some((first, rest)) = property.split_at_checked(1) else {
+                    return Some(Outcome::Other);
+                };
                 if !first.as_bytes()[0].is_ascii_alphabetic() {
                     return Some(Outcome::Other);
                 }
