@@ -46,3 +46,22 @@ fn a_runtime_botan_algorithm_is_reported_as_unread() {
         "{answer}"
     );
 }
+
+#[test]
+fn tomcrypt_uses_the_registry_choice() {
+    let answer = scan(
+        "a.c",
+        "#include <tomcrypt.h>\nvoid f() { const void *unused = &md5_desc; \
+         int id = register_cipher(&aes_desc); ctr_start(id, iv, key, len, 0, 0, &ctx); }",
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|finding| finding["name"] == "AES-CTR"),
+        "{answer}"
+    );
+    assert!(
+        findings.iter().all(|finding| finding["name"] != "MD5"),
+        "{answer}"
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+}

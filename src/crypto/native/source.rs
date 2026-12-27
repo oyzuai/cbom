@@ -14,7 +14,7 @@ use super::{
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
-    system::{self, Registry},
+    system,
 };
 use crate::{shortened, Budget};
 use std::{
@@ -1218,8 +1218,7 @@ impl<'a> Reader<'a, '_> {
         }
         let known = function(word)
             .or_else(|| {
-                self.headers
-                    .tomcrypt
+                (self.headers.tomcrypt && (is_call || !word.ends_with("_desc")))
                     .then(|| system::tomcrypt(word))
                     .flatten()
             })

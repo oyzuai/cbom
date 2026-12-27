@@ -29,8 +29,8 @@ use names::{implementation, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
-    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
-    SegmentFlags, SymbolKind,
+    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
+    RelocationFlags, RelocationTarget, SectionFlags, SectionKind, SegmentFlags, SymbolKind,
 };
 pub(super) use source::by_argument;
 use std::{
@@ -57,6 +57,7 @@ const MAX_PROCESSORS: usize = 32;
 /// The same for the libraries it needs.
 const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
+const TOMCRYPT_LIBRARIES: &[&str] = &["libtomcrypt", "tomcrypt"];
 
 /// What waits until all files are known.
 #[derive(Default)]
@@ -240,6 +241,8 @@ struct Names {
     /// The libraries it needs, and how it calls itself.
     needs: Vec<String>,
     itself: Option<String>,
+    /// ELF copies these imported descriptor objects to addresses in the program.
+    descriptors: BTreeMap<u64, String>,
 }
 
 impl Names {
@@ -252,6 +255,7 @@ impl Names {
             is_unclear: false,
             needs: Vec::new(),
             itself: None,
+            descriptors: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -339,7 +343,51 @@ impl Names {
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
+        if names
+            .needs
+            .iter()
+            .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
+        {
+            names.descriptor_copies(object, file).ok_or(WORK)?;
+        }
         Ok(names)
+    }
+
+    fn descriptor_copies(&mut self, object: &object::File, file: &File) -> Option<()> {
+        if object.format() != object::BinaryFormat::Elf {
+            return Some(());
+        }
+        let copy = match object.architecture() {
+            object::Architecture::I386 => elf::R_386_COPY,
+            object::Architecture::X86_64 => elf::R_X86_64_COPY,
+            object::Architecture::Arm => elf::R_ARM_COPY,
+            object::Architecture::Aarch64 => elf::R_AARCH64_COPY,
+            _ => return Some(()),
+        };
+        let Some(table) = object.dynamic_symbol_table() else {
+            return Some(());
+        };
+        for (address, relocation) in object.dynamic_relocations().into_iter().flatten() {
+            file.budget.spend(32)?;
+            if relocation.flags() != (RelocationFlags::Elf { r_type: copy }) {
+                continue;
+            }
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                self.is_unclear = true;
+                continue;
+            };
+            let Ok(symbol) = table.symbol_by_index(index) else {
+                self.is_unclear = true;
+                continue;
+            };
+            let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
+            if name.len() <= 64 && name.ends_with("_desc") {
+                let name = super::name(name);
+                self.calls.insert(name.clone());
+                self.descriptors.insert(address, name);
+            }
+        }
+        Some(())
     }
 
     /// A function that a program for Windows takes from this library.
@@ -431,7 +479,7 @@ fn found(
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
     let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
-    let tomcrypt = needs(&["libtomcrypt", "tomcrypt"]);
+    let tomcrypt = needs(TOMCRYPT_LIBRARIES);
     let softoken = needs(&["libsoftokn3", "softokn3"]);
     let imported = |name: &str| {
         function(name)
@@ -555,10 +603,16 @@ fn found(
                 chooses |= !by.is_system();
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
-                    let told = code
-                        .as_ref()
-                        .map(|code| chosen(code, &call.arguments, *argument, *by))
-                        .unwrap_or_default();
+                    let told = match by {
+                        By::Descriptor(registry) => argument_address(&call.arguments, *argument)
+                            .and_then(|at| names.descriptors.get(&at))
+                            .map(|name| registry.descriptor(name))
+                            .unwrap_or_default(),
+                        _ => code
+                            .as_ref()
+                            .map(|code| chosen(code, &call.arguments, *argument, *by))
+                            .unwrap_or_default(),
+                    };
                     all_told &= !told.is_empty();
                     let told = match by {
                         // Its cipher can be known without its mode.
@@ -840,13 +894,17 @@ fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
 }
 
 /// The algorithms that an argument names.
-fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known> {
-    let given = arguments.get(usize::from(argument)).copied().flatten();
-    let address = match given {
+fn argument_address(arguments: &Arguments, argument: u8) -> Option<u64> {
+    match arguments.get(usize::from(argument)).copied().flatten() {
         Some(Argument::Address(at)) => Some(at),
         Some(Argument::Number(at)) => u64::try_from(at).ok().filter(|at| *at > 0),
         None => None,
-    };
+    }
+}
+
+fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known> {
+    let address = argument_address(arguments, argument);
+    let given = arguments.get(usize::from(argument)).copied().flatten();
     let number = match given {
         Some(Argument::Number(number)) => Some(number),
         _ => None,
@@ -1078,18 +1136,25 @@ fn is_known(name: &str) -> bool {
         "libgcrypt",
         "libgnutls",
         "libhogweed",
+        "libgssapi_krb5",
+        "libk5crypto",
+        "libkrb5",
         "libmbedcrypto",
         "libmbedtls",
         "libmbedx509",
         "libmd",
         "libnettle",
         "libnss3",
+        "libnssutil3",
         "liboqs",
         "libsecp256k1",
         "libsoftokn3",
         "libsodium",
         "libssl3",
         "libssl",
+        "libssh",
+        "libssh2",
+        "libs2n",
         "libtls",
         "libtomcrypt",
         "libwolfssl",

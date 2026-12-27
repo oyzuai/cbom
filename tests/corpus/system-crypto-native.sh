@@ -11,11 +11,19 @@ mkdir -p "$out"
 export LC_ALL=C
 
 gcc-13 -O0 -fPIC -shared -Wl,-z,defs "$src/tomcrypt.c" -ltomcrypt -o "$out/tomcrypt.so"
+gcc-13 -O0 -fno-pie -no-pie "$src/tomcrypt.c" -x c - -ltomcrypt -o "$out/tomcrypt-copy" <<'C'
+int digest(const unsigned char *, unsigned long, unsigned char *, unsigned long *);
+int main(void) {
+    unsigned char out[32];
+    unsigned long len = sizeof out;
+    return digest((const unsigned char *)"", 0, out, &len);
+}
+C
 g++-13 -O0 -fPIC -shared -Wl,-z,defs "$src/cryptopp.cpp" -lcryptopp -o "$out/cryptopp.so"
 g++-13 -O0 -fPIC -shared -Wl,-z,defs $(pkg-config --cflags botan-2) "$src/botan.cpp" $(pkg-config --libs botan-2) -o "$out/botan.so"
 gcc-13 -O0 -fPIC -shared -Wl,-z,defs $(pkg-config --cflags nss) "$src/nss.c" $(pkg-config --libs nss) -o "$out/nss.so"
 gcc-13 -O0 -fPIC -shared -Wl,-z,defs "$src/clean.c" -o "$out/clean.so"
 
-for artifact in "$out"/*.so; do
-    readelf -dW -sW "$artifact"
+for artifact in "$out"/*.so "$out/tomcrypt-copy"; do
+    readelf -dW -sW -rW "$artifact"
 done

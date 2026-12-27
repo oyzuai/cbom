@@ -329,6 +329,10 @@ const HASHES: &[(i64, &str, &str)] = &[
     (5, "HASH_AlgSHA384", "SHA-384"),
     (6, "HASH_AlgSHA512", "SHA-512"),
     (7, "HASH_AlgSHA224", "SHA-224"),
+    (8, "HASH_AlgSHA3_224", "SHA3-224"),
+    (9, "HASH_AlgSHA3_256", "SHA3-256"),
+    (10, "HASH_AlgSHA3_384", "SHA3-384"),
+    (11, "HASH_AlgSHA3_512", "SHA3-512"),
 ];
 
 fn nss(name: &str) -> Option<Meaning> {
@@ -572,5 +576,30 @@ fn cpp_unread(encoded: &str) -> Option<Meaning> {
         Some(Meaning::Unread(BOTAN))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_symbols_from_ubuntu_imports() {
+        for (symbol, expected) in [
+            ("_ZN8CryptoPP6SHA2569TransformEPjPKj", "SHA-256"),
+            ("_ZN8CryptoPP5Weak13MD49TransformEPjPKj", "MD4"),
+            ("_ZN8CryptoPP8DES_EDE34Base15UncheckedSetKeyEPKhjRKNS_14NameValuePairsE", "3DES"),
+            ("_ZN5Botan13DH_PrivateKeyC1ERNS_21RandomNumberGeneratorERKNS_8DL_GroupERKNS_6BigIntE", "DH"),
+        ] {
+            let Some(Meaning::Uses(all)) = function(symbol) else {
+                panic!("{symbol} has no algorithm");
+            };
+            assert_eq!(all[0].0.full_name(), expected);
+        }
+        assert_eq!(function("aes_desc"), None);
+        assert_eq!(
+            Registry::Cipher.descriptor("aes_desc")[0].0.full_name(),
+            "AES"
+        );
     }
 }
