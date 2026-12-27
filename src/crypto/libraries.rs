@@ -1,6 +1,7 @@
 //! Package claims and library attribution for CycloneDX.
 
 mod manifests;
+mod toml;
 mod workspace;
 
 use super::{shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, MAX_NAME};
@@ -10,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_DECLARATIONS: usize = 1024;
 const MAX_WORKSPACE_MEMBERS: usize = 1024;
+const MAX_LOCK_PACKAGES: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {
@@ -30,6 +32,7 @@ pub(super) enum Origin {
     Observed,
     Declared,
     Development,
+    Alias,
     Package,
     Manifest,
     GoBuild,
@@ -40,7 +43,7 @@ pub(super) enum Origin {
 
 impl Origin {
     fn declared(self) -> bool {
-        matches!(self, Self::Declared | Self::Development)
+        matches!(self, Self::Declared | Self::Development | Self::Alias)
     }
 }
 
@@ -61,7 +64,8 @@ impl Claim {
             _ => ("", self.package.as_str()),
         };
         let mut properties = vec![];
-        let exact = concrete(&self.version, self.kind);
+        let exact = concrete(&self.version, self.kind)
+            && !(self.kind == Kind::Cargo && self.origin.declared());
         if self.origin == Origin::Assembly {
             properties.push(json!({"name": "oyzu-cbom:assembly-version", "value": self.version}));
         } else if self.origin.declared() && !self.version.is_empty() {
@@ -373,10 +377,58 @@ pub(super) struct Inventory {
     by_scope: BTreeMap<String, BTreeSet<Claim>>,
     workspaces: BTreeSet<String>,
     declarations: usize,
+    cargo_locks: BTreeMap<String, BTreeMap<String, BTreeSet<LockedPackage>>>,
+    lock_packages: usize,
     imports: BTreeMap<Kind, BTreeSet<String>>,
     read_sources: BTreeSet<Kind>,
     partial_sources: BTreeSet<Kind>,
     java_types: BTreeMap<(String, Option<u32>, String), BTreeSet<String>>,
+    ssl_links: BTreeMap<String, String>,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct LockedPackage {
+    version: String,
+    from: String,
+}
+
+pub(super) fn cargo_lock(into: &mut Cryptography, file: &File, text: &str) -> bool {
+    toml::locked(text, |name, version, source| {
+        if !known(Kind::Cargo, name)
+            || !matches!(
+                source,
+                "registry+https://github.com/rust-lang/crates.io-index"
+                    | "registry+sparse+https://index.crates.io/"
+            )
+            || !concrete(version, Kind::Cargo)
+        {
+            return;
+        }
+        if into.libraries.lock_packages >= MAX_LOCK_PACKAGES {
+            if into.libraries.lock_packages == MAX_LOCK_PACKAGES {
+                into.missed(file.path, "has more locked packages than could be read");
+                into.libraries.lock_packages += 1;
+            }
+            return;
+        }
+        let scope = parent(file.path);
+        let cost = name.len() + version.len() + scope.len() + file.path.len() + 256;
+        if file.budget.spend(cost).is_none() || !into.keep(cost) {
+            into.missed(file.path, SPENT);
+            return;
+        }
+        into.libraries.lock_packages += 1;
+        into.libraries
+            .cargo_locks
+            .entry(shown(scope))
+            .or_default()
+            .entry(shown(name))
+            .or_default()
+            .insert(LockedPackage {
+                version: shown(version),
+                from: shown(file.path),
+            });
+    })
 }
 
 enum Attribution<'a> {
@@ -550,6 +602,23 @@ fn add_named(
 }
 
 impl Inventory {
+    fn cargo_version(&self, claim: &Claim) -> Option<&LockedPackage> {
+        if claim.kind != Kind::Cargo || !claim.origin.declared() {
+            return None;
+        }
+        let scope = parent(&claim.path);
+        let root = scope.split('/').next().unwrap_or_default();
+        let lock = self
+            .cargo_locks
+            .get(scope)
+            .or_else(|| self.cargo_locks.get(root))?;
+        let versions = lock.get(&claim.package)?;
+        let package = versions.first().filter(|_| versions.len() == 1)?;
+        // A lockfile may be stale. Only use a resolved version consistent
+        // with the manifest's simple release requirement.
+        toml::matches_release(&claim.version, &package.version).then_some(package)
+    }
+
     pub(super) fn read_source(&mut self, path: &str) {
         self.read_sources.extend(language(path));
     }
@@ -650,7 +719,7 @@ impl Inventory {
             .into_iter()
             .filter_map(|scope| self.by_scope.get(scope))
             .flatten()
-            .filter(|claim| claim.origin.declared() && !claim.version.starts_with("npm:"))
+            .filter(|claim| claim.origin.declared() && claim.origin != Origin::Alias)
         {
             if used.contains_key(claim)
                 || used_packages.contains(&(claim.kind, claim.package.as_str()))
@@ -664,7 +733,8 @@ impl Inventory {
             if imported {
                 continue;
             }
-            if self.read_sources.contains(&claim.kind)
+            if !claim.version.starts_with("npm:")
+                && self.read_sources.contains(&claim.kind)
                 && !self.partial_sources.contains(&claim.kind)
             {
                 unused.insert(claim);
@@ -676,8 +746,21 @@ impl Inventory {
             .map(|(claim, assets)| (*claim, assets))
             .chain(inferred.iter())
             .map(|(claim, assets)| {
+                let mut component = claim.component(unused.contains(claim));
+                if let Some(package) = self.cargo_version(claim) {
+                    component["version"] = json!(package.version);
+                    component["purl"] = json!(format!(
+                        "pkg:cargo/{}@{}",
+                        encode(&claim.package),
+                        encode(&package.version)
+                    ));
+                    if let Some(properties) = component["properties"].as_array_mut() {
+                        properties
+                            .push(json!({"name": "oyzu-cbom:version-from", "value": package.from}));
+                    }
+                }
                 json!({
-                    "component": claim.component(unused.contains(claim)),
+                    "component": component,
                     "provides": assets,
                 })
             })
@@ -691,6 +774,9 @@ impl Inventory {
         work: &Budget,
         projects: &BTreeSet<&str>,
     ) -> Option<Attribution<'_>> {
+        if let Some(peer) = self.native_peer(&place.location, work)? {
+            return Some(Attribution::Package(peer));
+        }
         let npm = npm_symbol(place);
         let java = if matches!(
             place.location.rsplit_once('.').map(|(_, ext)| ext),
@@ -703,6 +789,10 @@ impl Inventory {
         } else {
             None
         };
+        let containing_jar = place
+            .location
+            .rsplit_once("!/")
+            .map(|(archive, _)| &place.location[..archive.len() + 1]);
         let mut scope = place.location.as_str();
         loop {
             work.spend(scope.len() + 1)?;
@@ -716,16 +806,22 @@ impl Inventory {
             let mut owners = Vec::new();
             for claim in self.by_scope.get(scope).into_iter().flatten() {
                 work.spend(place.symbol.len() + place.location.len() + 1)?;
-                if claim.kind == Kind::Npm
-                    && npm == Some(claim.package.as_str())
-                    && claim.version.starts_with("npm:")
-                {
+                if claim.origin == Origin::Alias && npm == Some(claim.package.as_str()) {
                     return Some(Attribution::Uncertain);
                 }
                 if claim.origin.declared() && !projects.contains(scope) {
                     continue;
                 }
-                if claim.kind == Kind::Maven && !claim.origin.declared() && !scope.ends_with('!') {
+                if claim.origin.declared()
+                    && claim.kind == Kind::Cargo
+                    && self.cargo_version(claim).is_none()
+                {
+                    continue;
+                }
+                if claim.kind == Kind::Maven
+                    && !claim.origin.declared()
+                    && containing_jar != Some(scope)
+                {
                     continue;
                 }
                 if claim.called(place)
@@ -752,6 +848,27 @@ impl Inventory {
                 let Some(claim) = matches.first().filter(|_| matches.len() == 1).copied() else {
                     return Some(Attribution::Uncertain);
                 };
+                if claim.kind == Kind::Maven && claim.origin.declared() {
+                    let mut ancestor = parent(scope);
+                    while !ancestor.is_empty() {
+                        work.spend(ancestor.len() + 1)?;
+                        if projects.contains(ancestor) {
+                            for other in self.by_scope.get(ancestor).into_iter().flatten() {
+                                work.spend(other.package.len() + place.symbol.len() + 1)?;
+                                if other.kind == Kind::Maven
+                                    && other.origin.declared()
+                                    && (other.called(place)
+                                        || java.is_some_and(|class| {
+                                            maven_class(&other.package, class)
+                                        }))
+                                {
+                                    return Some(Attribution::Uncertain);
+                                }
+                            }
+                        }
+                        ancestor = parent(ancestor);
+                    }
+                }
                 if claim.origin == Origin::Assembly {
                     if let Some((archive, _)) = scope.rsplit_once(".nupkg!/") {
                         let package_scope = &scope[..archive.len() + ".nupkg!".len()];
@@ -793,6 +910,56 @@ impl Inventory {
                 return Some(None);
             }
         }
+        Some(found)
+    }
+
+    fn native_peer(&self, path: &str, work: &Budget) -> Option<Option<&Claim>> {
+        let Some((scope, file)) = path.rsplit_once('/') else {
+            return Some(None);
+        };
+        if !is_ssl(file) {
+            return Some(None);
+        }
+        let linked = self.ssl_links.get(path);
+        let own = self
+            .by_scope
+            .get(path)
+            .into_iter()
+            .flatten()
+            .find(|claim| claim.kind == Kind::Native);
+        if own.is_some_and(|claim| claim.package != "OpenSSL") || linked.is_none() && own.is_none()
+        {
+            return Some(None);
+        }
+        let prefix = format!("{scope}/libcrypto");
+        let mut found = None;
+        for (sibling, claims) in self.by_scope.range(prefix.clone()..) {
+            let Some(tail) = sibling.strip_prefix(&prefix) else {
+                break;
+            };
+            work.spend(sibling.len() + 1)?;
+            if tail.contains('/') {
+                continue;
+            }
+            for claim in claims {
+                work.spend(claim.version.len() + 1)?;
+                if claim.kind == Kind::Native
+                    && claim.origin == Origin::Banner
+                    && claim.package == "OpenSSL"
+                    && !claim.version.is_empty()
+                    && found.replace((sibling, claim)).is_some()
+                {
+                    return Some(None);
+                }
+            }
+        }
+        let found = found.and_then(|(sibling, claim)| {
+            let same_link =
+                linked.is_none_or(|link| sibling.rsplit('/').next() == Some(link.as_str()));
+            let same_version =
+                own.is_none_or(|own| own.version.is_empty() || own.version == claim.version);
+            (same_link && same_version).then_some(claim)
+        });
         Some(found)
     }
 }
@@ -857,6 +1024,40 @@ pub(super) fn parent(path: &str) -> &str {
 }
 
 pub(super) use manifests::read;
+
+fn is_ssl(name: &str) -> bool {
+    ["libssl.", "libssl-"]
+        .iter()
+        .any(|start| name.starts_with(start))
+}
+
+pub(super) fn native_links<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    names: impl Iterator<Item = &'a str>,
+) {
+    if !is_ssl(file.name()) {
+        return;
+    }
+    let mut crypto = names
+        .map(|name| name.rsplit(['/', '\\']).next().unwrap_or(name))
+        .filter(|name| name.starts_with("libcrypto.") || name.starts_with("libcrypto-"));
+    let Some(name) = crypto.next().filter(|_| crypto.next().is_none()) else {
+        return;
+    };
+    if file
+        .budget
+        .spend(file.path.len() + name.len() + 1)
+        .is_none()
+        || !into.keep(file.path.len() + name.len() + 96)
+    {
+        into.missed(file.path, SPENT);
+        return;
+    }
+    into.libraries
+        .ssl_links
+        .insert(shown(file.path), shown(name));
+}
 
 pub(super) fn go_build(into: &mut Cryptography, file: &File, modules: &str) {
     if file.budget.spend(modules.len()).is_none() {

@@ -101,6 +101,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
+            super::libraries::native_links(
+                into,
+                file,
+                names.needs.iter().take(MAX_NEEDS).map(String::as_str),
+            );
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }

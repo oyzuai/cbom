@@ -839,7 +839,7 @@ impl Detector for Cryptography {
                 Some("It holds no code, no certificates or keys, and no settings that name cryptography.".to_owned()),
             ),
             (_, true) => (State::Covered, None),
-            (0, false) if self.is_empty() => (State::NotCovered, None),
+            (0, false) if self.is_empty() && self.library_report.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
         let notes = lines(&self.notes).join(". ");

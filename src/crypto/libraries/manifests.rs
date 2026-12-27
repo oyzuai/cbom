@@ -45,6 +45,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         "pom.xml" | "build.gradle" | "build.gradle.kts" if project => Kind::Maven,
         "go.mod" if project => Kind::Go,
         "Cargo.toml" => Kind::Cargo,
+        "Cargo.lock" if project => Kind::Cargo,
         "pubspec.yaml" if project => Kind::Pub,
         "packages.config" if project => Kind::Nuget,
         name if (project && name.ends_with(".csproj")) || name.ends_with(".nuspec") => Kind::Nuget,
@@ -155,7 +156,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     Origin::Declared,
                 );
             };
-            let okay = !project || toml(text, &mut declares, false);
+            let okay = !project || super::toml::dependencies(text, false, &mut declares);
             if let Some((archive, _)) = path.rsplit_once(".crate!/") {
                 let mut in_package = false;
                 let (mut name, mut version) = ("", "");
@@ -184,6 +185,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
             }
             okay
         }
+        "Cargo.lock" => super::cargo_lock(into, file, text),
         "metadata" | "metadata.gz" => {
             let (mut package, mut version) = ("", "");
             let mut version_object = false;
@@ -223,11 +225,11 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     true
                 }
                 "go.mod" => go(text, &mut declares),
-                "pyproject.toml" => toml(
-                    text,
-                    &mut |package, version, _| declares(package, version),
-                    true,
-                ),
+                "pyproject.toml" => {
+                    super::toml::dependencies(text, true, &mut |package, version, _| {
+                        declares(package, version)
+                    })
+                }
                 "Gemfile" => ruby(text, &mut declares),
                 "pubspec.yaml" => pubspec(text, &mut declares),
                 "build.gradle" | "build.gradle.kts" => gradle(text, &mut declares),
@@ -292,7 +294,15 @@ fn json_metadata(
         };
         for (name, version) in entries {
             match version.as_str() {
-                Some(version) if project || kind == Kind::Npm && version.starts_with("npm:") => {
+                Some(version) if kind == Kind::Npm && version.starts_with("npm:") => {
+                    out(name, version, scope, Origin::Alias);
+                    if project {
+                        if let Some((actual, _)) = version["npm:".len()..].rsplit_once('@') {
+                            out(actual, version, scope, Origin::Declared);
+                        }
+                    }
+                }
+                Some(version) if project => {
                     let origin = match *field {
                         "devDependencies" | "require-dev" => Origin::Development,
                         _ => Origin::Declared,
@@ -307,14 +317,14 @@ fn json_metadata(
     okay
 }
 
-fn unquote(text: &str) -> &str {
+pub(super) fn unquote(text: &str) -> &str {
     match text.as_bytes() {
         [b'"', .., b'"'] | [b'\'', .., b'\''] => &text[1..text.len() - 1],
         _ => text,
     }
 }
 
-fn requirement(line: &str, out: &mut impl FnMut(&str, &str)) {
+pub(super) fn requirement(line: &str, out: &mut impl FnMut(&str, &str)) {
     let line = line.trim();
     let end = line
         .find(|ch: char| !ch.is_ascii_alphanumeric() && !"._-".contains(ch))
@@ -395,80 +405,6 @@ fn go(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
         }
     }
     okay && block.is_empty()
-}
-
-fn toml(text: &str, out: &mut impl FnMut(&str, &str, &str), python: bool) -> bool {
-    let mut section = "";
-    let mut array = false;
-    let mut okay = true;
-    for line in text.lines() {
-        let line = uncomment(line, '#').trim();
-        if !array && line.starts_with('[') {
-            section = line.trim_matches(['[', ']']);
-            continue;
-        }
-        if python && (array || section == "project" || section == "project.optional-dependencies") {
-            let value = if array {
-                line
-            } else if let Some((key, value)) = line.split_once('=') {
-                if key.trim() != "dependencies" && section == "project" {
-                    continue;
-                }
-                let Some(value) = value.trim().strip_prefix('[') else {
-                    okay = false;
-                    continue;
-                };
-                value
-            } else {
-                continue;
-            };
-            let (values, closed) = quoted_values(value);
-            for value in values {
-                requirement(value, &mut |package, version| out(package, version, ""));
-            }
-            array = !closed;
-            continue;
-        }
-        let dependencies = ["dependencies", "dev-dependencies", "build-dependencies"];
-        let cargo =
-            !python && dependencies.contains(&section.rsplit('.').next().unwrap_or(section));
-        let poetry =
-            python && section.starts_with("tool.poetry.") && section.ends_with("dependencies");
-        if !(cargo || poetry) {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            okay &= line.is_empty();
-            continue;
-        };
-        let key = unquote(key.trim());
-        let value = value.trim();
-        if let Some(table) = value
-            .strip_prefix('{')
-            .and_then(|value| value.strip_suffix('}'))
-        {
-            let get = |field| {
-                table.split(',').find_map(|item| {
-                    let (name, value) = item.split_once('=')?;
-                    (name.trim() == field).then(|| unquote(value.trim()))
-                })
-            };
-            let package = get("package").unwrap_or(key);
-            let version =
-                if get("git").is_some() || get("path").is_some() || get("registry").is_some() {
-                    ""
-                } else {
-                    get("version").unwrap_or_default()
-                };
-            out(package, version, if package == key { "" } else { key });
-        } else if value.starts_with(['"', '\'']) {
-            out(key, unquote(value), "");
-        } else {
-            out(key, "", "");
-            okay = false;
-        }
-    }
-    okay && !array
 }
 
 pub(super) fn uncomment(line: &str, marker: char) -> &str {

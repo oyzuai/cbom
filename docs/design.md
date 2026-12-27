@@ -488,7 +488,8 @@ continues to come from the language reader.
   open. A source `go.mod` uses a same-module replacement version when one is
   written and leaves the version open for a directory replacement. The .NET
   assembly table and OpenSSL-family version texts are claims about
-  an individual program or library.
+  an individual program or library. A libssl link can use a unique
+  OpenSSL libcrypto version from the same directory in the same layer.
 - Declarations are read from literal dependency sections in `package.json`,
   `requirements.txt`, `pyproject.toml`, `pom.xml`, Gradle build files,
   `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
@@ -497,8 +498,11 @@ continues to come from the language reader.
   supply package identity. Maven's `dependencyManagement` supplies
   version configuration. Declarations can carry requirements, exact
   versions, or references to versions set elsewhere. Version catalogs,
-  inherited versions, build expressions, and package-manager resolution
-  are outside this reading. A declaration alone supplies no algorithm.
+  inherited versions supplied by a build tool, and build expressions are
+  outside this reading. Cargo dependency tables, workspace references,
+  and Poetry alternatives can be read without running a resolver. A
+  Cargo declaration can use the version of a unique compatible registry
+  package in its lockfile. A declaration alone supplies no algorithm.
 
 ## Bills inside bills
 
