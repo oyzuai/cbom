@@ -112,6 +112,8 @@ mod tests {
                 .as_array()
                 .unwrap()
         };
+        assert_eq!(groups("8.0p1").len(), 10);
+        assert_eq!(groups("8.9p1")[5], "sntrup761x25519-sha512@openssh.com");
         assert_eq!(groups("9.0p1")[0], "sntrup761x25519-sha512@openssh.com");
         assert_eq!(groups("9.9p1")[2], "mlkem768x25519-sha256");
         assert_eq!(groups("10.0p2")[0], "mlkem768x25519-sha256");
@@ -122,7 +124,7 @@ mod tests {
                 .len(),
             8
         );
-        assert!(row("OpenSSH", "9.8p1").is_none());
-        assert!(row("OpenSSH", "10.1p1").is_none());
+        assert!(row("OpenSSH", "9.8p2").is_none());
+        assert!(row("OpenSSH", "10.6p3").is_none());
     }
 }

@@ -157,6 +157,11 @@ mod tests {
         for version in ["", "1.22.99", "1.27.6", "1.28rc2"] {
             assert!(row("crypto/tls", version).is_none(), "{version}");
         }
+        for version in ["11.0.1", "11.0.6", "11.0.9", "12.0.2", "24.0.2"] {
+            assert!(row("SunJSSE", version).is_some(), "{version}");
+        }
+        assert!(row("SunJSSE", "11.0.9.2").is_none());
+        assert!(row("golang.org/x/crypto", "v0.20.0").is_some());
         assert!(row("golang.org/x/crypto", "v0.62.0").is_some());
         assert!(row("golang.org/x/crypto", "v0.62.1").is_none());
     }
@@ -164,10 +169,21 @@ mod tests {
     #[test]
     fn default_ranges_are_ordered_disjoint_and_list_the_checked_tags() {
         fn order(release: &str) -> (Vec<u32>, bool, u32) {
+            if let Some(portable) = release.strip_prefix("V_") {
+                return (
+                    portable
+                        .split('_')
+                        .map(|part| part.trim_start_matches('P').parse().unwrap())
+                        .collect(),
+                    true,
+                    0,
+                );
+            }
             let release = release
                 .trim_start_matches("openssl-")
                 .trim_start_matches("jdk-")
-                .trim_start_matches("go");
+                .trim_start_matches("go")
+                .trim_start_matches('v');
             let release = release.strip_suffix("-ga").unwrap_or(release);
             let (numbers, candidate) = release
                 .split_once("rc")
@@ -190,7 +206,13 @@ mod tests {
                 extra,
             )
         }
-        for library in ["crypto/tls", "SunJSSE", "OpenSSL"] {
+        for library in [
+            "crypto/tls",
+            "SunJSSE",
+            "OpenSSL",
+            "OpenSSH",
+            "golang.org/x/crypto",
+        ] {
             let mut previous = None;
             let mut seen = std::collections::BTreeSet::new();
             for range in list(&TABLE[library]) {

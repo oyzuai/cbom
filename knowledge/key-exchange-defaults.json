@@ -1278,86 +1278,436 @@
       "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
     }
   ],
-  "OpenSSH": {
-    "9.0p1": {
-      "sources": [
-        "https://github.com/openssh/openssh-portable/blob/V_9_0_P1/myproposal.h",
-        "https://www.openssh.org/txt/release-9.0"
-      ],
-      "protocols": [
-        "SSH 2"
-      ],
-      "groups": [
-        "sntrup761x25519-sha512@openssh.com",
-        "curve25519-sha256",
-        "curve25519-sha256@libssh.org",
-        "ecdh-sha2-nistp256",
-        "ecdh-sha2-nistp384",
-        "ecdh-sha2-nistp521",
-        "diffie-hellman-group-exchange-sha256",
-        "diffie-hellman-group16-sha512",
-        "diffie-hellman-group18-sha512",
-        "diffie-hellman-group14-sha256"
-      ]
+  "OpenSSH": [
+    {
+      "first": "V_8_0_P1",
+      "last": "V_8_0_P1",
+      "tags": ["V_8_0_P1"],
+      "blobs": {
+        "kex.c": "34808b5c39dab7000f67ddd4ed3c7a9efb783d84",
+        "myproposal.h": "f16729876d996d32945f8eba3515157bee0454bc",
+        "version.h": "806ead9a6cef07f090bfd79116a56470b0ac6151"
+      },
+      "versions": ["8.0p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_0_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_0_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_0_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"]
     },
-    "9.9p1": {
-      "sources": [
-        "https://github.com/openssh/openssh-portable/blob/V_9_9_P1/myproposal.h",
-        "https://www.openssh.org/txt/release-9.9"
-      ],
-      "protocols": [
-        "SSH 2"
-      ],
-      "groups": [
-        "sntrup761x25519-sha512",
-        "sntrup761x25519-sha512@openssh.com",
-        "mlkem768x25519-sha256",
-        "curve25519-sha256",
-        "curve25519-sha256@libssh.org",
-        "ecdh-sha2-nistp256",
-        "ecdh-sha2-nistp384",
-        "ecdh-sha2-nistp521",
-        "diffie-hellman-group-exchange-sha256",
-        "diffie-hellman-group16-sha512",
-        "diffie-hellman-group18-sha512",
-        "diffie-hellman-group14-sha256"
-      ]
+    {
+      "first": "V_8_1_P1",
+      "last": "V_8_1_P1",
+      "tags": ["V_8_1_P1"],
+      "blobs": {
+        "kex.c": "49d701568c28a0abefd5be25949f81568554777a",
+        "myproposal.h": "34bd10c9f06579e89bbd83bf08c8427f66c2db59",
+        "version.h": "6b3fadf89edbf894a1e8b34bdc1496bff4b3973f"
+      },
+      "versions": ["8.1p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_1_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_1_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_1_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"]
     },
-    "10.0p2": {
-      "sources": [
-        "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/myproposal.h",
-        "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/version.h",
-        "https://www.openssh.org/txt/release-10.0"
-      ],
-      "protocols": [
-        "SSH 2"
-      ],
-      "groups": [
-        "mlkem768x25519-sha256",
-        "sntrup761x25519-sha512",
-        "sntrup761x25519-sha512@openssh.com",
-        "curve25519-sha256",
-        "curve25519-sha256@libssh.org",
-        "ecdh-sha2-nistp256",
-        "ecdh-sha2-nistp384",
-        "ecdh-sha2-nistp521",
-        "diffie-hellman-group-exchange-sha256",
-        "diffie-hellman-group16-sha512",
-        "diffie-hellman-group18-sha512",
-        "diffie-hellman-group14-sha256"
-      ],
-      "server-groups": [
-        "mlkem768x25519-sha256",
-        "sntrup761x25519-sha512",
-        "sntrup761x25519-sha512@openssh.com",
-        "curve25519-sha256",
-        "curve25519-sha256@libssh.org",
-        "ecdh-sha2-nistp256",
-        "ecdh-sha2-nistp384",
-        "ecdh-sha2-nistp521"
-      ]
+    {
+      "first": "V_8_2_P1",
+      "last": "V_8_2_P1",
+      "tags": ["V_8_2_P1"],
+      "blobs": {
+        "kex.c": "ce85f043958edad34e111f1e13e7b3def34dc204",
+        "myproposal.h": "5312e60581ced928a6766677bf46f2772174c71e",
+        "version.h": "c2affcb2aefeec56dc5ecdc593d294ddf86dfe4d"
+      },
+      "versions": ["8.2p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_2_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_2_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_2_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_3_P1",
+      "last": "V_8_3_P1",
+      "tags": ["V_8_3_P1"],
+      "blobs": {
+        "kex.c": "09c7258e05bdf16e77c00469d835b194de60d3a5",
+        "myproposal.h": "5312e60581ced928a6766677bf46f2772174c71e",
+        "version.h": "a2eca3ec8ce280512515d826f274735deffeecc9"
+      },
+      "versions": ["8.3p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_3_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_3_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_3_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_4_P1",
+      "last": "V_8_4_P1",
+      "tags": ["V_8_4_P1"],
+      "blobs": {
+        "kex.c": "aecb9394d8053b3d093d2f65aae24e4a20ed3cc6",
+        "myproposal.h": "5312e60581ced928a6766677bf46f2772174c71e",
+        "version.h": "c2f9c55bb917ab02bf904d2761ef7d1df2444261"
+      },
+      "versions": ["8.4p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_4_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_4_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_4_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_5_P1",
+      "last": "V_8_5_P1",
+      "tags": ["V_8_5_P1"],
+      "blobs": {
+        "kex.c": "30425ab8ab9b56c8508488e96017797e5cc715d7",
+        "myproposal.h": "f03b7dfd0df970c2c54de8aa96ba27a73128d360",
+        "version.h": "6b4fa3721e80977f2ea34096f16a11a6e86ab0e6"
+      },
+      "versions": ["8.5p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_5_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_5_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_5_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_6_P1",
+      "last": "V_8_6_P1",
+      "tags": ["V_8_6_P1"],
+      "blobs": {
+        "kex.c": "709a0ec63aa01099bc76114deb4582ac1f07c81a",
+        "myproposal.h": "f03b7dfd0df970c2c54de8aa96ba27a73128d360",
+        "version.h": "b1cdf851daeee3823a8ceb105844e348094f82a0"
+      },
+      "versions": ["8.6p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_6_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_6_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_6_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_7_P1",
+      "last": "V_8_7_P1",
+      "tags": ["V_8_7_P1"],
+      "blobs": {
+        "kex.c": "709a0ec63aa01099bc76114deb4582ac1f07c81a",
+        "myproposal.h": "f03b7dfd0df970c2c54de8aa96ba27a73128d360",
+        "version.h": "e699e103824e4c985ecaa1d95b0898c7d55d2fc6"
+      },
+      "versions": ["8.7p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_7_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_7_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_7_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_8_P1",
+      "last": "V_8_8_P1",
+      "tags": ["V_8_8_P1"],
+      "blobs": {
+        "kex.c": "709a0ec63aa01099bc76114deb4582ac1f07c81a",
+        "myproposal.h": "6d79937b6fa8b0478ac39e194d8968928dec8504",
+        "version.h": "eba7aca0643d35c29b3ae4ada22ff10fc0664fd2"
+      },
+      "versions": ["8.8p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_8_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_8_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_8_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_8_9_P1",
+      "last": "V_8_9_P1",
+      "tags": ["V_8_9_P1"],
+      "blobs": {
+        "kex.c": "0bcd27dc5825c41a0ad4a1139d519bb2e7b9b1e3",
+        "myproposal.h": "ee50d215be06717546d9889e5757978d35f650e9",
+        "version.h": "09da52d0df892424da567726a19fbacf5f25bb59"
+      },
+      "versions": ["8.9p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_8_9_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_8_9_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_8_9_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "sntrup761x25519-sha512@openssh.com", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_0_P1",
+      "last": "V_9_0_P1",
+      "tags": ["V_9_0_P1"],
+      "blobs": {
+        "kex.c": "0bcd27dc5825c41a0ad4a1139d519bb2e7b9b1e3",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "e600fe4c34c9c2a766345721bcd5a2e6ad1d07e3"
+      },
+      "versions": ["9.0p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_0_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_0_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_0_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_1_P1",
+      "last": "V_9_1_P1",
+      "tags": ["V_9_1_P1"],
+      "blobs": {
+        "kex.c": "0bcd27dc5825c41a0ad4a1139d519bb2e7b9b1e3",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "1a034c838dd2ec9367e16b6632288cd264f6c3eb"
+      },
+      "versions": ["9.1p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_1_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_1_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_1_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_2_P1",
+      "last": "V_9_2_P1",
+      "tags": ["V_9_2_P1"],
+      "blobs": {
+        "kex.c": "8cdefcf7cbb9ada913290213862521980d0c8662",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "d83ae5b94e4a43d7cdbd006456533f4d78cbcb14"
+      },
+      "versions": ["9.2p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_2_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_2_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_2_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_3_P1",
+      "last": "V_9_3_P1",
+      "tags": ["V_9_3_P1"],
+      "blobs": {
+        "kex.c": "b4e2ab75f5416b5abb3a6a901837c24252aa834e",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "69e76e6344fae34df174a685f5ca87b2e8e73f9c"
+      },
+      "versions": ["9.3p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_3_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_3_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_3_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_3_P2",
+      "last": "V_9_3_P2",
+      "tags": ["V_9_3_P2"],
+      "blobs": {
+        "kex.c": "b4e2ab75f5416b5abb3a6a901837c24252aa834e",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "23dae0661d116aefcab30202740a4760de311ff1"
+      },
+      "versions": ["9.3p2"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_3_P2/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_3_P2/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_3_P2/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_4_P1",
+      "last": "V_9_4_P1",
+      "tags": ["V_9_4_P1"],
+      "blobs": {
+        "kex.c": "b4e2ab75f5416b5abb3a6a901837c24252aa834e",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "e5b1e719d4d618cf39059a12fb8f36f690a82bfa"
+      },
+      "versions": ["9.4p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_4_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_4_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_4_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_5_P1",
+      "last": "V_9_5_P1",
+      "tags": ["V_9_5_P1"],
+      "blobs": {
+        "kex.c": "8ff92f2a2d5e7c71b3fee181b3b2b700de12dc61",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "1363d4706812fbca3583c1fcb767b7dbd8fb1f5a"
+      },
+      "versions": ["9.5p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_5_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_5_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_5_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_6_P1",
+      "last": "V_9_6_P1",
+      "tags": ["V_9_6_P1"],
+      "blobs": {
+        "kex.c": "cbb2af5965c02d75468ff438b09fa68ebd7036dd",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "a4b7b594ccb277bf103929331575be6ac2bdde7f"
+      },
+      "versions": ["9.6p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_6_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_6_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_6_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_7_P1",
+      "last": "V_9_7_P1",
+      "tags": ["V_9_7_P1"],
+      "blobs": {
+        "kex.c": "8a0f165135fd2f95898d8910761a7f7467289d98",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "052a5817be23d8f2b2fc6b742aa7d4d049914387"
+      },
+      "versions": ["9.7p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_7_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_7_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_7_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_8_P1",
+      "last": "V_9_8_P1",
+      "tags": ["V_9_8_P1"],
+      "blobs": {
+        "kex.c": "63aae5d71eeed24863895f5dd813342fca53674c",
+        "myproposal.h": "ee6e9f7415261c9e7a9d6ad64a2eccf26ec1d45a",
+        "version.h": "81b7645a728a9835bda5b46ec5998b344eb615e3"
+      },
+      "versions": ["9.8p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_8_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_8_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_8_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_9_P1",
+      "last": "V_9_9_P1",
+      "tags": ["V_9_9_P1"],
+      "blobs": {
+        "kex.c": "6b957e5e18f57281fc7caf461589db5f7bb69a60",
+        "myproposal.h": "3bdc2e955535113d75d9fe679d50c81a53f0ee40",
+        "version.h": "8c7e37e7da931f34f7dd6cbae4103e894d28f16c"
+      },
+      "versions": ["9.9p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_9_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_9_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_9_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_9_9_P2",
+      "last": "V_9_9_P2",
+      "tags": ["V_9_9_P2"],
+      "blobs": {
+        "kex.c": "6b957e5e18f57281fc7caf461589db5f7bb69a60",
+        "myproposal.h": "3bdc2e955535113d75d9fe679d50c81a53f0ee40",
+        "version.h": "9bd910a64d55f9ae21aebe9328f1809f93d2bb13"
+      },
+      "versions": ["9.9p2"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_9_9_P2/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_9_9_P2/kex.c", "https://github.com/openssh/openssh-portable/blob/V_9_9_P2/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    {
+      "first": "V_10_0_P1",
+      "last": "V_10_0_P2",
+      "tags": ["V_10_0_P1", "V_10_0_P2"],
+      "blobs": {
+        "kex.c": "6b957e5e18f57281fc7caf461589db5f7bb69a60",
+        "myproposal.h": "8fe9276c21f9351c70ec57ad298583f9f3a80cfc",
+        "version.h": "1b417bfce916b6fdf3f046c567ca2e2794584a90"
+      },
+      "versions": ["10.0p1", "10.0p2"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_0_P2/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_1_P1",
+      "last": "V_10_1_P1",
+      "tags": ["V_10_1_P1"],
+      "blobs": {
+        "kex.c": "814fad9476c222c5293d14acedc6e50d7089001d",
+        "myproposal.h": "8fe9276c21f9351c70ec57ad298583f9f3a80cfc",
+        "version.h": "5dcdcca3fc9350099587e818f138ff210238dffd"
+      },
+      "versions": ["10.1p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_1_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_1_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_1_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_2_P1",
+      "last": "V_10_2_P1",
+      "tags": ["V_10_2_P1"],
+      "blobs": {
+        "kex.c": "814fad9476c222c5293d14acedc6e50d7089001d",
+        "myproposal.h": "8fe9276c21f9351c70ec57ad298583f9f3a80cfc",
+        "version.h": "086cdba98516ea8dca5a9fc9657a71df63b99528"
+      },
+      "versions": ["10.2p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_2_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_2_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_2_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_3_P1",
+      "last": "V_10_3_P1",
+      "tags": ["V_10_3_P1"],
+      "blobs": {
+        "kex.c": "85b112c75f2156bb763b446a7c92f2aa93c4b499",
+        "myproposal.h": "d992d8b12db051bcd8d9c7d6c8c1c6958d61792c",
+        "version.h": "fceafae976613b704e381404f6b483b27513c16c"
+      },
+      "versions": ["10.3p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_3_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_3_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_3_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_4_P1",
+      "last": "V_10_4_P1",
+      "tags": ["V_10_4_P1"],
+      "blobs": {
+        "kex.c": "11b271d474842a10ae8d355babcf820bc0c88fab",
+        "myproposal.h": "d992d8b12db051bcd8d9c7d6c8c1c6958d61792c",
+        "version.h": "e26bb18d908639aa8b73c4e1565a336efe2014d8"
+      },
+      "versions": ["10.4p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_4_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_4_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_4_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_5_P1",
+      "last": "V_10_5_P1",
+      "tags": ["V_10_5_P1"],
+      "blobs": {
+        "kex.c": "b2c3d97203d599a812eb827517cfdcc3f82d9af5",
+        "myproposal.h": "a2a1f991e5038d33f581a65cb8825cca5ca20275",
+        "version.h": "cbfa3f53e8f017b89cdadab3a0f09a6acf3ed600"
+      },
+      "versions": ["10.5p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_5_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_5_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_5_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_6_P1",
+      "last": "V_10_6_P1",
+      "tags": ["V_10_6_P1"],
+      "blobs": {
+        "kex.c": "d3015e8af936061be23ae90157fabeedd651106c",
+        "myproposal.h": "f4fb707c910a7645e6aa1d505aaf05992f03f14b",
+        "version.h": "13d871d01244f5ec21a1e75360eff7948dae3876"
+      },
+      "versions": ["10.6p1"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_6_P1/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_6_P1/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_6_P1/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    },
+    {
+      "first": "V_10_6_P2",
+      "last": "V_10_6_P2",
+      "tags": ["V_10_6_P2"],
+      "blobs": {
+        "kex.c": "d3015e8af936061be23ae90157fabeedd651106c",
+        "myproposal.h": "31d036e9a4371e76ddc9bebfccb3f4c1f7df5360",
+        "version.h": "f78958016c6e70f7ebfb8190115f2aacedffe86a"
+      },
+      "versions": ["10.6p2"],
+      "sources": ["https://github.com/openssh/openssh-portable/blob/V_10_6_P2/myproposal.h", "https://github.com/openssh/openssh-portable/blob/V_10_6_P2/kex.c", "https://github.com/openssh/openssh-portable/blob/V_10_6_P2/version.h"],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
     }
-  },
+  ],
   "SunJSSE": [
     {
       "first": "jdk-11+28",
@@ -1369,6 +1719,19 @@
       },
       "versions": ["11"],
       "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11%2B28/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11%2B28/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.1+13",
+      "last": "jdk-11.0.1+13",
+      "tags": ["jdk-11.0.1+13"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ad17f1a4e9036785f3ff018a1d415a48addba2c9",
+        "src/java.base/share/conf/security/java.security": "7fe11a49aef2e215702538955e38a526b7b2b9c6"
+      },
+      "versions": ["11.0.1+13", "11.0.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.1%2B13/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.1%2B13/src/java.base/share/conf/security/java.security"],
       "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
     },
@@ -1425,14 +1788,14 @@
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
     },
     {
-      "first": "jdk-11.0.6-ga",
+      "first": "jdk-11.0.6+10",
       "last": "jdk-11.0.7-ga",
-      "tags": ["jdk-11.0.6-ga", "jdk-11.0.7-ga"],
+      "tags": ["jdk-11.0.6+10", "jdk-11.0.6-ga", "jdk-11.0.7-ga"],
       "blobs": {
         "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "440ba0560c85e87fe7f6b6d03cc3b4c63f48f3a3",
         "src/java.base/share/conf/security/java.security": "6a7c71d87aa787e7359372e50a792d4e1841faed"
       },
-      "versions": ["11.0.6", "11.0.7"],
+      "versions": ["11.0.6+10", "11.0.6", "11.0.7"],
       "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.7-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.7-ga/src/java.base/share/conf/security/java.security"],
       "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
@@ -1451,14 +1814,14 @@
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
     },
     {
-      "first": "jdk-11.0.9-ga",
+      "first": "jdk-11.0.9+11",
       "last": "jdk-11.0.9.1-ga",
-      "tags": ["jdk-11.0.9-ga", "jdk-11.0.9.1-ga"],
+      "tags": ["jdk-11.0.9+11", "jdk-11.0.9-ga", "jdk-11.0.9.1-ga"],
       "blobs": {
         "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "c074ded55f501544235c42f0aa1cbd522210692f",
         "src/java.base/share/conf/security/java.security": "57af08aeefe1380c7229acf339e7488a2ac98057"
       },
-      "versions": ["11.0.9", "11.0.9.1"],
+      "versions": ["11.0.9+11", "11.0.9", "11.0.9.1"],
       "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.9.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.9.1-ga/src/java.base/share/conf/security/java.security"],
       "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
@@ -1702,6 +2065,284 @@
       "protocols": ["TLS 1.2", "TLS 1.3"]
     },
     {
+      "first": "jdk-12-ga",
+      "last": "jdk-12.0.1-ga",
+      "tags": ["jdk-12-ga", "jdk-12.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "1044b6d13de77356f239f74ac67223dfb8032ae7",
+        "src/java.base/share/conf/security/java.security": "ae58276de834337182962eb6771b5401dbd2cda8"
+      },
+      "versions": ["12", "12.0.1"],
+      "sources": ["https://github.com/openjdk/jdk12u/blob/jdk-12.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk12u/blob/jdk-12.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-12.0.2-ga",
+      "last": "jdk-12.0.2-ga",
+      "tags": ["jdk-12.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "1044b6d13de77356f239f74ac67223dfb8032ae7",
+        "src/java.base/share/conf/security/java.security": "2c15d9d4bd10ed9ee4317a422f3c39a47bd309cf"
+      },
+      "versions": ["12.0.2"],
+      "sources": ["https://github.com/openjdk/jdk12u/blob/jdk-12.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk12u/blob/jdk-12.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13-ga",
+      "last": "jdk-13-ga",
+      "tags": ["jdk-13-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "c7217008695a8e89c45142f5efced77439897c62",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "a2b924bbacca97ad9add680ddc0124d1240eecbc",
+        "src/java.base/share/conf/security/java.security": "2b6d53e6a5e9eeb381dce8fb2b48a656bb8ede8d"
+      },
+      "versions": ["13"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.1-ga",
+      "last": "jdk-13.0.1-ga",
+      "tags": ["jdk-13.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "c7217008695a8e89c45142f5efced77439897c62",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "85ccd37ade8682e26be94593599230f32040e3cc",
+        "src/java.base/share/conf/security/java.security": "fe17ad5d58aa558a0e2ab77253714e78528bbc2a"
+      },
+      "versions": ["13.0.1"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.2-ga",
+      "last": "jdk-13.0.2-ga",
+      "tags": ["jdk-13.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "c7217008695a8e89c45142f5efced77439897c62",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "85ccd37ade8682e26be94593599230f32040e3cc",
+        "src/java.base/share/conf/security/java.security": "18e69e0e888da12607e104070bac822b536c9f00"
+      },
+      "versions": ["13.0.2"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.3-ga",
+      "last": "jdk-13.0.3-ga",
+      "tags": ["jdk-13.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "c7217008695a8e89c45142f5efced77439897c62",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "85ccd37ade8682e26be94593599230f32040e3cc",
+        "src/java.base/share/conf/security/java.security": "fa2abc1e555626bad4bf838747324b7e78872c40"
+      },
+      "versions": ["13.0.3"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.4-ga",
+      "last": "jdk-13.0.5.1-ga",
+      "tags": ["jdk-13.0.4-ga", "jdk-13.0.5-ga", "jdk-13.0.5.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "c7217008695a8e89c45142f5efced77439897c62",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "54a4dddf1e0692a5c3ad9d0c83128a16e6fb94ea",
+        "src/java.base/share/conf/security/java.security": "fa2abc1e555626bad4bf838747324b7e78872c40"
+      },
+      "versions": ["13.0.4", "13.0.5", "13.0.5.1"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.5.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.6-ga",
+      "last": "jdk-13.0.6-ga",
+      "tags": ["jdk-13.0.6-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "43ca781835369e5624a3fc6202a3156f4550c1c0",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ca5203eed690b9e477d4e6598c8f0cad3655261c",
+        "src/java.base/share/conf/security/java.security": "1ac5e8002495b673554a5ba15a554ae4843da3b4"
+      },
+      "versions": ["13.0.6"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.6-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.6-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.6-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.7-ga",
+      "last": "jdk-13.0.7-ga",
+      "tags": ["jdk-13.0.7-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "43ca781835369e5624a3fc6202a3156f4550c1c0",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ca5203eed690b9e477d4e6598c8f0cad3655261c",
+        "src/java.base/share/conf/security/java.security": "5ae6db4b4db9acc3f25dc36f59e96a1f33862d33"
+      },
+      "versions": ["13.0.7"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.7-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.7-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.7-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.8-ga",
+      "last": "jdk-13.0.8-ga",
+      "tags": ["jdk-13.0.8-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "43ca781835369e5624a3fc6202a3156f4550c1c0",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ca5203eed690b9e477d4e6598c8f0cad3655261c",
+        "src/java.base/share/conf/security/java.security": "8b8b0675a7c62a8afc359fe0acc927251841d809"
+      },
+      "versions": ["13.0.8"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.8-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.8-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.8-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.9-ga",
+      "last": "jdk-13.0.12-ga",
+      "tags": ["jdk-13.0.9-ga", "jdk-13.0.10-ga", "jdk-13.0.11-ga", "jdk-13.0.12-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8e9cf44af2c7a23c6f425051cace226a735dc12b",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "89bb863f903ecf7c3d25751a27592667c8ae35ef"
+      },
+      "versions": ["13.0.9", "13.0.10", "13.0.11", "13.0.12"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.12-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.12-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.12-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-13.0.13-ga",
+      "last": "jdk-13.0.14-ga",
+      "tags": ["jdk-13.0.13-ga", "jdk-13.0.14-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8e9cf44af2c7a23c6f425051cace226a735dc12b",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "2c6aa8546b6d07a4785e8d676a5144197e6b235c"
+      },
+      "versions": ["13.0.13", "13.0.14"],
+      "sources": ["https://github.com/openjdk/jdk13u/blob/jdk-13.0.14-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.14-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk13u/blob/jdk-13.0.14-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-14-ga",
+      "last": "jdk-14.0.1-ga",
+      "tags": ["jdk-14-ga", "jdk-14.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "43ca781835369e5624a3fc6202a3156f4550c1c0",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "7c0509fe91b3f5af4d720106a1c914644bec10e6",
+        "src/java.base/share/conf/security/java.security": "1a9ffe22d70c78032514aa35e1ba7ef00205ff11"
+      },
+      "versions": ["14", "14.0.1"],
+      "sources": ["https://github.com/openjdk/jdk14u/blob/jdk-14.0.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk14u/blob/jdk-14.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk14u/blob/jdk-14.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-14.0.2-ga",
+      "last": "jdk-14.0.2-ga",
+      "tags": ["jdk-14.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "43ca781835369e5624a3fc6202a3156f4550c1c0",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ca5203eed690b9e477d4e6598c8f0cad3655261c",
+        "src/java.base/share/conf/security/java.security": "1a9ffe22d70c78032514aa35e1ba7ef00205ff11"
+      },
+      "versions": ["14.0.2"],
+      "sources": ["https://github.com/openjdk/jdk14u/blob/jdk-14.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk14u/blob/jdk-14.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk14u/blob/jdk-14.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-15-ga",
+      "last": "jdk-15.0.2-ga",
+      "tags": ["jdk-15-ga", "jdk-15.0.1-ga", "jdk-15.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8febedbe9894e9edd3d5d20d01eeba0fa5d5e9a5",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "b87bf271cce27687d0945c158084735ce05566c3"
+      },
+      "versions": ["15", "15.0.1", "15.0.2"],
+      "sources": ["https://github.com/openjdk/jdk15u/blob/jdk-15.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-15.0.3-ga",
+      "last": "jdk-15.0.4-ga",
+      "tags": ["jdk-15.0.3-ga", "jdk-15.0.4-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8febedbe9894e9edd3d5d20d01eeba0fa5d5e9a5",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "2b382399ebd511f00cf284e0b90c3977906b0cbb"
+      },
+      "versions": ["15.0.3", "15.0.4"],
+      "sources": ["https://github.com/openjdk/jdk15u/blob/jdk-15.0.4-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.4-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.4-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-15.0.5-ga",
+      "last": "jdk-15.0.8-ga",
+      "tags": ["jdk-15.0.5-ga", "jdk-15.0.6-ga", "jdk-15.0.7-ga", "jdk-15.0.8-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "f7c6ab49d81056c8b9fd7c01c03a986a675925b4"
+      },
+      "versions": ["15.0.5", "15.0.6", "15.0.7", "15.0.8"],
+      "sources": ["https://github.com/openjdk/jdk15u/blob/jdk-15.0.8-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.8-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.8-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-15.0.9-ga",
+      "last": "jdk-15.0.10-ga",
+      "tags": ["jdk-15.0.9-ga", "jdk-15.0.10-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "59a52e93ae0d8d342162099ff60c4665b80fbf23"
+      },
+      "versions": ["15.0.9", "15.0.10"],
+      "sources": ["https://github.com/openjdk/jdk15u/blob/jdk-15.0.10-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.10-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk15u/blob/jdk-15.0.10-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-16-ga",
+      "last": "jdk-16-ga",
+      "tags": ["jdk-16-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8febedbe9894e9edd3d5d20d01eeba0fa5d5e9a5",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "844178231912f286179132ed250487aeb19c8179"
+      },
+      "versions": ["16"],
+      "sources": ["https://github.com/openjdk/jdk16u/blob/jdk-16-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk16u/blob/jdk-16-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk16u/blob/jdk-16-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-16.0.1-ga",
+      "last": "jdk-16.0.2-ga",
+      "tags": ["jdk-16.0.1-ga", "jdk-16.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8febedbe9894e9edd3d5d20d01eeba0fa5d5e9a5",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "338c2d52fe3552b96772f7606f6fb148d0894ed8"
+      },
+      "versions": ["16.0.1", "16.0.2"],
+      "sources": ["https://github.com/openjdk/jdk16u/blob/jdk-16.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk16u/blob/jdk-16.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk16u/blob/jdk-16.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
       "first": "jdk-17-ga",
       "last": "jdk-17-ga",
       "tags": ["jdk-17-ga"],
@@ -1912,6 +2553,62 @@
       "protocols": ["TLS 1.2", "TLS 1.3"]
     },
     {
+      "first": "jdk-18-ga",
+      "last": "jdk-18.0.2.1-ga",
+      "tags": ["jdk-18-ga", "jdk-18.0.1-ga", "jdk-18.0.1.1-ga", "jdk-18.0.2-ga", "jdk-18.0.2.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "91b3a01ee577f574ebbe060ee08042c289eca43b"
+      },
+      "versions": ["18", "18.0.1", "18.0.1.1", "18.0.2", "18.0.2.1"],
+      "sources": ["https://github.com/openjdk/jdk18u/blob/jdk-18.0.2.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk18u/blob/jdk-18.0.2.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk18u/blob/jdk-18.0.2.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-19-ga",
+      "last": "jdk-19.0.2-ga",
+      "tags": ["jdk-19-ga", "jdk-19.0.1-ga", "jdk-19.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "3cf357254aa7a5a30b4f009eaeb2f664d9ae02bc",
+        "src/java.base/share/conf/security/java.security": "f913c981ddc238c9d4414b3efa5626be3ab373ee"
+      },
+      "versions": ["19", "19.0.1", "19.0.2"],
+      "sources": ["https://github.com/openjdk/jdk19u/blob/jdk-19.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk19u/blob/jdk-19.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk19u/blob/jdk-19.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-20-ga",
+      "last": "jdk-20.0.1-ga",
+      "tags": ["jdk-20-ga", "jdk-20.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "8156eea7e118b73d5b6e4cbaec6fcef8e2e3facc"
+      },
+      "versions": ["20", "20.0.1"],
+      "sources": ["https://github.com/openjdk/jdk20u/blob/jdk-20.0.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk20u/blob/jdk-20.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk20u/blob/jdk-20.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-20.0.2-ga",
+      "last": "jdk-20.0.2-ga",
+      "tags": ["jdk-20.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "dc0053b44a3e4cb56dbef514ebf05428d9cb4659"
+      },
+      "versions": ["20.0.2"],
+      "sources": ["https://github.com/openjdk/jdk20u/blob/jdk-20.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk20u/blob/jdk-20.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk20u/blob/jdk-20.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
       "first": "jdk-21-ga",
       "last": "jdk-21.0.4-ga",
       "tags": ["jdk-21-ga", "jdk-21.0.1-ga", "jdk-21.0.2-ga", "jdk-21.0.3-ga", "jdk-21.0.4-ga"],
@@ -2034,6 +2731,76 @@
       },
       "versions": ["21.0.13.1"],
       "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-22-ga",
+      "last": "jdk-22.0.2-ga",
+      "tags": ["jdk-22-ga", "jdk-22.0.1-ga", "jdk-22.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "5149edba0e5581512588a5e41fad73b6e52d9992"
+      },
+      "versions": ["22", "22.0.1", "22.0.2"],
+      "sources": ["https://github.com/openjdk/jdk22u/blob/jdk-22.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk22u/blob/jdk-22.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk22u/blob/jdk-22.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-23-ga",
+      "last": "jdk-23-ga",
+      "tags": ["jdk-23-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "5188362033d42644eb02495da4d7c24b745b5f5a"
+      },
+      "versions": ["23"],
+      "sources": ["https://github.com/openjdk/jdk23u/blob/jdk-23-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk23u/blob/jdk-23-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk23u/blob/jdk-23-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-23.0.1-ga",
+      "last": "jdk-23.0.2-ga",
+      "tags": ["jdk-23.0.1-ga", "jdk-23.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "eaae28e7596112e53b7a7acbb1a8bc8be799e3ca"
+      },
+      "versions": ["23.0.1", "23.0.2"],
+      "sources": ["https://github.com/openjdk/jdk23u/blob/jdk-23.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk23u/blob/jdk-23.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk23u/blob/jdk-23.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-24-ga",
+      "last": "jdk-24-ga",
+      "tags": ["jdk-24-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "0e24dee6ac27ae7341e882254d76e090dbc4e91d"
+      },
+      "versions": ["24"],
+      "sources": ["https://github.com/openjdk/jdk24u/blob/jdk-24-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk24u/blob/jdk-24-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk24u/blob/jdk-24-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-24.0.1-ga",
+      "last": "jdk-24.0.2-ga",
+      "tags": ["jdk-24.0.1-ga", "jdk-24.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "693d19438f6da0244a5f84d0c63d0f7c446f05df"
+      },
+      "versions": ["24.0.1", "24.0.2"],
+      "sources": ["https://github.com/openjdk/jdk24u/blob/jdk-24.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk24u/blob/jdk-24.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk24u/blob/jdk-24.0.2-ga/src/java.base/share/conf/security/java.security"],
       "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
       "protocols": ["TLS 1.2", "TLS 1.3"]
     },
@@ -2236,24 +3003,202 @@
       }
     }
   },
-  "golang.org/x/crypto": {
-    "v0.62.0": {
-      "sources": [
-        "https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"
-      ],
-      "protocols": [
-        "SSH 2"
-      ],
-      "groups": [
-        "mlkem768x25519-sha256",
-        "ecdh-sha2-nistp384",
-        "ecdh-sha2-nistp521",
-        "curve25519-sha256",
-        "curve25519-sha256@libssh.org",
-        "ecdh-sha2-nistp256",
-        "diffie-hellman-group14-sha256",
-        "diffie-hellman-group14-sha1"
-      ]
+  "golang.org/x/crypto": [
+    {
+      "first": "v0.20.0",
+      "last": "v0.32.0",
+      "tags": ["v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0", "v0.24.0", "v0.25.0", "v0.26.0", "v0.27.0", "v0.28.0", "v0.29.0", "v0.30.0", "v0.31.0", "v0.32.0"],
+      "blobs": {
+        "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
+        "ssh/handshake.go": "56cdc7c21c3b2a0e91616f7cd9c29eff5c7fdcfb",
+        "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4"
+      },
+      "versions": ["v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0", "v0.24.0", "v0.25.0", "v0.26.0", "v0.27.0", "v0.28.0", "v0.29.0", "v0.30.0", "v0.31.0", "v0.32.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.32.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.32.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.32.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.33.0",
+      "last": "v0.34.0",
+      "tags": ["v0.33.0", "v0.34.0"],
+      "blobs": {
+        "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
+        "ssh/handshake.go": "fef687db0e98722142ea0d2914ad9f6dbaf103a6",
+        "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4"
+      },
+      "versions": ["v0.33.0", "v0.34.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.34.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.34.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.34.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.35.0",
+      "last": "v0.36.0",
+      "tags": ["v0.35.0", "v0.36.0"],
+      "blobs": {
+        "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
+        "ssh/handshake.go": "c9202b05da1e494c0bd6479003e3633a620de355",
+        "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4"
+      },
+      "versions": ["v0.35.0", "v0.36.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.36.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.36.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.36.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.37.0",
+      "last": "v0.38.0",
+      "tags": ["v0.37.0", "v0.38.0"],
+      "blobs": {
+        "ssh/common.go": "7e9c2cbc647e2d501479dcec33d51e61d1f756d9",
+        "ssh/handshake.go": "b6bf546b4950569c8c82d2b499c6f10abe236d34",
+        "ssh/kex.go": "8a05f79902c09568e836e3f07d9fb5e22f5486e4"
+      },
+      "versions": ["v0.37.0", "v0.38.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.38.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.38.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.39.0",
+      "last": "v0.39.0",
+      "tags": ["v0.39.0"],
+      "blobs": {
+        "ssh/common.go": "0415d33968b579a4a82032e23d789c35b951a0a5",
+        "ssh/handshake.go": "a90bfe331c8cd449d880a23b7afb0f02509dc5cf",
+        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4"
+      },
+      "versions": ["v0.39.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.39.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.39.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.40.0",
+      "last": "v0.41.0",
+      "tags": ["v0.40.0", "v0.41.0"],
+      "blobs": {
+        "ssh/common.go": "f2ec0896c2931021449a258a92f17356c166ed8c",
+        "ssh/handshake.go": "a90bfe331c8cd449d880a23b7afb0f02509dc5cf",
+        "ssh/kex.go": "cf388a92aa3a19f77d77ab76790bac75f16447e4"
+      },
+      "versions": ["v0.40.0", "v0.41.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.41.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.41.0/ssh/kex.go"],
+      "groups": ["curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.42.0",
+      "last": "v0.42.0",
+      "tags": ["v0.42.0"],
+      "blobs": {
+        "ssh/common.go": "8bfad16c413ba3186f1acde56adea370baea0324",
+        "ssh/handshake.go": "a90bfe331c8cd449d880a23b7afb0f02509dc5cf",
+        "ssh/kex.go": "78aaf03103eacfbbc4a1e5d91db16a24a0319d2a"
+      },
+      "versions": ["v0.42.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.42.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.42.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.42.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.43.0",
+      "last": "v0.52.0",
+      "tags": ["v0.43.0", "v0.44.0", "v0.45.0", "v0.46.0", "v0.47.0", "v0.48.0", "v0.49.0", "v0.50.0", "v0.51.0", "v0.52.0"],
+      "blobs": {
+        "ssh/common.go": "2e44e9c9ec620efbdf847e9fd86998080ac1ab2e",
+        "ssh/handshake.go": "4be3cbb6de310ed70135272a9783fcfb2f12fc93",
+        "ssh/kex.go": "5f7fdd85142f7eb688bfaa1acecd90805871b127"
+      },
+      "versions": ["v0.43.0", "v0.44.0", "v0.45.0", "v0.46.0", "v0.47.0", "v0.48.0", "v0.49.0", "v0.50.0", "v0.51.0", "v0.52.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.52.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.52.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.52.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.53.0",
+      "last": "v0.54.0",
+      "tags": ["v0.53.0", "v0.54.0"],
+      "blobs": {
+        "ssh/common.go": "2e44e9c9ec620efbdf847e9fd86998080ac1ab2e",
+        "ssh/handshake.go": "4be3cbb6de310ed70135272a9783fcfb2f12fc93",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.53.0", "v0.54.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.54.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.54.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.54.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.55.0",
+      "last": "v0.57.0",
+      "tags": ["v0.55.0", "v0.56.0", "v0.57.0"],
+      "blobs": {
+        "ssh/common.go": "aed0fd926a58773b79bad7966585cbe6e6626d39",
+        "ssh/handshake.go": "711a7f7c476ab1a8f873d05b0c38caad78127420",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.55.0", "v0.56.0", "v0.57.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.57.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.57.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.57.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.58.0",
+      "last": "v0.58.0",
+      "tags": ["v0.58.0"],
+      "blobs": {
+        "ssh/common.go": "544eb93d789b00b2ff4630c6cdee51ac0ae161fe",
+        "ssh/handshake.go": "711a7f7c476ab1a8f873d05b0c38caad78127420",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.58.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.58.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.58.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.58.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.59.0",
+      "last": "v0.59.0",
+      "tags": ["v0.59.0"],
+      "blobs": {
+        "ssh/common.go": "5308376904043e6fd7f69046463d80df55596926",
+        "ssh/handshake.go": "61aaeae9380a616e23bf2c71d6334f2def97420e",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.59.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.59.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.59.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.59.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.60.0",
+      "last": "v0.61.0",
+      "tags": ["v0.60.0", "v0.61.0"],
+      "blobs": {
+        "ssh/common.go": "4fb4e91569c4d0eb9f2e497fa0e0f4b59a4f952d",
+        "ssh/handshake.go": "c9222c822b8f46a15f53e8e401060ab61aac2851",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.60.0", "v0.61.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.61.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.61.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.61.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
+    },
+    {
+      "first": "v0.62.0",
+      "last": "v0.62.0",
+      "tags": ["v0.62.0"],
+      "blobs": {
+        "ssh/common.go": "f7558f9027982dad5aab34a059c7ea0c31aa4abb",
+        "ssh/handshake.go": "c9222c822b8f46a15f53e8e401060ab61aac2851",
+        "ssh/kex.go": "91b771c4aeb7dc63880079a3e9c0b682599f5297"
+      },
+      "versions": ["v0.62.0"],
+      "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go", "https://github.com/golang/crypto/blob/v0.62.0/ssh/handshake.go", "https://github.com/golang/crypto/blob/v0.62.0/ssh/kex.go"],
+      "groups": ["mlkem768x25519-sha256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"],
+      "protocols": ["SSH 2"]
     }
-  }
+  ]
 }

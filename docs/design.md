@@ -524,6 +524,7 @@ give no default.
 The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
 `sshd-session`. It uses the client or server list from that release and
 leaves it out when the corresponding settings name `KexAlgorithms`.
+The 8.0 and 8.1 rows describe builds with the full OpenSSL group set.
 OpenSSH 9.0 puts the NTRU Prime and X25519 hybrid first. The ML-KEM and
 X25519 hybrid joins the list in 9.9 and comes first in 10.0.
 
