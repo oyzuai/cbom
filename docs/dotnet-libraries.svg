@@ -17,13 +17,13 @@
     <text x="128" y="52" font-weight="bold">C# checkout</text>
     <text x="128" y="72">Resolve names to types</text>
     <text x="128" y="160" font-weight="bold">.NET assembly</text>
-    <text x="128" y="180">Read member references</text>
+    <text x="128" y="180">Read members and literals</text>
     <text x="390" y="102" font-weight="bold">Shared member table</text>
     <text x="390" y="125">Look up owner and member</text>
     <text x="654" y="52" font-weight="bold">Algorithm</text>
     <text x="654" y="72">Record the call or constant</text>
     <text x="654" y="160" font-weight="bold">Coverage reason</text>
-    <text x="654" y="180">Name the unresolved use</text>
+    <text x="654" y="180">One example per library</text>
   </g>
   <g fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)">
     <path d="M234 58 H262 V96 H288"/>

@@ -8391,6 +8391,53 @@ fn dotnet_library_calls_read_literals_at_the_call() {
         r#"class A { object F() => Org.BouncyCastle.Security.DigestUtilities.GetDigest("unlisted"); }"#,
     );
     assert_eq!(state(&answer), "partial", "{answer}");
+
+    for (api, literal, expected) in [
+        (
+            ("Org.BouncyCastle.Security", "DigestUtilities"),
+            "SHA-1",
+            &["SHA-1"][..],
+        ),
+        (
+            ("Org.BouncyCastle.Security", "CipherUtilities"),
+            "DESEDE/CBC/PKCS5Padding",
+            &["3DES-CBC"][..],
+        ),
+        (
+            ("Microsoft.IdentityModel.Tokens", "SigningCredentials"),
+            "HS256",
+            &["HMAC-SHA-256"][..],
+        ),
+    ] {
+        let is_ctor = api.1 == "SigningCredentials";
+        let mut code = Vec::new();
+        if is_ctor {
+            code.push(0x14); // ldnull, for the key
+        }
+        code.extend([0x72, 1, 0, 0, 0x70]); // ldstr, user string 1
+        code.extend([if is_ctor { 0x73 } else { 0x28 }, 1, 0, 0, 0x0a, 0x2a]);
+        let built = Assembly {
+            uses: api,
+            member: if is_ctor {
+                ".ctor"
+            } else if api.1 == "DigestUtilities" {
+                "GetDigest"
+            } else {
+                "GetCipher"
+            },
+            signature: if is_ctor {
+                &[0x20, 2, 1, 0x12, 5, 0x0e]
+            } else {
+                &[0, 1, 0x1c, 0x0e]
+            },
+            code: &code,
+            literal: Some(literal),
+            ..Assembly::default()
+        };
+        let answer = scan("calls.dll", &built.build(), Limits::default());
+        assert_eq!(used(&answer), expected, "{api:?}\n{answer}");
+        assert_eq!(state(&answer), "covered", "{api:?}\n{answer}");
+    }
 }
 
 #[test]

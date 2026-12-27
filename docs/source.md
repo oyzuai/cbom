@@ -154,13 +154,21 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 - `libraries.rs` gives source and assemblies the same meanings for calls of third-party
   types. Source binds constructors, static and instance calls, method references, and
   properties or constants through the types it knows. This includes fully qualified
-  names, `global::`, namespace and type aliases, and `using static`. A type declared
-  in the checkout takes precedence over a library type with the same name.
+  names, `global::`, declared `extern alias` roots, namespace and type aliases, and
+  `using static`. This includes imports from another file's `global using` directives.
+  A type declared in the checkout takes precedence over a library type with the same name.
+- A known library import with no bound use in a file gives a reason, including when the
+  file imports another package. A call with an ambiguous owner can still give a reason
+  when other uses of the same library were bound. Both readers give one reason per known
+  library per file, with an example. A known data-only member needs no reason.
 - Calls of a known library without a matching rule give a reason. Some rules name an
   algorithm family because the overload, argument or settings choose the variant.
   A factory or builder can carry a known return type while its algorithm is still
-  unknown. A constant can be found in source even when the compiler puts its value
-  in the assembly in place of the original reference.
+  unknown. Both readers can use a recognized string argument in selected calls, such as
+  a Bouncy Castle digest or cipher name or a signing algorithm in `SigningCredentials`.
+  The assembly reader can see that string even when the compiler inlines it. It does not
+  infer an enum choice from an untyped integer, or an algorithm from an arbitrary
+  run-time string. A call whose meaning depends on that choice still gives a reason.
 - Imports and qualified names outside the checkout can point to an unlisted library
   when a name segment says `Crypto`, `Cryptography`, `BCrypt`, `SCrypt`,
   `Argon2`, `JWT` or `Jose`. A declaration of the namespace alone does not account

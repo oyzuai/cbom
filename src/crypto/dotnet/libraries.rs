@@ -1,5 +1,6 @@
 //! Versioned third-party .NET APIs shared by the source and assembly readers.
 use super::super::{
+    algorithms::{hash, named, token, Algorithm},
     library_meanings::{matches, reveal, Class, Meaning, Rule},
     Cryptography,
 };
@@ -11,6 +12,12 @@ use std::{
 
 macro_rules! names {
     ($($name:literal),+ $(,)?) => { &[$(&turned($name)),+] };
+}
+
+macro_rules! jwa {
+    ($id:literal; $($member:literal),+ $(,)?) => {
+        Rule::new(names![$($member),+], Meaning::Token($id))
+    };
 }
 
 macro_rules! rule {
@@ -66,6 +73,16 @@ const CLASSES: &[Class] = &[
         &[
             rule!("bcrypt"; b"HashPassword", b"Verify", b"EnhancedHashPassword", b"EnhancedVerify",
                        b"ValidateAndUpgradeHash"),
+        ]
+    ),
+    class!(
+        names![b"BCrypt.Net.HashType"],
+        &[],
+        &[
+            rule!("SHA-256"; b"SHA256"),
+            rule!("SHA-384"; b"SHA384"),
+            rule!("SHA-512"; b"SHA512"),
+            Rule::new(names![b"None"], Meaning::Algorithms(&[]))
         ]
     ),
     class!(
@@ -126,6 +143,48 @@ const CLASSES: &[Class] = &[
         ]
     ),
     class!(
+        names![b"JWT.Algorithms.RS256Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["RSASSA-PKCS1", "SHA-256"])
+        )]
+    ),
+    class!(
+        names![b"JWT.Algorithms.RS384Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["RSASSA-PKCS1", "SHA-384"])
+        )]
+    ),
+    class!(
+        names![b"JWT.Algorithms.RS512Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["RSASSA-PKCS1", "SHA-512"])
+        )]
+    ),
+    class!(
+        names![b"JWT.Algorithms.ES256Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["ECDSA", "SHA-256"])
+        )]
+    ),
+    class!(
+        names![b"JWT.Algorithms.ES384Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["ECDSA", "SHA-384"])
+        )]
+    ),
+    class!(
+        names![b"JWT.Algorithms.ES512Algorithm"],
+        &[Rule::new(
+            names![b".ctor", b"Sign", b"Verify"],
+            Meaning::Algorithms(&["ECDSA", "SHA-512"])
+        )]
+    ),
+    class!(
         names![b"Jose.JWT"],
         &[rule!(?; b"Encode", b"EncodeBytes", b"Decode", b"DecodeBytes", b"Verify", b"Decrypt"),]
     ),
@@ -139,6 +198,49 @@ const CLASSES: &[Class] = &[
             Rule::new(names![b"RS256"], Meaning::Token("RS256")),
             Rule::new(names![b"PS256"], Meaning::Token("PS256")),
             Rule::new(names![b"ES256"], Meaning::Token("ES256")),
+            jwa!("RS384"; b"RS384"),
+            jwa!("RS512"; b"RS512"),
+            jwa!("PS384"; b"PS384"),
+            jwa!("PS512"; b"PS512"),
+            jwa!("ES384"; b"ES384"),
+            jwa!("ES512"; b"ES512"),
+        ]
+    ),
+    class!(
+        names![b"Jose.JweAlgorithm"],
+        &[],
+        &[
+            jwa!("RSA1_5"; b"RSA1_5"),
+            jwa!("RSA-OAEP"; b"RSA_OAEP"),
+            jwa!("RSA-OAEP-256"; b"RSA_OAEP_256"),
+            jwa!("RSA-OAEP-384"; b"RSA_OAEP_384"),
+            jwa!("RSA-OAEP-512"; b"RSA_OAEP_512"),
+            jwa!("A128KW"; b"A128KW"),
+            jwa!("A192KW"; b"A192KW"),
+            jwa!("A256KW"; b"A256KW"),
+            jwa!("ECDH-ES"; b"ECDH_ES"),
+            jwa!("ECDH-ES+A128KW"; b"ECDH_ES_A128KW"),
+            jwa!("ECDH-ES+A192KW"; b"ECDH_ES_A192KW"),
+            jwa!("ECDH-ES+A256KW"; b"ECDH_ES_A256KW"),
+            jwa!("PBES2-HS256+A128KW"; b"PBES2_HS256_A128KW"),
+            jwa!("PBES2-HS384+A192KW"; b"PBES2_HS384_A192KW"),
+            jwa!("PBES2-HS512+A256KW"; b"PBES2_HS512_A256KW"),
+            jwa!("A128GCMKW"; b"A128GCMKW"),
+            jwa!("A192GCMKW"; b"A192GCMKW"),
+            jwa!("A256GCMKW"; b"A256GCMKW"),
+            Rule::new(names![b"DIR"], Meaning::Algorithms(&[]))
+        ]
+    ),
+    class!(
+        names![b"Jose.JweEncryption"],
+        &[],
+        &[
+            jwa!("A128CBC-HS256"; b"A128CBC_HS256"),
+            jwa!("A192CBC-HS384"; b"A192CBC_HS384"),
+            jwa!("A256CBC-HS512"; b"A256CBC_HS512"),
+            jwa!("A128GCM"; b"A128GCM"),
+            jwa!("A192GCM"; b"A192GCM"),
+            jwa!("A256GCM"; b"A256GCM")
         ]
     ),
     class!(
@@ -196,9 +298,36 @@ const CLASSES: &[Class] = &[
         names![b"Microsoft.IdentityModel.Tokens.SecurityAlgorithms"],
         &[],
         &[
-            rule!("HMAC-SHA-256"; b"HmacSha256", b"HmacSha256Signature"),
-            rule!("HMAC-SHA-384"; b"HmacSha384", b"HmacSha384Signature"),
-            rule!("HMAC-SHA-512"; b"HmacSha512", b"HmacSha512Signature"),
+            jwa!("HS256"; b"HmacSha256"),
+            jwa!("HS384"; b"HmacSha384"),
+            jwa!("HS512"; b"HmacSha512"),
+            rule!("HMAC-SHA-256"; b"HmacSha256Signature"),
+            rule!("HMAC-SHA-384"; b"HmacSha384Signature"),
+            rule!("HMAC-SHA-512"; b"HmacSha512Signature"),
+            Rule::new(
+                names![b"EcdsaSha256Signature"],
+                Meaning::Algorithms(&["ECDSA", "SHA-256"])
+            ),
+            Rule::new(
+                names![b"EcdsaSha384Signature"],
+                Meaning::Algorithms(&["ECDSA", "SHA-384"])
+            ),
+            Rule::new(
+                names![b"EcdsaSha512Signature"],
+                Meaning::Algorithms(&["ECDSA", "SHA-512"])
+            ),
+            rule!("SHA-256"; b"Sha256", b"Sha256Digest"),
+            rule!("SHA-384"; b"Sha384", b"Sha384Digest"),
+            rule!("SHA-512"; b"Sha512", b"Sha512Digest"),
+            rule!("RIPEMD-160"; b"Ripemd160Digest"),
+            jwa!("A128KW"; b"Aes128KW", b"Aes128KeyWrap"),
+            jwa!("A192KW"; b"Aes192KW", b"Aes192KeyWrap"),
+            jwa!("A256KW"; b"Aes256KW", b"Aes256KeyWrap"),
+            jwa!("RSA1_5"; b"RsaPKCS1", b"RsaV15KeyWrap"),
+            jwa!("RSA-OAEP"; b"RsaOAEP", b"RsaOaepKeyWrap"),
+            jwa!("A128CBC-HS256"; b"Aes128CbcHmacSha256"),
+            jwa!("A192CBC-HS384"; b"Aes192CbcHmacSha384"),
+            jwa!("A256CBC-HS512"; b"Aes256CbcHmacSha512"),
             Rule::new(
                 names![b"RsaSha256", b"RsaSha256Signature"],
                 Meaning::Token("RS256")
@@ -232,6 +361,32 @@ const CLASSES: &[Class] = &[
         ]
     ),
     class!(
+        names![b"Microsoft.IdentityModel.Tokens.EpochTime"],
+        &[Rule::new(
+            names![b"GetIntDate", b"DateTime"],
+            Meaning::Algorithms(&[])
+        )],
+        &[Rule::new(names![b"UnixEpoch"], Meaning::Algorithms(&[]))]
+    ),
+    class!(
+        names![b"Microsoft.IdentityModel.Tokens.Base64UrlEncoder"],
+        &[Rule::new(
+            names![b"Encode", b"Decode", b"DecodeBytes"],
+            Meaning::Algorithms(&[])
+        )]
+    ),
+    class!(
+        names![b"Microsoft.IdentityModel.Tokens.ValidatedToken"],
+        &[Rule::new(
+            names![b".ctor", b"Log"],
+            Meaning::Algorithms(&[])
+        )],
+        &[Rule::new(
+            names![b"Claims", b"ClaimsIdentity"],
+            Meaning::Algorithms(&[])
+        )]
+    ),
+    class!(
         names![
             b"MimeKit.Cryptography.OpenPgpContext",
             b"MimeKit.Cryptography.SecureMimeContext"
@@ -256,7 +411,10 @@ const CLASSES: &[Class] = &[
     class!(
         names![b"NSec.Cryptography.SignatureAlgorithm"],
         &[],
-        &[rule!("Ed25519"; b"Ed25519"),]
+        &[
+            rule!("Ed25519"; b"Ed25519"),
+            rule!("Ed25519ph"; b"Ed25519ph")
+        ]
     ),
     class!(
         names![b"NSec.Cryptography.MacAlgorithm"],
@@ -264,11 +422,41 @@ const CLASSES: &[Class] = &[
         &[
             rule!("HMAC-SHA-256"; b"HmacSha256"),
             rule!("HMAC-SHA-512"; b"HmacSha512"),
+            rule!("HMAC-SHA-256 (truncated to 128 bits)"; b"HmacSha256_128"),
+            rule!("HMAC-SHA-512 (truncated to 256 bits)"; b"HmacSha512_256"),
+            rule!("BLAKE2b-MAC"; b"Blake2b_128", b"Blake2b_256", b"Blake2b_512"),
         ]
     ),
     class!(
         names![b"NSec.Cryptography.PasswordBasedKeyDerivationAlgorithm"],
-        &[rule!("scrypt"; b"Scrypt"),]
+        &[rule!("scrypt"; b"Scrypt"), rule!("Argon2id"; b"Argon2id")]
+    ),
+    class!(
+        names![b"NSec.Cryptography.AeadAlgorithm"],
+        &[],
+        &[
+            jwa!("A256GCM"; b"Aes256Gcm"),
+            rule!("AEGIS-128L"; b"Aegis128L"),
+            rule!("AEGIS-256"; b"Aegis256"),
+            rule!("ChaCha20-Poly1305"; b"ChaCha20Poly1305"),
+            rule!("XChaCha20-Poly1305"; b"XChaCha20Poly1305")
+        ]
+    ),
+    class!(
+        names![b"NSec.Cryptography.KeyDerivationAlgorithm"],
+        &[],
+        &[
+            rule!("HKDF-SHA-256"; b"HkdfSha256"),
+            rule!("HKDF-SHA-512"; b"HkdfSha512")
+        ]
+    ),
+    class!(
+        names![b"NSec.Cryptography.Ed25519ph"],
+        &[rule!("Ed25519ph"; b".ctor", b"Sign", b"Verify")]
+    ),
+    class!(
+        names![b"NSec.Cryptography.Blake2bMac"],
+        &[rule!("BLAKE2b-MAC"; b".ctor", b"Mac", b"Verify")]
     ),
     class!(
         names![b"Org.BouncyCastle.Crypto.Digests.Sha256Digest"],
@@ -285,6 +473,14 @@ const CLASSES: &[Class] = &[
             b"Org.BouncyCastle.Security.SignerUtilities"
         ],
         &[rule!(?; b"GetCipher", b"GetDigest", b"GetSigner"),]
+    ),
+    class!(
+        names![b"Org.BouncyCastle.Math.EC.ECFieldElement"],
+        &[],
+        &[Rule::new(
+            names![b"FieldName", b"FieldSize", b"IsOne", b"IsZero"],
+            Meaning::Algorithms(&[])
+        )]
     ),
     class!(
         names![
@@ -340,6 +536,43 @@ const CLASSES: &[Class] = &[
     class!(
         names![b"Sodium.SecretAeadXChaCha20Poly1305"],
         &[rule!("XChaCha20-Poly1305"; b"Encrypt", b"Decrypt"),]
+    ),
+    class!(
+        names![b"Sodium.SealedPublicKeyBox"],
+        &[Rule::new(
+            names![b"Create", b"Open"],
+            Meaning::Algorithms(&["X25519", "XSalsa20-Poly1305", "BLAKE2b"])
+        )]
+    ),
+    class!(
+        names![b"Sodium.PublicKeyBox"],
+        &[
+            Rule::new(
+                names![b"Create", b"CreateDetached", b"Open", b"OpenDetached"],
+                Meaning::Algorithms(&["X25519", "XSalsa20-Poly1305"])
+            ),
+            rule!("X25519"; b"GenerateKeyPair", b"GenerateSeededKeyPair")
+        ]
+    ),
+    class!(
+        names![b"Sodium.GenericHash"],
+        &[rule!("BLAKE2b"; b"Hash", b"HashSaltPersonal")]
+    ),
+    class!(
+        names![b"Sodium.SecretKeyAuth"],
+        &[
+            rule!("HMAC-SHA-512 (truncated to 256 bits)"; b"Sign", b"Verify"),
+            rule!("HMAC-SHA-256"; b"SignHmacSha256", b"VerifyHmacSha256"),
+            rule!("HMAC-SHA-512"; b"SignHmacSha512", b"VerifyHmacSha512")
+        ]
+    ),
+    class!(
+        names![b"Sodium.StreamEncryption"],
+        &[
+            rule!("XSalsa20"; b"Encrypt", b"Decrypt"),
+            rule!("ChaCha20"; b"EncryptChaCha20", b"DecryptChaCha20", b"EncryptChaCha20Ietf", b"DecryptChaCha20Ietf"),
+            rule!("XChaCha20"; b"EncryptXChaCha20", b"DecryptXChaCha20")
+        ]
     ),
 ];
 
@@ -482,6 +715,118 @@ pub(super) fn meaning(class: &Class, name: &str) -> Option<Meaning> {
                 .find(|rule| matches(rule.symbols, name))
         })
         .map(|rule| rule.uses)
+}
+
+fn signing_id(id: &str) -> bool {
+    matches!(
+        id,
+        "HS256"
+            | "HS384"
+            | "HS512"
+            | "RS256"
+            | "RS384"
+            | "RS512"
+            | "PS256"
+            | "PS384"
+            | "PS512"
+            | "ES256"
+            | "ES384"
+            | "ES512"
+    )
+}
+
+const IDENTITY: &[&[u8]] = names![b"Microsoft.IdentityModel.Tokens"];
+const IDENTITY_ALGORITHMS: &[&[u8]] = names![b"SecurityAlgorithms"];
+
+pub(super) fn signing_constants() -> impl Iterator<Item = &'static str> {
+    owners()
+        .filter(|owner| matches(IDENTITY, owner.space) && matches(IDENTITY_ALGORITHMS, owner.name))
+        .flat_map(|owner| owner.class.constants)
+        .filter_map(|rule| match rule.uses {
+            Meaning::Token(id) if signing_id(id) => Some(id),
+            _ => None,
+        })
+}
+
+pub(super) fn signing_constant(space: &str, kind: &str, name: &str) -> Option<&'static str> {
+    if !matches(IDENTITY, space)
+        || !matches(IDENTITY_ALGORITHMS, kind)
+        || name.ends_with("Signature")
+    {
+        return None;
+    }
+    match meaning(class(space, kind)?, name)? {
+        Meaning::Token(id) if signing_id(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// The text belongs to the last parameter. Other overloads and unrecognized names
+/// still need a coverage reason.
+pub(super) fn by_text(
+    space: &str,
+    kind: &str,
+    member: &str,
+    arguments: Option<usize>,
+    text: &str,
+) -> Option<Vec<Algorithm>> {
+    if text.len() > 64 {
+        return None;
+    }
+    if matches(IDENTITY, space) && matches(names![b"SigningCredentials"], kind) {
+        return (member == ".ctor" && arguments == Some(2) && signing_id(text))
+            .then(|| token(text));
+    }
+    if !matches(names![b"Org.BouncyCastle.Security"], space) || arguments != Some(1) {
+        return None;
+    }
+    match kind {
+        kind if matches(names![b"DigestUtilities"], kind)
+            && matches(names![b"GetDigest"], member) =>
+        {
+            // The spellings registered in BouncyCastle.Cryptography 2.5.1.
+            let name = text.to_ascii_uppercase();
+            match name.as_str() {
+                "SHA-1" | "SHA1" | "SHA-224" | "SHA224" | "SHA-256" | "SHA256" | "SHA-384"
+                | "SHA384" | "SHA-512" | "SHA512" | "SHA-512/224" | "SHA-512/256" | "SHA3-224"
+                | "SHA3-256" | "SHA3-384" | "SHA3-512" | "MD2" | "MD4" | "MD5" | "RIPEMD128"
+                | "RIPEMD160" | "RIPEMD256" | "RIPEMD320" | "SM3" | "TIGER" | "WHIRLPOOL" => {
+                    Some(vec![hash(&name)?])
+                }
+                _ => None,
+            }
+        }
+        kind if matches(names![b"CipherUtilities"], kind)
+            && matches(names![b"GetCipher"], member) =>
+        {
+            Some(vec![block_cipher(text)?])
+        }
+        _ => None,
+    }
+}
+
+fn block_cipher(text: &str) -> Option<Algorithm> {
+    let text = text.to_ascii_uppercase();
+    let mut parts = text.split('/');
+    let name = match parts.next()? {
+        "AES" => "AES",
+        "DES" => "DES",
+        "DESEDE" => "3DES",
+        _ => return None,
+    };
+    let mode = match parts.next()? {
+        "CBC" => "cbc",
+        "ECB" => "ecb",
+        "CFB" => "cfb",
+        "OFB" => "ofb",
+        _ => return None,
+    };
+    match (parts.next(), parts.next()) {
+        (None | Some("NOPADDING" | "PKCS5PADDING" | "PKCS7PADDING"), None) => {
+            Some(named(name)?.in_mode(mode))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn is_telling(name: &str) -> bool {

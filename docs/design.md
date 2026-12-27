@@ -114,7 +114,9 @@ it is, and has a reader for each:
   [Third-party .NET library calls](dotnet-libraries.svg) share one member table with
   the [C# source reader](source.md#how-c-source-is-read). The assembly reader takes the
   owner from metadata. Source follows the names and types in the checkout before
-  asking the table. Both record a reason when the library is known and the call is not.
+  asking the table. Selected APIs also take a literal algorithm name from the call.
+  Both readers record one reason per library per file for unresolved uses, including
+  an unused known library import in source.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed

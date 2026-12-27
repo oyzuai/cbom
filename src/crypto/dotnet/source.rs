@@ -381,6 +381,9 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     }
     let has = |name| all.words.find(name).is_some();
     let is_started = has("Diagnostics") && (has(PROCESS) || has(STARTS));
+    for id in libraries::signing_constants() {
+        all.words.number(id);
+    }
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
     if is_started {
@@ -3273,6 +3276,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             false => self.known(known, &gets, &given, line),
         };
+        let owner = &API.types[known];
+        if is_type {
+            if let Some(id) = libraries::signing_constant(owner.space, owner.name, text) {
+                return Value {
+                    text: self.all.words.find(id),
+                    from: From::text(id),
+                    ..Value::of(Type::of(Is::Outside(STRING)))
+                };
+            }
+        }
         Value {
             slot,
             ..Value::of(gives)
@@ -3734,8 +3747,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let number = last.and_then(|last| i32::try_from(last.number?).ok());
             let text = given.values.iter().rev().find_map(|value| value.text);
             let text = text.map(|text| self.all.words.shared(text));
+            let argument_text = last.and_then(|value| value.text);
+            let argument_text = argument_text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
-            reader.member(&member, number, bits, text.as_deref());
+            reader.member(
+                &member,
+                number,
+                bits,
+                text.as_deref(),
+                argument_text.as_deref(),
+            );
         }
         given_back(overload.gives)
     }

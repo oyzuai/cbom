@@ -897,6 +897,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
         let mut text = None;
+        let mut has_argument_text = false;
         let mut number = None;
         // The numbers that each variable was set to, where each bit has a
         // meaning, and what the last instruction read of them.
@@ -913,7 +914,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                         file.budget
                             .spend(member.namespace.len() + member.kind.len() + member.name.len())
                             .ok_or(SPENT)?;
-                        reader.member(member, number, bits, text.as_deref());
+                        let argument_text = text.as_deref().filter(|_| has_argument_text);
+                        reader.member(member, number, bits, text.as_deref(), argument_text);
                     }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
@@ -940,6 +942,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 Step::Member(_) | Step::Store(_) => text = None,
                 _ => {}
             }
+            has_argument_text = matches!(step, Step::Text(_));
             if let (Step::Store(variable), Some(number)) = (&step, number) {
                 *variables.entry(*variable).or_insert(0) |= number;
             }
@@ -1134,7 +1137,15 @@ impl Reader<'_> {
     /// `number` is the one that was written right before the call, and `bits`
     /// those that can be set in it, also when it is in a variable.
     /// `text` is the last one that was written for it.
-    fn member(&mut self, member: &Member, number: Option<i32>, bits: i32, text: Option<&str>) {
+    /// `argument_text` is known to be the final argument.
+    fn member(
+        &mut self,
+        member: &Member,
+        number: Option<i32>,
+        bits: i32,
+        text: Option<&str>,
+        argument_text: Option<&str>,
+    ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
         let class = libraries::class(namespace, kind);
         let library = || {
@@ -1142,7 +1153,10 @@ impl Reader<'_> {
                 .or_else(|| class.and_then(|_| libraries::catalog(&format!("{namespace}.{kind}"))))
         };
         if let Some(meaning) = class.and_then(|class| libraries::meaning(class, name)) {
-            if let Some(algorithms) = meaning.algorithms() {
+            let algorithms = meaning.algorithms().or_else(|| {
+                libraries::by_text(namespace, kind, name, member.arguments, argument_text?)
+            });
+            if let Some(algorithms) = algorithms {
                 for algorithm in algorithms {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");

@@ -11,8 +11,7 @@ From the repository root on Linux:
     cp "$work/out/Calls.dll" tests/corpus/built/dotnet-library-calls.dll
     rm -r "$work"
 
-The DLL is optional until the compiler is available. The source ZIPs are
-complete fixtures and do not require the SDK.
+The DLL is checked in. The source ZIPs do not require the SDK.
 """
 
 from pathlib import Path
