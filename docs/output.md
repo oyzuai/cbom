@@ -40,6 +40,20 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Password stretching
+
+Each `oyzu-cbom:password-stretching` property is a JSON string with an
+`occurrence` index into the asset's zero-based `evidence.occurrences` array
+and a `parameters` object. SARIF puts that object in the result's
+`password_stretching` property. The numbers describe that occurrence.
+`memory-kib` is in KiB. A parameter chosen by the program at runtime is
+`chosen when it runs`. An omitted argument with a library default is
+`default applies` when the library version is unknown.
+
+When every recorded occurrence has the same explicit parameter set, it also
+appears in `algorithmProperties.parameterSetIdentifier`, unless the
+algorithm already has a parameter set identifier.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what

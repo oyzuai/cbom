@@ -137,6 +137,13 @@ it is, and has a reader for each:
   (`crypto/python/libraries.rs`) says what each call uses.
   A function or class that does HKDF, PBKDF2 or the like itself is known by its name,
   where it or a helper of it takes a hash (`crypto/python/derives.rs`).
+  Password-stretching arguments come from the same call and name reader.
+  It follows positional and keyword arguments of resolved PBKDF2, scrypt,
+  bcrypt salt generation and Argon2 calls. It reads integer literals,
+  including small literal left shifts, and names with one known value.
+  Calculated or spread arguments with no known value are open on the occurrence.
+  Calls whose library or algorithm can't be resolved keep the existing
+  incomplete-read reporting.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs

@@ -10,7 +10,7 @@
     {"name": "Classic .NET Framework, Visual Basic and ASP.NET pages", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic"},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
     {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
-    {"name": "Python", "forms": "Wheels, sdists, zipapps, PyInstaller programs", "artifact": "Python", "source": "Python"},
+    {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
     {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": true},
     {"name": "C, C++", "forms": "Programs, libraries, archives", "artifact": "C and C++", "source": true},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},

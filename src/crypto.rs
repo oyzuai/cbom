@@ -5,7 +5,7 @@
 //! A finding of the kind `algorithm` or `protocol` is `{kind, name, primitive,
 //! family, parameter, mode, paddings, functions, groups, groups_from, suites,
 //! versions, part_of, seen,
-//! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
+//! occurrences: [{evidence, location, line, symbol, caller, source, password_stretching}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
@@ -137,37 +137,75 @@ impl Occurrence {
     }
 }
 
+/// Work parameters have fixed names and carry only numbers or their provenance.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum WorkValue {
+    Number(u64),
+    AtRuntime,
+    Default,
+}
+
+impl WorkValue {
+    fn number(value: Option<i64>) -> Self {
+        value
+            .and_then(|value| u64::try_from(value).ok())
+            .map_or(Self::AtRuntime, Self::Number)
+    }
+
+    fn render(self) -> Value {
+        match self {
+            Self::Number(number) => json!(number),
+            Self::AtRuntime => json!("chosen when it runs"),
+            Self::Default => json!("default applies"),
+        }
+    }
+}
+
+type WorkParameters = Box<[(&'static str, WorkValue)]>;
+type PlaceKey = (Occurrence, WorkParameters);
+
 #[derive(Default, Debug)]
 struct Places {
-    all: BTreeMap<Occurrence, Checks>,
+    all: BTreeMap<PlaceKey, Checks>,
     /// The worst of all, also of places that there was no room for.
     checks: Checks,
 }
 
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
-    fn add(&mut self, mut place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
+    fn add(&mut self, place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
+        self.add_with_work(place, Box::default(), checks, kept)
+    }
+
+    fn add_with_work(
+        &mut self,
+        mut place: Occurrence,
+        work: WorkParameters,
+        checks: Checks,
+        kept: &mut usize,
+    ) -> bool {
         self.checks = self.checks.max(checks);
         place.symbol = shown(&place.symbol);
         place.caller = place.caller.as_deref().map(shown);
         place.source = place.source.as_deref().map(shown);
-        let size = place.size();
+        let size = place.size() + size_of::<WorkParameters>() + size_of_val(&*work);
+        let key = (place, work);
         // The first few are what a reader needs most.
         let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
-        if let Some(known) = self.all.get_mut(&place) {
+        if let Some(known) = self.all.get_mut(&key) {
             *known = checks.max(*known);
             return true;
         }
         let fits = fits || self.all.len() < 2;
         if fits {
-            self.all.insert(place, checks);
+            self.all.insert(key, checks);
             *kept += size;
         }
         fits
     }
 
     /// The first few, and among them those that show most of the checks.
-    fn named(&self, count: usize) -> Vec<(&Occurrence, Checks)> {
+    fn named(&self, count: usize) -> Vec<(&PlaceKey, Checks)> {
         let mut named: Vec<_> = self.all.iter().map(|(place, how)| (place, *how)).collect();
         if named.len() > count {
             if self.checks != Checks::Unseen {
@@ -184,23 +222,33 @@ impl Places {
         if let Some(word) = self.checks.word() {
             out["certificate_check"] = json!(word);
         }
-        let places = self.named(named).into_iter().map(|(place, checks)| {
-            let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
+        let places = self
+            .named(named)
+            .into_iter()
+            .map(|((place, work), checks)| {
+                let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
-            if let Some(line) = place.line {
-                out["line"] = json!(line);
-            }
-            if let Some(caller) = &place.caller {
-                out["caller"] = json!(caller);
-            }
-            if let Some(source) = &place.source {
-                out["source"] = json!(source);
-            }
-            if let Some(word) = checks.word() {
-                out["certificate_check"] = json!(word);
-            }
-            out
-        });
+                if let Some(line) = place.line {
+                    out["line"] = json!(line);
+                }
+                if let Some(caller) = &place.caller {
+                    out["caller"] = json!(caller);
+                }
+                if let Some(source) = &place.source {
+                    out["source"] = json!(source);
+                }
+                if let Some(word) = checks.word() {
+                    out["certificate_check"] = json!(word);
+                }
+                if !work.is_empty() {
+                    let parameters: serde_json::Map<_, _> = work
+                        .iter()
+                        .map(|(key, value)| ((*key).to_owned(), value.render()))
+                        .collect();
+                    out["password_stretching"] = Value::Object(parameters);
+                }
+                out
+            });
         out["occurrences"] = places.collect();
     }
 }
@@ -419,7 +467,14 @@ impl Cryptography {
 
     /// TLS in a place that shows how it checks certificates.
     fn found_checked(&mut self, checks: Checks, place: Occurrence) -> &mut Finding {
-        self.add(algorithms::tls(), None, place, &BTreeSet::new(), checks)
+        self.add(
+            algorithms::tls(),
+            None,
+            place,
+            &BTreeSet::new(),
+            checks,
+            Box::default(),
+        )
     }
 
     /// The same for one that only the code of these protocols uses.
@@ -430,7 +485,31 @@ impl Cryptography {
         place: Occurrence,
         protocols: &BTreeSet<&'static str>,
     ) -> &mut Finding {
-        self.add(algorithm, function, place, protocols, Checks::Unseen)
+        self.add(
+            algorithm,
+            function,
+            place,
+            protocols,
+            Checks::Unseen,
+            Box::default(),
+        )
+    }
+
+    fn found_with_work(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        place: Occurrence,
+        work: WorkParameters,
+    ) -> &mut Finding {
+        self.add(
+            algorithm,
+            function,
+            place,
+            &BTreeSet::new(),
+            Checks::Unseen,
+            work,
+        )
     }
 
     fn add(
@@ -440,6 +519,7 @@ impl Cryptography {
         mut place: Occurrence,
         protocols: &BTreeSet<&'static str>,
         checks: Checks,
+        work: WorkParameters,
     ) -> &mut Finding {
         if self.is_source && place.evidence == Evidence::OwnCall {
             place.evidence = Evidence::Source;
@@ -451,7 +531,10 @@ impl Cryptography {
             .functions
             .extend(function.or(algorithm.only_function()));
         let path = place.location.clone();
-        if !finding.places.add(place, checks, &mut self.kept) {
+        if !finding
+            .places
+            .add_with_work(place, work, checks, &mut self.kept)
+        {
             self.missed(&path, MORE_PLACES);
         }
         self.findings.entry(algorithm).or_default()
@@ -550,11 +633,11 @@ impl Cryptography {
                 return false;
             };
             let mut lines: BTreeMap<_, Checks> = BTreeMap::new();
-            for (place, checks) in &ours.places.all {
+            for ((place, _), checks) in &ours.places.all {
                 let known = lines.entry((&place.location, place.line)).or_default();
                 *known = checks.max(known).to_owned();
             }
-            let has_place = |(place, checks): (&Occurrence, &Checks)| {
+            let has_place = |((place, _), checks): (&PlaceKey, &Checks)| {
                 let known = lines.get(&(&place.location, place.line));
                 known.is_some_and(|known| known >= checks)
             };

@@ -7,7 +7,7 @@ use super::{
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
-        shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
+        shortened, Cryptography, Evidence, Occurrence, WorkParameters, WorkValue, MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
@@ -798,7 +798,13 @@ impl Asker<'_, '_> {
                     .strip_prefix("AES");
                 let bits = bits.and_then(|bits| size(bits.parse().ok()?));
                 if let Some(algorithm) = named(name) {
-                    self.found(algorithm.with(bits), function, path, own);
+                    let work =
+                        call.map_or_else(WorkParameters::default, |call| self.work(path, call));
+                    if work.is_empty() {
+                        self.found(algorithm.with(bits), function, path, own);
+                    } else {
+                        self.found_work(algorithm.with(bits), function, path, work);
+                    }
                 }
             }
             Means::All(names) => {
@@ -837,6 +843,79 @@ impl Asker<'_, '_> {
                 None => {}
             },
         }
+    }
+
+    fn found_work(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        path: &str,
+        work: WorkParameters,
+    ) {
+        self.derives.uses((self.module, self.scope), &algorithm);
+        let place = self.occurrence(path, Evidence::OwnCall);
+        self.into.found_with_work(algorithm, function, place, work);
+    }
+
+    fn work(&mut self, path: &str, call: (u32, u32)) -> WorkParameters {
+        // Paths here have already been resolved by the library reader.
+        let parameters: &[(&str, Arg, bool)] = match path {
+            "hashlib.pbkdf2_hmac" | "_hashlib.pbkdf2_hmac" | "django.utils.crypto.pbkdf2" => {
+                &[("iterations", Arg(3, "iterations"), false)]
+            }
+            "hashlib.scrypt" | "_hashlib.scrypt" => &[
+                ("n", Arg(usize::MAX, "n"), false),
+                ("r", Arg(usize::MAX, "r"), false),
+                ("p", Arg(usize::MAX, "p"), false),
+            ],
+            "cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC" => {
+                &[("iterations", Arg(3, "iterations"), false)]
+            }
+            "cryptography.hazmat.primitives.kdf.scrypt.Scrypt" => &[
+                ("n", Arg(2, "n"), false),
+                ("r", Arg(3, "r"), false),
+                ("p", Arg(4, "p"), false),
+            ],
+            "bcrypt.gensalt" => &[("cost", Arg(0, "rounds"), true)],
+            "bcrypt.kdf" => &[("iterations", Arg(3, "rounds"), false)],
+            "argon2.PasswordHasher"
+            | "argon2.low_level.hash_secret"
+            | "argon2.low_level.hash_secret_raw" => {
+                let (start, default) = if path == "argon2.PasswordHasher" {
+                    (0, true)
+                } else {
+                    (2, false)
+                };
+                return [
+                    ("passes", Arg(start, "time_cost"), default),
+                    ("memory-kib", Arg(start + 1, "memory_cost"), default),
+                    ("lanes", Arg(start + 2, "parallelism"), default),
+                ]
+                .into_iter()
+                .map(|(name, arg, default)| (name, self.work_value(call, arg, default)))
+                .collect();
+            }
+            _ => &[],
+        };
+        parameters
+            .iter()
+            .map(|&(name, arg, default)| (name, self.work_value(call, arg, default)))
+            .collect()
+    }
+
+    fn work_value(&mut self, call: (u32, u32), arg: Arg, default: bool) -> WorkValue {
+        let Some(terms) = self.arg(call, arg) else {
+            return if default {
+                WorkValue::Default
+            } else {
+                WorkValue::AtRuntime
+            };
+        };
+        let number = match terms.as_slice() {
+            [Term::Int(number)] => Some(*number),
+            _ => None,
+        };
+        WorkValue::number(number)
     }
 
     fn handed_on(&mut self, path: &str, means: Means) {
@@ -884,7 +963,10 @@ impl Asker<'_, '_> {
                 }
             }
             Means::Kdf(name, arg, default) => {
-                self.found_named(name, None, path);
+                if let Some(algorithm) = named(name) {
+                    let work = self.work(path, call);
+                    self.found_work(algorithm, None, path, work);
+                }
                 for hash in self.hashes(call, arg, default) {
                     if name == "PBKDF1" {
                         self.found(hash, None, path, own);

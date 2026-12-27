@@ -354,6 +354,11 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     algorithm.insert(key.to_owned(), first[from].clone());
                 }
             }
+            if !algorithm.contains_key("parameterSetIdentifier") {
+                if let Some(parameters) = common_work(uses) {
+                    algorithm.insert("parameterSetIdentifier".to_owned(), json!(parameters));
+                }
+            }
             if let Some(curve) = first["parameter"].as_str().and_then(curve) {
                 algorithm.insert("ellipticCurve".to_owned(), json!(curve));
             }
@@ -397,6 +402,10 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(line) = place["line"].as_u64() {
                 occurrence["line"] = json!(line);
             }
+            if let Some(parameters) = place["password_stretching"].as_object() {
+                let value = json!({"occurrence": occurrences.len(), "parameters": parameters});
+                properties.push(property("password-stretching", &value.to_string()));
+            }
             occurrences.push(occurrence);
         }
         let (seen, listed) = (finding["seen"].as_u64(), finding["occurrences"].as_array());
@@ -416,6 +425,35 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         out["scope"] = json!("excluded");
     }
     out
+}
+
+/// A single explicit set can describe the asset only when every place agrees.
+fn common_work(uses: &Uses) -> Option<String> {
+    let mut common = None;
+    for (.., finding) in uses {
+        let places = finding["occurrences"].as_array()?;
+        if finding["seen"].as_u64()? != places.len() as u64 {
+            return None;
+        }
+        for place in places {
+            let parameters = place["password_stretching"].as_object()?;
+            if !parameters.values().all(Value::is_u64) {
+                return None;
+            }
+            if common.is_some_and(|previous| previous != parameters) {
+                return None;
+            }
+            common = Some(parameters);
+        }
+    }
+    let parameters = common?;
+    Some(
+        parameters
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    )
 }
 
 /// The first places, and at least one for each answer that a join gave and for

@@ -1,0 +1,107 @@
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    sarif,
+    walk::{self, Limits},
+};
+use serde_json::{json, Value};
+
+fn scan(bytes: &[u8], name: &str) -> Value {
+    let mut reader = Cryptography::new([]);
+    walk::bytes(bytes, name, &mut [&mut reader], Limits::default())
+}
+
+fn occurrences<'a>(answer: &'a Value, name: &str) -> &'a [Value] {
+    answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["name"] == name)
+        .and_then(|finding| finding["occurrences"].as_array())
+        .expect("algorithm occurrences")
+}
+
+#[test]
+fn python_keeps_iterations_on_each_call() {
+    let bytes = include_bytes!("corpus/built/stretch-python.zip");
+    let answer = scan(bytes, "stretch-python.zip");
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    assert_eq!(scan(bytes, "stretch-python.zip"), answer);
+    let parameters: Vec<_> = occurrences(&answer, "PBKDF2")
+        .iter()
+        .map(|place| place["password_stretching"]["iterations"].clone())
+        .collect();
+    assert_eq!(
+        parameters,
+        [
+            json!(10000),
+            json!(20000),
+            json!(30000),
+            json!("chosen when it runs"),
+        ]
+    );
+    assert_eq!(
+        occurrences(&answer, "scrypt")[0]["password_stretching"],
+        json!({"n": 65536, "r": 8, "p": 2})
+    );
+}
+
+#[test]
+fn reports_keep_work_parameters_with_the_call() {
+    let name = "stretch-python.zip";
+    let answer = scan(include_bytes!("corpus/built/stretch-python.zip"), name);
+    let artifact = Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let bill = cyclonedx::bill(std::slice::from_ref(&artifact));
+    let components = bill["components"].as_array().unwrap();
+    let pbkdf2 = components.iter().find(|c| c["name"] == "PBKDF2").unwrap();
+    let owned: Vec<Value> = pbkdf2["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"] == "oyzu-cbom:password-stretching")
+        .map(|p| serde_json::from_str(p["value"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(owned.len(), 4);
+    assert_eq!(owned[1]["parameters"]["iterations"], 20000);
+    assert_eq!(owned[2]["parameters"]["iterations"], 30000);
+    assert_eq!(owned[1]["occurrence"], 1);
+    assert_eq!(owned[2]["occurrence"], 2);
+    assert!(pbkdf2["cryptoProperties"]["algorithmProperties"]["parameterSetIdentifier"].is_null());
+    let scrypt = components.iter().find(|c| c["name"] == "scrypt").unwrap();
+    assert_eq!(
+        scrypt["cryptoProperties"]["algorithmProperties"]["parameterSetIdentifier"],
+        "n=65536,p=2,r=8"
+    );
+
+    let sarif = sarif::log(&[artifact]);
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    let iterations: Vec<_> = results
+        .iter()
+        .filter(|result| result["ruleId"] == "algorithm/PBKDF2")
+        .map(|result| result["properties"]["password_stretching"]["iterations"].clone())
+        .collect();
+    assert_eq!(
+        iterations,
+        [
+            json!(10000),
+            json!(20000),
+            json!(30000),
+            json!("chosen when it runs")
+        ]
+    );
+}
+
+#[test]
+fn clean_python_calls_with_numbers_are_complete() {
+    let answer = scan(
+        include_bytes!("corpus/built/stretch-python-clean.zip"),
+        "stretch-python-clean.zip",
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}

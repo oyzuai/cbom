@@ -808,13 +808,17 @@ impl<'s> Parser<'s, '_> {
             is_other = true;
         }
         let mut only_adds = true;
+        let mut shifted = false;
         let mut all = vec![self.unary()?];
         loop {
             const OPS: &[&str] = &[
-                "-", "*", "/", "//", "%", "@", "**", "<<", ">>", "&", "|", "^", "<", ">", "<=",
-                ">=", "==", "!=",
+                "-", "*", "/", "//", "%", "@", "**", ">>", "&", "|", "^", "<", ">", "<=", ">=",
+                "==", "!=",
             ];
             if self.kind() == Kind::Op && self.eat("+") {
+            } else if self.kind() == Kind::Op && self.eat("<<") {
+                shifted = all.len() == 1;
+                only_adds = false;
             } else if self.kind() == Kind::Op && OPS.iter().any(|op| self.eat(op))
                 || self.eat("in") && !self.pattern
                 || self.eat("is")
@@ -831,6 +835,13 @@ impl<'s> Parser<'s, '_> {
         }
         if all.len() == 1 && !is_other {
             return all.pop().ok_or(Bad);
+        }
+        if shifted && !is_other {
+            if let [Expr::Int(value), Expr::Int(bits @ 0..64)] = all.as_slice() {
+                if let Ok(shifted) = i64::try_from(i128::from(*value) << *bits) {
+                    return Ok(Expr::Int(shifted));
+                }
+            }
         }
         Ok(if only_adds && !is_other {
             Expr::Join(all)

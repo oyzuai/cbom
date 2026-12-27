@@ -77,6 +77,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                         properties[key] = json!(value);
                     }
                 }
+                if place["password_stretching"].is_object() {
+                    properties["password_stretching"] = place["password_stretching"].clone();
+                }
                 let print = fingerprint(&id, place, &mut prints);
                 results.push(json!({"ruleId": id, "level": "note",
                     "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},

@@ -1,5 +1,10 @@
 {
   "planted": {
+    "stretch-python": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"}
+    ],
     "extension-script": [
       {"name": "SHA-256", "kind": "digest"}
     ],
@@ -3455,6 +3460,20 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-python.zip",
+      "stack": "Python",
+      "shape": "Source with PBKDF2 iterations and scrypt parameters",
+      "planted": ["stretch-python"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-python-clean.zip",
+      "stack": "Python",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "extension-v2.crx",
       "stack": "Browser and editor extensions",

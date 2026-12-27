@@ -8705,3 +8705,19 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         assert_eq!(said, expected, "{name}: {source}: {answer}");
     }
 }
+
+#[test]
+fn password_parameters_do_not_expand_repeated_calls() {
+    let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
+    source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
+    let answer = scan(
+        "work.py",
+        source.as_bytes(),
+        Limits {
+            work: 80_000,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+}
