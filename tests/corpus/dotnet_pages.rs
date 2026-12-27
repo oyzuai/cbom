@@ -172,6 +172,26 @@ fn visual_basic_recovers_across_many_members() {
 }
 
 #[test]
+fn visual_basic_keeps_a_completed_initializer_during_recovery() {
+    let source = concat!(
+        "Imports System.Security.Cryptography\n",
+        "Class Sample\n",
+        "Private ReadOnly Hash As New SHA256Managed()\n",
+        "Sub Broken()\n",
+        "Open(\n",
+        "End Class\n",
+    );
+    let answer = read("Sample.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert_eq!(findings(&answer)[0]["name"], "SHA-256", "{answer}");
+    assert_eq!(
+        findings(&answer)[0]["occurrences"][0]["line"],
+        3,
+        "{answer}"
+    );
+}
+
+#[test]
 fn visual_basic_reads_accessors_attributes_and_inheritance() {
     let source = r#"Imports System
 Imports System.Security.Cryptography

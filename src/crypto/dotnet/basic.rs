@@ -925,6 +925,7 @@ impl<'a> Lower<'a> {
                         &of[initializer.ok_or(BROKEN)? + 1..]
                     };
                     self.expression(value, true)?;
+                    self.complete += 1;
                 } else if !declaration_only {
                     self.pending_property = Some(start);
                 }
@@ -935,14 +936,18 @@ impl<'a> Lower<'a> {
                 if first.is("const") {
                     self.word(CONST, line);
                 }
-                self.variable(&rest[1..], false)
+                self.variable(&rest[1..], false)?;
+                self.complete += 1;
+                Ok(())
             }
             _ if first.named()
                 && rest
                     .get(1)
                     .is_some_and(|part| part.is("as") || part.is("=")) =>
             {
-                self.variable(rest, false)
+                self.variable(rest, false)?;
+                self.complete += 1;
+                Ok(())
             }
             _ => {
                 self.gap.get_or_insert(OTHER);
