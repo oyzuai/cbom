@@ -14,9 +14,10 @@ leaves no cache behind for others.
 | Contribution | A pull request from outside without a sign-off by the author on each commit, or that doesn't say what AI had to do with it | `git log --format='%an <%ae>%n%(trailers:key=Signed-off-by)'` |
 | Guard | Hidden text, or a change from outside that needs a look and has no approval of this commit by someone else who may write here | Open the `Guard` status to see the run's summary |
 
-Guard runs from `main` after Contribution. It reads the pull request through GitHub's
-API. It asks for a look at words aimed at AI tools, files that give those tools
-instructions, changes to what runs, and changes GitHub couldn't show in full. A push
+Guard runs from `main` when a pull request opens or changes and after Contribution.
+It reads the pull request through GitHub's API. It asks for a look at words aimed
+at AI tools, files that give those tools instructions, changes to what runs, and
+changes GitHub couldn't show in full. A push
 needs a new approval. On branches in this repository, the summary shows the same
 findings and only hidden text stops the check.
 

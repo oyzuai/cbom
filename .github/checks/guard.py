@@ -5,6 +5,7 @@ import base64
 import binascii
 from collections import Counter
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 import re
@@ -130,6 +131,14 @@ class Result:
     findings: list
 
 
+@dataclass(frozen=True)
+class Target:
+    number: int
+    head: str
+    repo: int
+    review: bool = False
+
+
 class Problem(Exception):
     """A failure message that is safe to put in the public summary."""
 
@@ -145,13 +154,14 @@ class API:
         self.token = token
         self.opener = build_opener(NoRedirect())
 
-    def request(self, path, **query):
+    def request(self, path, *, body=None, **query):
         url = self.root + path
         if query:
             url += "?" + urlencode(query)
-        request = Request(url, headers={
+        request = Request(url, data=None if body is None else json.dumps(body).encode(), headers={
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
             "X-GitHub-Api-Version": "2022-11-28",
         })
         try:
@@ -178,16 +188,18 @@ class API:
 
 
 def checked_sha(value):
-    if not SHA.fullmatch(value):
+    if not isinstance(value, str) or not SHA.fullmatch(value):
         raise Problem("GitHub did not supply a valid commit ID.")
     return value
 
 
+def open_pulls_at_head(api, head):
+    return [pull for page in api.pages("pulls", state="open") for pull in page if pull["head"]["sha"] == head]
+
+
 def find_pull(api, head, repository_id):
     """Find the open PR for both parts of the workflow run's head identity."""
-    same_commit = []
-    for page in api.pages("pulls", state="open"):
-        same_commit.extend(pull for pull in page if pull["head"]["sha"] == head)
+    same_commit = open_pulls_at_head(api, head)
     matches = [pull for pull in same_commit if (pull["head"]["repo"] or {}).get("id") == repository_id]
     if not matches:
         raise Problem("No open pull request matches the head commit and repository.")
@@ -195,6 +207,37 @@ def find_pull(api, head, repository_id):
     if len(same_commit) != 1:
         raise Problem("More than one open pull request shares this head commit.")
     return matches[0]
+
+
+def checked_id(value):
+    if type(value) is not int or value <= 0:
+        raise Problem("GitHub did not supply a valid pull request or repository ID.")
+    return value
+
+
+def event_target(api, name, event):
+    try:
+        if name == "pull_request_target" and event["action"] in ("opened", "synchronize", "reopened", "edited"):
+            pull = event["pull_request"]
+            number = checked_id(event["number"])
+            if number != checked_id(pull["number"]):
+                raise Problem("GitHub did not supply a consistent pull request number.")
+            return Target(number, checked_sha(pull["head"]["sha"]), checked_id(pull["head"]["repo"]["id"]))
+        if name == "workflow_run" and event["action"] == "completed":
+            run = event["workflow_run"]
+            source = run["event"]
+            if source in ("pull_request", "pull_request_review"):
+                head = checked_sha(run["head_sha"])
+                repo = checked_id(run["head_repository"]["id"])
+                matches = [checked_id(pull["number"]) for pull in open_pulls_at_head(api, head)
+                           if (pull["head"]["repo"] or {}).get("id") == repo]
+                if not matches:
+                    raise Problem("No open pull request matches the head commit and repository.")
+                # Pick a matching PR to schedule the check. The check requires a unique match.
+                return Target(min(matches), head, repo, source == "pull_request_review")
+    except (KeyError, TypeError):
+        raise Problem("GitHub did not supply a complete Guard event.") from None
+    raise Problem("GitHub did not supply a supported Guard event.")
 
 
 def get_changes(api, pull):
@@ -487,12 +530,80 @@ def write_summary(output, result):
         output.write(f"\n{omitted} findings did not fit in this summary.\n")
 
 
-def main():
+def current_pull(api, target):
+    pull = api.get(f"pulls/{target.number}")
+    if (pull["state"] != "open" or pull["number"] != target.number or pull["head"]["sha"] != target.head
+            or (pull["head"]["repo"] or {}).get("id") != target.repo):
+        raise Problem("The pull request changed while the guard was reading it.")
+    return pull
+
+
+def latest_status(api, target):
+    for page in api.pages(f"commits/{target.head}/statuses"):
+        for status in page:
+            if status["context"] == "Guard":
+                return status
+    return {}
+
+
+def set_status(api, target, url, state, description, *, expected=None):
+    pull = current_pull(api, target)
+    if expected is not None and snapshot(pull) != expected:
+        raise Problem("The pull request changed while the guard was reading it.")
+    api.request(f"statuses/{target.head}", body={
+        "context": "Guard", "state": state, "target_url": url, "description": description,
+    })
+
+
+def run_check(api, target, url):
+    pull = current_pull(api, target)
+    expected = snapshot(pull)
+    digest = hashlib.sha256(json.dumps([target.number, pull.get("updated_at"), expected]).encode()).hexdigest()
+    receipt = f"Checked PR {target.number} · {digest[:24]}"
+    if not target.review:
+        previous = latest_status(api, target)
+        if (previous.get("description") == receipt and previous.get("state") in ("success", "failure")
+                and (previous.get("creator") or {}).get("login") == "github-actions[bot]"):
+            found = open_pulls_at_head(api, target.head)
+            if len(found) == 1 and found[0]["number"] == target.number:
+                if snapshot(current_pull(api, target)) != expected:
+                    raise Problem("The pull request changed while the guard was reading it.")
+                return Result(previous["state"] == "success", "Guard already checked these changes.", [])
+
+    set_status(api, target, url, "pending", "Guard is checking this pull request", expected=expected)
     try:
-        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
-            run = json.load(file)["workflow_run"]
+        result = inspect(api, target.head, target.repo)
+    except Problem as error:
+        result = Result(False, str(error), [])
+        receipt = "Guard could not complete the check"
+    set_status(api, target, url, "success" if result.passed else "failure", receipt, expected=expected)
+    return result
+
+
+def write_outputs(**values):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        for name, value in values.items():
+            output.write(f"{name}={value}\n")
+
+
+def main(stage):
+    try:
         api = API(os.environ["GITHUB_API_URL"], os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-        result = inspect(api, checked_sha(run["head_sha"]), int(run["head_repository"]["id"]))
+        if stage == "route":
+            with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+                target = event_target(api, os.environ["GITHUB_EVENT_NAME"], json.load(file))
+            write_outputs(number=target.number, head=target.head, repo=target.repo, review=int(target.review))
+            return 0
+        target = Target(checked_id(int(os.environ["GUARD_NUMBER"])), checked_sha(os.environ["GUARD_HEAD"]),
+                        checked_id(int(os.environ["GUARD_REPO"])), os.environ["GUARD_REVIEW"] == "1")
+        url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+        if stage == "finish":
+            previous = latest_status(api, target)
+            if previous.get("target_url") != url or previous.get("state") not in ("success", "failure"):
+                set_status(api, target, url, "failure", "Guard could not complete the check")
+            return 0
+        result = run_check(api, target, url)
+        write_outputs(handled="true")
     except Problem as error:
         result = Result(False, str(error), [])
     except Exception:
@@ -504,4 +615,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1]))

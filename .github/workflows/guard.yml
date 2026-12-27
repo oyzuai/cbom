@@ -1,38 +1,57 @@
 name: Pull request guard
 
 on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- Checks out main and reads the pull request as data through the API.
+    types: [opened, synchronize, reopened, edited]
   workflow_run: # zizmor: ignore[dangerous-triggers] -- Checkout is main-only. PR data comes from the API. No artifacts are downloaded or PR code run.
     workflows: [Contribution]
     types: [completed]
 
 permissions: {}
 
-# The result belongs to the head commit. Later runs read the current PR and reviews.
-concurrency:
-  group: guard-${{ github.event.workflow_run.head_sha }}
-  cancel-in-progress: false
-
 jobs:
+  route:
+    if: github.event.repository.private != true
+    name: Find the pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.target.outputs.number }}
+      head: ${{ steps.target.outputs.head }}
+      repo: ${{ steps.target.outputs.repo }}
+      review: ${{ steps.target.outputs.review }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - id: target
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/checks/guard.py route
+
   guard:
+    needs: route
     if: github.event.repository.private != true
     name: Read the pull request
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: guard-pr-${{ needs.route.outputs.number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
       statuses: write
     env:
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      GUARD_NUMBER: ${{ needs.route.outputs.number }}
+      GUARD_HEAD: ${{ needs.route.outputs.head }}
+      GUARD_REPO: ${{ needs.route.outputs.repo }}
+      GUARD_REVIEW: ${{ needs.route.outputs.review }}
     steps:
-      - name: Mark the head commit pending
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
-            -f context=Guard -f state=pending -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
         with:
@@ -43,26 +62,10 @@ jobs:
         timeout-minutes: 8
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -I .github/checks/guard.py
+        run: python3 -I .github/checks/guard.py check
       - name: Set the final Guard status
-        if: always()
+        if: always() && steps.scan.outcome == 'failure' && steps.scan.outputs.handled != 'true'
         timeout-minutes: 2
         env:
-          GH_TOKEN: ${{ github.token }}
-          SCAN: ${{ steps.scan.outcome }}
-        run: |
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          state=failure
-          if [ "$SCAN" = success ]; then
-            state=success
-          elif [ "$SCAN" != failure ]; then
-            echo 'The guard could not finish running.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          status() {
-            gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
-              -f context=Guard -f "state=$1" -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          }
-          if ! status "$state"; then
-            status failure
-            exit 1
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/checks/guard.py finish
