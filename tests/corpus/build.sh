@@ -20,6 +20,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
+python3 -I "$here/extensions.py"
 
 # The folder of the headers alone, without those of the system beside it.
 openssl_headers() {

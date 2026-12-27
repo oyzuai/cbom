@@ -23,6 +23,17 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Chrome extensions put a CRX2 or CRX3 header before the ZIP. The walk shows the
+header as `(signature)` and opens the ZIP at the package's own path. Firefox
+XPI, VS Code VSIX, and Lambda deployment and layer ZIPs go through the same
+ZIP reader.
+
+The cryptography reader lists the public keys and signing algorithms declared
+in CRX headers. It also reads signer algorithms and certificates in Firefox's
+`META-INF` PKCS #7 and COSE signatures and in VS Code's `.signature.p7s` files.
+PKCS #7 signatures use the same certificate and key reader as other signed files.
+These findings describe the signing metadata carried with the package.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of
