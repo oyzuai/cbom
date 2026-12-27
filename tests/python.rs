@@ -924,15 +924,15 @@ fn a_library_that_is_needed_and_not_there_is_named() {
 
 #[test]
 fn a_secret_in_a_program_is_not_repeated() {
-    let secret = "hunter2-correct-horse";
+    let word = "hunter2-correct-horse";
     for program in [
-        format!("import hashlib\nhashlib.new('{secret}')"),
-        format!("import hmac\nhmac.new(b'{secret}', b'', '{secret}')"),
-        format!("import jwt\njwt.encode(p, '{secret}', algorithm='{secret}')"),
-        format!("from passlib.context import CryptContext\nCryptContext(['{secret}'])"),
-        format!("import hashlib\ngetattr(hashlib, '{secret}')()"),
-        format!("import importlib\nimportlib.import_module('{secret}')"),
-        format!("from cryptography.fernet import Fernet\nFernet('{secret}')"),
+        format!("import hashlib\nhashlib.new('{word}')"),
+        format!("import hmac\nhmac.new(b'{word}', b'', '{word}')"),
+        format!("import jwt\njwt.encode(p, '{word}', algorithm='{word}')"),
+        format!("from passlib.context import CryptContext\nCryptContext(['{word}'])"),
+        format!("import hashlib\ngetattr(hashlib, '{word}')()"),
+        format!("import importlib\nimportlib.import_module('{word}')"),
+        format!("from cryptography.fernet import Fernet\nFernet('{word}')"),
     ] {
         let answer = scan("a.py", program.as_bytes()).to_string();
         assert!(!answer.contains("hunter2"), "{program}\n{answer}");
