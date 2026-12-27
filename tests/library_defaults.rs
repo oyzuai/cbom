@@ -138,7 +138,10 @@ fn a_partial_java_release_file_keeps_its_first_version() {
     )
     .unwrap();
     for padding in [0, 65_536] {
-        let mut release = b"JAVA_VERSION=\"11.0.8\"\nJAVA_VERSION=\"25.0.5\"\n".to_vec();
+        let mut release = b"JAVA_VERSION=\"11.0.8\"\n".to_vec();
+        if padding == 0 {
+            release.extend_from_slice(b"JAVA_VERSION=\"25.0.5\"\n");
+        }
         release.resize(release.len() + padding, b' ');
         std::fs::write(folder.join("release"), release).unwrap();
         let mut detector = Cryptography::new([]);
@@ -164,8 +167,7 @@ fn go_program() -> Vec<u8> {
     program
 }
 
-#[test]
-fn a_build_setting_takes_precedence_over_go_defaults() {
+fn go_with_a_build_setting() -> Vec<u8> {
     use object::{Object, ObjectSection};
 
     let mut program = go_program();
@@ -185,6 +187,12 @@ fn a_build_setting_takes_precedence_over_go_defaults() {
     let end = start + new.len();
     program[start..end].copy_from_slice(new);
     program[end] = b'\n';
+    program
+}
+
+#[test]
+fn a_build_setting_takes_precedence_over_go_defaults() {
+    let program = go_with_a_build_setting();
     let answer = scan(&program, "go-tls");
     let offered = &tls(&answer)["key_exchange_defaults"][0];
     assert_eq!(offered["status"], "offers with build settings", "{answer}");
@@ -196,6 +204,21 @@ fn a_build_setting_takes_precedence_over_go_defaults() {
         4,
         "{answer}"
     );
+}
+
+#[test]
+fn a_build_setting_keeps_the_disclaimer_for_an_unread_processor() {
+    let mut program = go_with_a_build_setting();
+    // Exercise the incomplete-code branch while keeping the compiler's build information.
+    program[18..20].copy_from_slice(&243_u16.to_le_bytes()); // ELF e_machine, RISC-V
+    let answer = scan(&program, "go-tls");
+    let offer = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(
+        offer["status"], "offers with build settings (a program choice couldn't be ruled out)",
+        "{answer}"
+    );
+    assert_eq!(offer["settings"], serde_json::json!(["tlsmlkem=0"]));
+    assert_eq!(offer["groups"].as_array().unwrap().len(), 4);
 }
 
 #[test]

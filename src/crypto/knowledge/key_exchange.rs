@@ -314,6 +314,32 @@ mod tests {
     }
 
     #[test]
+    fn fallback_stays_in_the_line_and_walks_back_from_early_access() {
+        for (library, version, older) in [
+            ("SunJSSE", "21.0.5-ea", "21.0.4"),
+            ("SunJSSE", "17.0.99", "17.0.21.1"),
+            ("SunJSSE", "26.0.3", "26.0.2.1"),
+            ("OpenSSL", "3.5.99", "3.5.10"),
+            ("rustls", "0.23.99", "0.23.49"),
+        ] {
+            assert_eq!(
+                selection(library, version).unwrap().1,
+                Some(older),
+                "{version}"
+            );
+        }
+        for (library, version) in [
+            ("SunJSSE", "21-ea"),
+            ("SunJSSE", "99.0.1"),
+            ("OpenSSL", "3.9.1"),
+            ("rustls", "0.22.99"),
+            ("crypto/tls", "1.28beta1"),
+        ] {
+            assert!(selection(library, version).is_none(), "{version}");
+        }
+    }
+
+    #[test]
     fn default_ranges_are_ordered_disjoint_and_list_the_checked_tags() {
         fn order(release: &str) -> (Vec<u32>, bool, u32) {
             if let Some(portable) = release.strip_prefix("V_") {
