@@ -285,8 +285,10 @@ asks a function of the program about each wrong certificate (`badCertificateCall
 and the walk that Java and C# use says what it answers. Swift hands the server to the
 program: a function that takes it (`URLCredential(trust:)`) and never has the system look
 at it (`SecTrustEvaluate…`) lets everyone through. What the system says has to decide, in an
-`if`, `guard`, `switch` or `? :` before it. If it doesn't, or if something else is asked, it is
-only said that it may. That is also so if it is asked about another server, or if the
+`if`, `guard`, `switch` or `? :` before the credential is made or used. If it doesn't, or if
+something else is asked, it is only said that it may. A credential that is always handed over,
+with an answer beside it (`handler(ok ? .useCredential : .cancel…, credential)`), is one of
+those: who calls the method can use it anyway. So is asking about another server, or if the
 program has a function of its own that is called like the one of the system. An
 `evaluate(_:forHost:)` for Alamofire is read in the same way. A name counts only if
 every use of it is known to do nothing but read it. What a module outside of the checkout
