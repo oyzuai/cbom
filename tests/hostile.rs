@@ -57,6 +57,42 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
+    let name = "groovy4-planted.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "MD5");
+    assert_eq!(
+        findings[0]["occurrences"][0]["symbol"],
+        "MessageDigest.getInstance"
+    );
+
+    let name = "groovy4-clean.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn repeated_jvm_dispatch_respects_the_scan_budget() {
+    let bytes = built("groovy4-planted.jar");
+    let names: Vec<_> = (0..128).map(|index| format!("{index}.jar")).collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), &bytes[..]))
+        .collect();
+    let jar = zip(&entries);
+    let limits = Limits {
+        work: 8_192,
+        ..Limits::default()
+    };
+    let answer = scan("many.zip", &jar, limits);
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+    assert_eq!(answer, scan("many.zip", &jar, limits));
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 

@@ -713,6 +713,12 @@
         "kind": "digest"
       }
     ],
+    "sha512": [
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      }
+    ],
     "pieces": [
       {
         "name": "AES-GCM",
@@ -3751,6 +3757,79 @@
       "shape": "Jar without cryptography",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "scala2-planted.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13 object, lazy field and lambda bytecode fixture",
+      "planted": ["md5"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala2-clean.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13 object and lambda fixture without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala3-planted.jar",
+      "stack": "Scala",
+      "shape": "Scala 3 JVM string concatenation fixture",
+      "planted": ["sha256"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala3-clean.jar",
+      "stack": "Scala",
+      "shape": "Scala 3 string concatenation fixture without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy4-planted.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4 dynamic JCA factory bytecode fixture",
+      "planted": ["md5"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy4-clean.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4 dynamic calls without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy4-open.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4 dynamic call with an algorithm chosen by the caller",
+      "planted": [],
+      "coverage": "partial",
+      "unread": ["an algorithm is chosen when it runs"]
+    },
+    {
+      "artifact": "clojure12-planted.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12 reflective JCA factory bytecode fixture",
+      "planted": ["sha512"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clojure12-clean.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12 reflective call without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clojure12-source.jar",
+      "stack": "Clojure",
+      "shape": "Jar with Clojure source only",
+      "planted": ["sha512"],
+      "coverage": "not-covered",
+      "unread": ["samples/clojure_call.clj: source code is not read yet"],
+      "misses": {"SHA-512": "The source in the jar has no compiled class"}
     },
     {
       "artifact": "Planted.dll",
