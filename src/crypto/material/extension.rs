@@ -18,7 +18,7 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
     }
     let name = file.name().to_ascii_lowercase();
     if name.ends_with(".signature.p7s") {
-        return Some(Format::Pkcs7);
+        return is_pkcs7(file.bytes).then_some(Format::Pkcs7);
     }
     let (package, entry) = file.path.rsplit_once("!/")?;
     let (folder, _) = entry.split_once('/')?;
@@ -30,10 +30,11 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
         return None;
     }
     match name.as_str() {
-        "cose.sig" => Some(Format::Cose),
+        "cose.sig" if cbor::is_cose(file) => Some(Format::Cose),
         _ if [".rsa", ".dsa", ".ec", ".p7s"]
             .iter()
-            .any(|ext| name.ends_with(ext)) =>
+            .any(|ext| name.ends_with(ext))
+            && is_pkcs7(file.bytes) =>
         {
             Some(Format::Pkcs7)
         }
@@ -217,6 +218,13 @@ fn crx3(into: &mut Cryptography, file: &File, bytes: &[u8]) -> Result<(), &'stat
 
 const SET: u8 = 0x31;
 const SIGNED_DATA: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+
+fn is_pkcs7(bytes: &[u8]) -> bool {
+    // Read the content type even if the outer length extends past the file.
+    bytes.first() == Some(&SEQUENCE)
+        && Der::start(bytes)
+            .is_some_and(|(start, _)| Der(&bytes[start..]).of(OID) == Some(SIGNED_DATA))
+}
 
 fn one(bytes: &[u8], tag: u8) -> Option<Der<'_>> {
     let mut der = Der(bytes);

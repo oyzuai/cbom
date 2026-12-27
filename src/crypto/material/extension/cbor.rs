@@ -78,6 +78,10 @@ impl<'a, 'b> Cbor<'a, 'b> {
     }
 }
 
+pub(super) fn is_cose(file: &File) -> bool {
+    Cbor::new(file.bytes, file.budget).of(6) == Some(98)
+}
+
 pub(super) fn cose(into: &mut Cryptography, file: &File) -> Option<()> {
     let mut cose = Cbor::new(file.bytes, file.budget);
     if cose.of(6)? != 98 || cose.of(4)? != 4 {
