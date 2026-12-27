@@ -959,7 +959,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             version: Option<Label>,
             symbol: String,
             token: u32,
-            is_present: bool,
+            present: Option<Evidence>,
             checks: Checks,
         }
         let Saved {
@@ -969,7 +969,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             version,
             symbol,
             token,
-            is_present,
+            present,
             checks,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
@@ -979,7 +979,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             version: version.map(|one| one.0),
             symbol,
             token,
-            is_present,
+            present,
             checks,
         })
     }
