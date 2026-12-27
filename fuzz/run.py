@@ -106,7 +106,7 @@ def quick():
             return f"{target}: read {runs} files", True
         kinds = {path.name.split("-")[0] for path in found.iterdir()}
         what = " and ".join(sorted({KINDS.get(kind, "stops it") for kind in kinds})) or "stops it"
-        return f"{target}: FOUND a file that {what}. The same command leaves it in fuzz/artifacts/{target} for you", False
+        return f"{target}: FOUND a file that {what}. It is in fuzz/artifacts/{target}. For one that only GitHub finds see docs/fuzzing.md", False
 
     with ThreadPoolExecutor(os.cpu_count()) as each:
         results = list(each.map(run, TARGETS))
