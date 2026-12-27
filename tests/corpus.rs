@@ -748,6 +748,20 @@ fn java_source(text: &str, name: &str) -> Value {
 }
 
 #[test]
+fn java_platform_cipher_calls() {
+    for import in ["import javax.crypto.Cipher;", "import javax.crypto.*;"] {
+        let source = format!(
+            "{import}\nclass A {{ Object cipher() throws Exception {{ return Cipher.getInstance(\"AES\"); }} }}"
+        );
+        let answer = java_source(&source, "A.java");
+        assert_eq!(
+            found_by_line(&answer),
+            BTreeSet::from([(2, "AES".to_owned())])
+        );
+    }
+}
+
+#[test]
 fn a_known_library_is_told_where_it_is_called() {
     let source = include_str!("corpus/src/java/known/ex/Known.java");
     let expected = uses(source);

@@ -918,6 +918,16 @@ impl<'a> Parser<'a, '_> {
                         if module == "java.base" || module == "java.se" {
                             self.base();
                         }
+                        for package in super::source::module_packages(&module) {
+                            let path = package.trim_end_matches('/').replace('/', ".");
+                            let path = self.number_of(&path);
+                            self.unit.imports.push(Import {
+                                path,
+                                is_static: false,
+                                is_all: true,
+                                alias: None,
+                            });
+                        }
                         continue;
                     }
                     let is_static = self.takes_word("static")?;

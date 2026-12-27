@@ -181,6 +181,13 @@ and inferred receiver types, constructors and `super`, and callable references.
 It also follows fluent methods whose return types are in the table. The class and
 DEX readers use the same owner and member rules for calls and references.
 
+A name in a package of the Java platform is the platform's type. This applies
+to names in the current package, explicit and wildcard imports, qualified and
+nested names, aliases, and types reached through inheritance. The source reader
+reads method bodies in platform source trees. It reports calls as unread when
+the source leaves the owner open between a platform module and a declaration
+in the checkout, or when a resolved cryptography call has no known meaning.
+
 A cryptography library can offer several algorithms through one call. The reader
 reports a known owner and member as unread when the arguments, provider, negotiated
 settings or later builder steps leave the algorithm open. A builder can still

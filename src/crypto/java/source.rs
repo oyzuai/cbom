@@ -336,7 +336,75 @@ const PLATFORM: &[&str] = &[
     "javax/net/ssl/SSLServerSocketFactory",
     "javax/net/ssl/SSLSocket",
     "javax/net/ssl/SSLSocketFactory",
+    "javax/security/sasl/Sasl",
+    "javax/security/sasl/SaslClient",
+    "javax/security/sasl/SaslServer",
+    "org/ietf/jgss/GSSContext",
+    "org/ietf/jgss/GSSCredential",
+    "org/ietf/jgss/GSSManager",
+    "org/ietf/jgss/GSSName",
+    "org/ietf/jgss/Oid",
 ];
+
+// Java SE exports in OpenJDK's java.base module descriptor (jdk-25+36).
+// https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/share/classes/module-info.java
+const BASE_PACKAGES: &[&str] = &[
+    "javax/crypto",
+    "javax/net",
+    "javax/net/ssl",
+    "javax/security/auth",
+    "javax/security/cert",
+];
+
+const OTHER_MODULES: &[(&str, &[&str])] = &[
+    (
+        "java.xml.crypto",
+        &[
+            "javax/xml/crypto/",
+            "javax/xml/crypto/dom/",
+            "javax/xml/crypto/dsig/",
+            "javax/xml/crypto/dsig/dom/",
+            "javax/xml/crypto/dsig/keyinfo/",
+            "javax/xml/crypto/dsig/spec/",
+        ],
+    ),
+    ("java.security.sasl", &["javax/security/sasl/"]),
+    (
+        "java.security.jgss",
+        &["javax/security/auth/kerberos/", "org/ietf/jgss/"],
+    ),
+];
+
+fn other_platform_module(path: &str) -> bool {
+    OTHER_MODULES
+        .iter()
+        .flat_map(|(_, packages)| packages.iter())
+        .any(|package| path.starts_with(package))
+}
+
+fn base_security_type(path: &str) -> bool {
+    path.starts_with("javax/crypto/")
+        || path.starts_with("javax/security/auth/")
+        || path.starts_with("javax/")
+            && path
+                .rsplit_once('/')
+                .is_some_and(|(package, _)| BASE_PACKAGES.contains(&package))
+}
+
+fn platform_type(path: &str) -> bool {
+    path.starts_with("java/") || base_security_type(path) || other_platform_module(path)
+}
+
+fn platform_security_type(path: &str) -> bool {
+    path.starts_with("java/security/") || base_security_type(path) || other_platform_module(path)
+}
+
+pub(super) fn module_packages(module: &str) -> impl Iterator<Item = &'static str> + '_ {
+    OTHER_MODULES
+        .iter()
+        .filter(move |(name, _)| module == *name || module == "java.se")
+        .flat_map(|(_, packages)| packages.iter().copied())
+}
 
 /// Constants of Android that say what a key is for.
 const KEY_PROPERTIES: &str = "android/security/keystore/KeyProperties";
@@ -508,6 +576,10 @@ impl<'a> Index<'a> {
             for (at, class) in (0..).zip(&unit.classes) {
                 all.classes.insert(class.path, (file, at));
             }
+            // The files still have bodies to read. Their types use platform meanings.
+            if platform_type(&unit.package) {
+                continue;
+            }
             for (alias, kind) in &unit.aliases {
                 let path = format!("{}{}", unit.package, program.name(*alias));
                 let path = program.number(&path);
@@ -564,6 +636,19 @@ impl<'a> Index<'a> {
 
     fn field(&self, (file, field): At) -> &'a parse::Field {
         &self.unit(file).fields[field as usize]
+    }
+
+    fn owns(&self, program: &Program, class: Name) -> bool {
+        self.classes.contains_key(&class) && !platform_type(program.name(class))
+    }
+
+    fn declares(&self, program: &Program, path: &str) -> bool {
+        let outer = path.split_once('$').map_or(path, |(outer, _)| outer);
+        [path, outer].into_iter().any(|name| {
+            program
+                .find(name)
+                .is_some_and(|name| self.classes.contains_key(&name))
+        })
     }
 
     /// The class and those around it, nearest first.
@@ -926,7 +1011,7 @@ impl<'a> Follower<'a> {
                 if self.budget.spend(16).is_none() {
                     return;
                 }
-                if !seen.insert(parent) || self.all.classes.contains_key(&parent) {
+                if !seen.insert(parent) || self.all.owns(&into.java.program, parent) {
                     continue;
                 }
                 let program = &into.java.program;
@@ -989,9 +1074,10 @@ impl<'a> Follower<'a> {
     }
 
     fn unread_type(&self, program: &Program, class: &str) -> Option<String> {
-        if program.find(class).is_some_and(|id| {
-            self.all.classes.contains_key(&id) || self.all.aliases.contains_key(&id)
-        }) {
+        if program
+            .find(class)
+            .is_some_and(|id| self.all.owns(program, id) || self.all.aliases.contains_key(&id))
+        {
             return None;
         }
         let reason =
@@ -1102,9 +1188,16 @@ impl<'a> Follower<'a> {
         if let Some(found) = is_known(program, &local) {
             return Some(below(program, found));
         }
+        let type_is_known = |path: &str| {
+            PLATFORM.contains(&path)
+                || path.starts_with(KEY_STORE)
+                || is_to_connect(path)
+                || library_type(path)
+                || commands::STARTERS.contains(&path)
+        };
         let mut external =
             (!unit.package.is_empty() && external_type(&local)).then(|| local.clone());
-        let mut outside = (!unit.package.is_empty() && library_type(&local)).then_some(local);
+        let mut outside = (!unit.package.is_empty() && type_is_known(&local)).then_some(local);
         for import in unit.imports.iter().filter(|import| import.is_all) {
             let path = program.name(import.path).to_owned();
             self.budget.spend(path.len() + first.len() + 64)?;
@@ -1116,13 +1209,7 @@ impl<'a> Follower<'a> {
                     return Some(below(program, found));
                 }
             }
-            if outside.is_none()
-                && (PLATFORM.contains(&&*package)
-                    || package.starts_with(KEY_STORE)
-                    || is_to_connect(&package)
-                    || library_type(&package)
-                    || commands::STARTERS.contains(&&*package))
-            {
+            if outside.is_none() && type_is_known(&package) {
                 outside = Some(package);
             } else if external.is_none() && external_type(&package) {
                 external = Some(package);
@@ -1201,6 +1288,9 @@ impl<'a> Follower<'a> {
 
     /// What each class is made from.
     fn above(&mut self, into: &mut Cryptography, file: usize) {
+        if platform_type(&self.unit(file).package) {
+            return;
+        }
         for (at, class) in (0..).zip(&self.unit(file).classes) {
             let program = &mut into.java.program;
             let mut all = Vec::new();
@@ -1487,7 +1577,7 @@ impl<'a> Follower<'a> {
                     }
                     let path = format!("{}${}", program.name(class), program.name(name));
                     self.budget.spend(path.len());
-                    if libraries::has_constants(&path) {
+                    if libraries::has_constants(&path) || PLATFORM.contains(&path.as_str()) {
                         return (Kind::Class(program.number(&path)), None);
                     }
                     let path = program.find(&path);
@@ -1719,8 +1809,8 @@ impl<'a> Follower<'a> {
         let Some(kind) = about.parameters.first() else {
             return true;
         };
-        let is_outside = |class: &Name| !self.all.classes.contains_key(class);
         let on = self.resolve(program, (method.0, about.class), kind.name);
+        let is_outside = |class: &Name| !self.all.owns(program, *class);
         // Only an object can be used by its name. For other classes it is the one
         // that belongs to them.
         let is_companion = program.name(kind.name).ends_with("Companion");
@@ -1779,7 +1869,7 @@ impl<'a> Follower<'a> {
                 _ => return None,
             }
         };
-        (!self.all.classes.contains_key(&path)).then_some(path)
+        (!self.all.owns(program, path)).then_some(path)
     }
 
     /// What a method outside of the checkout is called there. In Kotlin, what makes
@@ -1842,7 +1932,7 @@ impl<'a> Follower<'a> {
             let path = self.resolve(program, at, made.name);
             let path = path.unwrap_or(nowhere);
             let mut methods = self.own(path, init);
-            if unit.is_kotlin && !self.all.classes.contains_key(&path) {
+            if unit.is_kotlin && !self.all.owns(program, path) {
                 methods = self.called(program, at, about.name);
             }
             (methods, path)
@@ -2004,7 +2094,12 @@ impl<'a> Follower<'a> {
         let line = self.line(class);
         self.budget.spend(8 * line.len())?;
         let mut line = line.iter().copied();
-        line.find(|class| asks(program.name(*class), program.name(name), TAKES, 1).is_some())
+        line.find(|class| {
+            let owner = program.name(*class);
+            let name = program.name(name);
+            asks(owner, name, TAKES, 1).is_some()
+                || platform_security_type(owner) && libraries::by_call(owner, name).is_some()
+        })
     }
 
     /// The same for a method that is called without saying whose it is.
@@ -2017,10 +2112,18 @@ impl<'a> Follower<'a> {
     fn outside_by_import(&self, program: &mut Program, file: usize, name: Name) -> Option<Name> {
         let classes = self.imported(program, file, name).into_iter();
         let mut fallback = None;
-        let outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
+        let imports = self.imports(program, file);
+        let outside = classes.filter(|(class, _)| !self.all.owns(program, *class));
         for (class, own) in outside {
             let path = program.name(class);
-            if libraries::is_accounted(path) {
+            let named = || {
+                imports.named.get(&name).is_some_and(|imports| {
+                    imports
+                        .iter()
+                        .any(|(one, member)| *member && one.class == class)
+                })
+            };
+            if libraries::is_accounted(path) || platform_security_type(path) && named() {
                 fallback = fallback.or(Some(class));
             }
             let is_known = |program: &Program| {
@@ -2711,7 +2814,7 @@ impl<'a> Follower<'a> {
                 let program = &mut into.java.program;
                 let above = self.resolve(program, (file, at), above.name);
                 let known = above.filter(|above| libraries::has_methods(program.name(*above)));
-                if let Some(above) = known.filter(|above| !self.all.classes.contains_key(above)) {
+                if let Some(above) = known.filter(|above| !self.all.owns(program, *above)) {
                     self.not_told(into, above, None, file);
                 }
             }
@@ -2845,7 +2948,10 @@ impl<'a> Follower<'a> {
     /// A method of a known library that isn't known here is reported.
     fn leaves(&self, into: &mut Cryptography, class: Name, name: Name, file: usize) {
         let program = &into.java.program;
-        if libraries::is_left(program.name(class), program.name(name)) {
+        let path = program.name(class);
+        if libraries::is_left(path, program.name(name))
+            || other_platform_module(path) && self.all.declares(program, path)
+        {
             self.not_told(into, class, Some(name), file);
         }
     }
@@ -2897,9 +3003,7 @@ impl<'a> Follower<'a> {
             let path = program.name(import.path).to_owned();
             self.budget.spend(path.len() + 16);
             let class = self.full(program, &path);
-            if libraries::has_constants(program.name(class))
-                && !self.all.classes.contains_key(&class)
-            {
+            if libraries::has_constants(program.name(class)) && !self.all.owns(program, class) {
                 classes.insert(class);
             }
         }
@@ -3195,7 +3299,8 @@ impl<'a> Follower<'a> {
                 }
                 let called = program.name(name);
                 let does = libraries::by_call(path, called).unwrap_or_default();
-                if !does.is_empty() {
+                let modeled = !does.is_empty();
+                if modeled {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
                     for algorithm in does {
                         into.found(algorithm, None, place.clone());
@@ -3210,12 +3315,12 @@ impl<'a> Follower<'a> {
                 } else {
                     1
                 };
-                let name = program.name(name);
-                if let Some(takes) = commands::starts(path, name) {
+                let member = program.name(name);
+                if let Some(takes) = commands::starts(path, member) {
                     self.starts(into, (file, call), takes, spot);
                     return;
                 }
-                if let Some((index, symbol)) = opened(path, name) {
+                if let Some((index, symbol)) = opened(path, member) {
                     if let Some(address) = self.address(program, path, (file, call), index) {
                         let asked = Asked {
                             on: CONNECTION,
@@ -3226,12 +3331,15 @@ impl<'a> Follower<'a> {
                     }
                     return;
                 }
-                if let Some(symbol) = plain_tls(path, name) {
+                if let Some(symbol) = plain_tls(path, member) {
                     let place = self.seen(program, symbol, spot);
                     into.found(tls(), None, place);
                     return;
                 }
-                if let Some(asked) = asks(path, name, TAKES, 1) {
+                if let Some(asked) = asks(path, member, TAKES, 1) {
+                    if arguments.is_empty() && platform_security_type(path) {
+                        return self.not_told(into, owner, Some(name), file);
+                    }
                     for argument in arguments.iter().take(most) {
                         // `MessageDigestAlgorithms.SHA_256` is told as what it is.
                         if self
@@ -3242,6 +3350,11 @@ impl<'a> Follower<'a> {
                         }
                         self.ask(into, &asked, (file, call), *argument, spot);
                     }
+                } else if !modeled
+                    && platform_security_type(path)
+                    && (self.all.declares(program, path) || other_platform_module(path))
+                {
+                    self.not_told(into, owner, Some(name), file);
                 }
             }
             Target::Methods(methods) => {
@@ -3705,7 +3818,7 @@ impl<'a> Follower<'a> {
             }
             _ => return None,
         };
-        let is_outside = !self.all.classes.contains_key(&class);
+        let is_outside = !self.all.owns(program, class);
         let (owner, member) = (program.name(class), program.name(name));
         let is_constant = libraries::constant_is_left(owner, member)
             || !libraries::by_constant(owner, member).is_empty();
