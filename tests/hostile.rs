@@ -107,6 +107,34 @@ fn damaged_programs() {
 }
 
 #[test]
+fn an_aot_image_never_attributes_a_heap_name_to_a_call() {
+    let image = include_bytes!("corpus/built/aot-layout-graal-linux");
+    let answer = scan("app", image, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("application calls"), "{answer}");
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "SHA-256");
+    let places = findings[0]["occurrences"].as_array().unwrap();
+    assert!(!places.is_empty(), "{answer}");
+    assert!(places.iter().all(|place| place["evidence"] == "linked"));
+}
+
+#[test]
+fn repeated_aot_heap_names_have_bounded_work_and_output() {
+    let image = include_bytes!("corpus/built/aot-layout-graal-linux");
+    let data = image[120..].repeat(50_000);
+    let image = made::elf(&[0x400000], &data);
+    let start = Instant::now();
+    let answer = scan("app", &image, Limits::default());
+    assert!(start.elapsed() < limit::seconds(20));
+    assert_eq!(state(&answer), "partial", "{answer}");
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["occurrences"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn damaged_programs_that_can_be_placed_anywhere() {
     survives("go-darwin-arm64.zst", 40);
     survives("go-pie.zst", 40);

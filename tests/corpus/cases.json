@@ -1,5 +1,12 @@
 {
   "planted": {
+    "aot-layout": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3422,6 +3429,56 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "aot-layout-dotnet-linux",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "Native AOT ELF with no sections",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-windows.exe",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "Native AOT PE with a CNG import and a frozen string",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "aot-layout-graal-linux",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "GraalVM ELF with no sections",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-windows.exe",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "GraalVM PE with a heap section",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-clean",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "Native AOT ELF with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-clean",
+      "stack": "Compiled ahead (layout models)",
+      "shape": "GraalVM ELF with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
     {
       "artifact": "go-linux-amd64.zst",
       "stack": "Go",
