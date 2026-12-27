@@ -311,12 +311,12 @@ identical replies and preflight results with a different clock changes only
 that timestamp and its text display.
 
 Exit `2` for invalid arguments or a forbidden address. Report no completed
-check when preflight rejects the run. Exit `3` if preflight cannot resolve a
-target, or if any target never completes a TCP connection. Keep the results for
-reachable targets. A peer that connects and then sends nothing still gets
+check when preflight rejects the run. Codes `3` and `4` belong to the rules for
+reports. Exit `5` when a target was not reached. This includes a name that
+preflight cannot resolve and a target that never completes a TCP connection.
+Keep the results for reachable targets. A peer that connects and then sends nothing still gets
 `couldn't tell`. Exit `1` for local failures such as a failed report write.
-Otherwise exit `0`, regardless of the peer's algorithms or reply. An explicit
-policy may affect exit status under the separate rules design.
+Otherwise exit `0`, regardless of the peer's algorithms or reply.
 
 ## What could go wrong
 
@@ -345,16 +345,8 @@ must fail if that limit is removed.
 - **Should we read TLS 1.3 certificates in the first release?** Defer it. Without
   a TLS library, TLS 1.3 still gives early version, suite, and group observations.
   It cannot give the chain, certificate keys and signatures, or a trust verdict.
-  Completing enough of the handshake to decrypt Certificate needs a reviewed TLS
-  library and a crypto provider. The source package sizes below come from the
-  published crates. They do not measure binary size or include every dependency.
-
-  | Candidate | Source size | Licence and native code |
-  | --- | ---: | --- |
-  | rustls 0.23.49 | 1.8 MB | Apache-2.0, MIT, or ISC. The TLS implementation is Rust. The provider determines the native code. [rustls][rustls]. |
-  | rustls with `ring` 0.17.14 | 7.8 MB for `ring` | Apache-2.0 and ISC. It builds C and assembly. [ring][ring], [crate licence][ringlicense]. |
-  | rustls with default `aws-lc-rs` 1.20.0 | 66.7 MB for `aws-lc-sys` 0.48.0 alone | The Rust crate declares `ISC AND (Apache-2.0 OR ISC)`. The native crate adds Apache-2.0, MIT and BSD-3-Clause terms and other licence choices for bundled code. It builds C and assembly. [aws-lc-rs][awslcrs], [aws-lc-sys][awslcsys], [wrapper licence][awslcrslicense], [native licence][awslcsyslicense]. |
-  | rustls with `rustls-rustcrypto` 0.1.0-pre.0 | 125.2 kB for the provider alone | Apache-2.0 or MIT. The provider is written in Rust. It is experimental and its transitive dependencies still need review. [Provider documentation][rustcrypto]. |
+  Reading Certificate in TLS 1.3 needs a reviewed TLS library and a crypto
+  provider to decrypt that message.
 
   If certificate collection becomes necessary, review rustls with the smallest
   maintained provider that meets supported platforms and the approved licence
@@ -373,9 +365,6 @@ must fail if that limit is removed.
   older suites, additional groups, address fallback, or more connections. No
   additional offer can turn an ambiguous general alert into proof of a hybrid
   requirement.
-- **How should policy read observations?** Confirm the exit code and rule
-  precedence with the policy design before exposing a rule flag. Use `server`
-  evidence only when a rule asks for it. Treat `couldn't tell` as unknown.
 
 [ipv6]: https://www.rfc-editor.org/rfc/rfc4291.html#section-2.5.5
 [translation]: https://www.rfc-editor.org/rfc/rfc6052.html
@@ -398,11 +387,3 @@ must fail if that limit is removed.
 [sshtypes]: https://www.rfc-editor.org/rfc/rfc4251.html#section-5
 [sshkex]: https://www.rfc-editor.org/rfc/rfc9142.html
 [ianassh]: https://www.iana.org/assignments/ssh-parameters/
-[rustls]: https://docs.rs/crate/rustls/latest
-[ring]: https://docs.rs/crate/ring/0.17.14
-[ringlicense]: https://crates.io/api/v1/crates/ring/0.17.14
-[awslcrs]: https://docs.rs/crate/aws-lc-rs/1.20.0
-[awslcsys]: https://docs.rs/crate/aws-lc-sys/0.48.0
-[awslcrslicense]: https://crates.io/api/v1/crates/aws-lc-rs/1.20.0
-[awslcsyslicense]: https://crates.io/api/v1/crates/aws-lc-sys/0.48.0
-[rustcrypto]: https://docs.rs/crate/rustls-rustcrypto/0.1.0-pre.0
