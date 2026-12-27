@@ -501,10 +501,7 @@ fn image_layers_share_the_artifacts_file_limit() {
 
 #[test]
 fn library_calls_in_image_layers_give_the_same_answer() {
-    let (calls, more) = (
-        built("java-library-calls.jar"),
-        built("java-library-parameters.jar"),
-    );
+    let (calls, more) = (built("known.jar"), built("java-library-calls.jar"));
     let one = tar(&[("app/a.jar", b'0', &calls), ("app/b.jar", b'0', &more)]);
     let other = tar(&[("app/a.jar", b'0', &calls), ("lib/c.jar", b'0', &more)]);
     let blob = |layer: &[u8]| {
