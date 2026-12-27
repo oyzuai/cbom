@@ -243,7 +243,7 @@
   {
     "name": "keys",
     "runs": 12000,
-    "reads": ["crypto/material", "crypto/material/chrome"],
+    "reads": ["crypto/material"],
     "names": ["a.pem", "a.crt", "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys",
       "a.gpg", "unknown.bin", "a.pub", "a.ppk"],
     "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",

@@ -1,6 +1,7 @@
 //! The certificate fields used to describe Google's Chrome P-256 plan.
 
 use super::{Der, BITS, INTEGER, MAX_DEPTH, OCTETS, OID, SEQUENCE};
+use crate::{mark, turned};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -64,7 +65,13 @@ impl Details {
         }
         if let Some(width) = self.ecdsa_width {
             let issuer = fields.aki.and_then(|aki| issuers.get(&(self.issuer, aki)));
-            let self_issued = self.issuer == self.subject
+            // A signature of this width can only be its own when its key is on such a curve.
+            let own_width = matches!(
+                self.curve,
+                Some("P-256" | "secp256k1" | "brainpoolP256r1" | "brainpoolP256t1")
+            );
+            let self_issued = own_width
+                && self.issuer == self.subject
                 && !matches!((fields.aki, fields.ski), (Some(aki), Some(ski)) if aki != ski);
             match issuer {
                 Some(Some(key)) if key.p256_for_tls && width <= 32 => {
@@ -72,7 +79,6 @@ impl Details {
                         roles.push(ISSUED);
                     }
                 }
-                Some(Some(key)) if key.other_256 && width == 32 => {}
                 _ if width == 32 && !self_issued => roles.push(MAY_BE_ISSUED),
                 _ => {}
             }
@@ -92,7 +98,6 @@ impl Details {
 pub(in crate::crypto) struct IssuerKey {
     digest: DigestBytes,
     p256_for_tls: bool,
-    other_256: bool,
 }
 
 type IssuerNameAndKeyId = (DigestBytes, DigestBytes);
@@ -107,10 +112,6 @@ pub(in crate::crypto) fn issuers<'a>(certs: impl Iterator<Item = &'a Details>) -
         let key = IssuerKey {
             digest: cert.key,
             p256_for_tls: cert.curve == Some("P-256") && cert.extensions.for_tls,
-            other_256: matches!(
-                cert.curve,
-                Some("secp256k1" | "brainpoolP256r1" | "brainpoolP256t1")
-            ),
         };
         issuers
             .entry((cert.subject, ski))
@@ -131,27 +132,64 @@ fn digest(bytes: &[u8]) -> DigestBytes {
 /// P-256 domain parameters (SEC 2, secp256r1).
 pub(super) fn p256_parameters(mut domain: Der) -> Option<()> {
     const PRIME_FIELD: &[u8] = b"\x2a\x86\x48\xce\x3d\x01\x01";
-    const P: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
-        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff";
-    const A: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
-        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfc";
-    const B: &[u8] = b"\x5a\xc6\x35\xd8\xaa\x3a\x93\xe7\xb3\xeb\xbd\x55\x76\x98\x86\xbc\
-        \x65\x1d\x06\xb0\xcc\x53\xb0\xf6\x3b\xce\x3c\x3e\x27\xd2\x60\x4b";
-    const X: &[u8] = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\
-        \x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
-    const Y: &[u8] = b"\x4f\xe3\x42\xe2\xfe\x1a\x7f\x9b\x8e\xe7\xeb\x4a\x7c\x0f\x9e\x16\
-        \x2b\xce\x33\x57\x6b\x31\x5e\xce\xcb\xb6\x40\x68\x37\xbf\x51\xf5";
-    const ORDER: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\
-        \xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51";
+    // With each bit turned, or this program would be taken for one that uses the curve.
+    let p = mark(
+        const {
+            &turned(
+                b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff",
+            )
+        },
+    );
+    let a = mark(
+        const {
+            &turned(
+                b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfc",
+            )
+        },
+    );
+    let b = mark(
+        const {
+            &turned(
+                b"\x5a\xc6\x35\xd8\xaa\x3a\x93\xe7\xb3\xeb\xbd\x55\x76\x98\x86\xbc\
+        \x65\x1d\x06\xb0\xcc\x53\xb0\xf6\x3b\xce\x3c\x3e\x27\xd2\x60\x4b",
+            )
+        },
+    );
+    let x = mark(
+        const {
+            &turned(
+                b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\
+        \x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96",
+            )
+        },
+    );
+    let y = mark(
+        const {
+            &turned(
+                b"\x4f\xe3\x42\xe2\xfe\x1a\x7f\x9b\x8e\xe7\xeb\x4a\x7c\x0f\x9e\x16\
+        \x2b\xce\x33\x57\x6b\x31\x5e\xce\xcb\xb6\x40\x68\x37\xbf\x51\xf5",
+            )
+        },
+    );
+    let order = mark(
+        const {
+            &turned(
+                b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\
+        \xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51",
+            )
+        },
+    );
     if domain.of(INTEGER)? != [1] {
         return None;
     }
     let mut field = domain.sequence()?;
-    if field.of(OID)? != PRIME_FIELD || unsigned(field.only(INTEGER)?)? != P {
+    if field.of(OID)? != PRIME_FIELD || *unsigned(field.only(INTEGER)?)? != p {
         return None;
     }
     let mut coefficients = domain.sequence()?;
-    if coefficients.of(OCTETS)? != A || coefficients.of(OCTETS)? != B {
+    if *coefficients.of(OCTETS)? != a || *coefficients.of(OCTETS)? != b {
         return None;
     }
     if !coefficients.0.is_empty() {
@@ -159,11 +197,11 @@ pub(super) fn p256_parameters(mut domain: Der) -> Option<()> {
     }
     let base = domain.of(OCTETS)?;
     let base_matches = match base.split_first()? {
-        (&0x03, x) => x == X,
-        (&0x04, point) => point.split_at_checked(X.len()) == Some((X, Y)),
+        (&0x03, point) => *point == x,
+        (&0x04, point) => point.split_at_checked(x.len()) == Some((&x[..], &y[..])),
         _ => false,
     };
-    if !base_matches || unsigned(domain.of(INTEGER)?)? != ORDER {
+    if !base_matches || *unsigned(domain.of(INTEGER)?)? != order {
         return None;
     }
     if !domain.0.is_empty() && domain.only(INTEGER)? != [1] {

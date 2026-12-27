@@ -53,7 +53,7 @@ read December 27, 2026. A certificate can have more than one role.
 | --- | --- |
 | `authority` | A CA certificate with a P-256 public key. |
 | `issued-by-authority` | An issuer with a P-256 key matched by its name and key identifier in the scanned artifact. |
-| `may-be-issued-by-authority` | There is no matching issuer key. The ECDSA signature looks consistent with a 256-bit curve, which could also be secp256k1 or brainpoolP256. |
+| `may-be-issued-by-authority` | There is no matching P-256 issuer key. The ECDSA signature looks consistent with a 256-bit curve, which could also be secp256k1 or brainpoolP256. |
 | `server-key` | A possible TLS server certificate with a P-256 key. This corresponds to Google's separate server-key migration advice. |
 
 SARIF uses the `chrome-p256-plan` rule at level `note`. Each file gets one note with

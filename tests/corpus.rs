@@ -1891,7 +1891,7 @@ fn chrome_p256_roles_follow_issuer_keys() {
     properties("0101", &[]);
     properties("0103", &["authority"]);
     properties("0104", &["issued-by-authority", "server-key"]);
-    properties("0105", &[]);
+    properties("0105", &["may-be-issued-by-authority"]);
     properties("0106", &[]);
     properties("0107", &[]);
     properties("0108", &[]);
