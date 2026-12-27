@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from functools import cached_property
 from pathlib import Path
@@ -50,9 +51,10 @@ FITS, SHRINKING = 60_000, 300
 # A night always takes this many seconds longer than its fuzzing. Choosing what is kept
 # may take so many of them, and nothing new begins in the last ones.
 AFTERWARDS, CHOOSING, LAST = 2_700, 1_200, 60
-# How many files that break the tool in the same way are kept for each name they can have.
-# One hole can bring tens of thousands in a night.
-OF_EACH = 10
+# One hole can bring tens of thousands of files in a night. So many are kept of each kind,
+# name and size, where a size is all up to twice as large: another hole may only show in a
+# larger file. All of them may have so many bytes.
+OF_EACH, OF_ALL = 10, 4_000_000_000
 KINDS = {"crash": "breaks the tool", "timeout": "takes too long", "oom": "takes too much memory"}
 
 
@@ -160,6 +162,12 @@ class Find:
         """Whether it does so once more, or None if nobody looked."""
         return self.read.returncode != 0 if "read" in vars(self) or self.is_time else None
 
+    @property
+    def how(self):
+        """The kind that it was when it was read once more. A slow file can break it too."""
+        said = re.search(rb"ERROR: libFuzzer: (timeout|out-of-memory)", self.read.stdout)
+        return {b"timeout": "timeout", b"out-of-memory": "oom"}[said[1]] if said else "crash"
+
     @cached_property
     def packed(self):
         # It's put into a text.
@@ -167,30 +175,38 @@ class Find:
 
 
 def smallest(target, folder):
-    """The smallest files of each kind and name. The others are deleted."""
-    alike = {}
-    for path in folder.iterdir():
+    """Some files of each kind, name and size, the smallest first. The others are deleted."""
+    kept, alike, room = [], Counter(), OF_ALL
+    for size, path in sorted((path.stat().st_size, path) for path in folder.iterdir()):
+        kind = path.name.split("-")[0]
         with path.open("rb") as file:
-            alike.setdefault((path.name.split("-")[0], name_of(target, file.read(1))), []).append(path)
-    kept = []
-    for (kind, _), paths in alike.items():
-        paths.sort(key=lambda path: path.stat().st_size)
-        kept += paths[:OF_EACH] if kind in KINDS else []
-        for path in paths[OF_EACH if kind in KINDS else 0 :]:
+            like = kind, name_of(target, file.read(1)), size.bit_length()
+        alike[like] += 1
+        if kind in KINDS and alike[like] <= OF_EACH and size <= room:
+            kept.append(path)
+            room -= size
+        else:
             path.unlink()
     return kept
 
 
 def shrink(target, find):
     """The same find with a smaller file, if there is one that an alert can hold."""
-    seconds = min(SHRINKING, int(find.until - time.monotonic()))
+    # What comes out has to be read once more, maybe in two forms.
+    seconds = min(SHRINKING, int(find.until - time.monotonic()) - 4 * SECONDS_AGAIN)
     if seconds < 1:
         return find
     smaller = find.path.with_name(f"{find.path.name}.smaller")
-    again(target, "-minimize_crash=1", f"-max_total_time={seconds}", f"-exact_artifact_path={smaller}", find.path)
-    if smaller.is_file():
+    # It sets the largest size itself, and takes the time anew for each step.
+    into = ["-max_len=0", f"-max_total_time={seconds}", f"-exact_artifact_path={smaller}"]
+    again(target, "-minimize_crash=1", *into, find.path, limit=["timeout", "--kill-after=5", str(seconds)])
+    made = smaller.read_bytes() if smaller.is_file() else b""
+    # The first byte chooses what the file is called, and with that the reader. Putting it
+    # back helps, unless what breaks the tool began there.
+    for content in dict.fromkeys([find.path.read_bytes()[:1] + made[1:], made]) if made else ():
+        smaller.write_bytes(content)
         other = Find(target, smaller, find.until)
-        if other.happens and other.name == find.name:
+        if other.happens and other.name == find.name and other.how == find.kind:
             return other
     return find
 
@@ -206,7 +222,7 @@ def read_well(control):
 
 
 def reopen(target, alerts, folder):
-    """The files of the alerts that are open, and the alerts that have none."""
+    """The alerts that are open, with their files, and those that have none."""
     files, others = [], []
     for number, alert in enumerate(alerts):
         kind, of = alert["name"].split("/")[:2]
@@ -214,8 +230,9 @@ def reopen(target, alerts, folder):
             continue
         packed = re.search(r"base64 -d <<<'([A-Za-z0-9+/=]+)'", alert["help"])
         if packed:
-            files.append(folder / f"{kind}-open-{number}")
-            files[-1].write_bytes(gzip.decompress(base64.b64decode(packed[1])))
+            path = folder / f"{kind}-open-{number}"
+            path.write_bytes(gzip.decompress(base64.b64decode(packed[1])))
+            files.append((path, alert))
         else:
             others.append(alert)
     return files, others
@@ -232,9 +249,12 @@ def report(target, found, dropped, alerts, folder, commit, until):
     opened, others = reopen(target, alerts, folder)
     places = {}
     # Those that are open come first, so that there is time to see which of them can close.
-    for find in (Find(target, path, until) for path in opened):
-        if find.happens is not False:
+    for path, alert in opened:
+        find = Find(target, path, until)
+        if find.happens:
             places.setdefault(find.name, []).append(find)
+        elif find.happens is None:
+            others.append(alert)
     for find in (Find(target, path, until) for path in [*found, *dropped]):
         places.setdefault(find.name, []).append(find)
 
