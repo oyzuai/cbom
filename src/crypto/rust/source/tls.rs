@@ -734,16 +734,12 @@ pub(super) fn read(
         Ok(())
     };
     let mut scopes = vec![Scope::new(source.tokens.len(), types::Names::new())];
-    let mut local_types = Vec::new();
     let mut chains = HashMap::new();
     let mut at = 0;
     while let Some(kind) = source.kind(at) {
         file.budget.spend(1).ok_or(SPENT)?;
         while scopes.len() > 1 && scopes.last().is_some_and(|scope| scope.end <= at) {
             scopes.pop();
-        }
-        while local_types.last().is_some_and(|&(end, _)| end <= at) {
-            local_types.pop();
         }
         let prev = before(source, at);
         let after = source.kind(at + 1);
@@ -799,8 +795,6 @@ pub(super) fn read(
                     prev,
                     Some(Kind::Word("struct" | "enum" | "trait" | "type" | "union"))
                 ) {
-                    let end = scopes.last().expect("file scope").end;
-                    local_types.push((end, word));
                     at += 1;
                     continue;
                 }
@@ -911,11 +905,9 @@ pub(super) fn read(
                             chain(source, &mut chains, at + 1, ty);
                         }
                     }
-                    file.budget
-                        .spend(scopes.len() + local_types.len())
-                        .ok_or(SPENT)?;
+                    file.budget.spend(scopes.len()).ok_or(SPENT)?;
                     let shadowed = prev != Some(Kind::Path)
-                        && (local_types.iter().any(|&(_, ty)| ty == word)
+                        && (types.shadows(source, at, word)?
                             || after != Some(Kind::Path)
                                 && scopes
                                     .iter()

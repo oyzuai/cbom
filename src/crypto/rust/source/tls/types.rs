@@ -1,7 +1,10 @@
 //! Type information that is written in the same source file.
 
 use super::{library_path, target, Kind, Source, Target, MAX_INSIDE, SPENT};
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ty<'a> {
@@ -17,7 +20,7 @@ pub(super) struct Types<'a> {
     pub(super) methods: BTreeSet<&'a str>,
     fields: HashMap<(&'a str, &'a str), Option<Ty<'a>>>,
     returns: Names<'a>,
-    locals: BTreeSet<&'a str>,
+    locals: HashMap<&'a str, Vec<Range<usize>>>,
     generated: BTreeSet<&'a str>,
 }
 
@@ -34,13 +37,17 @@ impl<'a> Types<'a> {
             methods: BTreeSet::new(),
             fields: HashMap::new(),
             returns: HashMap::new(),
-            locals: BTreeSet::new(),
+            locals: HashMap::new(),
             generated: BTreeSet::new(),
         };
         let mut modules = Vec::new();
+        let mut blocks = vec![0..source.tokens.len()];
         for at in 0..source.tokens.len() {
             while modules.last().is_some_and(|&(end, _)| end <= at) {
                 modules.pop();
+            }
+            while blocks.len() > 1 && blocks.last().is_some_and(|block| block.end <= at) {
+                blocks.pop();
             }
             match source.next(at) {
                 (
@@ -48,7 +55,8 @@ impl<'a> Types<'a> {
                     Some(Kind::Word(word)),
                     _,
                 ) => {
-                    types.locals.insert(word);
+                    let block = blocks.last().expect("file scope");
+                    types.locals.entry(word).or_default().push(block.clone());
                 }
                 (Some(Kind::Word("mod")), Some(Kind::Word(module)), Some(Kind::Sign(b'{'))) => {
                     modules.push((types.braces[at + 2], module))
@@ -68,6 +76,9 @@ impl<'a> Types<'a> {
                     }
                 }
                 _ => {}
+            }
+            if source.kind(at) == Some(Kind::Sign(b'{')) {
+                blocks.push(at..types.braces[at]);
             }
         }
         let mut owners = Vec::new();
@@ -183,7 +194,7 @@ impl<'a> Types<'a> {
         let Some((prefix, ty)) = path.rsplit_once("::") else {
             return false;
         };
-        if self.locals.contains(ty) {
+        if self.locals.contains_key(ty) {
             return false;
         }
         let client = ty.as_bytes().ends_with(&bytes!(b"Client"))
@@ -191,6 +202,33 @@ impl<'a> Types<'a> {
         client
             || (ty.starts_with(char::is_uppercase)
                 && prefix.split("::").any(|part| self.generated.contains(part)))
+    }
+
+    pub(super) fn shadows(
+        &self,
+        source: &Source,
+        at: usize,
+        word: &str,
+    ) -> Result<bool, &'static str> {
+        let Some(blocks) = self.locals.get(word) else {
+            return Ok(false);
+        };
+        let imports = source.imports.get(word).map_or(&[][..], Vec::as_slice);
+        source
+            .budget
+            .spend(blocks.len() + imports.len())
+            .ok_or(SPENT)?;
+        let Some(local) = blocks
+            .iter()
+            .filter(|block| block.contains(&at))
+            .map(Range::len)
+            .min()
+        else {
+            return Ok(false);
+        };
+        Ok(!imports
+            .iter()
+            .any(|import| import.around.contains(&at) && import.around.len() < local))
     }
 
     pub(super) fn ty(
@@ -205,6 +243,11 @@ impl<'a> Types<'a> {
             source.budget.spend(1).ok_or(SPENT)?;
             at += 1;
         }
+        if let Some(Kind::Word(word)) = source.kind(at) {
+            if super::before(source, at) != Some(Kind::Path) && self.shadows(source, at, word)? {
+                return Ok(Some(Ty::Local(word)));
+            }
+        }
         if let Some((path, _)) = library_path(source, at)? {
             if let Some((role, None)) = target(&path) {
                 return Ok(Some(Ty::Library(role)));
@@ -214,8 +257,13 @@ impl<'a> Types<'a> {
             }
         }
         Ok(source.written(at).and_then(|written| {
+            if written.parts.len() < 2 {
+                return None;
+            }
             let word = *written.parts.last()?;
-            self.locals.get(word).map(|&word| Ty::Local(word))
+            self.locals
+                .get_key_value(word)
+                .map(|(&word, _)| Ty::Local(word))
         }))
     }
 
@@ -233,17 +281,22 @@ impl<'a> Types<'a> {
                 return Ok(Some(ty));
             }
         }
+        if let Some(Kind::Word(word)) = source.kind(at) {
+            if super::before(source, at) != Some(Kind::Path) && self.shadows(source, at, word)? {
+                return Ok(Some(Ty::Local(word)));
+            }
+        }
         if let Some((path, _)) = library_path(source, at)? {
             if let Some((role, _)) = target(&path) {
                 return Ok(Some(Ty::Library(role)));
             }
         }
-        if let Some(written) = source.written(at) {
+        if let Some(written) = source.written(at).filter(|written| written.parts.len() > 1) {
             if let Some(word) = written
                 .parts
                 .iter()
                 .rev()
-                .find(|word| self.locals.contains(**word))
+                .find(|word| self.locals.contains_key(**word))
             {
                 return Ok(Some(Ty::Local(word)));
             }
