@@ -906,7 +906,7 @@ impl<'a> Source<'a> {
                 continue;
             };
             let behind = reference.behind;
-            let (algorithm, function, symbol) = match reference.what {
+            let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
                 Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
                     let algorithm = named(algorithm).expect("the table names known algorithms");
                     (
