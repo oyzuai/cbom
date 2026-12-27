@@ -181,17 +181,33 @@ fn key_fingerprints_survive_a_move() {
             is_source: false,
             answer: &answer,
         }]);
-        log["runs"][0]["results"]
+        let result = log["runs"][0]["results"]
             .as_array()
             .unwrap()
             .iter()
             .find(|one| one["ruleId"] == "key/RSA-2048 private key")
-            .unwrap()["fingerprints"]
-            .clone()
+            .unwrap();
+        (
+            result["fingerprints"].clone(),
+            result["partialFingerprints"].clone(),
+        )
     };
     let first = scan_at("first.pem");
-    assert!(first.is_object());
+    let full = first.0["spkiSha256"].as_str().unwrap();
+    assert_eq!(full.len(), 64);
+    assert_eq!(
+        first.1["primaryLocationLineHash"],
+        format!("{}:1", &full[..16])
+    );
     assert_eq!(first, scan_at("moved.pem"));
+
+    let compressed = scan("only-a-key.pem.gz", &gzip(&bytes), Limits::default());
+    assert!(compressed["artifact_sha256"].is_null());
+    assert!(compressed["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| one["kind"] == "key"));
 }
 
 #[test]

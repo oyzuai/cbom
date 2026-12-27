@@ -232,9 +232,6 @@ impl Images {
     pub(crate) fn file(&mut self, path: &str, bytes: &[u8]) {
         let name = path.rsplit('/').next().unwrap_or(path);
         let blob = is_blob(path);
-        if blob {
-            self.whole.insert(path.to_owned(), contents::sha256(bytes));
-        }
         if !blob && !matches!(name, "index.json" | "manifest.json") {
             return;
         }
@@ -255,8 +252,15 @@ impl Images {
             }
             return;
         }
+        if blob {
+            self.whole.insert(path.to_owned(), contents::sha256(bytes));
+        }
         self.kept += bytes.len();
         self.documents.insert(path.to_owned(), bytes.to_vec());
+    }
+
+    pub(crate) fn has_layer_or_document(&self, path: &str) -> bool {
+        self.layers.contains_key(path) || self.whole.contains_key(path)
     }
 
     /// A tar with nothing in it.

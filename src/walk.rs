@@ -498,7 +498,14 @@ impl Walk<'_, '_> {
         }
         let read = self.open(path, &head, &mut hashed, depth);
         // What stands behind the end of an archive belongs to its digest too.
-        let digest = if read.is_ok() { hashed.finish() } else { None };
+        let is_container = compress::kind(&head).is_none()
+            || self.contents.digests(path).is_some()
+            || self.images.has_layer_or_document(path);
+        let digest = if read.is_ok() && is_container {
+            hashed.finish()
+        } else {
+            None
+        };
         self.contents.read(path, digest, before);
         read
     }

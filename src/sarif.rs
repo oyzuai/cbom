@@ -83,10 +83,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                     None
                 };
                 let print = match public {
-                    Some(public) => unique_print(
-                        format!("{}:{public}", finding["type"].as_str().unwrap_or_default()),
-                        &mut prints,
-                    ),
+                    Some(public) => {
+                        unique_print(public.get(..16).unwrap_or(public).to_owned(), &mut prints)
+                    }
                     None => fingerprint(&id, place, &mut prints),
                 };
                 let mut result = json!({"ruleId": id, "level": "note",

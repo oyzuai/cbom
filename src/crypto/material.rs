@@ -1445,10 +1445,7 @@ fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
         return None;
     }
     lines.next()?.strip_prefix(b"Comment: ")?;
-    let count: usize = std::str::from_utf8(lines.next()?.strip_prefix(b"Public-Lines: ")?)
-        .ok()?
-        .parse()
-        .ok()?;
+    let count = line_count(lines.next()?.strip_prefix(b"Public-Lines: ")?)?;
     if count == 0 || count > MAX_BLOCK / 64 {
         return None;
     }
@@ -1465,8 +1462,13 @@ fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
         text.extend_from_slice(line);
     }
     let (algorithm, public) = ssh_public(&base64(&text)?, Some(kind))?;
-    // Skip to the private section without decoding any of it.
-    lines.find(|line| line.starts_with(b"Private-Lines: "))?;
+    // Confirm the envelope without decoding the private section.
+    let count = line_count(lines.find_map(|line| line.strip_prefix(b"Private-Lines: "))?)?;
+    lines.nth(count.checked_sub(1)?)?;
+    lines.next()?.strip_prefix(b"Private-MAC: ")?;
+    if lines.next().is_some() {
+        return None;
+    }
     ssh_private(
         into,
         file,
@@ -1476,6 +1478,10 @@ fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
         Position::default(),
     );
     Some(())
+}
+
+fn line_count(text: &[u8]) -> Option<usize> {
+    std::str::from_utf8(text).ok()?.parse().ok()
 }
 
 /// A line of authorized_keys or a .pub file.

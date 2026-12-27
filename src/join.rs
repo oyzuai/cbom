@@ -220,7 +220,8 @@ struct Unexplained {
 
 impl Unexplained {
     fn add(&mut self, finding: &Value) {
-        let is_new = self.names.insert(name_of(finding));
+        let Some(name) = name_of(finding) else { return };
+        let is_new = self.names.insert(name);
         if is_new && finding["kind"] == "algorithm" {
             let keys = ["kind", "name", "family", "parameter", "mode"];
             let keys = keys.map(|key| (key.to_owned(), finding[key].clone()));
@@ -229,7 +230,7 @@ impl Unexplained {
     }
 
     fn could_be(&self, finding: &Value, work: &Work) -> bool {
-        if self.names.contains(&name_of(finding)) {
+        if name_of(finding).is_some_and(|name| self.names.contains(&name)) {
             return true;
         }
         if finding["kind"] != "algorithm" {
@@ -240,9 +241,18 @@ impl Unexplained {
     }
 }
 
-fn name_of(finding: &Value) -> (String, String) {
+fn name_of(finding: &Value) -> Option<(String, String)> {
     let text = |key: &str| finding[key].as_str().unwrap_or_default().to_owned();
-    (text("kind"), text("name"))
+    let name = match finding["kind"].as_str() {
+        Some("key") => format!(
+            "{}:{}",
+            text("type"),
+            finding["public_fingerprint"].as_str()?
+        ),
+        Some("certificate") => finding["fingerprint"].as_str()?.to_owned(),
+        _ => text("name"),
+    };
+    Some((text("kind"), name))
 }
 
 fn findings(answer: &Value) -> &[Value] {
