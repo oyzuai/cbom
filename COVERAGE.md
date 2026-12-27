@@ -342,8 +342,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
 - That the check of certificates is off is told in C and C++ for libcurl, and in Rust
-  for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others there. It isn't
-  told in the files of Apache, npm and Git (#46), nor in Java source if the code of
+  for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others.
+  It isn't told in the files of Apache, npm and Git (#46), nor in Java source if the code of
   the check is in a variable or in another method (#111).
 - nginx doesn't check the certificate of a server behind it unless it is told to.
   That is only listed where `proxy_ssl_verify off` is written (#46).

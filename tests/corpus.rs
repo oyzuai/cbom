@@ -1665,11 +1665,11 @@ the lists under the table say what is known to go wrong.
          \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).\n\
          - That the check of certificates is off is told in C and C++ for libcurl, and in Rust\n\
-         \x20 for `reqwest` and `ureq`, and not yet for OpenSSL, rustls and others there. It isn't\n\
-         \x20 told in the files of Apache, npm and Git (#46), nor in Java source if the code of\n\
+         \x20 for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others.\n\
+         \x20 It isn't told in the files of Apache, npm and Git (#46), nor in Java source if the code of\n\
          \x20 the check is in a variable or in another method (#111).\n\
          - nginx doesn't check the certificate of a server behind it unless it is told to.\n\
-         \x20 That is only listed where `proxy_ssl_verify off` is written.\n\
+         \x20 That is only listed where `proxy_ssl_verify off` is written (#46).\n\
          - In C and C++ source, a call can be taken for a declaration if the braces of its\n\
          \x20 function come from another file or a macro (#83).\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
