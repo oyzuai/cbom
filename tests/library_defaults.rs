@@ -39,7 +39,7 @@ fn go_defaults_name_the_release_and_its_evidence() {
 }
 
 #[test]
-fn go_versions_without_a_verified_row_get_no_default() {
+fn go_versions_inherit_only_an_older_release_of_the_same_line() {
     let program = go_program();
     let marker = b"\xff Go buildinf:";
     let info = program
@@ -54,10 +54,60 @@ fn go_versions_without_a_verified_row_get_no_default() {
         let answer = scan(&bytes, "go-tls");
         let finding = tls(&answer);
         let offered = &finding["key_exchange_defaults"][0];
-        assert_eq!(offered["status"], "default isn't known", "{answer}");
-        assert!(offered["groups"].is_null(), "{offered}");
-        assert!(finding["groups"].is_null(), "{finding}");
+        if version == b"go1.27.6" {
+            assert_eq!(offered["checked-release"], "1.27.5", "{answer}");
+            assert_eq!(offered["groups"].as_array().unwrap().len(), 7);
+            assert!(offered["status"]
+                .as_str()
+                .unwrap()
+                .contains("wasn't checked"));
+        } else {
+            assert_eq!(offered["status"], "default isn't known", "{answer}");
+            assert!(offered["groups"].is_null(), "{offered}");
+            assert!(finding["groups"].is_null(), "{finding}");
+        }
     }
+}
+
+#[test]
+fn go_build_information_survives_an_absent_elf_section_table() {
+    let mut bytes = go_program();
+    assert_eq!(&bytes[..5], b"\x7fELF\x02");
+    bytes[40..48].fill(0); // e_shoff
+    bytes[60..64].fill(0); // e_shnum and e_shstrndx
+    let answer = scan(&bytes, "go-tls");
+    let offered = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(offered["version"], "1.27.5", "{answer}");
+    assert_eq!(offered["groups"].as_array().unwrap().len(), 7);
+}
+
+#[test]
+fn each_bundled_java_runtime_has_its_own_offer() {
+    let folder = std::env::temp_dir().join(format!("cbom-jdk-offers-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("jdk-a")).unwrap();
+    std::fs::create_dir_all(folder.join("jdk-b")).unwrap();
+    std::fs::write(
+        folder.join("Client.class"),
+        include_bytes!("made/Client.class"),
+    )
+    .unwrap();
+    std::fs::write(folder.join("jdk-a/release"), b"JAVA_VERSION=\"11.0.34\"\n").unwrap();
+    std::fs::write(folder.join("jdk-b/release"), b"JAVA_VERSION=\"25.0.5\"\n").unwrap();
+    let mut detector = Cryptography::new([]);
+    let answer = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+    std::fs::remove_dir_all(folder).unwrap();
+    let offers = tls(&answer)["key_exchange_defaults"].as_array().unwrap();
+    assert_eq!(offers.len(), 2, "{answer}");
+    assert_eq!(offers[0]["checked-release"], "11.0.33.1", "{answer}");
+    assert_eq!(offers[0]["x25519mlkem768"], false);
+    assert_eq!(offers[1]["x25519mlkem768"], true);
+    for (offer, runtime) in offers.iter().zip(["jdk-a", "jdk-b"]) {
+        let path = offer["location"].as_str().unwrap();
+        assert!(path.ends_with(&format!("{runtime}/release")), "{offer}");
+    }
+    assert!(answer
+        .to_string()
+        .contains("which of the bundled Java runtimes"));
 }
 
 #[test]
