@@ -48,7 +48,8 @@ in newly added files absent from `main`, with a fixed sentence per kind.
 When provenance is uncertain, the status points the maintainer to the private
 review without giving finding details. If delivery fails, the status says the
 details could not be delivered. It is pending unless a high or critical finding
-made it fail. Findings outside the supplied diff are dropped and counted. A
+made it fail. Findings outside the supplied diff are dropped. The job's log
+says how many, and how many parts of the change were left out. A
 changed head or base needs its own review. If a prior reservation holder has stopped
 and left no AI review status, the status says `Not reviewed: an earlier try
 did not finish` and stays pending. A run that cannot start admission also

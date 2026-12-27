@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
 
 /// `25.0.5`, by its numbers. Java 8 calls itself 1.8.0.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Version(Vec<u32>);
 
 impl Version {
@@ -45,6 +45,9 @@ impl std::fmt::Display for Version {
 /// Each Java that is there, and where.
 pub(in crate::crypto) type Runtimes = BTreeMap<Version, String>;
 
+/// There are few in any artifact, and each is looked at again in the end.
+pub(in crate::crypto) const MOST: usize = 100;
+
 static OFFERS: LazyLock<Offers<Version>> = LazyLock::new(|| {
     static KNOWLEDGE: LazyLock<Value> =
         LazyLock::new(|| parsed(include_str!("../../../knowledge/java.json")));
@@ -58,8 +61,6 @@ static CHECKED: LazyLock<Vec<Version>> = LazyLock::new(|| {
 
 /// Whether this is what a Java says about itself, in the file `release`.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
-    /// There are few in any artifact, and each is looked at again in the end.
-    const MOST: usize = 100;
     if file.name() != "release" {
         return false;
     }
