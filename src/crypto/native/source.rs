@@ -15,10 +15,10 @@ use super::{
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
 };
-use crate::shortened;
+use crate::{shortened, Budget};
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -294,7 +294,8 @@ fn tokens<'a>(
                 }
                 let word = &source[at..at + end];
                 at += end;
-                if word.ends_with('R') && word.len() < 4 && bytes.get(at) == Some(&b'"') {
+                let is_raw = matches!(word, "R" | "LR" | "uR" | "UR" | "u8R");
+                if is_raw && bytes.get(at) == Some(&b'"') {
                     // R"mark(text)mark"
                     if is_c {
                         reasons.insert(RAW);
@@ -413,6 +414,7 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         nettle: source.contains("<nettle/"),
         reasons,
         ends: None,
+        comparisons: None,
         chooses: false,
         is_unclear: false,
         in_names: false,
@@ -523,6 +525,8 @@ struct Reader<'a, 'b> {
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
+    /// What this file does with the check of Boost, once that matters.
+    comparisons: Option<Comparisons<'a>>,
     chooses: bool,
     /// Whether a function that is known was taken for a declaration.
     is_unclear: bool,
@@ -1231,13 +1235,25 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
-    /// The word before the `::` that is before a word, if there is one.
+    /// The word before the `::` that is before a word, if there is one: `stream` in
+    /// `stream<tcp::socket>::server`.
     fn scope(&self, at: usize) -> &str {
-        let before = at.checked_sub(3).map(|at| &self.all[at].kind);
-        match before {
-            Some(Word(word)) if self.is_inside(at) => word,
-            _ => "",
+        /// More than any real one has between `<` and `>`.
+        const LONGEST: usize = 64;
+        if !self.is_inside(at) {
+            return "";
         }
+        let mut depth = 0_usize;
+        for token in self.all[..at - 2].iter().rev().take(LONGEST) {
+            match token.kind {
+                Sign(b'>') => depth += 1,
+                Sign(b'<') if depth > 0 => depth -= 1,
+                Word(word) if depth == 0 => return word,
+                _ if depth == 0 => return "",
+                _ => {}
+            }
+        }
+        ""
     }
 
     /// Whether a word is behind `::`.
@@ -1298,10 +1314,15 @@ impl<'a> Reader<'a, '_> {
         let (client, server) = match self.ends {
             Some(ends) => ends,
             None => {
+                self.file.budget.spend(self.all.len())?;
+                let streams = streams(self.all);
                 let has = |is: fn(&str, &str) -> bool| {
                     let mut all = self.all.iter().enumerate();
                     all.any(|(at, token)| match token.kind {
-                        Word(word) => is(word, self.scope(at)),
+                        Word(word) => match self.scope(at) {
+                            scope if streams.contains(scope) => is(word, "stream"),
+                            scope => is(word, scope),
+                        },
                         _ => false,
                     })
                 };
@@ -1321,74 +1342,21 @@ impl<'a> Reader<'a, '_> {
 
     /// Whether an argument is the function of Boost that compares the name of the server,
     /// and nothing around it: `[v = host_name_verification(h)](…) { return true; }` isn't.
-    fn compares_name(&self, open: usize, wanted: usize) -> Option<bool> {
+    fn compares_name(&mut self, open: usize, wanted: usize) -> Option<bool> {
         let given = self.written(open, wanted)?;
-        let [Token {
-            kind: Word(name), ..
-        }] = given
-        else {
-            return self.is_comparison(given);
-        };
-        // A variable is one only if this file does nothing else with it.
-        let (mut is_declared, mut is_given) = (false, false);
-        for (at, token) in self.all.iter().enumerate() {
-            self.file.budget.spend(1)?;
-            if token.kind != Word(name) || std::ptr::eq(token, &raw const given[0]) {
-                continue;
-            }
-            let before = at.checked_sub(1).map(|at| &self.all[at].kind);
-            let is_fine = match self.all.get(at + 1).map(|next| &next.kind) {
-                Some(Sign(b'=')) => {
-                    let rest = &self.all[at + 2..];
-                    let mut end = 0;
-                    while rest.get(end).is_some_and(|token| token.kind != Sign(b';')) {
-                        self.file.budget.spend(1)?;
-                        end += 1;
-                    }
-                    is_given = true;
-                    self.is_comparison(&rest[..end])?
-                }
-                Some(Sign(b';')) => before != Some(&Sign(b'=')),
-                Some(Sign(b')' | b',')) => {
-                    before == Some(&Sign(b'('))
-                        && at >= 2
-                        && self.all[at - 2].kind == Word("set_verify_callback")
-                }
-                _ => false,
-            };
-            if !is_fine {
-                return Some(false);
-            }
-            is_declared |= match before {
-                Some(Word(word)) => !STATEMENTS.contains(word),
-                before => before == Some(&Sign(b'>')),
-            };
+        if self.comparisons.is_none() {
+            self.comparisons = Some(comparisons(self.all, self.file.budget)?);
         }
-        Some(is_declared && is_given)
-    }
-
-    /// Whether this is one call of `host_name_verification` or its older name, up to its end.
-    fn is_comparison(&self, mut tokens: &[Token]) -> Option<bool> {
-        while is_around(tokens) {
-            self.file.budget.spend(1)?;
-            tokens = &tokens[3..];
-        }
-        self.file.budget.spend(tokens.len())?;
-        let is_named = matches!(
-            tokens,
-            [
-                Token {
-                    kind: Word("host_name_verification" | "rfc2818_verification"),
-                    ..
-                },
-                Token {
-                    kind: Sign(b'('),
-                    ..
-                },
-                ..
-            ]
-        );
-        Some(is_named && behind(tokens, 1) == tokens.len())
+        let known = self.comparisons.as_ref()?;
+        Some(match given {
+            [Token {
+                kind: Word(name), ..
+            }] => known.variables.contains(name),
+            _ => {
+                !known.is_own
+                    && comparison(given, &known.defined, self.file.budget)? == Some(given.len())
+            }
+        })
     }
 
     /// Of what is written one behind another, the first says how it begins.
@@ -1531,6 +1499,194 @@ fn is_around(tokens: &[Token]) -> bool {
     is_sign(1) && is_sign(2) && matches!(tokens[0].kind, Word(_))
 }
 
+/// The setter of Boost that takes a function which decides on certificates.
+const SETS: &str = "set_verify_callback";
+
+/// What a file does with the function of Boost that compares the name of the server.
+struct Comparisons<'a> {
+    /// Whether it has a function of its own with that name.
+    is_own: bool,
+    /// The names that are macros, which can stand for anything.
+    defined: HashSet<&'a str>,
+    /// The variables that are given this function and that nothing else happens to.
+    variables: HashSet<&'a str>,
+}
+
+fn is_comparison(word: &str) -> bool {
+    matches!(word, "host_name_verification" | "rfc2818_verification")
+}
+
+/// Behind the call of that function which these begin with, if they do.
+fn comparison(tokens: &[Token], defined: &HashSet<&str>, budget: &Budget) -> Option<Option<usize>> {
+    let mut at = 0;
+    let mut scope = "ssl";
+    while is_around(&tokens[at..]) {
+        budget.spend(1)?;
+        if let Word(word) = tokens[at].kind {
+            if defined.contains(word) {
+                return Some(None);
+            }
+            scope = word;
+        }
+        at += 3;
+    }
+    let is_open = tokens.get(at + 1).map(|next| &next.kind) == Some(&Sign(b'('));
+    let is_named =
+        matches!(tokens.get(at), Some(Token { kind: Word(word), .. }) if is_comparison(word));
+    if scope != "ssl" || !is_open || !is_named {
+        return Some(None);
+    }
+    let end = behind(tokens, at + 1);
+    budget.spend(end)?;
+    Some(Some(end))
+}
+
+/// All in a few passes, however many callbacks a file sets. What isn't sure isn't one.
+fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<'a>> {
+    let kind = |at: usize| all.get(at).map(|token| &token.kind);
+    let before = |at: usize| at.checked_sub(1).and_then(kind);
+    // Whether it is the `>` of `->`.
+    let is_arrow = |at: usize| kind(at) == Some(&Sign(b'>')) && before(at) == Some(&Sign(b'-'));
+    let is_set = |at: usize| {
+        at >= 2
+            && kind(at - 2) == Some(&Word(SETS))
+            && kind(at - 1) == Some(&Sign(b'('))
+            && matches!(kind(at + 1), Some(Sign(b')' | b',')))
+    };
+    budget.spend(3 * all.len())?;
+    let mut defined = HashSet::new();
+    for (at, token) in all.iter().enumerate() {
+        if let (Directive("define"), Some(Word(name))) = (&token.kind, kind(at + 1)) {
+            defined.insert(*name);
+        }
+    }
+    // Whether a word can be the type in front of a name.
+    let is_type = |word: &str| {
+        let is_sign = matches!(
+            word,
+            "and_eq" | "bitand" | "bitor" | "compl" | "not_eq" | "or_eq" | "xor" | "xor_eq"
+        );
+        !is_sign && !STATEMENTS.contains(&word) && !defined.contains(word)
+    };
+    let mut is_own = false;
+    let mut is_hidden = false;
+    // Where the names with `::` between them start that this word is the last of.
+    let mut start = 0;
+    // Whether each is declared here, and whether it is given the function.
+    let mut variables: HashMap<&str, (bool, bool)> = HashMap::new();
+    for (at, token) in all.iter().enumerate() {
+        let Word(word) = token.kind else {
+            // `c##b` and `c\u00e9` are names that aren't seen.
+            is_hidden |= match token.kind {
+                Sign(b'#') => kind(at + 1) == Some(&Sign(b'#')),
+                Sign(b'\\') => {
+                    matches!(kind(at + 1), Some(Word(word)) if word.starts_with(['u', 'U']))
+                }
+                _ => false,
+            };
+            continue;
+        };
+        if at < 3 || !is_around(&all[at - 3..]) {
+            start = at;
+        }
+        if is_comparison(word) {
+            is_own |= match (before(start), kind(at + 1)) {
+                (_, Some(Sign(b'='))) => true,
+                // `auto (name)(int)` is a function too.
+                (Some(Sign(b'(')), Some(Sign(b')'))) => true,
+                (Some(Word("using")), _) => false,
+                (Some(Word(word)), _) => !STATEMENTS.contains(word) && !STORAGE.contains(word),
+                (before, _) => {
+                    matches!(before, Some(Directive(_) | Sign(b'>' | b'*' | b'&')))
+                }
+            };
+        } else if word == SETS {
+            // One of its own can change what it is given.
+            is_hidden |= before(at) != Some(&Sign(b'.')) && !(at > 0 && is_arrow(at - 1));
+        } else if is_set(at) {
+            variables.entry(word).or_default();
+        }
+    }
+    if is_own || is_hidden {
+        variables.clear();
+    }
+    let mut is_directive = false;
+    for (at, token) in all.iter().enumerate() {
+        let word = match token.kind {
+            Directive(_) | End => {
+                is_directive = token.kind != End;
+                continue;
+            }
+            Word(word) => word,
+            _ => continue,
+        };
+        let Some((is_declared, is_given)) = variables.get_mut(word) else {
+            continue;
+        };
+        if is_set(at) && !is_directive {
+            continue;
+        }
+        let is_template = before(at) == Some(&Sign(b'>')) && !is_arrow(at - 1);
+        let is_declaration = is_template || matches!(before(at), Some(Word(word)) if is_type(word));
+        *is_declared |= is_declaration;
+        let is_fine = match kind(at + 1) {
+            // Not `F &other = cb = …;`, by which it can be changed.
+            Some(Sign(b'=')) => {
+                let is_start = matches!(
+                    before(at),
+                    Some(Sign(b';' | b'{' | b'}' | b')') | Word("else" | "do")) | None
+                );
+                let end = comparison(&all[at + 2..], &defined, budget)?;
+                *is_given = true;
+                (is_start || is_declaration)
+                    && end.is_some_and(|end| kind(at + 2 + end) == Some(&Sign(b';')))
+            }
+            // Not `p = &cb;`, nor `p = AND cb;`.
+            Some(Sign(b';')) => is_template,
+            _ => false,
+        };
+        if is_directive || !is_fine {
+            variables.remove(word);
+        }
+    }
+    variables.retain(|_, (is_declared, is_given)| *is_declared && *is_given);
+    Some(Comparisons {
+        is_own,
+        variables: variables.into_keys().collect(),
+        defined,
+    })
+}
+
+/// The names that a file gives to a stream of Boost: `using tls = ssl::stream<socket>;`.
+fn streams<'a>(all: &[Token<'a>]) -> HashSet<&'a str> {
+    /// Longer than any that is written by hand.
+    const LONGEST: usize = 64;
+    let mut names = HashSet::new();
+    for (at, token) in all.iter().enumerate() {
+        let is_using = token.kind == Word("using");
+        if !is_using && token.kind != Word("typedef") {
+            continue;
+        }
+        let whole = all[at + 1..].iter().take(LONGEST);
+        let whole: Vec<_> = whole.map(|token| &token.kind).collect();
+        let Some(end) = whole.iter().position(|kind| **kind == Sign(b';')) else {
+            continue;
+        };
+        let whole = &whole[..end];
+        let open = whole.iter().position(|kind| **kind == Sign(b'<'));
+        let of = open.and_then(|open| whole.get(open.checked_sub(1)?));
+        let name = match whole {
+            [Word(name), Sign(b'='), ..] if is_using => name,
+            [.., Word(name)] if !is_using => name,
+            _ => continue,
+        };
+        if matches!(of, Some(Word("stream" | "ssl_stream"))) {
+            names.insert(*name);
+        }
+    }
+    names
+}
+
 enum Value<'a> {
     Text(&'a str),
     Number(i64),
@@ -1547,7 +1703,7 @@ fn unchecked(word: &str) -> Option<(usize, Checks)> {
         | "wolfSSL_CTX_set_verify"
         | "wolfSSL_set_verify"
         | "mbedtls_ssl_conf_authmode" => (1, Checks::Off),
-        "set_verify_callback" => (0, Checks::Off),
+        SETS => (0, Checks::Off),
         word if takes_function(word) => (1, Checks::Off),
         // Boost and Asio, Qt, cpr, cpp-httplib.
         "set_verify_mode"
@@ -1572,7 +1728,7 @@ fn takes_function(word: &str) -> bool {
     )
 }
 
-fn is_client(word: &str, _: &str) -> bool {
+fn is_client(word: &str, scope: &str) -> bool {
     const ENDS: &[&str] = &["_client_method", "_client", "SSL_connect", "_IS_CLIENT"];
     const WORDS: &[&str] = &[
         "BIO_new_ssl_connect",
@@ -1581,7 +1737,17 @@ fn is_client(word: &str, _: &str) -> bool {
         "connectToHostEncrypted",
         "startClientEncryption",
     ];
-    ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
+    ENDS.iter().any(|end| word.ends_with(end))
+        || WORDS.contains(&word)
+        || word == "client" && is_side(scope)
+}
+
+/// Whether `client` and `server` in it are those of Boost.
+fn is_side(scope: &str) -> bool {
+    matches!(
+        scope,
+        "stream" | "ssl_stream" | "stream_base" | "handshake_type"
+    )
 }
 
 /// Only by the words of the libraries: `upstream_server` can be whom a client talks to.
@@ -1597,7 +1763,7 @@ fn is_server(word: &str, scope: &str) -> bool {
     ENDS.iter().any(|end| word.ends_with(end))
         || WORDS.contains(&word)
         || word.ends_with("_server_method") && (word.contains("TLS") || word.contains("SSL"))
-        || word == "server" && (scope.starts_with("stream") || scope == "handshake_type")
+        || word == "server" && is_side(scope)
         || !scope.is_empty()
             && word.ends_with("_server")
             && (word.starts_with("tls") || word.starts_with("ssl"))

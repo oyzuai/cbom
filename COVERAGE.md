@@ -347,7 +347,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that
-  isn't told.
+  isn't told. Nor is it if a file gives a variable or member the function of Boost that
+  compares names, and another file gives it something else.
 - That the check is off isn't told in Java source if the code of the check is in a
   variable or in another method (#111).
 - nginx and Apache don't check the certificate of a server behind them unless they are

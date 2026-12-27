@@ -8386,3 +8386,37 @@ fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
     let said = "Dart program behind it that could not be read";
     assert!(unread(&answer).contains(said), "{answer}");
 }
+
+/// Only five words make the text behind them a raw one, which ends elsewhere.
+#[test]
+fn a_word_that_ends_like_a_raw_text_hides_nothing() {
+    for (word, is_raw) in [
+        ("R", true),
+        ("LR", true),
+        ("uR", true),
+        ("UR", true),
+        ("u8R", true),
+        ("XR", false),
+        ("AR", false),
+        ("_R", false),
+        ("u9R", false),
+    ] {
+        let source = format!(
+            "#define XR\nconst char *s = {word}\"(\"; void f() {{ g(EVP_md5()); }} const char *t = \")\";"
+        );
+        let answer = scan("a.cpp", source.as_bytes(), Limits::default());
+        let found = answer.to_string().contains("MD5");
+        assert_eq!(found, !is_raw, "{source}: {answer}");
+    }
+}
+
+#[test]
+fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
+    let start = "void f() { ctx.set_verify_callback(cb); } int z = ";
+    for (count, padding) in [(42_000, 0), (84_000, limit::size(50_000_000))] {
+        let names = "host_name_verification::".repeat(count);
+        let source = format!("{start}{names}x; /*{}*/", " ".repeat(padding));
+        let said = is_cheap_as("a.cpp", source.as_bytes(), false);
+        assert!(!said.contains("too much work"), "{count}: {said}");
+    }
+}
