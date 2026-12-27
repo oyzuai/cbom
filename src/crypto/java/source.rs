@@ -775,13 +775,30 @@ impl<'a> Follower<'a> {
         }
         let mut found = self.find(program, (file, class), name);
         // Other names can stand for each other, also in a circle.
-        for _ in 0..MAX_CONSTANTS {
-            let alias = found.and_then(|path| self.all.aliases.get(&path));
-            let Some((at, kind)) = alias else { break };
+        let mut seen = HashSet::new();
+        while let Some(path) = found.filter(|path| seen.insert(*path)) {
+            let Some((at, kind)) = self.all.aliases.get(&path) else {
+                break;
+            };
             found = self.find(program, *at, *kind);
         }
         self.types.borrow_mut().insert(key, found);
         found
+    }
+
+    /// The path of a type once all other names for it are followed, or how it is
+    /// written there if it isn't known where that is from.
+    fn meant(&self, program: &mut Program, mut at: At, mut name: Name) -> Name {
+        let mut seen = HashSet::new();
+        loop {
+            let Some(path) = self.find(program, at, name) else {
+                return name;
+            };
+            match self.all.aliases.get(&path).filter(|_| seen.insert(path)) {
+                Some(next) => (at, name) = *next,
+                None => return path,
+            }
+        }
     }
 
     fn find(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
@@ -1425,11 +1442,32 @@ impl<'a> Follower<'a> {
     /// The class outside of the checkout that a call in Kotlin is on, or that it
     /// makes. What the class has itself is taken before what the checkout declares
     /// for it, and it isn't known what that is.
-    fn hidden(&self, program: &mut Program, file: usize, call: u32) -> Option<Name> {
+    fn hidden(&self, program: &mut Program, (file, call): At, target: &Target) -> Option<Name> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         if !unit.is_kotlin {
             return None;
+        }
+        // An import by its name comes before what a file or package declares.
+        let is_imported = |import: &parse::Import| {
+            let last = || program.name(import.path).rsplit('.').next();
+            let is = match import.alias {
+                Some(alias) => alias == about.name,
+                None => last() == Some(program.name(about.name)),
+            };
+            is && !import.is_all
+        };
+        self.budget.spend(4 * unit.imports.len())?;
+        if about.made.is_none() && about.on.is_none() && unit.imports.iter().any(is_imported) {
+            let is_file = |at: &At| {
+                let about = self.all.method(*at);
+                self.unit(at.0).classes[about.class as usize].is_file
+            };
+            let found = matches!(target, Target::Methods(all) if all.iter().any(is_file));
+            let outside = found.then(|| self.outside_by_import(program, file, about.name));
+            if let Some(outside) = outside.flatten() {
+                return Some(outside);
+            }
         }
         let path = if let Some(made) = about.made {
             let class = unit.methods[about.method as usize].class;
@@ -1672,16 +1710,18 @@ impl<'a> Follower<'a> {
     fn outside(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
         let mut around = self.all.around(at);
         let above = around.find_map(|class| self.factory(program, class.path, name));
-        above.or_else(|| {
-            let classes = self.imported(program, at.0, name).into_iter();
-            let mut outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
-            outside.find_map(|(class, own)| {
-                let is_known = |program: &Program| {
-                    libraries::by_call(program.name(class), program.name(own)).is_some()
-                };
-                self.factory(program, class, own)
-                    .or_else(|| is_known(program).then_some(class))
-            })
+        above.or_else(|| self.outside_by_import(program, at.0, name))
+    }
+
+    fn outside_by_import(&self, program: &mut Program, file: usize, name: Name) -> Option<Name> {
+        let classes = self.imported(program, file, name).into_iter();
+        let mut outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
+        outside.find_map(|(class, own)| {
+            let is_known = |program: &Program| {
+                libraries::by_call(program.name(class), program.name(own)).is_some()
+            };
+            self.factory(program, class, own)
+                .or_else(|| is_known(program).then_some(class))
         })
     }
 
@@ -2245,6 +2285,17 @@ impl<'a> Follower<'a> {
             let spot = spot(*method, Some(*line), None);
             self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
         }
+        for (method, line, name, is_certain) in &unit.unnamed {
+            let program = &mut into.java.program;
+            let at = (file, unit.methods[*method as usize].class);
+            let kind = self.meant(program, at, *name);
+            let kind = program.name(kind);
+            let simple = kind.rsplit(['/', '$', '.']).next().unwrap_or(kind);
+            if let Some(asked) = checks::asked_of(simple) {
+                let spot = spot(*method, Some(*line), None);
+                self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
+            }
+        }
         for field in &unit.fields {
             self.accessors(into, file, field);
             let Some(value) = field.value else { continue };
@@ -2736,7 +2787,7 @@ impl<'a> Follower<'a> {
     ) {
         let target = self.target(&mut into.java.program, &self.known[file], file, call);
         if matches!(target, Target::Methods(_)) {
-            if let Some(owner) = self.hidden(&mut into.java.program, file, call) {
+            if let Some(owner) = self.hidden(&mut into.java.program, (file, call), &target) {
                 self.reaches(into, (file, call), Target::Outside(owner), libraries);
             }
         }

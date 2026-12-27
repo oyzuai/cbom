@@ -336,8 +336,35 @@ impl<'a> Parser<'a, '_> {
         let Some((asked, is_only)) = asked else {
             return Ok(());
         };
+        let body = self.answer(asked, from)?;
+        self.tells(asked, from, body, is_only);
+        Ok(())
+    }
+
+    /// The same for `Name { a, b -> true }`, if the name is one that another file
+    /// can say to be a type that is asked. All that take two are read alike.
+    pub(super) fn may_let_through(&mut self, open: usize, from: usize) -> Result<()> {
+        let before = open.checked_sub(1).map(|at| self.tokens[at]);
+        let Some(What::Name(name)) = before.map(|token| token.what) else {
+            return Ok(());
+        };
+        let asked = Asked::Verifier;
+        let body = self.answer(asked, from)?;
+        let verdict = body.map_or(Some(false), |body| asked.verdict(&body));
+        if let Some(is_certain) = verdict {
+            let line = self.tokens[from].line;
+            let name = self.number_of(name);
+            self.unit
+                .unnamed
+                .push((self.method, line, name, is_certain));
+        }
+        Ok(())
+    }
+
+    /// What the function answers that ends here.
+    fn answer(&mut self, asked: Asked, from: usize) -> Result<Option<Body>> {
         let to = self.at - 1;
-        let body = match self.as_java(from, to)? {
+        Ok(match self.as_java(from, to)? {
             None => None,
             Some(mut written) => {
                 // Whether the last one is a value isn't told for these.
@@ -352,8 +379,6 @@ impl<'a> Parser<'a, '_> {
                     }
                 }
             }
-        };
-        self.tells(asked, from, body, is_only);
-        Ok(())
+        })
     }
 }

@@ -2578,7 +2578,8 @@ impl<'a> Parser<'a, '_> {
     /// `{ a, (b, c) -> … }`. With a value, that is what it is called with, either
     /// as `this` or as `it`. Gives back what the block does.
     fn lambda(&mut self, on: Option<(Id, bool)>) -> Result<Id> {
-        let asked = self.is_asked(self.at)?;
+        let open = self.at;
+        let asked = self.is_asked(open)?;
         self.given.push(Vec::new());
         let receivers = self.receivers.len();
         if let Some((value, true)) = on {
@@ -2611,6 +2612,7 @@ impl<'a> Parser<'a, '_> {
             if !has_names {
                 names.push(("it", Some(inferred)));
             }
+            let is_unnamed = asked.is_none() && names.len() == 2;
             for (name, kind) in names {
                 let value = match (given, kind) {
                     (Some(given), Some(_)) => given,
@@ -2621,6 +2623,9 @@ impl<'a> Parser<'a, '_> {
             let from = parser.at;
             let last = parser.enclosed(Self::statements)?;
             parser.lets_through(asked, from)?;
+            if is_unnamed {
+                parser.may_let_through(open, from)?;
+            }
             Ok(last)
         });
         self.receivers.truncate(receivers);

@@ -2222,6 +2222,97 @@ fn extensions_hide_no_call_in_kotlin() {
     }
 }
 
+#[test]
+fn an_import_by_its_name_goes_first_in_kotlin() {
+    let own = "fun getInstance(n: String) = n\nfun md(n: String) = n\n";
+    for (import, code, found) in [
+        (
+            "java.security.MessageDigest.getInstance",
+            "fun f() = getInstance(\"MD5\")",
+            &["MD5"][..],
+        ),
+        (
+            "java.security.MessageDigest.getInstance as md",
+            "fun f() = md(\"MD5\")",
+            &["MD5"],
+        ),
+        // What a class has itself goes before it, and what the package has before
+        // all that something else has.
+        (
+            "java.security.MessageDigest.getInstance",
+            "class A { fun getInstance(n: String) = n\nfun f() = getInstance(\"MD5\") }",
+            &[],
+        ),
+        (
+            "java.security.MessageDigest.*",
+            "fun f() = getInstance(\"MD5\")",
+            &[],
+        ),
+    ] {
+        let text = format!("package a\nimport {import}\n{code}\n");
+        let answer = kotlin_source(&format!("{text}{own}"));
+        assert_eq!(used(&answer), found, "{import}\n{code}: {answer}");
+        let answer = two_sources("imports", &text, &format!("package a\n{own}"));
+        assert_eq!(
+            used(&answer),
+            found,
+            "{import}\n{code} in two files: {answer}"
+        );
+    }
+}
+
+#[test]
+fn another_file_can_name_the_type_of_a_function_in_kotlin() {
+    let long: String = (1..40)
+        .map(|at| format!("typealias A{} = A{at}\n", at + 1))
+        .collect();
+    let long =
+        format!("package z\nimport javax.net.ssl.*\ntypealias A1 = HostnameVerifier\n{long}");
+    for (other, code, is_off) in [
+        (
+            "package z\ntypealias Hv = javax.net.ssl.HostnameVerifier",
+            "Hv { _, _ -> true }",
+            true,
+        ),
+        (
+            "package z\nimport javax.net.ssl.*\ntypealias Hv = HostnameVerifier",
+            "Hv { _, _ -> true }",
+            true,
+        ),
+        (
+            "package z\nimport javax.net.ssl.*\ntypealias Hv = HostnameVerifier",
+            "Hv { a, _ -> a == b }",
+            false,
+        ),
+        (
+            "package z\ntypealias Hv = java.util.function.BiPredicate<Int, Int>",
+            "Hv { _, _ -> true }",
+            false,
+        ),
+        (
+            "package z\nfun Hv(a: (Int, Int) -> Boolean) = a",
+            "Hv { _, _ -> true }",
+            false,
+        ),
+        (&long, "A40 { _, _ -> true }", true),
+    ] {
+        let answer = two_sources(
+            "named",
+            &format!("package a\nimport z.*\nfun f(b: String) = {code}\n"),
+            other,
+        );
+        let expected: &[&str] = if is_off { &["TLS"] } else { &[] };
+        assert_eq!(used(&answer), expected, "{other}\n{code}: {answer}");
+        assert_eq!(
+            answer
+                .to_string()
+                .contains("\"certificate_check\":\"hostname-off\""),
+            is_off,
+            "{answer}"
+        );
+    }
+}
+
 /// A line can end with a `\r` alone, and a comment with it.
 #[test]
 fn a_comment_hides_no_code_behind_the_end_of_its_line() {

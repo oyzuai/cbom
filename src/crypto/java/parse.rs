@@ -456,6 +456,9 @@ pub(super) struct Unit {
     /// Where the check of certificates is turned off, or may be: the method, the
     /// line, what says so, and whether it is certain.
     pub unchecked: Vec<(u32, u32, Asked, bool)>,
+    /// The same for `Name { a, b -> true }` in Kotlin, where another file says what
+    /// type the name is.
+    pub unnamed: Vec<(u32, u32, Name, bool)>,
     /// What may be a constant, and the method and line it is in.
     pub constants: Vec<(Id, u32, u32)>,
     /// The same for what follows `case`.
@@ -515,6 +518,7 @@ impl Unit {
             + size_of_val(self.marks.as_slice())
             + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
+            + size_of_val(self.unnamed.as_slice())
             + size_of_val(self.spans.as_slice())
             + (size_of::<Variable>() + 8) * self.variables.len()
             + (size_of::<Method>() + 32) * self.methods.len()

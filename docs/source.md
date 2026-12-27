@@ -217,10 +217,11 @@ its words (`kotlin/checks.rs`). Where a block, a `when` or `?:` decides whether 
 with a connection, it is only said that this may turn the check off.
 
 A class of the platform is asked for what it does also where the checkout declares
-something for it by the same name, since a class's own methods go first. The check of
-certificates knows other names for types (`import … as`, `typealias`) in the same file. If
-another file gives `checkServerTrusted` a name for its type, it is said that it may turn
-the check off. A function without a name behind such a name isn't seen.
+something for it by the same name, since a class's own methods go first. So is one whose
+method the file imports by its name, which goes before what the package has. The check of
+certificates knows other names for types (`import … as`, `typealias`), also from another
+file when a function without a name stands behind one. If another file gives
+`checkServerTrusted` a name for its type, it is said that it may turn the check off.
 
 The well-known libraries are the same as in Java, also under a name that an import gives
 them (`import … as`).
