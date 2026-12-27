@@ -93,6 +93,14 @@ fn repeated_jvm_dispatch_respects_the_scan_budget() {
     assert_eq!(answer, scan("many.zip", &jar, limits));
 }
 
+#[test]
+fn a_named_groovy_method_with_no_known_receiver_is_reported() {
+    let name = "groovy4-unknown.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("an algorithm is chosen"), "{answer}");
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 

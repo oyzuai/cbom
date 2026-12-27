@@ -188,10 +188,68 @@ def clojure(clean):
     return owner, c.build()
 
 
+def groovy_calls(clean):
+    owner = "samples/GroovyCalls"
+    c = Class(owner, 52)
+    bootstrap = c.handle("org/codehaus/groovy/vmplugin/v8/IndyInterface", "bootstrap",
+                         BOOT + STRING + "I)" + SITE)
+    flags = c.constant(3, pack(">I", 0))
+
+    def call(kind, target, args):
+        return c.indy(kind, f"({args}){OBJECT}", bootstrap, c.string(target), flags)
+
+    ctor = "java/lang/StringBuilder" if clean else "java/security/spec/ECGenParameterSpec"
+    code = c.load(c.type(ctor)) + c.load(c.string("secp256r1"))
+    code += call("init", "<init>", CLASS + STRING) + b"\x57"
+    target = CHARSET if clean else "org/apache/commons/codec/digest/DigestUtils"
+    code += c.load(c.type(target)) + c.load(c.string("UTF-8" if clean else "SHA-512"))
+    code += call("invoke", "forName" if clean else "getDigest", CLASS + STRING) + b"\x57"
+    # The return of the dynamic constructor is the receiver of the next call.
+    code += c.load(c.type("java/net/URL"))
+    code += c.load(c.string("http://example.test/" if clean else "https://example.test/"))
+    code += call("init", "<init>", CLASS + STRING)
+    code += call("invoke", "openStream", OBJECT) + b"\x57"
+    code += c.load(c.string("hello"))
+    code += call("invoke", "toUpperCase" if clean else "md5", STRING) + b"\x57"
+    code += b"\x04\xbc\x08"  # new byte[1]
+    code += call("invoke", "toString" if clean else "sha256", "[B") + b"\x57"
+    code += c.load(c.string("hello")) + c.load(c.string("SHA-384"))
+    code += call("invoke", "compareTo" if clean else "digest", STRING + STRING)
+    c.method("make", f"(){OBJECT}", code + b"\xb0")
+    return owner, c.build()
+
+
+def groovy_unknown():
+    owner = "samples/GroovyUnknown"
+    c = Class(owner, 52)
+    bootstrap = c.handle("org/codehaus/groovy/vmplugin/v8/IndyInterface", "bootstrap",
+                         BOOT + STRING + "I)" + SITE)
+    flags = c.constant(3, pack(">I", 0))
+    indy = c.indy("invoke", f"({OBJECT}{STRING}){OBJECT}", bootstrap,
+                  c.string("getDigest"), flags)
+    c.method("make", f"({OBJECT}){OBJECT}", b"\x2a" + c.load(c.string("SHA-512"))
+             + indy + b"\xb0", locals=1)
+    return owner, c.build()
+
+
+def clojure_constructor(clean):
+    owner = "samples/clojure_call$choose_curve"
+    c = Class(owner, 52)
+    target = "java.lang.StringBuilder" if clean else "java.security.spec.NamedParameterSpec"
+    code = c.load(c.string(target))
+    code += c.ref(0xb8, "clojure/lang/RT", "classForName", f"({STRING}){CLASS}")
+    code += b"\x04\xbd" + shorts(c.type("java/lang/Object"))
+    code += b"\x59\x03" + c.load(c.string("secp384r1")) + b"\x53"
+    code += c.ref(0xb8, "clojure/lang/Reflector", "invokeConstructor", f"({CLASS}[{OBJECT}){OBJECT}")
+    c.method("invokeStatic", f"(){OBJECT}", code + b"\xb0")
+    return owner, c.build()
+
+
 def main():
     corpus = Path(__file__).parent
     for name, build in [("scala2", scala2), ("scala3", scala3), ("groovy4", groovy),
-                        ("clojure12", clojure)]:
+                        ("clojure12", clojure), ("groovy4-dispatch", groovy_calls),
+                        ("clojure12-constructor", clojure_constructor)]:
         for suffix in ["planted", "clean"]:
             owner, data = build(suffix == "clean")
             with ZipFile(corpus / "built" / f"{name}-{suffix}.jar", "w") as out:
@@ -201,6 +259,9 @@ def main():
                      (corpus / "src/jvm/samples/clojure_call.clj").read_bytes())
     owner, data = groovy(False, open_call=True)
     with ZipFile(corpus / "built" / "groovy4-open.jar", "w") as out:
+        out.writestr(ZipInfo(owner + ".class"), data)
+    owner, data = groovy_unknown()
+    with ZipFile(corpus / "built" / "groovy4-unknown.jar", "w") as out:
         out.writestr(ZipInfo(owner + ".class"), data)
 
 

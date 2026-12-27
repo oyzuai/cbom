@@ -97,6 +97,9 @@ struct Case {
     artifact: String,
     stack: String,
     shape: String,
+    /// A jar with class bytes written by hand to exercise a compiler's JVM instructions.
+    #[serde(default)]
+    handwritten: bool,
     /// Names of the lists of what was planted, each with the file it is in
     /// where the same things are in several: `go@server`.
     planted: Vec<String>,
@@ -1574,7 +1577,7 @@ fn coverage() -> String {
         "# What this tool can find
 
 This file is written by the tests (`UPDATE_COVERAGE=1 cargo test --test corpus`).
-Each row is a real artifact in `tests/corpus/built`, with cryptography planted in
+Each row is a fixture in `tests/corpus/built`, with any cryptography planted in
 it on purpose. A cell says how much of it is found with everything that was
 planted: the algorithm, its mode, its key size or curve, and whose code uses it.
 A dash means that nothing of the kind was planted, so nothing is known about it.
@@ -1792,6 +1795,15 @@ the lists under the table say what is known to go wrong.
          \x20 them (#94).\n\
          - An extended attribute of ext4 that Linux would refuse is read all the same (#68).\n",
     );
+    writeln!(out, "\n## Limits of handwritten JVM fixtures\n").unwrap();
+    for case in cases().filter(|case| case.handwritten) {
+        writeln!(
+            out,
+            "- `{}` has handwritten class bytes. Output from the real compiler has yet to be read for this case.",
+            case.artifact
+        )
+        .unwrap();
+    }
     out
 }
 
