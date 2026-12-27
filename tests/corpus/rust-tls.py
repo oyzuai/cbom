@@ -9,4 +9,6 @@ corpus = Path(__file__).resolve().parent
 for kind in ("planted", "clean"):
     source = corpus / "src" / "rust" / "library-tls" / f"{kind}.rs"
     with ZipFile(corpus / "built" / f"rust-library-tls-{kind}.zip", "w") as archive:
-        archive.writestr(ZipInfo("src/lib.rs"), source.read_bytes().replace(b"\r\n", b"\n"))
+        entry = ZipInfo("src/lib.rs")
+        entry.create_system = 0
+        archive.writestr(entry, source.read_bytes().replace(b"\r\n", b"\n"))

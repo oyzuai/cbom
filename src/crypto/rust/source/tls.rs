@@ -209,15 +209,12 @@ fn split(text: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 }
 
 fn parameter<'a>(text: &'a [u8], keys: &[&[u8]]) -> Option<&'a [u8]> {
+    let text = split(text, b'#').map_or(text, |(before, _)| before);
     let (_, query) = split(text, b'?')?;
-    query
-        .split(|byte| *byte == b'#')
-        .next()?
-        .split(|byte| *byte == b'&')
-        .filter_map(|item| split(item, b'='))
-        .filter(|(key, _)| keys.contains(key))
-        .map(|(_, value)| value)
-        .last()
+    query.split(|byte| *byte == b'&').rev().find_map(|item| {
+        let (key, value) = split(item, b'=')?;
+        keys.contains(&key).then_some(value)
+    })
 }
 
 fn ssl_mode(value: &[u8]) -> Result<Option<Checks>, &'static str> {
@@ -234,14 +231,7 @@ fn ssl_mode(value: &[u8]) -> Result<Option<Checks>, &'static str> {
         Some(Checks::Unseen)
     } else if is!(value, b"verify-ca", b"verify_ca", b"verifyca") {
         Some(Checks::HostnameOff)
-    } else if is!(
-        value,
-        b"allow",
-        b"prefer",
-        b"preferred",
-        b"require",
-        b"required"
-    ) {
+    } else if is!(value, b"prefer", b"preferred", b"require", b"required") {
         Some(Checks::Off)
     } else {
         return Err(MAYBE);
