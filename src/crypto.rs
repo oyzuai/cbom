@@ -317,6 +317,7 @@ pub struct Cryptography {
     dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
+    kernel_sources: BTreeSet<String>,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     unread: Reasons,
@@ -683,6 +684,17 @@ impl Detector for Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
             kind => kind,
         };
+        if matches!(
+            kind,
+            Kind::NativeSource
+                | Kind::RustSource
+                | Kind::GoSource
+                | Kind::JavaSource
+                | Kind::CsharpSource
+        ) || matches!(kind, Kind::Settings(format) if format.is_code())
+        {
+            linux_kernel::source_code::raw(self, file)?;
+        }
         // They can be written into any file, also into one that is not read.
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
         if is_text {
@@ -811,6 +823,7 @@ impl Detector for Cryptography {
         scripts::finish(self);
         python::finish(self);
         rust::finish(self);
+        linux_kernel::source_code::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
         node::runtime::finish(self);

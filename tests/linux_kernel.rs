@@ -72,3 +72,24 @@ fn ordinary_socket_sources_are_covered() {
         assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]));
     }
 }
+
+#[test]
+fn linux_kernel_control_arguments() {
+    let checksum = scan(
+        "checksum.py",
+        "import socket\ns = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET)\ns.bind(('hash', 'crc32c'))\n",
+    );
+    assert_eq!(checksum["detectors"][0]["state"], "covered", "{checksum}");
+    assert_eq!(checksum["findings"]["cryptography"], serde_json::json!([]));
+
+    let helper = scan(
+        "helper.c",
+        "int open_alg(const char *, const char *);\nint digest(void) { return open_alg(\"hash\", \"hmac(sha1)\"); }",
+    );
+    assert!(
+        helper["detectors"][0]["parts"]
+            .to_string()
+            .contains("asks the kernel"),
+        "{helper}"
+    );
+}

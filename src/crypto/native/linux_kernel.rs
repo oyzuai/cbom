@@ -58,6 +58,7 @@ pub(super) fn read(
     let mut kinds = [false; 5];
     let mut candidates = BTreeMap::new();
     let mut named = false;
+    let mut checksum = false;
     for section in object.sections().filter(|section| {
         matches!(
             section.kind(),
@@ -78,12 +79,16 @@ pub(super) fn read(
             let Some((kind, text)) = address(&bytes[at..]) else {
                 continue;
             };
+            if kind == Class::Hash && text.is_some_and(kernel::checksum) {
+                named = true;
+                continue;
+            }
             let Some((text, selection)) = text.and_then(|text| {
                 kernel::parse(text)
                     .filter(|found| found.class == kind)
                     .map(|found| (text, found))
             }) else {
-                into.missed(file.path, kernel::UNREAD);
+                into.missed(file.path, text.map_or(kernel::UNREAD, kernel::name_reason));
                 continue;
             };
             kernel::found(
@@ -119,8 +124,8 @@ pub(super) fn read(
             let Ok(text) = std::str::from_utf8(text) else {
                 continue;
             };
-            if let Some(selection) = kernel::parse(text).filter(|found| found.class != Class::Block)
-            {
+            checksum |= known_socket && kernel::checksum(text);
+            if let Some(selection) = text_candidate(text, known_socket) {
                 keep(&mut candidates, text, selection, false)?;
             }
         }
@@ -139,10 +144,18 @@ pub(super) fn read(
             named = true;
         }
     }
+    named |= checksum && kinds[Class::Hash as usize];
     if known_socket && !named {
         into.missed(file.path, kernel::CHOSEN);
     }
     Ok(())
+}
+
+fn text_candidate(text: &str, known_socket: bool) -> Option<Selection> {
+    if !known_socket && !text.contains('(') {
+        return None;
+    }
+    kernel::parse(text).filter(|found| found.class != Class::Block)
 }
 
 fn keep<'a>(
@@ -178,6 +191,15 @@ fn address(bytes: &[u8]) -> Option<(Class, Option<&str>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_family_controls_literal_evidence() {
+        assert!(text_candidate("sha256", true).is_some());
+        assert!(text_candidate("sha256", false).is_none());
+        assert!(text_candidate("cbc-aes-aesni", false).is_none());
+        assert!(text_candidate("cbc(aes)", false).is_some());
+        assert!(text_candidate("hmac(sha1)", false).is_some());
+    }
 
     #[test]
     fn sockaddr_alg_has_separate_type_and_name_fields() {

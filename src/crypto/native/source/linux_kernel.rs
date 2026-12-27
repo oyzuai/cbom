@@ -7,39 +7,10 @@ use std::collections::HashMap;
 pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Option<()> {
     let kind = |at: usize| all.get(at).map(|token| &token.kind);
     file.budget.spend(all.len())?;
-    let mut has_header = false;
-    let mut has_socket = false;
-    for (at, token) in all.iter().enumerate() {
-        let Directive("include" | "include_next" | "import") = token.kind else {
-            continue;
-        };
-        file.budget.spend(8)?;
-        let header = |folder, name| {
-            matches!(
-                (kind(at + 1), kind(at + 2), kind(at + 3), kind(at + 4), kind(at + 5), kind(at + 6), kind(at + 7)),
-                (Some(Sign(b'<')), Some(Word(found_folder)), Some(Sign(b'/')), Some(Word(found_name)),
-                    Some(Sign(b'.')), Some(Word("h")), Some(Sign(b'>')))
-                    if *found_folder == folder && *found_name == name
-            )
-        };
-        has_header |= header("linux", "if_alg")
-            || matches!(kind(at + 1), Some(Text(text)) if text == "linux/if_alg.h");
-        has_socket |= header("sys", "socket")
-            || matches!(kind(at + 1), Some(Text(text)) if text == "sys/socket.h");
-    }
-    if !has_header && !has_socket {
-        return Some(());
-    }
-    file.budget.spend(all.len())?;
     let mut addresses = HashMap::new();
-    let (mut read, mut socket) = (false, false);
     for (at, token) in all.iter().enumerate() {
         match token.kind {
-            Word("socket") if has_socket && kind(at + 1) == Some(&Sign(b'(')) => {
-                socket |= matches!(kind(at + 2), Some(Word("AF_ALG" | "PF_ALG")))
-                    || kind(at + 2) == Some(&Number(u64::from(kernel::FAMILY)));
-            }
-            Word("sockaddr_alg" | "sockaddr_alg_new") if has_header => {
+            Word("sockaddr_alg" | "sockaddr_alg_new") => {
                 let tail = all[at + 1..].iter().take(5).map(|token| &token.kind);
                 let mut tail =
                     tail.skip_while(|kind| matches!(kind, Sign(b'*' | b'&') | Word("const")));
@@ -60,11 +31,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Optio
                     let found =
                         kernel::source(into, file, name, None, line, "sockaddr_alg.salg_name")
                             .ok()?;
-                    read = true;
                     addresses.insert(*address, found);
                 }
             }
-            Word("salg_name") if has_header => {
+            Word("salg_name") => {
                 let receiver = match (
                     at.checked_sub(2).and_then(kind),
                     at.checked_sub(1).and_then(kind),
@@ -94,17 +64,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Optio
                         "sockaddr_alg.salg_name",
                     )
                     .ok()?;
-                    read = true;
                     *written |= found;
                 } else if matches!(next, Some(Sign(b',' | b'['))) && !*written {
+                    kernel::source_code::handled(into, file.path);
                     into.missed(file.path, kernel::CHOSEN);
                 }
             }
             _ => {}
         }
-    }
-    if socket && !read {
-        into.missed(file.path, kernel::CHOSEN);
     }
     Some(())
 }

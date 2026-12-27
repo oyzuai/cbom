@@ -6,6 +6,8 @@ use super::{
 };
 use crate::{turned, Budget, SPENT};
 
+pub(super) mod source_code;
+
 pub(super) const FAMILY: u16 = 38;
 pub(super) const CHOSEN: &str = "asks the kernel for an algorithm that is chosen when it runs";
 pub(super) const UNREAD: &str = "names a Linux kernel algorithm that could not be read";
@@ -36,6 +38,14 @@ const ATOMS: &[(&[u8], &str)] = &[
     (&turned(b"aes"), "AES"),
     (&turned(b"des"), "DES"),
     (&turned(b"des3_ede"), "3DES"),
+    (&turned(b"chacha20"), "ChaCha20"),
+    (&turned(b"camellia"), "Camellia"),
+    (&turned(b"serpent"), "Serpent"),
+    (&turned(b"twofish"), "Twofish"),
+    (&turned(b"sm4"), "SM4"),
+    (&turned(b"blowfish"), "Blowfish"),
+    (&turned(b"cast5"), "CAST5"),
+    (&turned(b"cast6"), "CAST6"),
     (&turned(b"md5"), "MD5"),
     (&turned(b"sha1"), "SHA-1"),
     (&turned(b"sha224"), "SHA-224"),
@@ -45,8 +55,18 @@ const ATOMS: &[(&[u8], &str)] = &[
     (&turned(b"sha3-256"), "SHA3-256"),
     (&turned(b"sha3-384"), "SHA3-384"),
     (&turned(b"sha3-512"), "SHA3-512"),
+    (&turned(b"sm3"), "SM3"),
+    (&turned(b"rmd160"), "RIPEMD-160"),
+    (&turned(b"wp512"), "Whirlpool"),
+    (&turned(b"blake2b-160"), "BLAKE2b"),
+    (&turned(b"blake2b-256"), "BLAKE2b"),
+    (&turned(b"blake2b-384"), "BLAKE2b"),
+    (&turned(b"blake2b-512"), "BLAKE2b"),
+    (&turned(b"ghash"), "GHASH"),
+    (&turned(b"poly1305"), "Poly1305"),
     (&turned(b"drbg_nopr_sha256"), "DRBG"),
     (&turned(b"drbg_pr_sha256"), "DRBG"),
+    (&turned(b"jitterentropy_rng"), "Jitterentropy RNG"),
 ];
 
 const MODES: &[(&[u8], &str)] = &[
@@ -66,6 +86,10 @@ enum Template {
     Cmac,
     Authenc,
     Rfc4106,
+    Rfc7539,
+    Rfc3686,
+    Cts,
+    Essiv,
     Seqiv,
 }
 
@@ -74,6 +98,10 @@ const TEMPLATES: &[(&[u8], Template)] = &[
     (&turned(b"cmac"), Template::Cmac),
     (&turned(b"authenc"), Template::Authenc),
     (&turned(b"rfc4106"), Template::Rfc4106),
+    (&turned(b"rfc7539"), Template::Rfc7539),
+    (&turned(b"rfc3686"), Template::Rfc3686),
+    (&turned(b"cts"), Template::Cts),
+    (&turned(b"essiv"), Template::Essiv),
     (&turned(b"seqiv"), Template::Seqiv),
 ];
 
@@ -166,6 +194,27 @@ fn expression(rest: &mut &str, depth: u8) -> Option<Selection> {
             Selection::one(named("CMAC")?, Class::Hash)
         }
         Some(Template::Rfc4106) if inner.first.mode == Some("gcm") => inner,
+        Some(Template::Rfc3686) if inner.first.name == "AES-CTR" => inner,
+        Some(Template::Cts) if inner.first.mode == Some("cbc") => inner,
+        Some(Template::Rfc7539) if inner.first.name == "ChaCha20" => {
+            *rest = rest.strip_prefix(',')?;
+            let mac = expression(rest, depth + 1)?;
+            if mac.first.name != "Poly1305" {
+                return None;
+            }
+            Selection::one(named("ChaCha20-Poly1305")?, Class::Aead)
+        }
+        Some(Template::Essiv) if inner.class == Class::Skcipher && inner.second.is_none() => {
+            *rest = rest.strip_prefix(',')?;
+            let digest = expression(rest, depth + 1)?;
+            if digest.first.primitive != Some("hash") {
+                return None;
+            }
+            Selection {
+                second: Some(digest.first),
+                ..inner
+            }
+        }
         Some(Template::Seqiv) if inner.class == Class::Aead => inner,
         Some(_) => return None,
         None => inner.mode(lookup(word.as_bytes(), MODES)?)?,
@@ -178,11 +227,27 @@ fn atom(word: &str) -> Option<Selection> {
     let algorithm = named(lookup(word.as_bytes(), ATOMS)?)?;
     let class = match algorithm.primitive? {
         "block-cipher" => Class::Block,
-        "hash" => Class::Hash,
+        "hash" | "mac" => Class::Hash,
+        "stream-cipher" => Class::Skcipher,
         "drbg" => Class::Rng,
+        "other" if algorithm.name == "Jitterentropy RNG" => Class::Rng,
         _ => return None,
     };
     Some(Selection::one(algorithm, class))
+}
+
+pub(super) fn checksum(text: &str) -> bool {
+    static CRC32C: [u8; 6] = turned(b"crc32c");
+    text.as_bytes() == crate::mark(&CRC32C)
+}
+
+pub(super) fn name_reason(text: &str) -> &'static str {
+    static STDRNG: [u8; 6] = turned(b"stdrng");
+    if text.as_bytes() == crate::mark(&STDRNG) {
+        CHOSEN
+    } else {
+        UNREAD
+    }
 }
 
 fn driver(word: &str) -> Option<Selection> {
@@ -246,12 +311,16 @@ pub(super) fn source(
     line: u32,
     how: &str,
 ) -> Result<bool, &'static str> {
+    source_code::handled(into, file.path);
     let Some(text) = text else {
         into.missed(file.path, CHOSEN);
         return Ok(false);
     };
+    if checksum(text) {
+        return Ok(true);
+    }
     let Some(selection) = literal(text, class, file.budget)? else {
-        into.missed(file.path, UNREAD);
+        into.missed(file.path, name_reason(text));
         return Ok(false);
     };
     found(
@@ -292,5 +361,27 @@ mod tests {
         assert!(parse("cbc(aes),sha1").is_none());
         assert!(parse("authenc(hmac(sha256),cbc(aes)").is_none());
         assert!(parse(&format!("{}gcm(aes){}", "seqiv(".repeat(9), ")".repeat(9))).is_none());
+    }
+
+    #[test]
+    fn linux_crypto_api_names_for_cipher_and_digest_components() {
+        for (text, expected) in [
+            ("rfc7539(chacha20,poly1305)", &["ChaCha20-Poly1305"][..]),
+            ("cts(cbc(aes))", &["AES-CBC"]),
+            ("rfc3686(ctr(aes))", &["AES-CTR"]),
+            ("essiv(cbc(aes),sha256)", &["AES-CBC", "SHA-256"]),
+            ("cbc(camellia)", &["Camellia-CBC"]),
+            ("blake2b-256", &["BLAKE2b"]),
+            ("jitterentropy_rng", &["Jitterentropy RNG"]),
+        ] {
+            let found: Vec<_> = parse(text)
+                .unwrap()
+                .algorithms()
+                .map(Algorithm::full_name)
+                .collect();
+            assert_eq!(found, expected, "{text}");
+        }
+        assert_eq!(name_reason("stdrng"), CHOSEN);
+        assert!(checksum("crc32c"));
     }
 }

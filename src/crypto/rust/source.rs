@@ -66,7 +66,7 @@ struct Tokens<'a> {
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
     budget.spend(source.len().checked_mul(8)?)?;
     let bytes = source.as_bytes();
-    let kernel_address = source.contains("sockaddr_alg");
+    let kernel_address = source.contains("sockaddr_alg") || source.contains("AlgAddr");
     let (mut all, mut constants, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     let (mut at, mut line, mut includes) = (0, 1, false);
     if source.starts_with('\u{feff}') {

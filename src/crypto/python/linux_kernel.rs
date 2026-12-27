@@ -15,7 +15,7 @@ impl Asker<'_, '_> {
             Term::Library { path, from: None } => {
                 matches!(
                     self.program.names.text(*path),
-                    "socket.AF_ALG" | "socket.AddressFamily.AF_ALG"
+                    "socket.AF_ALG" | "socket.PF_ALG" | "socket.AddressFamily.AF_ALG"
                 )
             }
             Term::Int(family) => *family == i64::from(kernel::FAMILY),
@@ -71,9 +71,12 @@ impl Asker<'_, '_> {
                     self.missed(crate::SPENT);
                     return true;
                 }
+                if kernel::checksum(text) {
+                    continue;
+                }
                 let Some(selection) = kernel::parse(text).filter(|found| found.class == class)
                 else {
-                    self.missed(kernel::UNREAD);
+                    self.missed(kernel::name_reason(text));
                     continue;
                 };
                 let symbol = format!("AF_ALG socket.bind: {}", name(text));
@@ -87,8 +90,9 @@ impl Asker<'_, '_> {
 
     pub(super) fn finish_kernel_sockets(&mut self) {
         for ((module, _), bound) in std::mem::take(&mut self.kernel_sockets) {
+            let path = &self.program.modules[module as usize].path;
+            kernel::source_code::handled(self.into, path);
             if !bound {
-                let path = &self.program.modules[module as usize].path;
                 self.into.missed(path, kernel::CHOSEN);
             }
         }

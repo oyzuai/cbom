@@ -467,6 +467,20 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         return Err("is more Python in one file than is read".into());
     }
     let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
+    use super::linux_kernel::source_code as kernel;
+    if kernel::interested(text.as_bytes()) {
+        let tokens = tokens.iter().map(|token| {
+            let raw = &text[token.start as usize..token.end as usize];
+            match token.kind {
+                lexer::Kind::Name => kernel::Token::Word(raw),
+                lexer::Kind::Number => kernel::number(raw),
+                lexer::Kind::Op => kernel::Token::Sign(raw),
+                lexer::Kind::Newline => kernel::Token::End,
+                _ => kernel::Token::Other,
+            }
+        });
+        kernel::look(into, file, tokens, 0)?;
+    }
     file.budget.spend(tokens.len()).ok_or(crate::SPENT)?;
     let words = || {
         let names = tokens

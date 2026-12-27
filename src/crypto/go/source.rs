@@ -537,6 +537,7 @@ impl<'a> Source<'a> {
             read = true;
         }
         if uses && !read {
+            kernel::source_code::handled(into, file.path);
             into.missed(file.path, kernel::CHOSEN);
         }
         Some(())

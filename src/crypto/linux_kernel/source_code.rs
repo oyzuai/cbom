@@ -1,0 +1,449 @@
+//! Source evidence for Linux socket addresses.
+
+use super::{checksum, class, CHOSEN, FAMILY};
+use crate::crypto::{name, Cryptography, File, MORE_PLACES};
+use crate::{Budget, SPENT};
+use aho_corasick::AhoCorasick;
+use std::{collections::HashSet, sync::LazyLock};
+
+const MAX_TOKENS: usize = 1 << 20;
+const MAX_ARGUMENT: usize = 64;
+const MAX_ALIASES: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::crypto) enum Token<'a> {
+    Word(&'a str),
+    Number(u64),
+    Text(&'a str),
+    Sign(&'a str),
+    End,
+    Other,
+}
+use Token::*;
+
+pub(in crate::crypto) fn interested(bytes: &[u8]) -> bool {
+    static WORDS: LazyLock<AhoCorasick> = LazyLock::new(|| {
+        crate::finder(&[
+            "AF_ALG",
+            "PF_ALG",
+            "sockaddr_alg",
+            "socket",
+            "Socket",
+            "SOCKET",
+            "open_alg",
+        ])
+    });
+    WORDS.is_match(bytes)
+}
+
+pub(in crate::crypto) fn number(raw: &str) -> Token<'_> {
+    let raw = [
+        "u64", "u32", "u16", "u8", "i64", "i32", "i16", "i8", "UL", "U", "L", "ul", "u", "l",
+    ]
+    .iter()
+    .find_map(|&suffix| raw.strip_suffix(suffix))
+    .unwrap_or(raw);
+    let (digits, radix) = match raw.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (&raw[2..], 16),
+        [b'0', b'o' | b'O', ..] => (&raw[2..], 8),
+        [b'0', b'b' | b'B', ..] => (&raw[2..], 2),
+        [b'0', b'0'..=b'7', ..] => (raw, 8),
+        _ => (raw, 10),
+    };
+    if digits.len() > 24 {
+        return Other;
+    }
+    let value = digits
+        .chars()
+        .filter(|ch| !matches!(ch, '_' | '\''))
+        .try_fold(0_u64, |value, ch| {
+            value
+                .checked_mul(u64::from(radix))?
+                .checked_add(u64::from(ch.to_digit(radix)?))
+        });
+    value.map_or(Other, Number)
+}
+
+pub(in crate::crypto) fn look<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    tokens: impl Iterator<Item = Token<'a>>,
+    family_index: usize,
+) -> Result<(), &'static str> {
+    let tokens: Vec<_> = tokens.take(MAX_TOKENS + 1).collect();
+    file.budget.spend(tokens.len() * 8).ok_or(SPENT)?;
+    if tokens.len() > MAX_TOKENS {
+        return Err(SPENT);
+    }
+    if uses(&tokens, family_index, file.budget).ok_or(SPENT)? {
+        let path = name(file.path);
+        if !into.kernel_sources.contains(&path) {
+            if !into.keep(path.len()) {
+                return Err(MORE_PLACES);
+            }
+            into.kernel_sources.insert(path);
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    if !interested(file.bytes) {
+        return Ok(());
+    }
+    let Ok(text) = std::str::from_utf8(file.bytes) else {
+        return Ok(());
+    };
+    file.budget.spend(text.len()).ok_or(SPENT)?;
+    let name = file.name().to_ascii_lowercase();
+    let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    let rust = extension == "rs";
+    let shell = matches!(
+        extension,
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
+    ) || text.starts_with("#!");
+    let sql = extension == "sql";
+    let mut rest = text;
+    let tokens = std::iter::from_fn(|| loop {
+        let bytes = rest.as_bytes();
+        let byte = *bytes.first()?;
+        if matches!(byte, b'\n' | b'\r') {
+            rest = &rest[1..];
+            return Some(End);
+        }
+        if byte.is_ascii_whitespace() {
+            rest = &rest[1..];
+            continue;
+        }
+        if let Some(after) = rest
+            .strip_prefix("\\\r\n")
+            .or_else(|| rest.strip_prefix("\\\n"))
+        {
+            rest = after;
+            continue;
+        }
+        if rest.starts_with("//") && !shell
+            || rest.starts_with("--") && sql
+            || byte == b'#' && shell
+        {
+            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
+            continue;
+        }
+        if rest.starts_with("/*") && !shell {
+            rest = after_comment(&rest[2..], rust);
+            continue;
+        }
+        if let Some(after) = raw_text(rest, rust) {
+            rest = after;
+            return Some(Other);
+        }
+        if byte == b'\'' && rust && rust_lifetime(bytes) {
+            rest = &rest[1..];
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"' | 96) {
+            let start = if bytes.starts_with(&[byte; 3]) { 3 } else { 1 };
+            let close = closing_quote(&bytes[start..], byte, start);
+            let token = close.map_or(Other, |end| Text(&rest[start..start + end]));
+            rest = close.map_or("", |end| &rest[start + end + start..]);
+            return Some(token);
+        }
+        let word = |byte: &u8| {
+            byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'$') || *byte >= 128
+        };
+        if word(&byte) {
+            let end = bytes.iter().take_while(|b| word(b)).count();
+            let (known, after) = rest.split_at(end);
+            rest = after;
+            return Some(if byte.is_ascii_digit() {
+                number(known)
+            } else {
+                Word(known)
+            });
+        }
+        let end = match bytes {
+            [b':' | b'=' | b'!' | b'<' | b'>', b'=', ..] | [b'=', b'>', ..] | [b':', b':', ..] => 2,
+            _ => 1,
+        };
+        let (known, after) = rest.split_at(end);
+        rest = after;
+        return Some(Sign(known));
+    });
+    look(into, file, tokens, 0)
+}
+
+fn closing_quote(bytes: &[u8], quote: u8, width: usize) -> Option<usize> {
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if byte == quote && bytes[at..].starts_with(&[quote; 3][..width]) {
+            return Some(at);
+        }
+        at += 1 + usize::from(byte == b'\\');
+    }
+    None
+}
+
+fn after_comment(mut rest: &str, nested: bool) -> &str {
+    if !nested {
+        return rest.split_once("*/").map_or("", |(_, after)| after);
+    }
+    let mut level = 1_usize;
+    while let Some(at) = rest.find(['/', '*']) {
+        match rest.as_bytes().get(at..at + 2) {
+            Some(b"/*") => {
+                level += 1;
+                rest = &rest[at + 2..];
+            }
+            Some(b"*/") => {
+                rest = &rest[at + 2..];
+                level -= 1;
+                if level == 0 {
+                    return rest;
+                }
+            }
+            _ => rest = &rest[at + 1..],
+        }
+    }
+    ""
+}
+
+fn raw_text(rest: &str, rust: bool) -> Option<&str> {
+    if rust {
+        let after = rest
+            .strip_prefix('r')
+            .or_else(|| rest.strip_prefix("br"))
+            .or_else(|| rest.strip_prefix("cr"))?;
+        let hashes = after.bytes().take_while(|byte| *byte == b'#').count();
+        let body = after.get(hashes..)?.strip_prefix('"')?;
+        let close = after.get(..=hashes)?;
+        for (at, _) in body.match_indices('"') {
+            if body[at + 1..].starts_with(&close[..hashes]) {
+                return Some(&body[at + 1 + hashes..]);
+            }
+        }
+        return Some("");
+    }
+    let after = ["R\"", "u8R\"", "uR\"", "UR\"", "LR\""]
+        .iter()
+        .find_map(|&prefix| rest.strip_prefix(prefix))?;
+    let open = after
+        .as_bytes()
+        .iter()
+        .take(17)
+        .position(|byte| *byte == b'(')?;
+    let (delimiter, body) = (&after[..open], &after[open + 1..]);
+    for (at, _) in body.match_indices(')') {
+        if let Some(after) = body[at + 1..]
+            .strip_prefix(delimiter)
+            .and_then(|rest| rest.strip_prefix('"'))
+        {
+            return Some(after);
+        }
+    }
+    Some("")
+}
+
+fn rust_lifetime(bytes: &[u8]) -> bool {
+    let end = bytes[1..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+        .count()
+        + 1;
+    end > 1 && bytes.get(end) != Some(&b'\'')
+}
+
+pub(in crate::crypto) fn handled(into: &mut Cryptography, path: &str) {
+    if path.len() > crate::crypto::MAX_NAME {
+        into.kernel_sources.remove(&name(path));
+    } else {
+        into.kernel_sources.remove(path);
+    }
+}
+
+pub(in crate::crypto) fn finish(into: &mut Cryptography) {
+    for path in std::mem::take(&mut into.kernel_sources) {
+        into.missed(&path, CHOSEN);
+    }
+}
+
+fn uses(tokens: &[Token], family_index: usize, budget: &Budget) -> Option<bool> {
+    let mut start = 0;
+    let (mut enumeration, mut enum_body) = (false, false);
+    let mut calls = Vec::new();
+    let mut previous = Other;
+    for (at, token) in tokens.iter().enumerate() {
+        let before = &tokens[start..at];
+        let next = tokens.get(at + 1);
+        let prev = previous;
+        if *token != End {
+            previous = *token;
+        }
+        match token {
+            End | Sign(";") => start = at + 1,
+            Word("enum") => enumeration = true,
+            Sign("{") => (enum_body, enumeration) = (enumeration, false),
+            Sign("}") => enum_body = false,
+            Word(
+                "AF_ALG" | "PF_ALG" | "$AF_ALG" | "$PF_ALG" | "sockaddr_alg" | "sockaddr_alg_new",
+            ) => {
+                let declaration = matches!(next, Some(Sign("=" | ":" | "{" | "=>")))
+                    || matches!(token, Word("sockaddr_alg" | "sockaddr_alg_new"))
+                        && prev == Word("struct")
+                        && next == Some(&Sign(";"))
+                    || enum_body
+                        && matches!(prev, Sign("{" | ","))
+                        && matches!(next, Some(Sign("," | "}")));
+                let declaration = declaration || declaration_line(before, budget)?;
+                if !declaration {
+                    return Some(true);
+                }
+            }
+            Word("socket" | "Socket" | "SOCKET" | "socket_create") if next == Some(&Sign("(")) => {
+                calls.push(at + 1);
+            }
+            Word("Socket")
+                if tokens.get(at + 1..at + 4) == Some(&[Sign("."), Word("new"), Sign("(")]) =>
+            {
+                calls.push(at + 3);
+            }
+            Word("open_alg") if tokens.get(at + 1) == Some(&Sign("(")) => {
+                if let [Sign("("), Text(kind), Sign(","), Text(algorithm), Sign(")" | ","), ..] =
+                    &tokens[at + 1..]
+                {
+                    if class(kind.as_bytes()).is_some() && !checksum(algorithm) {
+                        return Some(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if calls.is_empty() {
+        return Some(false);
+    }
+    let mut values = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if let Word(word) = token {
+            if let Some(value @ (Number(_) | Word(_))) = assignment(tokens, at) {
+                values.push((*word, value));
+            }
+        }
+    }
+    let mut families = HashSet::new();
+    for _ in 0..MAX_ALIASES {
+        budget.spend(values.len() * 16)?;
+        let before = families.len();
+        for (word, value) in &values {
+            if is_family(*value, &families) {
+                families.insert(*word);
+            }
+        }
+        if families.len() == before {
+            break;
+        }
+    }
+    for at in calls {
+        budget.spend(MAX_ARGUMENT)?;
+        if argument(tokens, at, family_index)
+            .and_then(scalar)
+            .is_some_and(|value| is_family(value, &families))
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn declaration_line(before: &[Token], budget: &Budget) -> Option<bool> {
+    let short = &before[before.len().saturating_sub(MAX_ARGUMENT)..];
+    budget.spend(short.len())?;
+    let start = short
+        .iter()
+        .position(|token| !matches!(token, Word("pub" | "export" | "static")))
+        .unwrap_or(short.len());
+    if matches!(
+        short.get(start),
+        Some(Word("use" | "import" | "from" | "using")) | Some(Sign("#"))
+    ) {
+        return Some(true);
+    }
+    if short
+        .iter()
+        .any(|token| matches!(token, Word("ADD_INT_MACRO" | "PyModule_AddIntMacro")))
+    {
+        return Some(true);
+    }
+    Some(short.windows(2).any(|pair| {
+        matches!(pair, [Word(name), Sign("=" | ":=")] if name.starts_with("AF_") || name.starts_with("PF_"))
+    }) || short.iter().any(|token| matches!(token, Word(name) if name.starts_with("AF_") || name.starts_with("PF_")))
+        && short.contains(&Sign("=")))
+}
+
+fn assignment<'a>(tokens: &[Token<'a>], at: usize) -> Option<Token<'a>> {
+    let tail = &tokens[at + 1..tokens.len().min(at + 12)];
+    let start = match tail {
+        [Sign("=" | ":=" | "=>"), ..] => 1,
+        [Sign(":"), ..] => {
+            tail.iter()
+                .take_while(|token| !matches!(token, End | Sign(";" | "," | "{" | "}")))
+                .position(|token| *token == Sign("="))?
+                + 1
+        }
+        _ if at >= 2 && tokens[at - 2..at] == [Sign("#"), Word("define")] => 0,
+        _ => return None,
+    };
+    let rest = &tail[start..];
+    let end = rest
+        .iter()
+        .position(|token| matches!(token, End | Sign(";" | "," | "}")))?;
+    scalar(&rest[..end])
+}
+
+fn is_family(token: Token, families: &HashSet<&str>) -> bool {
+    match token {
+        Number(number) => number == u64::from(FAMILY),
+        Word(word) => {
+            matches!(word, "AF_ALG" | "PF_ALG" | "$AF_ALG" | "$PF_ALG") || families.contains(word)
+        }
+        _ => false,
+    }
+}
+
+fn argument<'a, 'b>(tokens: &'b [Token<'a>], open: usize, index: usize) -> Option<&'b [Token<'a>]> {
+    let (mut depth, mut number, mut start) = (0_usize, 0_usize, open + 1);
+    for (at, token) in tokens
+        .iter()
+        .enumerate()
+        .take(open + MAX_ARGUMENT)
+        .skip(open + 1)
+    {
+        match token {
+            Sign("(" | "[" | "{") => depth += 1,
+            Sign(")" | "]" | "}") if depth > 0 => depth -= 1,
+            Sign("," | ")") if depth == 0 => {
+                if number == index {
+                    return Some(&tokens[start..at]);
+                }
+                if *token == Sign(")") {
+                    return None;
+                }
+                number += 1;
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn scalar<'a>(mut tokens: &[Token<'a>]) -> Option<Token<'a>> {
+    loop {
+        tokens = match tokens {
+            [End, rest @ ..] | [rest @ .., End] | [Sign("("), rest @ .., Sign(")")] => rest,
+            [Word(_), Sign("." | "::"), rest @ ..] => rest,
+            [value @ (Word(_) | Number(_))] => return Some(*value),
+            _ => return None,
+        };
+    }
+}

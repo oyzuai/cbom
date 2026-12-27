@@ -38,16 +38,19 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
             }
             continue;
         }
-        if at > 0 && kind(at - 1) == Some(Path) {
+        if at >= 2 && kind(at - 1) == Some(Path) && matches!(kind(at - 2), Some(Word(_))) {
             continue;
         }
         let imports = source.imports.get(word);
         file.budget.spend(4 + imports.map_or(0, Vec::len) * 64)?;
-        let relevant = word == "libc"
+        let relevant = matches!(word, "libc" | "nix" | "rustix" | "sockaddr_alg")
             || imports.is_some_and(|imports| {
-                imports
-                    .iter()
-                    .any(|import| import.target.starts_with("libc"))
+                imports.iter().any(|import| {
+                    matches!(
+                        import.target.split("::").next(),
+                        Some("libc" | "nix" | "rustix")
+                    )
+                })
             });
         if !relevant {
             continue;
@@ -56,9 +59,40 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
         let Some(written) = source.written(at) else {
             continue;
         };
-        let paths = source.resolve(&written.parts, at);
+        let mut paths = source.resolve(&written.parts, at);
+        if paths.is_empty() && word == "sockaddr_alg" && source.globs.contains("libc") {
+            paths.push("libc::sockaddr_alg".to_owned());
+        }
         for path in paths {
             file.budget.spend(path.len())?;
+            if matches!(
+                path.as_str(),
+                "nix::sys::socket::AddressFamily::Alg" | "rustix::net::AddressFamily::ALG"
+            ) {
+                uses = true;
+                continue;
+            }
+            if path == "nix::sys::socket::AlgAddr::new" && kind(written.end) == Some(Sign(b'(')) {
+                uses = true;
+                let first = written.end + 1;
+                if let (Some(Text(kind)), Some(Sign(b',')), Some(Text(algorithm))) =
+                    source.next(first)
+                {
+                    if let Some(class) = kernel::class(kind.as_bytes()) {
+                        kernel::source(
+                            into,
+                            file,
+                            Some(algorithm),
+                            Some(class),
+                            token.line,
+                            "nix::AlgAddr::new",
+                        )
+                        .ok()?;
+                        read = true;
+                    }
+                }
+                continue;
+            }
             if path == "libc::socket" && kind(written.end) == Some(Sign(b'(')) {
                 let family = written.end + 1;
                 let first = kind(family);
@@ -112,6 +146,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
         }
     }
     if uses && !read {
+        kernel::source_code::handled(into, file.path);
         into.missed(file.path, kernel::CHOSEN);
     }
     Some(())

@@ -160,14 +160,19 @@ templates and their arguments together. It limits name length and nesting, and
 recognizes the usual names and driver spellings for the algorithms it knows.
 The findings keep the kernel name alongside the algorithm names used in the bill.
 
-- C and C++ read named and positional `sockaddr_alg` initializers from the Linux
-  headers, as well as literal assignments and string copies into a named address.
-  An `AF_ALG` socket call with an address whose name could not be determined is
-  reported as partially read. The reader follows those names within one file.
+- Source readers recognize `AF_ALG`, `PF_ALG` and `sockaddr_alg` in code, and
+  socket calls with family 38. The family can come from a constant, macro or
+  local assignment. Declarations in address-family tables, comments and quoted
+  text do not count as uses. Where the address is unresolved, the source is
+  reported as partially read.
+- C and C++ read named and positional `sockaddr_alg` initializers, literal
+  assignments and string copies into a named address. Calls to a helper that
+  supplies a Linux Crypto API type and name can indicate partial coverage.
 - Rust follows `libc::sockaddr_alg` and its imported aliases to struct literals
   and explicit variable and parameter types. It reads literal field values,
-  slice copies and C string copies. Field changes that need value flow are reported
-  as partially read.
+  slice copies and C string copies. It reads literal type and algorithm arguments
+  to nix's address constructor. Socket wrappers or field changes that need more
+  value flow are reported as partially read.
 - Go reads the `Type` and `Name` fields of `golang.org/x/sys/unix.SockaddrALG`
   literals through the import that names the type. An address built in steps or
   with a field the reader cannot resolve is reported as partially read.
@@ -177,8 +182,14 @@ The findings keep the kernel name alongside the algorithm names used in the bill
 - ELF data can contain a populated `sockaddr_alg`. The reader checks the address
   family and the positions of the type and name in the Linux UAPI layout. A call
   to `socket` and separate strings naming a compatible type and algorithm also
-  count as evidence. The finding says which one it used. A call with the Linux
-  Crypto API family and no readable name is reported as partially read.
+  count as evidence. Bare names require a socket call with the Linux Crypto API
+  family. If the call's family is unresolved, only parenthesized algorithm names
+  count. The finding says which evidence it used. A call with the Linux Crypto
+  API family and no readable name is reported as partially read.
+
+The kernel's CRC32C checksum does not produce a cryptography finding or an
+incomplete-read reason. A default RNG selected through `stdrng` is reported as
+chosen at runtime.
 
 Kernel module allocation calls and dm-crypt settings are outside this reader.
 The interface and names come from the [Linux UAPI header](https://github.com/torvalds/linux/blob/master/include/uapi/linux/if_alg.h),
