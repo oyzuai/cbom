@@ -382,13 +382,7 @@ impl<'a> Calls<'a> {
             } else if call.owner.is_empty() {
                 let bootstrap = class.bootstrap(call.index);
                 if groovy_bootstrap(bootstrap) {
-                    match call.name {
-                        "invoke" | "init" | "getProperty" | "setProperty" => {
-                            method.groovy(&calls, at, call, &escaped)
-                        }
-                        "cast" => Some(Outcome::Other),
-                        _ => Some(Outcome::Open(DYNAMIC)),
-                    }
+                    method.groovy(&calls, at, call, &escaped)
                 } else {
                     match bootstrap {
                         Some((
@@ -519,6 +513,11 @@ impl<'a> Method<'a, '_> {
             return None;
         };
         let target = self.class.text(target)?;
+        match call.name {
+            "invoke" | "init" | "getProperty" | "setProperty" => {}
+            "cast" => return Some(Outcome::Other),
+            _ => return Some(Outcome::Open(DYNAMIC)),
+        }
         self.budget.spend(1 + call.kind.len())?;
         let (kinds, back) = types(call.kind)?;
         let [receiver, arguments @ ..] = call.arguments.as_slice() else {
