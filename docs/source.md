@@ -246,20 +246,24 @@ In Dart:
 
 - A name is only that of a package if the file can see it: by its own imports, with
   `as`, `show` and `hide`, by the file it is a `part` of, or by what an imported file
-  passes on with `export`. `pubspec.yaml` says which folder `package:shop/…` is.
+  passes on with `export`. `pubspec.yaml` says which folder `package:shop/…` is. If a
+  name of a library is used and only a file that isn't in the checkout can bring it, the
+  file is read in part. A few names that everyone uses, such as `verify` and `get`, don't
+  count for that.
 - Constants with a text, such as `const digest = 'SHA-256'`, are known in all files.
 
 A type that gets another name (`typedef A = AES`, `typealias A = AES`) is still that type
-in the same file. When no code of that file uses the name, another file may: then the
-algorithm is told where the name is given, or, when it takes more to tell which it is, the
-file is read in part.
+in the same file. Another file may use that name too: then the algorithm is told where the
+name is given, or, when it takes more to tell which it is, the file is read in part.
 
 In Swift:
 
 - CryptoKit, swift-crypto and CryptoSwift need the import, in the file or for the whole
   module with `@_exported`. What C offers can come through a header that no Swift file
   names, so CommonCrypto and the Security framework don't.
-- Something in the same module takes the place of a library's name.
+- A type in the same module takes the place of a library's type with that name. A function
+  doesn't, since both can be there and take different things: then the file is read in part.
+  That is also so for a method `md5()` of the project beside the one of CryptoSwift.
 - The name of the caller begins with the module, as in the program. That is the folder in
   `Sources`, or the one beside the Xcode project that has the project's name. A target that
   is called something else has a caller without a module.
@@ -281,8 +285,9 @@ Code that turns the check of certificates off is looked for in `mobile/checks.rs
 asks a function of the program about each wrong certificate (`badCertificateCallback`),
 and the walk that Java and C# use says what it answers. Swift hands the server to the
 program: a function that takes it (`URLCredential(trust:)`) and never has the system look
-at it (`SecTrustEvaluate…`) lets everyone through. If it asks something else before, it is
-only said that it may.
+at it (`SecTrustEvaluate…`) lets everyone through. What the system says has to decide, in an
+`if`, `guard`, `switch` or `? :` before it. If it doesn't, or if something else is asked, it is
+only said that it may. An `evaluate(_:forHost:)` for Alamofire is read in the same way.
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
 names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.

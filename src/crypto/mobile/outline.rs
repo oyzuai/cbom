@@ -32,6 +32,8 @@ struct Scope<'a> {
     is_private: bool,
     /// More of a class that has its name elsewhere.
     is_more: bool,
+    /// Between `#if` and `#endif` of Swift.
+    is_conditional: bool,
     parent: u32,
 }
 
@@ -86,8 +88,17 @@ pub(super) struct Outline<'a> {
     methods: HashMap<&'a str, BTreeSet<&'a str>>,
     /// How many things have the same name.
     counts: HashMap<&'a str, u32>,
+    /// Where a variable of a block can be used, by the function that it is in.
+    blocks: HashMap<(u32, &'a str), Vec<(u32, u32)>>,
+    /// What is declared in a scope besides variables, and whether it surely takes
+    /// the place of what a library calls so.
+    kinds: HashMap<(u32, &'a str), bool>,
+    /// Variables that all files of a module of Swift have.
+    shared: HashSet<&'a str>,
     /// Where the types are written that have another name here.
     aliases: HashMap<&'a str, Vec<u32>>,
+    /// Other files are one with this one, in Dart.
+    has_parts: bool,
 }
 
 /// Words before a bracket that are no function.
@@ -95,6 +106,21 @@ pub(super) const CONTROL: &[&str] = &[
     "assert", "await", "case", "catch", "do", "else", "for", "guard", "if", "in", "is", "return",
     "switch", "throw", "try", "when", "where", "while", "yield",
 ];
+
+/// The same for the same word. Others can have it too, but few do.
+pub(super) fn number_of_word(word: &str) -> u32 {
+    let add = |number: u32, byte: u8| (number ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    word.bytes().fold(0x811c_9dc5, add)
+}
+
+/// How many files have each word.
+pub(super) fn count_words<'a>(files: impl Iterator<Item = &'a Vec<u32>>) -> HashMap<u32, u32> {
+    let mut all = HashMap::new();
+    for word in files.flatten() {
+        *all.entry(*word).or_default() += 1;
+    }
+    all
+}
 
 impl<'a> Outline<'a> {
     /// `None` when that takes too much work.
@@ -116,19 +142,32 @@ impl<'a> Outline<'a> {
             calls: HashMap::new(),
             methods: HashMap::new(),
             counts: HashMap::new(),
+            blocks: HashMap::new(),
+            kinds: HashMap::new(),
+            shared: HashSet::new(),
             aliases: HashMap::new(),
+            has_parts: false,
         };
+        let mut conditions = 0_usize;
         for index in 0..outline.count() {
             budget.spend(4)?;
             if outline.kind(index) == Some(Kind::Word) {
+                match outline.word(index) {
+                    "#if" => conditions += 1,
+                    "#endif" => conditions = conditions.saturating_sub(1),
+                    _ => {}
+                }
                 if let Some(name) = outline.alias_of(index)? {
                     budget.spend(name.len() / 8)?;
                     outline.aliases.entry(name).or_default().push(index);
                 }
-                let scope = match language {
+                let mut scope = match language {
                     Language::Dart => outline.dart_scope(index)?,
                     Language::Swift => outline.swift_scope(index)?,
                 };
+                if let Some(scope) = &mut scope {
+                    scope.is_conditional = conditions > 0;
+                }
                 outline.scopes.extend(scope);
                 if outline.is(index + 1, "(") {
                     let name = outline.word(index);
@@ -149,9 +188,23 @@ impl<'a> Outline<'a> {
         for scope in 0..outline.scopes.len() as u32 {
             outline.takes(scope)?;
         }
-        for index in outline.first()?..outline.count() {
+        let first = outline.first()?;
+        budget.spend(first as usize)?;
+        outline.has_parts =
+            language == Language::Dart && (0..first).any(|at| outline.is(at, "part"));
+        let mut blocks: Vec<u32> = Vec::new();
+        for index in first..outline.count() {
             budget.spend(4)?;
-            outline.set(index)?;
+            while blocks
+                .last()
+                .is_some_and(|open| outline.other(*open) <= index)
+            {
+                blocks.pop();
+            }
+            if outline.is_open(index) && outline.word(index) == "{" {
+                blocks.push(index);
+            }
+            outline.set(index, blocks.last().copied())?;
         }
         let names: Vec<_> = outline.names.keys().map(|(_, name)| *name).collect();
         for name in names {
@@ -238,11 +291,17 @@ impl<'a> Outline<'a> {
     }
 
     /// Where the next thing beside this one is.
-    fn next(&self, index: u32) -> u32 {
+    pub fn next(&self, index: u32) -> u32 {
         match self.is_open(index) {
             true => self.other(index) + 1,
             false => index + 1,
         }
+    }
+
+    /// Whether nothing is between this and what is before it: `CFError?`.
+    pub fn is_joined(&self, index: u32) -> bool {
+        let before = index.checked_sub(1).and_then(|index| self.token(index));
+        before.is_some_and(|before| self.token(index).is_some_and(|it| it.start == before.end))
     }
 
     fn is_new_line(&self, index: u32) -> bool {
@@ -284,6 +343,7 @@ impl<'a> Outline<'a> {
             is_value,
             is_private: str::starts_with(name, '_'),
             is_more: word == "extension",
+            is_conditional: false,
             parent: NONE,
         };
         let before = self.before(index);
@@ -377,6 +437,7 @@ impl<'a> Outline<'a> {
             is_value,
             is_private,
             is_more: word == "extension",
+            is_conditional: false,
             parent: NONE,
         };
         match word {
@@ -510,8 +571,32 @@ impl<'a> Outline<'a> {
 
     /// Whether a name is something of this file at this place.
     pub fn is_own(&self, index: u32) -> bool {
-        let scope = self.scope_of.get(index as usize);
-        scope.is_some_and(|scope| self.lookup(*scope, self.word(index)).is_some())
+        self.own(index).is_some()
+    }
+
+    /// The same, and whether that is certain. A function of Swift doesn't hide
+    /// one with the same name that takes something else.
+    pub fn own(&self, index: u32) -> Option<bool> {
+        let mut scope = *self.scope_of.get(index as usize)?;
+        let name = self.word(index);
+        loop {
+            self.budget.spend(4 + name.len() / 8)?;
+            let key = (scope, name);
+            if let Some(is_certain) = self.kinds.get(&key) {
+                return Some(*is_certain);
+            }
+            if self.names.contains_key(&key) {
+                let Some(blocks) = self.blocks.get(&key) else {
+                    return Some(true);
+                };
+                self.budget.spend(blocks.len())?;
+                let mut blocks = blocks.iter();
+                if blocks.any(|(from, to)| (*from..*to).contains(&index)) {
+                    return Some(true);
+                }
+            }
+            scope = self.scopes.get(scope as usize)?.parent;
+        }
     }
 
     /// Whether a name with `:` behind it says what is given: `(mode: x)`.
@@ -532,6 +617,11 @@ impl<'a> Outline<'a> {
     /// The name that a type gets where it is written here: `typealias Digest =
     /// SHA256`, or `typedef` in Dart.
     fn alias_of(&self, index: u32) -> Option<Option<&'a str>> {
+        let name = self.alias_at(index)?;
+        Some(name.map(|name| self.word(name)))
+    }
+
+    fn alias_at(&self, index: u32) -> Option<Option<u32>> {
         let word = match self.language {
             Language::Dart => "typedef",
             Language::Swift => "typealias",
@@ -548,7 +638,43 @@ impl<'a> Outline<'a> {
             }
             name = name.saturating_sub(1);
         }
-        Some((self.before(name) == word).then(|| self.word(name)))
+        Some((self.before(name) == word).then_some(name))
+    }
+
+    /// The name that the type here gets.
+    pub fn alias_name(&self, index: u32) -> Option<&'a str> {
+        self.alias_of(index)?
+    }
+
+    /// All words of the file, each as a number that says if two are the same.
+    pub fn words(&self) -> Option<Vec<u32>> {
+        let mut all = Vec::new();
+        for at in (0..self.count()).filter(|at| self.is_word(*at)) {
+            let word = self.word(at);
+            self.budget.spend(1 + word.len() / 8)?;
+            all.push(number_of_word(word));
+        }
+        all.sort_unstable();
+        all.dedup();
+        Some(all)
+    }
+
+    /// Whether no other file can use the name that the type here gets.
+    pub fn is_private_alias(&self, index: u32) -> Option<bool> {
+        let Some(name) = self.alias_at(index)? else {
+            return Some(true);
+        };
+        Some(match self.language {
+            Language::Dart => self.word(name).starts_with('_') && !self.has_parts,
+            Language::Swift => {
+                let before = name.saturating_sub(4)..name;
+                let is_private = before.into_iter().any(|at| {
+                    matches!(self.word(at), "private" | "fileprivate") && !self.is_after(at, name)
+                });
+                let scope = self.scopes.get(self.scope_of[index as usize] as usize);
+                is_private || scope.is_some_and(|scope| !scope.is_class)
+            }
+        })
     }
 
     /// Where the types are that this is another name for.
@@ -563,15 +689,37 @@ impl<'a> Outline<'a> {
         all
     }
 
-    /// Whether anything in the file has this name.
-    pub fn is_declared(&self, name: &str) -> bool {
-        self.counts.contains_key(name)
-    }
-
     /// The names of everything outside of classes and functions.
     pub fn declared(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let is_everywhere = |key: &&(u32, &str)| {
+            let blocks = self.blocks.get(*key);
+            self.kinds.contains_key(*key)
+                || blocks.is_none_or(|all| all.contains(&(0, self.count())))
+        };
         let all = self.names.keys().filter(|(scope, _)| *scope == NONE);
-        all.map(|(_, name)| *name)
+        all.filter(is_everywhere).map(|(_, name)| *name)
+    }
+
+    /// The same for what other files of a module of Swift have, and whether each
+    /// surely takes the place of what a library calls so. That is only so for
+    /// types: a function doesn't hide one that takes something else.
+    pub fn shared(&self) -> HashMap<&'a str, bool> {
+        let mut all: HashMap<&str, bool> = self.shared.iter().map(|it| (*it, false)).collect();
+        for scope in &self.scopes {
+            if scope.parent == NONE && !scope.is_private && !scope.is_more {
+                *all.entry(scope.name).or_default() |= scope.is_class && !scope.is_conditional;
+            }
+        }
+        all
+    }
+
+    /// Methods here that take nothing.
+    pub fn methods_for_nothing(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let all = self.scopes.iter().filter(|scope| {
+            let is_method = !scope.is_class && scope.parent != NONE;
+            is_method && scope.takes.0 == scope.takes.1 && self.is(scope.start, "func")
+        });
+        all.map(|scope| scope.name)
     }
 
     /// What is called on the variable that a value goes into.
@@ -607,6 +755,13 @@ impl<'a> Outline<'a> {
         // What has a name of the file is not what a library calls so.
         if !scope.is_more {
             self.names.entry((parent, name)).or_default();
+            let is_certain = match self.language {
+                Language::Dart => true,
+                Language::Swift => {
+                    !scope.is_conditional && (is_class || !self.is(scope.start, "func"))
+                }
+            };
+            *self.kinds.entry((parent, name)).or_default() |= is_certain;
         }
         if is_class {
             return Some(());
@@ -662,7 +817,7 @@ impl<'a> Outline<'a> {
     }
 
     /// Remembers what a name is given here.
-    fn set(&mut self, index: u32) -> Option<()> {
+    fn set(&mut self, index: u32, block: Option<u32>) -> Option<()> {
         if !self.is_word(index) {
             return Some(());
         }
@@ -729,6 +884,21 @@ impl<'a> Outline<'a> {
             .get(scope as usize)
             .is_some_and(|of| !of.is_class);
         if is_declared {
+            if scope == NONE || is_local {
+                let within = block.map_or((0, self.count()), |open| (index, self.other(open)));
+                let key = (scope, name);
+                // What a function takes is known in all of it.
+                if self.blocks.contains_key(&key) || !self.names.contains_key(&key) {
+                    self.blocks.entry(key).or_default().push(within);
+                }
+                let private = index.saturating_sub(4)..index;
+                let is_private = private.into_iter().any(|at| {
+                    matches!(self.word(at), "private" | "fileprivate") && !self.is_after(at, index)
+                });
+                if scope == NONE && block.is_none() && !is_private {
+                    self.shared.insert(name);
+                }
+            }
             let all = self.names.entry((scope, name)).or_default();
             if has_value {
                 all.push(source);

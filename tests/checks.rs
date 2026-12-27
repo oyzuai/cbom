@@ -737,6 +737,7 @@ fn dart() {
         ("client.badCertificateCallback = (cert, host, port) { print(host); return true; };", "off"),
         ("g(onBadCertificate: (_) => true);", "off"),
         ("g(onBadCertificate: allowBadCertificates, a: 1);", "off"),
+        ("client.badCertificateCallback ??= (cert, host, port) => true;", "off"),
         ("client.badCertificateCallback = (cert, host, port) => false;", "none"),
         ("client.badCertificateCallback = null;", "none"),
         ("client.badCertificateCallback = (cert, host, port) => pins.verify(cert);", "none"),
@@ -1210,4 +1211,129 @@ fn many_settings_take_no_long_time() {
         let took = start.elapsed();
         assert!(took < Duration::from_secs(20), "{name} took {took:?}");
     }
+}
+
+/// What the system says of a server has to decide whether it is taken.
+#[test]
+fn swift_that_asks_the_system() {
+    let take = "completionHandler(.useCredential, URLCredential(trust: t))";
+    let stop = "completionHandler(.cancelAuthenticationChallenge, nil)";
+    let asks = "SecTrustEvaluateWithError(t, &e)";
+    let old = "var r = SecTrustResultType.invalid\nlet s = SecTrustEvaluate(t, &r)";
+    let decided = [
+        format!("if {asks} {{ {take} }} else {{ {stop} }}"),
+        format!("if !{asks} {{ {stop} }} else {{ {take} }}"),
+        format!("if a, {asks} && b {{ {take} }}"),
+        format!("if ({asks}) == true {{ {take} }}"),
+        format!("guard {asks} else {{ {stop}; return }}\n{take}"),
+        format!("guard a, {asks} else {{ return {stop} }}\ndo {{ {take} }}"),
+        format!("if !{asks} || a {{ {stop}; return }}\n{take}"),
+        format!("if {asks} {{ log() }} else {{ {stop}; return }}\n{take}"),
+        format!("let ok = {asks}\nif ok {{ {take} }}"),
+        format!("let ok: Bool = {asks}\nguard ok else {{ return }}\n{take}"),
+        format!("var ok = false\nok = {asks}\nif ok {{ {take} }}"),
+        format!("let bad = !{asks}\nif bad {{ return }}\n{take}"),
+        format!("_ = {asks}\nif e == nil {{ {take} }}"),
+        format!("_ = {asks}\nif let e = e {{ print(e); return }}\n{take}"),
+        format!("let c = URLCredential(trust: t)\nif {asks} {{ completionHandler(.useCredential, c) }}"),
+        format!("completionHandler({asks} ? .useCredential : .cancelAuthenticationChallenge, URLCredential(trust: t))"),
+        format!("let ok = {asks}\ncompletionHandler(ok ? .useCredential : .rejectProtectionSpace, ok ? URLCredential(trust: t) : nil)"),
+        format!("{old}\nif s == errSecSuccess && (r == .unspecified || r == .proceed) {{ {take} }}"),
+        format!("{old}\nif [.unspecified, .proceed].contains(r) {{ {take} }}"),
+        format!("{old}\nif r != .unspecified && r != .proceed {{ return }}\n{take}"),
+        format!("{old}\nswitch r {{ case .unspecified, .proceed: {take}\ndefault: {stop} }}"),
+        format!("SecTrustEvaluateAsyncWithError(t, q) {{ _, ok, _ in\nif ok {{ {take} }} else {{ {stop} }}\n}}"),
+    ];
+    let ignored = [
+        format!("_ = {asks}\n{take}"),
+        format!("let ok = {asks}\nprint(ok)\n{take}"),
+        format!("if false {{ _ = {asks} }}\n{take}"),
+        format!("if {asks} {{ log() }}\n{take}"),
+        format!("if !{asks} {{ log() }}\n{take}"),
+        format!("if !{asks} {{ if a {{ return }} }}\n{take}"),
+        format!("if !{asks} {{ {take} }}"),
+        format!("if {asks} {{ {stop} }} else {{ {take} }}"),
+        format!("if {asks} || a {{ {take} }}"),
+        format!("if !{asks} && a {{ return }}\n{take}"),
+        format!("var ok = {asks}\nok = true\nif ok {{ {take} }}"),
+        format!("let ok = {asks} || a\nif ok {{ {take} }}"),
+        format!(
+            "completionHandler({asks} ? .useCredential : .useCredential, URLCredential(trust: t))"
+        ),
+        format!("_ = {asks}\ne = nil\nif e == nil {{ {take} }}"),
+        // It only says that it could look.
+        format!("{old}\nif s == errSecSuccess {{ {take} }}"),
+        format!("{old}\nr = .proceed\nif r == .proceed {{ {take} }}"),
+        format!("{old}\nif r == .proceed || r == .recoverableTrustFailure {{ {take} }}"),
+        format!(
+            "{old}\nswitch r {{ case .deny: fallthrough\ncase .proceed: {take}\ndefault: {stop} }}"
+        ),
+        format!("SecTrustSetExceptions(t, SecTrustCopyExceptions(t))\nif {asks} {{ {take} }}"),
+        format!("SecTrustEvaluateAsyncWithError(t, q) {{ _, ok, _ in\n{take}\n}}"),
+    ];
+    let not_asked = [
+        format!("let SecTrustEvaluateNot = 1\n{take}"),
+        format!("print(\"SecTrustEvaluateWithError(t, nil)\")\n{take}"),
+    ];
+    let all = decided.iter().map(|code| (code, "none"));
+    let all = all.chain(ignored.iter().map(|code| (code, "maybe")));
+    for (code, expected) in all.chain(not_asked.iter().map(|code| (code, "off"))) {
+        let text = format!(
+            "import Foundation\nclass A {{\nfunc urlSession(_ s: B, didReceive challenge: C, \
+             completionHandler: D) {{\nlet t = challenge.protectionSpace.serverTrust!\n\
+             var e: CFError?\n{code}\n}}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+}
+
+#[test]
+fn an_evaluator_of_alamofire_that_takes_all() {
+    for (code, expected) in [
+        ("throws {}", "off"),
+        ("throws { print(host) }", "off"),
+        ("throws { try? trust.af.evaluate(policies: []) }", "off"),
+        (
+            "throws { try trust.af.performDefaultValidation(forHost: host) }",
+            "none",
+        ),
+        (
+            "throws { try DefaultTrustEvaluator().evaluate(trust, forHost: host) }",
+            "none",
+        ),
+        (
+            "throws { guard SecTrustEvaluateWithError(trust, nil) else { throw E.a } }",
+            "none",
+        ),
+        (
+            "throws { if !SecTrustEvaluateWithError(trust, nil) { throw E.a } }",
+            "none",
+        ),
+        (
+            "throws { if host == a { return }\ntry trust.af.evaluate(policies: []) }",
+            "maybe",
+        ),
+        (
+            "throws { if host == a { try trust.af.evaluate(policies: []) } }",
+            "maybe",
+        ),
+        ("throws { if pins.isEmpty { throw E.a } }", "maybe"),
+        ("-> Bool { true }", "off"),
+        ("-> Bool { return true }", "off"),
+        (
+            "-> Bool { return SecTrustEvaluateWithError(trust, nil) }",
+            "none",
+        ),
+        ("-> Bool { return pins.contains(host) }", "maybe"),
+        // It has no code.
+        ("throws", "none"),
+    ] {
+        let text = format!(
+            "import Alamofire\nfinal class A: ServerTrustEvaluating {{\n\
+             func evaluate(_ trust: SecTrust, forHost host: String) {code}\n}}\n"
+        );
+        check("a.swift", &[(&text, expected)]);
+    }
+    let other = "class A { func evaluate(_ a: B) throws {} }";
+    check("a.swift", &[(other, "none")]);
 }

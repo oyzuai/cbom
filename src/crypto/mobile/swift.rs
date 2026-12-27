@@ -7,7 +7,7 @@ use super::{
     address::{self, common, method, Method, Methods},
     checks::{self, Off},
     code,
-    outline::Outline,
+    outline::{count_words, Outline},
     settle,
     uses::{self, algorithms, Arg, At, Found, Is, Reader, Row, Rows},
     Language, BROKEN,
@@ -740,8 +740,13 @@ struct Unit {
     imports: BTreeSet<String>,
     /// Those that all files of the same module have through this one.
     exports: BTreeSet<String>,
-    /// Names here that others have as well.
-    declared: BTreeSet<&'static str>,
+    /// Names of libraries that something here has for the whole module, and
+    /// whether that surely takes their place.
+    declared: BTreeMap<&'static str, bool>,
+    /// Methods here that are called like those of CryptoSwift.
+    methods: BTreeSet<&'static str>,
+    /// Each word of the file.
+    words: Vec<u32>,
     uses: Vec<Pending>,
     /// What turns the check of certificates off.
     checks: Vec<(Off, Occurrence)>,
@@ -754,6 +759,8 @@ struct Pending {
     place: Occurrence,
     /// Which token of the file it is.
     index: u32,
+    /// Only told if another file has this word.
+    other_name: Option<u32>,
 }
 
 /// What waits until all files are known.
@@ -813,7 +820,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let renamed = outline.renamed().into_iter().map(|index| (index, true));
     let all = (0..outline.count()).map(|index| (index, false));
     for (index, is_renamed) in all.chain(renamed) {
-        let mut add = |row: (&'static str, &'static str), found: Found| {
+        let mut add = |row: (&'static str, &'static str), found: Found, other_name| {
             let place = Occurrence {
                 evidence: Evidence::Source,
                 location: file.path.to_owned(),
@@ -829,6 +836,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 found,
                 place,
                 index,
+                other_name,
             });
             into.has_room(size)
         };
@@ -839,13 +847,15 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             if !known.is_empty() && !reader.has_taken(SECURITY, index) {
                 let mut found = Found::default();
                 found.algorithms.extend(known);
-                fits = add((SECURITY, "SecKeyAlgorithm"), found);
+                fits = add((SECURITY, "SecKeyAlgorithm"), found, None);
             }
             let method = METHODS.iter().find(|(name, _)| *name == word);
-            if let Some((name, spec)) = method.filter(|_| outline.is(index + 1, "(")) {
+            // They take nothing. One that does is another one.
+            let is_call = outline.is(index + 1, "(") && outline.is(index + 2, ")");
+            if let Some((name, spec)) = method.filter(|_| is_call) {
                 let mut found = Found::default();
                 found.algorithms.extend(algorithms(spec));
-                fits &= add((CRYPTOSWIFT, name), found);
+                fits &= add((CRYPTOSWIFT, name), found, None);
             }
         }
         if outline.is_member(index) {
@@ -861,7 +871,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 follows |= is_session;
                 let found = address.found();
                 if !found.is_nothing() {
-                    fits &= add((method.package, method.name), found);
+                    fits &= add((method.package, method.name), found, None);
                 }
             }
         }
@@ -880,7 +890,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             }
             let found = reader.found(&at).ok_or(SPENT)?;
             if !found.is_nothing() {
-                fits &= add((at.row.0, at.row.1), found);
+                fits &= add((at.row.0, at.row.1), found, at.other_name);
             }
         }
         if !fits {
@@ -893,17 +903,24 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if connects && !follows {
         into.missed(file.path, CONNECTS);
     }
-    let names = ROWS.keys().chain(METHODS.iter().map(|(name, _)| name));
-    unit.declared = names
-        .filter(|name| outline.is_declared(name))
-        .copied()
+    let shared = outline.shared().into_iter();
+    unit.declared = shared
+        .filter_map(|(name, is_certain)| Some((*ROWS.get_key_value(name)?.0, is_certain)))
         .collect();
+    let methods: HashSet<&str> = outline.methods_for_nothing().collect();
+    let known = METHODS.iter().map(|(name, _)| *name);
+    unit.methods = known.filter(|name| methods.contains(name)).collect();
+    unit.words = outline.words().ok_or(SPENT)?;
+    size += 8 * unit.words.len();
     if !into.keep(size) {
         return Err(MORE_PLACES);
     }
     into.swift.units.push(unit);
     Ok(())
 }
+
+/// More than this is too much work.
+const MAX_IMPORTS: usize = 10_000;
 
 /// `import CryptoKit`, `@_exported import Crypto`, `import struct CryptoKit.AES`
 fn imports(outline: &Outline, unit: &mut Unit) -> Option<()> {
@@ -928,8 +945,11 @@ fn imports(outline: &Outline, unit: &mut Unit) -> Option<()> {
         }
         let name = outline.word(name);
         let is_name = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
-        if !is_name || name.len() > 256 || unit.imports.len() > 10_000 {
+        if !is_name || name.len() > 256 {
             continue;
+        }
+        if unit.imports.len() > MAX_IMPORTS {
+            return None;
         }
         unit.imports.insert(name.to_owned());
         let before = index.saturating_sub(2)..index;
@@ -980,12 +1000,19 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         .map(|unit| module(&unit.path, &later.projects))
         .collect();
     let mut exports: HashMap<&Option<String>, BTreeSet<&str>> = HashMap::new();
-    let mut declared: HashMap<&Option<String>, BTreeSet<&str>> = HashMap::new();
+    let mut declared: HashMap<&Option<String>, BTreeMap<&str, bool>> = HashMap::new();
+    let mut methods: HashMap<&Option<String>, BTreeSet<&str>> = HashMap::new();
     for (unit, module) in later.units.iter().zip(&modules) {
         let names = unit.exports.iter().map(|name| row_package(name));
         exports.entry(module).or_default().extend(names);
-        declared.entry(module).or_default().extend(&unit.declared);
+        let all = declared.entry(module).or_default();
+        for (name, is_certain) in &unit.declared {
+            // Without a module it isn't known who has it.
+            *all.entry(name).or_default() |= is_certain & module.is_some();
+        }
+        methods.entry(module).or_default().extend(&unit.methods);
     }
+    let words = count_words(later.units.iter().map(|unit| &unit.words));
     let own: HashSet<&str> = modules.iter().flatten().map(String::as_str).collect();
     let mut unknown: BTreeMap<&str, &str> = BTreeMap::new();
     for (unit, module) in later.units.iter().zip(&modules) {
@@ -1012,10 +1039,18 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                 || one.package == ALWAYS
                 || imports.contains(one.package)
                 || exports[module].contains(one.package);
-            if !is_seen || declared[module].contains(one.name) {
-                continue;
+            let is_method = METHODS.iter().any(|(name, _)| *name == one.name);
+            let own = match is_method {
+                true => methods[module].contains(one.name).then_some(false),
+                false => declared[module].get(one.name).copied(),
+            };
+            match own {
+                _ if !is_seen => {}
+                _ if one.other_name.is_some_and(|name| words[&name] < 2) => {}
+                None => settle(into, &one.found, within(one.place.clone())),
+                Some(true) => {}
+                Some(false) => into.missed(&one.place.location, uses::SHARED),
             }
-            settle(into, &one.found, within(one.place.clone()));
         }
     }
     let first = unknown.values().min().copied();

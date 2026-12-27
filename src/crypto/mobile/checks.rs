@@ -2,6 +2,8 @@
 //! function of the program about each certificate that it found to be wrong. Swift
 //! hands every server to the program, which can take it without a look.
 
+mod trust;
+
 use super::{
     code::Kind,
     outline::{Outline, CONTROL, NONE},
@@ -16,6 +18,7 @@ use crate::{
     },
     Budget,
 };
+use trust::Trust;
 
 /// Something that turns it off, and whether that is certain.
 pub(super) struct Off {
@@ -84,9 +87,8 @@ pub(super) fn dart(outline: &Outline) -> Option<Vec<Off>> {
         let Some((_, symbol)) = ASKED.iter().find(|row| row.0 == word) else {
             continue;
         };
-        if outline.kind(at) != Some(Kind::Word)
-            || !(outline.is(at + 1, "=") || outline.is(at + 1, ":"))
-        {
+        let is_set = matches!(outline.word(at + 1), "=" | ":" | "??=");
+        if outline.kind(at) != Some(Kind::Word) || !is_set {
             continue;
         }
         if let Some(is_certain) = accepts(outline, at + 2)? {
@@ -141,6 +143,8 @@ fn accepts(outline: &Outline, start: u32) -> Option<Option<bool>> {
 /// anyone's, but nothing else is called like this.
 const OPEN: &[(&str, &str)] = &[
     ("DisabledTrustEvaluator", "Alamofire.DisabledTrustEvaluator"),
+    // As it was called before version 5.
+    ("DisabledEvaluator", "Alamofire.DisabledTrustEvaluator"),
     ("disableEvaluation", "ServerTrustPolicy.disableEvaluation"),
 ];
 
@@ -194,7 +198,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
     // The function that was begun last, with where its code is.
     let mut function: Option<(u32, u32)> = None;
     // What is known of it, once that was asked.
-    let mut known = None;
+    let mut known: Option<Taker> = None;
     for at in 0..outline.count() {
         outline.budget.spend(1)?;
         if outline.kind(at) != Some(Kind::Word) {
@@ -204,6 +208,14 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
         if word == "func" {
             function = code_of(outline, at)?;
             known = None;
+            if let Some(is_certain) = evaluates(outline, at, function)? {
+                all.push(Off {
+                    at: at + 1,
+                    symbol: "ServerTrustEvaluating.evaluate",
+                    checks: Checks::Off,
+                    is_certain,
+                });
+            }
             continue;
         }
         let mut off = |symbol, checks, is_certain| {
@@ -231,10 +243,17 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 continue;
             };
             let within = function.filter(|(from, to)| (*from..*to).contains(&at));
-            let verdict = match (known, within) {
-                (Some(known), Some(_)) => known,
-                (_, Some(within)) => *known.insert(takes_all(outline, within)?),
-                (_, None) => Some(false),
+            let verdict = match within {
+                Some(within) => {
+                    if known.is_none() {
+                        known = Some(Taker::new(outline, within)?);
+                    }
+                    match &known {
+                        Some(taker) => taker.takes_all(at)?,
+                        None => Some(false),
+                    }
+                }
+                None => Some(false),
             };
             if let Some(is_certain) = verdict {
                 off("URLCredential.trust", Checks::Off, is_certain && is_known);
@@ -291,13 +310,66 @@ fn code_of(outline: &Outline, func: u32) -> Option<Option<(u32, u32)>> {
     Some(None)
 }
 
-/// Whether a function takes any server that it is asked about, and whether that
-/// is certain. `None` if it has the system look at it.
-fn takes_all(outline: &Outline, (from, to): (u32, u32)) -> Option<Option<bool>> {
-    outline.budget.spend((to - from) as usize)?;
-    if (from..to).any(|at| outline.word(at).starts_with("SecTrustEvaluate")) {
+/// For Alamofire: whether `func evaluate(_ trust: SecTrust, forHost host: String)`
+/// takes every server, and whether that is certain.
+fn evaluates(outline: &Outline, func: u32, code: Option<(u32, u32)>) -> Option<Option<bool>> {
+    let Some(code) = code.filter(|_| outline.is(func + 1, "evaluate") && outline.is(func + 2, "("))
+    else {
+        return Some(None);
+    };
+    let given = outline.given(func + 2);
+    let has_host = given
+        .iter()
+        .any(|(_, (from, _))| outline.is(*from, "forHost"));
+    let answer = outline.other(func + 2) + 1..code.0;
+    outline.budget.spend(answer.len())?;
+    let has = |word: &str| answer.clone().any(|at| outline.is(at, word));
+    let throws = has("throws");
+    if !has_host || !throws && !has("Bool") {
         return Some(None);
     }
+    Trust::new(outline, code)?.answers_all(throws)
+}
+
+/// A function that is asked about servers.
+struct Taker<'o, 'a> {
+    trust: Trust<'o, 'a>,
+    /// Each time that it says to use what it made, the system trusts the server.
+    is_decided: bool,
+    /// What its words say if it doesn't ask the system.
+    is_certain: bool,
+}
+
+impl<'o, 'a> Taker<'o, 'a> {
+    fn new(outline: &'o Outline<'a>, within: (u32, u32)) -> Option<Self> {
+        let trust = Trust::new(outline, within)?;
+        let (mut has_use, mut is_decided) = (false, true);
+        for at in (within.0..within.1).filter(|_| trust.asks) {
+            outline.budget.spend(1)?;
+            if is_decided && outline.is(at, "useCredential") {
+                has_use = true;
+                is_decided = trust.decides(at)?;
+            }
+        }
+        Some(Self {
+            is_certain: !trust.asks && has_no_question(outline, within)?,
+            is_decided: has_use && is_decided,
+            trust,
+        })
+    }
+
+    /// Whether it takes any server with what it makes here, and whether that is
+    /// certain. `None` within if the system decides.
+    fn takes_all(&self, at: u32) -> Option<Option<bool>> {
+        if self.is_decided || self.trust.asks && self.trust.decides(at)? {
+            return Some(None);
+        }
+        Some(Some(self.is_certain))
+    }
+}
+
+/// Whether a function only asks what kind of question it was given.
+fn has_no_question(outline: &Outline, (from, to): (u32, u32)) -> Option<bool> {
     let mut is_certain = true;
     let mut names: Vec<&str> = Vec::new();
     let mut is_asked = false;
@@ -306,7 +378,8 @@ fn takes_all(outline: &Outline, (from, to): (u32, u32)) -> Option<Option<bool>> 
         let word = outline.word(at);
         match word {
             "if" | "guard" => is_asked = true,
-            "switch" | "?" | "catch" | "while" | "for" => is_certain = false,
+            "?" if outline.is_joined(at) => {}
+            "switch" | "?" | "catch" | "while" | "for" | "try" => is_certain = false,
             "{" | "else" => is_asked = false,
             // `if let trust = …`
             _ if is_asked && matches!(outline.word(at.saturating_sub(1)), "let" | "var") => {
@@ -318,5 +391,5 @@ fn takes_all(outline: &Outline, (from, to): (u32, u32)) -> Option<Option<bool>> 
             _ => {}
         }
     }
-    Some(Some(is_certain))
+    Some(is_certain)
 }

@@ -104,6 +104,36 @@ pub(super) fn read(text: &str, language: Language, budget: &Budget) -> Result<Co
     }
 }
 
+/// Words of Swift with a value behind them.
+const BEFORE_VALUES: &[&[u8]] = &[
+    b"await", b"case", b"else", b"guard", b"if", b"in", b"is", b"return", b"switch", b"throw",
+    b"try", b"where", b"while", b"yield",
+];
+
+/// How long the pattern is that begins here, if one can, and whether it has
+/// something in it that would be read in another way if it isn't one.
+fn pattern_end(rest: &[u8]) -> Option<(usize, bool)> {
+    if matches!(rest.get(1)?, b' ' | b'\t' | b'\n' | b'\r') {
+        return None;
+    }
+    let (mut at, mut depth, mut has_code) = (1, 0_usize, false);
+    loop {
+        match rest.get(at)? {
+            b'\n' | b'\r' => return None,
+            b'\\' => at += 1,
+            b'/' => break,
+            b'(' => depth += 1,
+            // `reduce(1, /)`
+            b')' => depth = depth.checked_sub(1)?,
+            b'"' | b'{' | b'}' | b'`' | b'#' => has_code = true,
+            _ => {}
+        }
+        at += 1;
+    }
+    let is_apart = matches!(rest[at - 1], b' ' | b'\t');
+    (!is_apart).then_some((at + 1, has_code))
+}
+
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
 }
@@ -179,7 +209,7 @@ impl Scanner<'_> {
             self.around.push(In::Text(quote, open));
             return Some(true);
         }
-        if self.pattern() {
+        if self.language == Language::Swift && self.pattern()? {
             self.push(Kind::Number, start, line, 0);
             return Some(true);
         }
@@ -292,34 +322,61 @@ impl Scanner<'_> {
         Some((quote, at + count))
     }
 
-    /// `/[a-z"]+/` of Swift, which can only be where a value begins.
-    fn pattern(&mut self) -> bool {
-        if self.language != Language::Swift || self.ahead(0) != b'/' {
-            return false;
+    /// `/[a-z"]+/` or `#/…/#` of Swift. `None` if it can't be told whether one
+    /// is here, and what a quote in it means then.
+    fn pattern(&mut self) -> Option<bool> {
+        let rest = &self.bytes[self.at..];
+        let hashes = rest.iter().take(MAX_HASHES + 1);
+        let hashes = hashes.take_while(|byte| **byte == b'#').count();
+        if hashes > MAX_HASHES {
+            return None;
         }
-        let before = self.code.tokens.last();
-        let is_start = before.is_none_or(|token| match token.kind {
+        if rest.get(hashes) != Some(&b'/') {
+            return Some(false);
+        }
+        if hashes > 0 {
+            // This form can go over many lines.
+            let end = [b"/".as_slice(), &rest[..hashes]].concat();
+            let mut at = hashes + 1;
+            while !rest.get(at..)?.starts_with(&end) {
+                at += if *rest.get(at)? == b'\\' { 2 } else { 1 };
+            }
+            self.step(at + end.len());
+            return Some(true);
+        }
+        let Some((length, has_code)) = pattern_end(rest) else {
+            return Some(false);
+        };
+        let before = self.at.checked_sub(1).map(|at| self.bytes[at]);
+        let is_apart = before.is_none_or(|byte| byte.is_ascii_whitespace());
+        if self.is_value_next() {
+            self.at += length;
+            return Some(true);
+        }
+        // `a /b/ c` is one for newer compilers, and two divisions for others.
+        (!is_apart || !has_code).then_some(false)
+    }
+
+    /// Whether a value begins behind the last token, and not a sign between two.
+    fn is_value_next(&self) -> bool {
+        let Some(token) = self.code.tokens.last() else {
+            return true;
+        };
+        let (start, end) = (token.start as usize, token.end as usize);
+        match token.kind {
             Kind::Open => true,
-            Kind::Sign => {
-                let sign = &self.bytes[token.start as usize..token.end as usize];
-                matches!(sign, b"=" | b"," | b":")
+            // `text!/2`, and not `!/a/`
+            Kind::Sign if matches!(&self.bytes[start..end], b"!" | b"?" | b">") => {
+                let before = start.checked_sub(1).map(|at| self.bytes[at]);
+                before
+                    .is_none_or(|byte| byte.is_ascii_whitespace() || b"([{,;:=!&|".contains(&byte))
             }
+            Kind::Sign => &self.bytes[start..end] != b".",
+            // A hole begins with the same kind that it ends with.
+            Kind::Hole | Kind::Pieces => token.other == 0,
+            Kind::Word => BEFORE_VALUES.contains(&&self.bytes[start..end]),
             _ => false,
-        });
-        if !is_start || matches!(self.ahead(1), b' ' | b'\n' | b'\t' | b'=') {
-            return false;
         }
-        let mut at = 1;
-        loop {
-            match self.ahead(at) {
-                0 | b'\n' => return false,
-                b'\\' => at += 2,
-                b'/' => break,
-                _ => at += 1,
-            }
-        }
-        self.at += at + 1;
-        true
     }
 
     /// A piece of a text, up to its end or to a hole in it.

@@ -1,7 +1,8 @@
 //! What the names of libraries mean where a file uses them.
 
 use super::{
-    outline::{Link, Outline, Texts},
+    code::Kind,
+    outline::{number_of_word, Link, Outline, Texts},
     Language,
 };
 use crate::crypto::algorithms::{hash, hmac, named, size, tls, Algorithm};
@@ -50,6 +51,13 @@ pub(super) enum Is {
     Nothing,
 }
 
+impl Is {
+    /// Whether it is the same whatever it is given.
+    fn is_clear(&self) -> bool {
+        matches!(self, Self::Nothing | Self::Plain(_) | Self::For(..))
+    }
+}
+
 /// The package or module, the name in it, and what that is. `Hmac` is also for
 /// `Hmac.other(…)`, which has no row of its own.
 pub(super) type Row = (&'static str, &'static str, Is);
@@ -79,7 +87,15 @@ pub(super) struct At<'a> {
     pub start: u32,
     /// It only gets another name here.
     is_renamed: bool,
+    /// The file has a function with this name too.
+    is_shared: bool,
+    /// The other name, if it is told what the file itself does with it.
+    pub other_name: Option<u32>,
 }
+
+/// Of a name that both the program and a library have.
+pub(super) const SHARED: &str =
+    "uses a name that the program and a library both have, and which one is meant is not known";
 
 /// It takes what it is given to tell what it is.
 const RENAMED: &str =
@@ -89,6 +105,12 @@ impl<'a> At<'a> {
     /// The last part of its name, which has what it is given.
     pub fn last(&self) -> &Link<'a> {
         &self.links[self.length - 1]
+    }
+
+    /// Whether it is handed on and not called: `texts.map(Digest.new)`.
+    pub fn is_value(&self) -> bool {
+        let next = self.links.get(self.length).map(|link| link.name);
+        self.open().is_none() && matches!(next, None | Some("new" | "init"))
     }
 
     /// The brackets that belong to it: `AES.GCM.seal(…)`, `Sha256()`.
@@ -211,11 +233,22 @@ impl<'o, 'a> Reader<'o, 'a> {
             return none;
         };
         // A name in front of `:` is a label.
-        if outline.is_own(index) || outline.is(start + 1, ":") && outline.is_label(start) {
+        let own = outline.own(index);
+        // `func CC_MD5(…)`, or what one is given: `func add(HMAC code: Data)`
+        let is_declared = outline.is(index.wrapping_sub(1), "func")
+            || outline.kind(index + 1) == Some(Kind::Word)
+                && outline.is(index + 2, ":")
+                && outline.is_label(index);
+        if own == Some(true) || is_declared || outline.is(start + 1, ":") && outline.is_label(start)
+        {
             return none;
         }
         let (links, _) = outline.chain(start)?;
-        Some((prefix, self.meant(rows, links, start, false)?))
+        let mut all = self.meant(rows, links, start, false)?;
+        for at in &mut all {
+            at.is_shared = own.is_some();
+        }
+        Some((prefix, all))
     }
 
     /// The prefix that is here, and where the name begins.
@@ -228,17 +261,25 @@ impl<'o, 'a> Reader<'o, 'a> {
         }
     }
 
-    /// The type that gets another name here, unless this file uses that name.
-    /// To ask once all else was.
+    /// The type that gets another name here, unless the uses of that name in this
+    /// file tell all of it. To ask once all else was.
     pub fn renamed_at(&self, index: u32) -> Option<(Option<&'a str>, Vec<At<'a>>)> {
         self.outline.budget.spend(8)?;
         let (prefix, start) = self.prefix(index);
         let rows = self.rows.get(self.outline.word(start));
-        let Some(rows) = rows.filter(|_| !self.used.borrow().contains(&index)) else {
+        let Some(rows) = rows.filter(|_| self.outline.own(index) != Some(true)) else {
             return Some((None, Vec::new()));
         };
         let (links, _) = self.outline.chain(start)?;
-        Some((prefix, self.meant(rows, links, start, true)?))
+        let mut all = self.meant(rows, links, start, true)?;
+        if self.used.borrow().contains(&index) {
+            // Another file can use it with something else.
+            let is_private = self.outline.is_private_alias(index)?;
+            all.retain(|at| !is_private && !at.row.2.is_clear());
+            let name = self.outline.alias_name(index).map(number_of_word);
+            all.iter_mut().for_each(|at| at.other_name = name);
+        }
+        Some((prefix, all))
     }
 
     /// The same for a name that the file itself gives a type: `Digest` after
@@ -257,8 +298,10 @@ impl<'o, 'a> Reader<'o, 'a> {
         let (mut prefix, mut all) = (None, Vec::new());
         while let Some(links) = waiting.pop() {
             for from in outline.aliases(links[0].name) {
-                outline.budget.spend(16 + outline.word(*from).len() / 8)?;
-                if !seen.insert(*from) {
+                outline.budget.spend(64 + outline.word(*from).len() / 8)?;
+                let is_own = outline.own(*from) == Some(true);
+                if !seen.insert(*from) || is_own && outline.aliases(outline.word(*from)).is_empty()
+                {
                     continue;
                 }
                 let (before, from) = self.prefix(*from);
@@ -311,6 +354,10 @@ impl<'o, 'a> Reader<'o, 'a> {
             let is_type = match outline.language {
                 Language::Dart => is_class && last.given.is_none() && links.len() == length,
                 // `P256.Signing.PublicKey`
+                // A function of C can begin with a capital: `return CC_MD5`.
+                Language::Swift if row.0 == "CommonCrypto" || row.0 == "Security" => {
+                    is_class && row.1.contains('.')
+                }
                 Language::Swift => {
                     let last = links[links.len() - 1].name;
                     let is_class = last.starts_with(|c: char| c.is_ascii_uppercase());
@@ -325,6 +372,8 @@ impl<'o, 'a> Reader<'o, 'a> {
                     length,
                     start,
                     is_renamed,
+                    is_shared: false,
+                    other_name: None,
                 });
             }
         }
@@ -366,8 +415,11 @@ impl<'o, 'a> Reader<'o, 'a> {
         self.outline.budget.spend(32)?;
         let depth = depth.checked_sub(1)?;
         let mut found = Found::default();
-        let is_clear = matches!(at.row.2, Is::Nothing | Is::Plain(_) | Is::For(..));
-        if at.is_renamed && !is_clear {
+        if at.is_shared && !matches!(at.row.2, Is::Nothing) {
+            found.reason = Some(SHARED);
+            return Some(found);
+        }
+        if at.is_renamed && !at.row.2.is_clear() {
             found.reason = Some(RENAMED);
             return Some(found);
         }
@@ -467,7 +519,7 @@ impl<'o, 'a> Reader<'o, 'a> {
                     let texts = self.outline.texts(range);
                     found.texts(texts, read);
                 }
-                None => found.is_open = open.is_some(),
+                None => found.is_open = open.is_some() || at.is_value(),
             },
         }
         self.end(at, found)

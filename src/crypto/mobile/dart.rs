@@ -4,7 +4,7 @@
 use super::{
     address::{self, common, method, Address, Method, Methods},
     checks, code,
-    outline::{Outline, Texts},
+    outline::{count_words, Outline, Texts},
     settle,
     uses::{self, Arg, At, Found, Is, Reader, Row, Rows},
     Language, BROKEN,
@@ -824,7 +824,18 @@ fn base(reader: &Reader, at: &At) -> Option<Found> {
 fn connected(reader: &Reader, at: &At, which: Arg) -> Option<Found> {
     match reader.given(at.last().given, which) {
         Some(range) => Some(address::address(reader.outline, range)?.found()),
-        None => Some(Found::default()),
+        // `http.get` or `Request.new`, for others to call. `get` alone can also
+        // be the word before a getter.
+        None => {
+            let is_name = at.row.1.starts_with(|c: char| c.is_ascii_uppercase());
+            let is_named = is_name && at.links.len() > at.length;
+            let is_function = !is_name && reader.outline.is(at.start.saturating_sub(1), ".");
+            let address = Address {
+                is_open: at.is_value() && (is_named || is_function),
+                ..Address::default()
+            };
+            Some(address.found())
+        }
     }
 }
 
@@ -937,6 +948,8 @@ struct Unit {
     library: Option<String>,
     /// Names here that packages have as well.
     declared: BTreeSet<&'static str>,
+    /// Each word of the file.
+    words: Vec<u32>,
     uses: Vec<Pending>,
 }
 
@@ -949,6 +962,8 @@ struct Pending {
     place: Occurrence,
     /// A method of something, which no import has to show.
     is_method: bool,
+    /// Only told if another file has this word.
+    other_name: Option<u32>,
 }
 
 /// What waits until all files are known.
@@ -979,20 +994,27 @@ fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
+/// The path of what isn't in the checkout.
+const OUTSIDE: &str = "..";
+
 /// The place that `text` means in the file `from`.
 fn target(text: &str, from: &str) -> Option<Target> {
     if let Some(path) = text.strip_prefix("package:") {
         let (package, path) = path.split_once('/')?;
-        return Some(Target::Package(package.to_owned(), path.to_owned()));
+        let path = joined("", path).unwrap_or(OUTSIDE.to_owned());
+        return Some(Target::Package(package.to_owned(), path));
     }
     if text.starts_with("dart:") {
         return Some(Target::Package(text.to_owned(), String::new()));
     }
-    let mut parts: Vec<&str> = folder(from)
-        .split('/')
-        .filter(|it| !it.is_empty())
-        .collect();
-    for part in text.split('/') {
+    let path = joined(folder(from), text).unwrap_or(OUTSIDE.to_owned());
+    Some(Target::File(path))
+}
+
+/// `lib/b.dart` for `../b.dart` in `lib/src`. `None` if that is outside.
+fn joined(folder: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = folder.split('/').filter(|it| !it.is_empty()).collect();
+    for part in path.split('/') {
         match part {
             "" | "." => {}
             ".." => {
@@ -1001,7 +1023,7 @@ fn target(text: &str, from: &str) -> Option<Target> {
             part => parts.push(part),
         }
     }
-    Some(Target::File(parts.join("/")))
+    Some(parts.join("/"))
 }
 
 /// What something here connects to by a method, or is told to by a setting.
@@ -1125,6 +1147,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                     found,
                     place,
                     is_method: true,
+                    other_name: None,
                 });
                 parts.extend(is_part.then_some(unit.uses.len() - 1));
                 if !into.has_room(size) {
@@ -1157,6 +1180,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                     found,
                     place,
                     is_method: false,
+                    other_name: at.other_name,
                 });
                 if !into.has_room(size) {
                     return Err(crate::crypto::MORE_PLACES);
@@ -1185,10 +1209,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             continue;
         }
         let all = into.dart.constants.entry(name.to_owned()).or_default();
-        if all.len() < 64 {
-            all.extend(known);
-        }
+        // One more than are told says that there are others.
+        let free = (MAX_CONSTANTS + 1).saturating_sub(all.len());
+        all.extend(known.into_iter().take(free));
     }
+    unit.words = outline.words().ok_or(SPENT)?;
+    size += 8 * unit.words.len();
     if !into.keep(size) {
         return Err(crate::crypto::MORE_PLACES);
     }
@@ -1279,16 +1305,22 @@ fn directives(outline: &Outline, end: u32, unit: &mut Unit) -> Option<()> {
     Some(())
 }
 
-/// How many files are looked at to see what they pass on.
-const MAX_STEPS: usize = 10_000_000;
+/// What a file has from an import whose file isn't in the checkout. No package is
+/// called so.
+const MISSING: &str = "?";
+/// Functions of libraries whose names many others have too, such as `verify` in
+/// every second test.
+const ANYONES: &[&str] = &[
+    "delete", "get", "head", "patch", "post", "put", "read", "sign", "verify",
+];
+const FROM_MISSING: &str = "uses a name of a library through a file that is not here";
 
 struct Project<'a> {
     units: &'a [Unit],
     packages: &'a BTreeMap<String, String>,
     by_path: HashMap<&'a str, usize>,
-    /// What each file passes on, once that is known.
-    passed: HashMap<usize, BTreeSet<&'static str>>,
-    steps: usize,
+    /// The packages that each file passes on.
+    passed: Vec<BTreeSet<&'static str>>,
 }
 
 impl Project<'_> {
@@ -1306,36 +1338,44 @@ impl Project<'_> {
         }
     }
 
-    /// The packages that come with this one.
-    fn reached(&mut self, target: &Target) -> BTreeSet<&'static str> {
-        let Some(file) = self.file(target) else {
-            return match target {
-                Target::Package(name, _) => row_package(name).into_iter().collect(),
-                Target::File(_) => BTreeSet::new(),
-            };
-        };
-        if let Some(known) = self.passed.get(&file) {
-            return known.clone();
+    /// The packages that something brings without the files of the checkout.
+    fn itself(&self, target: &Target) -> Option<&'static str> {
+        match target {
+            // Also when the checkout has it: a copy is still that package.
+            Target::Package(name, _) => row_package(name).or_else(|| {
+                let is_known = name.starts_with("dart:") || name.starts_with("flutter");
+                (!is_known && self.file(target).is_none()).then_some(MISSING)
+            }),
+            Target::File(_) => self.file(target).is_none().then_some(MISSING),
         }
-        let (mut all, mut seen, mut queue) = (BTreeSet::new(), HashSet::from([file]), vec![file]);
-        while let Some(file) = queue.pop() {
-            for export in &self.units[file].exports {
-                self.steps += 1;
-                if self.steps > MAX_STEPS {
-                    break;
-                }
-                match (self.file(export), export) {
-                    (Some(next), _) => {
-                        if seen.insert(next) {
-                            queue.push(next);
-                        }
-                    }
-                    (None, Target::Package(name, _)) => all.extend(row_package(name)),
-                    _ => {}
+    }
+
+    /// Finds what each file passes on. That goes from a file to all that export
+    /// it, once for each package.
+    fn pass_on(&mut self) {
+        let mut exported_by: Vec<Vec<usize>> = vec![Vec::new(); self.units.len()];
+        let mut waiting = Vec::new();
+        for (index, unit) in self.units.iter().enumerate() {
+            for export in &unit.exports {
+                waiting.extend(self.itself(export).map(|package| (index, package)));
+                if let Some(file) = self.file(export) {
+                    exported_by[file].push(index);
                 }
             }
         }
-        self.passed.insert(file, all.clone());
+        self.passed = vec![BTreeSet::new(); self.units.len()];
+        while let Some((file, package)) = waiting.pop() {
+            if self.passed[file].insert(package) {
+                waiting.extend(exported_by[file].iter().map(|by| (*by, package)));
+            }
+        }
+    }
+
+    /// The packages that come with this one.
+    fn reached(&self, target: &Target) -> BTreeSet<&'static str> {
+        let file = self.file(target);
+        let mut all = file.map_or_else(BTreeSet::new, |file| self.passed[file].clone());
+        all.extend(self.itself(target));
         all
     }
 }
@@ -1354,9 +1394,9 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         units,
         packages: &later.packages,
         by_path: paths.zip(0..).collect(),
-        passed: HashMap::new(),
-        steps: 0,
+        passed: Vec::new(),
     };
+    project.pass_on();
     // The file that each belongs to, by itself or by the name of the library.
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut owners: Vec<usize> = (0..units.len()).collect();
@@ -1385,9 +1425,14 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             .or_default()
             .extend(&unit.declared);
     }
+    let words = count_words(units.iter().map(|unit| &unit.words));
+    // What a name of a missing file can't be taken for: the program has it.
+    let everywhere: HashSet<&str> = units.iter().flat_map(|it| &it.declared).copied().collect();
     let mut unknown: BTreeMap<&str, &str> = BTreeMap::new();
     for (index, uses) in uses.into_iter().enumerate() {
         let unit = &units[index];
+        let is_part = unit.part_of.is_some() || unit.part_of_name.is_some();
+        let is_alone = is_part && owners[index] == index;
         for name in unit
             .imports
             .iter()
@@ -1411,24 +1456,45 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         {
             seen.push((import, project.reached(&import.target)));
         }
+        // Several packages can have a name, and only one of them is meant.
+        let mut found: HashSet<(Option<u32>, &str)> = HashSet::new();
+        let mut waiting: BTreeSet<(Option<u32>, &str)> = BTreeSet::new();
         for one in uses {
-            let is_seen = seen.iter().any(|(import, packages)| {
-                let shown = import.shown.as_ref();
-                if one.is_method {
-                    return packages.contains(one.package);
-                }
-                packages.contains(one.package)
-                    && import.prefix == one.prefix
-                    && shown.is_none_or(|shown| shown.contains(one.name))
-                    && !import.hidden.contains(one.name)
-            });
+            if one.other_name.is_some_and(|name| words[&name] < 2) {
+                continue;
+            }
+            let has = |package: &str| {
+                seen.iter().any(|(import, packages)| {
+                    let shown = import.shown.as_ref();
+                    if one.is_method {
+                        return packages.contains(package);
+                    }
+                    packages.contains(package)
+                        && import.prefix == one.prefix
+                        && shown.is_none_or(|shown| shown.contains(one.name))
+                        && !import.hidden.contains(one.name)
+                })
+            };
+            let is_seen = has(one.package);
             let is_own = one.prefix.is_empty()
                 && declared
                     .get(&owners[index])
                     .is_some_and(|all| all.contains(one.name));
             if is_seen && !is_own {
+                found.insert((one.place.line, one.name));
                 told(into, one, &later.constants);
+                continue;
             }
+            let is_known = everywhere.contains(one.name)
+                || ANYONES.contains(&one.name)
+                // This one has a type with that name, which is no use of it.
+                || one.name == "Digest" && has(CRYPTO);
+            if !one.is_method && !is_known && (is_alone || has(MISSING)) {
+                waiting.insert((one.place.line, one.name));
+            }
+        }
+        if waiting.iter().any(|one| !found.contains(one)) {
+            into.missed(&unit.path, FROM_MISSING);
         }
     }
     let first = unknown.values().min().copied();
@@ -1449,6 +1515,9 @@ fn is_unknown(package: &str) -> bool {
         && !HARMLESS.iter().any(|name| package.contains(name))
 }
 
+/// How many texts are told that constants with one name have.
+const MAX_CONSTANTS: usize = 64;
+
 /// Looks up what other files say, and reports it.
 fn told(into: &mut Cryptography, one: Pending, constants: &HashMap<String, BTreeSet<String>>) {
     let Pending {
@@ -1458,7 +1527,10 @@ fn told(into: &mut Cryptography, one: Pending, constants: &HashMap<String, BTree
         let mut address = Address::default();
         for name in std::mem::take(&mut found.others) {
             match constants.get(&name) {
-                Some(known) => known.iter().for_each(|text| address.add(Address::of(text))),
+                Some(known) => {
+                    address.is_open |= known.len() > MAX_CONSTANTS;
+                    known.iter().for_each(|text| address.add(Address::of(text)));
+                }
                 None => address.is_open = true,
             }
         }
@@ -1471,7 +1543,8 @@ fn told(into: &mut Cryptography, one: Pending, constants: &HashMap<String, BTree
         match (known, found.read) {
             (Some(known), Some(read)) => {
                 let texts = Texts {
-                    known,
+                    open: known.len() > MAX_CONSTANTS,
+                    known: known.into_iter().take(MAX_CONSTANTS).collect(),
                     ..Texts::default()
                 };
                 found.texts(texts, read);

@@ -759,6 +759,33 @@ fn swift_that_never_ends_does() {
         ("raw", "#\"".repeat(1 << 20)),
         ("patterns", body(&"(/a".repeat(500_000))),
         ("one line", body(&"a(/a, ".repeat(100_000))),
+        ("long patterns", "#/a".repeat(100_000)),
+        ("slashes", body(&"(/b ".repeat(100_000))),
+        (
+            "servers",
+            body(
+                &("let ok = SecTrustEvaluateWithError(t, &e)\n".to_owned()
+                    + &"a(.useCredential, URLCredential(trust: t))\n".repeat(50_000)),
+            ),
+        ),
+        (
+            "servers in each other",
+            body(
+                &("let ok = SecTrustEvaluateWithError(t, &e)\n".to_owned()
+                    + &pairs("if a { ", "}")),
+            ),
+        ),
+        (
+            "negated",
+            body(&format!(
+                "if {} {{ URLCredential(trust: t) }}",
+                pairs("!(", ")").replace("()", "(SecTrustEvaluateWithError(t, &e))")
+            )),
+        ),
+        (
+            "same names",
+            body(&("if a { let SHA256 = 1 }\n".repeat(50_000) + &"SHA256()\n".repeat(50_000))),
+        ),
         ("types", body(&pairs("HMAC<", ">"))),
         ("less", body(&"HMAC<a, ".repeat(200_000))),
         ("texts", body(&pairs("\"\\(", ")\""))),
@@ -919,4 +946,304 @@ fn an_https_address_in_dart_is_tls() {
     ] {
         assert_eq!(file(code), (false, true), "{code}");
     }
+}
+
+const MISSING: &str = "uses a name of a library through a file that is not here";
+const SHARED: &str =
+    "uses a name that the program and a library both have, and which one is meant is not known";
+const RENAMED: &str =
+    "gives a type another name, and what that is used for is not in the same file";
+
+/// What a checkout has, and which of these reasons is why not all of it was read.
+fn told(files: &[(&str, &str)]) -> (String, String) {
+    let (used, said) = uses(&checkout(files));
+    (used.join(" "), reason(said))
+}
+
+fn reason(said: String) -> String {
+    let known = [MISSING, SHARED, RENAMED, CHOSEN].into_iter();
+    let mut known = known.filter(|reason| said.contains(reason));
+    known.next().map_or(said.clone(), str::to_owned)
+}
+
+#[test]
+fn only_what_is_known_everywhere_hides_a_name_of_a_library_in_swift() {
+    let md5 = "import CryptoSwift\nfunc f(s: String) -> String { s.md5() }";
+    let insecure = "import CryptoKit\nfunc f(d: Data) { _ = Insecure.SHA1.hash(data: d) }";
+    let of_c = "import CommonCrypto\nfunc f() { CC_MD5(p, n, o) }";
+    for (first, second, found, said) in [
+        (md5, "struct File: Codable { let md5: String }", "MD5", ""),
+        (md5, "func check(md5: String) -> Bool { true }", "MD5", ""),
+        (md5, "func g() { let md5 = 1; print(md5) }", "MD5", ""),
+        (md5, "let md5 = 1", "MD5", ""),
+        (
+            md5,
+            "extension String { func md5(salt: String) {} }",
+            "MD5",
+            "",
+        ),
+        // What it is called on isn't known.
+        (md5, "extension UIImage { func md5() {} }", "", SHARED),
+        (insecure, "enum Alg { case Insecure }", "SHA-1", ""),
+        (insecure, "func g(Insecure: Bool) {}", "SHA-1", ""),
+        (insecure, "enum Hashes { struct Insecure {} }", "SHA-1", ""),
+        (insecure, "private struct Insecure {}", "SHA-1", ""),
+        (insecure, "let a = { let Insecure = 1 }", "SHA-1", ""),
+        (insecure, "extension Insecure { func a() {} }", "SHA-1", ""),
+        (insecure, "enum Insecure {}", "", ""),
+        (
+            insecure,
+            "#if os(Linux)\nenum Insecure {}\n#endif",
+            "",
+            SHARED,
+        ),
+        (of_c, "struct X { func CC_MD5() {} }", "MD5", ""),
+        // One that takes something else can be beside it.
+        (of_c, "func CC_MD5(_ data: Data) {}", "", SHARED),
+    ] {
+        let files = [
+            ("Sources/Shop/a.swift", first),
+            ("Sources/Shop/b.swift", second),
+        ];
+        assert_eq!(
+            told(&files),
+            (found.to_owned(), said.to_owned()),
+            "{second}"
+        );
+        // Without a module it isn't known whether the two are in the same one.
+        let files = [("Shop/a.swift", first), ("Else/b.swift", second)];
+        let said = if found.is_empty() { SHARED } else { "" };
+        assert_eq!(
+            told(&files),
+            (found.to_owned(), said.to_owned()),
+            "{second}"
+        );
+    }
+    for (text, found, said) in [
+        (
+            "func f(s: String) -> String { let md5 = s.md5(); return md5 }",
+            "MD5",
+            "",
+        ),
+        (
+            "extension String { func md5(salt: String) { (salt + self).md5() } }",
+            "MD5",
+            "",
+        ),
+        ("func f(s: String) { s.md5(salt: s) }", "", ""),
+        ("func CC_MD5(_ data: Data) { CC_MD5(p, n, o) }", "", SHARED),
+        (
+            "func f() { if a { let CC_MD5 = 1 }\nCC_MD5(p, n, o) }",
+            "MD5",
+            "",
+        ),
+        ("func f(CC_MD5: A) { CC_MD5(p, n, o) }", "", ""),
+        ("func f(CC_MD5 a: A) {}", "", ""),
+    ] {
+        let (used, unread) = swift(&format!("import CryptoSwift\n{text}"));
+        assert_eq!(
+            (&*used.join(" "), &*reason(unread)),
+            (found, said),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_function_that_is_handed_on_is_used() {
+    for (text, found) in [
+        ("let f: F = CC_MD5", "MD5"),
+        (
+            "func f() -> F { switch a { case .md5: return CC_MD5\ncase .sha1: return CC_SHA1 } }",
+            "MD5 SHA-1",
+        ),
+        (
+            "let all = [(\"md5\", CC_MD5), (\"sha1\", CC_SHA1)]",
+            "MD5 SHA-1",
+        ),
+        ("func f() { g(CC_MD5) }", "MD5"),
+        ("let f = CCHmac", "HMAC"),
+    ] {
+        let (used, _) = swift(&format!("import CommonCrypto\n{text}"));
+        assert_eq!(used.join(" "), found, "{text}");
+    }
+    for text in [
+        "f() => ['MD5'].map(Digest.new).toList();",
+        "f() { final make = Digest.new; return make('MD5'); }",
+    ] {
+        let (used, said) = dart(&format!("{POINTYCASTLE}\n{text}"));
+        assert_eq!((used.len(), &*reason(said)), (0, CHOSEN), "{text}");
+    }
+    let http = "import 'package:http/http.dart' as http;";
+    for text in [
+        "final a = http.get;",
+        "f() => g(http.post);",
+        "final a = http.Request.new;",
+    ] {
+        assert_eq!(
+            asked(dart(&format!("{http}\n{text}"))),
+            (false, true),
+            "{text}"
+        );
+    }
+    let http = "import 'package:http/http.dart';\nclass A { String get name => 'a'; }";
+    assert_eq!(asked(dart(http)), (false, false));
+}
+
+#[test]
+fn a_file_that_is_missing_is_not_taken_to_bring_nothing() {
+    let shop = ("a/pubspec.yaml", "name: shop\n");
+    let last = "export 'package:crypto/crypto.dart';";
+    let from = |import: &str| format!("{import}\nf(a) => md5.convert(a);");
+    for (import, found, said) in [
+        ("import 'package:shop/b.dart';", "MD5", ""),
+        ("import 'package:shop/./src/../b.dart';", "MD5", ""),
+        ("import 'package:else/b.dart';", "", MISSING),
+        ("import 'gone.dart';", "", MISSING),
+        ("import '../../../gone.dart';", "", MISSING),
+        ("part of 'gone.dart';", "", MISSING),
+        ("part of gone;", "", MISSING),
+        ("import 'gone.dart' show sha1;", "", ""),
+        ("import 'gone.dart' as a;", "", ""),
+        // This one is known not to have it.
+        ("import 'package:flutter/material.dart';", "", ""),
+        (
+            "import 'package:crypto/crypto.dart';\nimport 'gone.dart';",
+            "MD5",
+            "",
+        ),
+        ("import 'gone.dart';\nfinal md5 = A();", "", ""),
+    ] {
+        let text = from(import);
+        let files = [shop, ("a/lib/a.dart", &*text), ("a/lib/b.dart", last)];
+        assert_eq!(
+            told(&files),
+            (found.to_owned(), said.to_owned()),
+            "{import}"
+        );
+    }
+    // Many others have a function that is called like this.
+    let files = [
+        shop,
+        ("a/lib/a.dart", "import 'gone.dart';\nf() => verify(a);"),
+    ];
+    assert_eq!(told(&files), (String::new(), String::new()));
+    // Through another file, and from one that the program has itself.
+    let text = from("import 'b.dart';");
+    let files = [
+        shop,
+        ("a/lib/a.dart", &*text),
+        ("a/lib/b.dart", "export 'gone.dart';"),
+    ];
+    assert_eq!(told(&files), (String::new(), MISSING.to_owned()));
+    let files = [
+        files[0],
+        files[1],
+        files[2],
+        ("a/lib/c.dart", "final md5 = A();"),
+    ];
+    assert_eq!(told(&files), (String::new(), String::new()));
+    // A copy of a package in the checkout is still that package.
+    let text = from(CRYPTO);
+    let files = [
+        shop,
+        ("a/lib/a.dart", &*text),
+        ("a/packages/crypto/pubspec.yaml", "name: crypto\n"),
+        (
+            "a/packages/crypto/lib/crypto.dart",
+            "export 'src/md5.dart';",
+        ),
+        ("a/packages/crypto/lib/src/md5.dart", "final md5 = A();"),
+    ];
+    assert_eq!(told(&files), ("MD5".to_owned(), String::new()));
+}
+
+#[test]
+fn a_long_way_through_files_is_followed_to_its_end() {
+    let count = 6_000;
+    let mut files: Vec<(String, String)> = (0..count)
+        .map(|at| {
+            let next = match at + 1 == count {
+                true => "package:crypto/crypto.dart".to_owned(),
+                false => format!("c{}.dart", at + 1),
+            };
+            (
+                format!("lib/c{at}.dart"),
+                format!("import '{next}';\nexport '{next}';\n"),
+            )
+        })
+        .collect();
+    let last = "import 'c0.dart';\nf(a) => md5.convert(a);";
+    files.push(("lib/z.dart".to_owned(), last.to_owned()));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (&**name, &**text))
+        .collect();
+    let start = Instant::now();
+    assert_eq!(told(&files), ("MD5".to_owned(), String::new()));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    // More modules than are kept.
+    let imports: String = (0..10_002).map(|at| format!("import M{at}\n")).collect();
+    let (used, said) = swift(&format!(
+        "{imports}import CryptoKit\nlet a = Insecure.MD5.hash(data: b)"
+    ));
+    assert!(!used.is_empty() || said.contains("too much work"), "{said}");
+}
+
+#[test]
+fn another_file_can_use_the_other_name_of_a_type() {
+    let first = "import 'package:crypto/crypto.dart';\ntypedef H = Hmac;\ng(k) => H(sha256, k);";
+    let read = |first: &str, second: &str| told(&[("lib/a.dart", first), ("lib/b.dart", second)]);
+    let sha256 = "HMAC-SHA-256".to_owned();
+    let used = "import 'a.dart';\nf(k) => H(md5, k);";
+    assert!(read(first, used).1.contains(RENAMED));
+    assert_eq!(read(first, "f(k) => k;"), (sha256, String::new()));
+    // Nobody else can use this one.
+    let private = first.replace("H ", "_H ").replace("H(", "_H(");
+    assert!(!read(&private, "f(k) => _H(md5, k);").1.contains(RENAMED));
+    let part = private.replace("typedef", "part 'b.dart';\ntypedef");
+    assert!(read(&part, "part of 'a.dart';\nf(k) => _H(md5, k);")
+        .1
+        .contains(RENAMED));
+
+    let first = "import CryptoKit\ntypealias Mac = HMAC\nfunc g() { Mac<SHA256>.authenticationCode(for: d, using: k) }";
+    let used =
+        "import CryptoKit\nfunc f() { Mac<Insecure.MD5>.authenticationCode(for: d, using: k) }";
+    let read = |first: &str, second: &str| {
+        told(&[("Sources/A/a.swift", first), ("Sources/A/b.swift", second)]).1
+    };
+    assert_eq!(read(first, used), RENAMED);
+    assert_eq!(read(first, "func f() {}"), "");
+    assert_eq!(
+        read(&first.replace("typealias", "private typealias"), used),
+        ""
+    );
+}
+
+#[test]
+fn a_pattern_of_swift_hides_no_code() {
+    let code = "func f(d: Data) { _ = Insecure.MD5.hash(data: d) } // \"";
+    for before in [
+        "let q = x.contains(/a/) && /\"/.ignoresCase() == nil;",
+        "func r() -> Regex<Substring> { return /\"/ };",
+        "let q = a ? /\"/ : /b/;",
+        "let q = a ?? /\"/;",
+        "let q = !/\"/.isEmpty;",
+        "let q = try /\"/.wholeMatch(in: a);",
+        "switch s { case /\"/: break; default: break };",
+        "let q = #/\"/#;",
+        "let q = ##/a/# \"/##;",
+        "let q = #/\n \" # a\n/#;",
+        "let q = /(a) \\/ \"/;",
+        "let q = a / 2;",
+        "let q = a! / 2 / b!/2;",
+        "let q = reduce(1, /) / 2;",
+        "let q = (a)/2;",
+    ] {
+        let (used, said) = swift(&format!("{CRYPTOKIT}\n{before} {code}"));
+        assert_eq!((&*used.join(" "), &*said), ("MD5", ""), "{before}");
+    }
+    // Compilers don't agree on this one.
+    let (_, said) = swift(&format!("{CRYPTOKIT}\nlet q = a /\"/ b; {code}"));
+    assert!(said.contains("can't be parsed"), "{said}");
 }
