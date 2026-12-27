@@ -14,12 +14,17 @@ pub enum Kind {
     Lzma,
     Bzip2,
     Lz4,
+    Pbzx,
 }
 
 /// Chrome's package for Debian asks for 256 MiB, which is the most seen so far.
 const MOST: u64 = 512 << 20;
 /// What a decoder takes besides its dictionary.
 const BESIDES: u64 = 1 << 20;
+/// What a stream says besides what is packed is kept up to here.
+const MAX_ASIDE: usize = 512 << 10;
+/// What each of those takes besides its bytes.
+const PART: usize = 64;
 
 pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(match head {
@@ -29,6 +34,7 @@ pub fn kind(head: &[u8]) -> Option<Kind> {
         [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, ..]
         | [b'B', b'Z', b'h', b'1'..=b'9', 0x17, 0x72, 0x45, 0x38, 0x50, 0x90, ..] => Kind::Bzip2,
         [0x04, 0x22, 0x4d, 0x18, ..] | [0x02, 0x21, 0x4c, 0x18, ..] => Kind::Lz4,
+        [b'p', b'b', b'z', b'x', 0, 0, 0, 0, ..] => Kind::Pbzx,
         [0x28, 0xb5, 0x2f, 0xfd, ..] => Kind::Zstandard,
         _ if is_skippable(head) => Kind::Zstandard,
         _ if is_lzma(head) => Kind::Lzma,
@@ -70,6 +76,7 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
             // Its decoder has a limit of its own.
             Kind::Zstandard => 0,
             Kind::Bzip2 => 8 << 20,
+            Kind::Pbzx => 2 * MAX_CHUNK + CHUNK_DICTIONARY,
             Kind::Lzma => head.get(1..5).map_or(u64::MAX >> 1, |size| {
                 u32::from_le_bytes([size[0], size[1], size[2], size[3]]).into()
             }),
@@ -131,6 +138,15 @@ pub fn open<'a, R: Read + 'a>(
         now: None,
         next: Some(Input::new(input)),
         has_failed: false,
+        aside: None,
+        given: 0,
+        given_before: 0,
+        start: 0,
+        frames: Vec::new(),
+        skipped: Vec::new(),
+        is_filled: false,
+        last: None,
+        ends: None,
     })
 }
 
@@ -142,6 +158,8 @@ pub struct Input<R> {
     back: Vec<u8>,
     at: usize,
     input: io::BufReader<R>,
+    /// How much was taken from it by now.
+    taken: u64,
 }
 
 impl<R: Read> Input<R> {
@@ -150,6 +168,7 @@ impl<R: Read> Input<R> {
             back: Vec::new(),
             at: 0,
             input: io::BufReader::new(input),
+            taken: 0,
         }
     }
 
@@ -187,6 +206,7 @@ impl<R: Read> Input<R> {
     }
 
     fn give_back(&mut self, mut bytes: Vec<u8>) {
+        self.taken -= bytes.len() as u64;
         bytes.extend(&self.back[self.at..]);
         (self.back, self.at) = (bytes, 0);
     }
@@ -194,11 +214,14 @@ impl<R: Read> Input<R> {
 
 impl<R: Read> Read for Input<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.at == self.back.len() {
-            return self.input.read(into);
-        }
-        let count = (&self.back[self.at..]).read(into)?;
-        self.at += count;
+        let count = if self.at == self.back.len() {
+            self.input.read(into)?
+        } else {
+            let count = (&self.back[self.at..]).read(into)?;
+            self.at += count;
+            count
+        };
+        self.taken += count as u64;
         Ok(count)
     }
 }
@@ -212,6 +235,7 @@ impl<R: Read> BufRead for Input<R> {
     }
 
     fn consume(&mut self, count: usize) {
+        self.taken += count as u64;
         match self.at == self.back.len() {
             true => self.input.consume(count),
             false => self.at += count,
@@ -256,6 +280,12 @@ impl<R: Read> Stream<R> for BzDecoder<Input<R>> {
     }
 }
 
+impl<R: Read> Stream<R> for Pbzx<R> {
+    fn rest(self: Box<Self>) -> Input<R> {
+        self.input
+    }
+}
+
 impl<R: Read> Stream<R> for Lz4<R> {
     fn rest(self: Box<Self>) -> Input<R> {
         self.input
@@ -275,9 +305,265 @@ pub struct Streams<'a, R> {
     next: Option<Input<R>>,
     /// Some decoders never answer when they are asked again after that.
     has_failed: bool,
+    /// `None` if nobody is going to look at it.
+    aside: Option<Aside>,
+    /// How much came out of all of them, and of those before the last one.
+    given: u64,
+    given_before: u64,
+    /// Where the last one began, and the sizes of each that is Zstandard.
+    start: u64,
+    frames: Vec<[u32; 2]>,
+    /// The last two frames that are skipped, if nothing else came behind them.
+    skipped: Vec<(u64, Vec<u8>)>,
+    /// Whether one of those had only zeros.
+    is_filled: bool,
+    /// What only stands at the end of everything, with how much had come out before it. It
+    /// is something else if anything follows.
+    last: Option<(u64, Vec<u8>)>,
+    /// Where the stream that is read now ends, according to what was skipped in front of
+    /// it. That is only what it seems to be if this is right.
+    ends: Option<(u64, Vec<u8>)>,
+}
+
+/// What every unpacker skips: the name, the comment and the extra field in the header of a
+/// gzip, and the frames that LZ4 and Zstandard have for anything.
+#[derive(Default)]
+pub struct Aside {
+    pub parts: Vec<Vec<u8>>,
+    pub names: Vec<Vec<u8>>,
+    kept: usize,
+    /// Whether there was more than is kept.
+    pub is_cut: bool,
+}
+
+impl Aside {
+    /// Keep it, unless it is zeros.
+    pub fn add(&mut self, part: &[u8]) {
+        if !super::is_empty(part) && self.has_room(part) {
+            self.parts.push(part.to_vec());
+        }
+    }
+
+    fn add_name(&mut self, name: &[u8]) {
+        // Each part of a file that was packed in parts can have it.
+        if self.names.last().is_none_or(|last| last != name) && self.has_room(name) {
+            self.names.push(name.to_vec());
+        }
+    }
+
+    fn has_room(&mut self, part: &[u8]) -> bool {
+        let kept = self.kept + part.len() + PART;
+        self.is_cut |= kept > MAX_ASIDE;
+        if kept <= MAX_ASIDE {
+            self.kept = kept;
+        }
+        kept <= MAX_ASIDE
+    }
+}
+
+/// Where the list of the files in a gzip starts, which is what the extra field in the last
+/// header of an image layer says that can be read in parts (eStargz).
+fn stargz(extra: &[u8]) -> Option<u64> {
+    let place = extra.strip_prefix(b"SG\x16\0")?.strip_suffix(b"STARGZ")?;
+    let is_number = place.len() == 16 && place.iter().all(u8::is_ascii_hexdigit);
+    let place = std::str::from_utf8(place).ok().filter(|_| is_number)?;
+    u64::from_str_radix(place, 16).ok()
+}
+
+/// Whether this is the end of an image layer that can be read in parts (zstd:chunked). It
+/// says where one or two lists are, and how large they are when they are unpacked. Those
+/// are in the last two frames that every reader skips, given with their places.
+fn is_chunked(part: &[u8], skipped: &[(u64, Vec<u8>)], meter: &Meter) -> io::Result<bool> {
+    let (numbers, []) = part.as_chunks::<8>() else {
+        return Ok(false);
+    };
+    let [numbers @ .., mark] = numbers else {
+        return Ok(false);
+    };
+    let numbers: Vec<u64> = numbers.iter().map(|n| u64::from_le_bytes(*n)).collect();
+    let [first @ .., _, _, _, _] = &numbers[..] else {
+        return Ok(false);
+    };
+    let ([_, _, _], [_, _, _, 1, second @ ..]) = (first, &numbers[..]) else {
+        return Ok(false);
+    };
+    if mark != b"GNUlInUx" || first[..2] == second[..2] {
+        return Ok(false);
+    }
+    for list in [first, second] {
+        // Older programs write only the first one.
+        if list == second && *list == [0; 3] {
+            continue;
+        }
+        let part = skipped
+            .iter()
+            .find(|(at, part)| [*at, part.len() as u64] == list[..2]);
+        let Some((_, part)) = part else {
+            return Ok(false);
+        };
+        if !has_size(part, list[2], meter)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether this is Zstandard, and as long as this when it is unpacked.
+fn has_size(part: &[u8], size: u64, meter: &Meter) -> io::Result<bool> {
+    let opened = match kind(part) {
+        Some(kind @ Kind::Zstandard) => open(kind, part, part, MOST, meter),
+        _ => None,
+    };
+    let Some(mut opened) = opened else {
+        return Ok(false);
+    };
+    let mut buffer = [0; 8 << 10];
+    let mut left = size;
+    loop {
+        meter.pay(buffer.len())?;
+        match opened.read(&mut buffer) {
+            Ok(0) => return Ok(left == 0),
+            Ok(count) if count as u64 <= left => left -= count as u64,
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// Whether this is the list of all frames before it, by their sizes, with which one can
+/// start to read in the middle. One with sums isn't known, since they aren't checked.
+fn is_seek_table(part: &[u8], frames: &[[u32; 2]]) -> bool {
+    let Some((rows, end)) = part.split_last_chunk::<9>() else {
+        return false;
+    };
+    let (rows, []) = rows.as_chunks::<8>() else {
+        return false;
+    };
+    let count = (frames.len() as u32).to_le_bytes();
+    let row = |row: &[u8; 8]| [0, 4].map(|at| super::disk::u32_at(row, at));
+    end[..4] == count
+        && end[4..] == [0, 0xb1, 0xea, 0x92, 0x8f]
+        && rows.iter().map(row).eq(frames.iter().copied())
 }
 
 impl<'a, R: Read + 'a> Streams<'a, R> {
+    /// Keep what isn't packed for [`Streams::aside`]. For everyone else a stream that has
+    /// something like that is damaged.
+    pub fn with_aside(mut self) -> Self {
+        self.aside = Some(Aside::default());
+        self
+    }
+
+    pub fn aside(&mut self) -> Aside {
+        self.aside.take().unwrap_or_default()
+    }
+
+    fn note(&mut self, part: &[u8]) -> io::Result<()> {
+        self.meter.pay(part.len() + PART)?;
+        if !super::is_empty(part) {
+            self.aside.as_mut().ok_or_else(damaged)?.add(part);
+        }
+        Ok(())
+    }
+
+    /// `start` is where the header does, and `before` where the one before it did.
+    fn note_header(
+        &mut self,
+        header: &flate2::GzHeader,
+        start: u64,
+        before: u64,
+    ) -> io::Result<()> {
+        match header.extra() {
+            // The size of this part, for whoever starts to read in the middle (BGZF).
+            Some(extra @ [b'B', b'C', 2, 0, low, high]) => {
+                let size = u64::from(u16::from_le_bytes([*low, *high])) + 1;
+                self.ends = Some((start + size, extra.to_vec()));
+            }
+            // The list is in the stream before, and nothing is in this one.
+            Some(extra) if start > 0 && stargz(extra) == Some(before) => {
+                self.last = Some((self.given, extra.to_vec()));
+            }
+            Some(extra) => self.note(extra)?,
+            None => {}
+        }
+        if let Some(comment) = header.comment() {
+            self.note(comment)?;
+        }
+        if let Some(name) = header.filename().filter(|name| !name.is_empty()) {
+            self.meter.pay(name.len() + PART)?;
+            self.aside.as_mut().ok_or_else(damaged)?.add_name(name);
+        }
+        Ok(())
+    }
+
+    /// A frame that is skipped, which ended here.
+    fn note_frame(&mut self, mark: u8, part: &[u8], at: u64) -> io::Result<()> {
+        // The size of the frame that comes next, for whoever unpacks many at once (pzstd).
+        if let (0x50, [n0, n1, n2, n3]) = (mark, part) {
+            let size = u64::from(u32::from_le_bytes([*n0, *n1, *n2, *n3]));
+            self.ends = Some((at + size, part.to_vec()));
+            return Ok(());
+        }
+        self.meter.pay(part.len())?;
+        let is_known = match mark {
+            0x50 => is_chunked(part, &self.skipped, &self.meter)?,
+            0x5e => is_seek_table(part, &self.frames),
+            _ => false,
+        };
+        if self.skipped.len() > 1 {
+            self.skipped.remove(0);
+        }
+        self.skipped.push((at - part.len() as u64, part.to_vec()));
+        if is_known {
+            self.last = Some((self.given, part.to_vec()));
+            return Ok(());
+        }
+        // One that only fills up says no more than its size. There can be one of them.
+        if super::is_empty(part) && (mark != 0x50 || std::mem::replace(&mut self.is_filled, true)) {
+            let size = (part.len() as u32).to_le_bytes();
+            return self.note(&[&[mark], &size[..]].concat());
+        }
+        self.note(part)
+    }
+
+    /// What only stands at the end was followed by something.
+    fn go_on(&mut self) -> io::Result<()> {
+        match self.last.take() {
+            Some((_, part)) => self.note(&part),
+            None => Ok(()),
+        }
+    }
+
+    /// There is no other stream. Returns that.
+    fn end(&mut self) -> io::Result<bool> {
+        self.check_end()?;
+        match self.last.take() {
+            Some((given, part)) if given != self.given => self.note(&part)?,
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    /// How large the stream was that ends here, for the list that can be behind them all.
+    fn note_size(&mut self, at: u64) -> io::Result<()> {
+        if self.kind == Some(Kind::Zstandard) && self.frames.len() < MAX_ASIDE / 8 {
+            self.meter.pay(PART)?;
+            let sizes = [at - self.start, self.given - self.given_before];
+            // One that is larger is in no list.
+            let sizes = sizes.map(|size| u32::try_from(size).unwrap_or(0));
+            self.frames.push(sizes);
+        }
+        Ok(())
+    }
+
+    /// Whether the last stream ended where it was said to.
+    fn check_end(&mut self) -> io::Result<()> {
+        let at = self.next.as_ref().map_or(0, |input| input.taken);
+        match self.ends.take() {
+            Some((end, part)) if end != at => self.note(&part),
+            _ => Ok(()),
+        }
+    }
+
     /// What follows the last stream. `None` if there is nothing, or if not all of the
     /// streams were read, which whoever stopped has a reason for.
     pub fn rest(self) -> io::Result<Option<Input<R>>> {
@@ -295,10 +581,11 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
 
     /// Go on to the next stream. `false` if there is none.
     fn begin(&mut self) -> io::Result<bool> {
-        let Some(input) = &mut self.next else {
-            return Ok(false);
-        };
+        self.check_end()?;
         loop {
+            let Some(input) = &mut self.next else {
+                return Ok(false);
+            };
             // Zeros fill up what is behind the end.
             let zeros = input.fill_buf()?.iter().take_while(|byte| **byte == 0);
             let zeros = zeros.count();
@@ -312,20 +599,34 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 let mut about = [0; 8];
                 input.read_exact(&mut about)?;
                 let size = u32::from_le_bytes([about[4], about[5], about[6], about[7]]);
-                if io::copy(&mut input.take(size.into()), &mut io::sink())? < size.into() {
+                let mut part = Vec::new();
+                let mut frame = input.take(size.into());
+                (&mut frame)
+                    .take(MAX_ASIDE as u64 + 1)
+                    .read_to_end(&mut part)?;
+                let is_whole = io::copy(&mut frame, &mut io::sink())? == 0;
+                if frame.limit() > 0 {
                     return Err(damaged());
                 }
+                // One that is too long counts, whatever it begins with.
+                if !is_whole {
+                    part.fill(1);
+                }
+                let at = input.taken;
+                self.check_end()?;
+                self.go_on()?;
+                self.note_frame(about[0], &part, at)?;
                 continue;
             }
             let Some(kind) = kind(head) else {
-                return Ok(false);
+                return self.end();
             };
             let is_same = match self.kind {
                 None => matches!(kind, Kind::Lz4 | Kind::Zstandard),
                 Some(known) => known == kind,
             };
             if !is_same || needs(kind, head) > self.needs {
-                return Ok(false);
+                return self.end();
             }
             self.kind = Some(kind);
             self.meter.pay(kind.tables())?;
@@ -334,9 +635,20 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         let (Some(kind), Some(input)) = (self.kind, self.next.take()) else {
             return Ok(false);
         };
+        self.go_on()?;
+        self.skipped.clear();
+        self.given_before = self.given;
+        let start = input.taken;
+        let before = std::mem::replace(&mut self.start, start);
         let kib = u32::try_from(self.needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
         self.now = Some(match kind {
-            Kind::Gzip => Box::new(flate2::bufread::GzDecoder::new(input)),
+            Kind::Gzip => {
+                let decoder = flate2::bufread::GzDecoder::new(input);
+                if let Some(header) = decoder.header() {
+                    self.note_header(header, start, before)?;
+                }
+                Box::new(decoder)
+            }
             Kind::Zstandard => {
                 let decoder = ruzstd::decoding::StreamingDecoder::new(input);
                 Box::new(decoder.map_err(|_| damaged())?)
@@ -351,6 +663,7 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
             }
             Kind::Bzip2 => Box::new(BzDecoder::new(input)),
             Kind::Lz4 => Box::new(Lz4::new(input)),
+            Kind::Pbzx => Box::new(Pbzx::new(input)),
         });
         Ok(true)
     }
@@ -370,11 +683,14 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
                 self.has_failed = count.is_err();
                 let count = count?;
                 if count > 0 {
+                    self.given += count as u64;
                     return Ok(count);
                 }
             }
             if let Some(stream) = self.now.take() {
-                self.next = Some(stream.rest());
+                let rest = stream.rest();
+                self.note_size(rest.taken)?;
+                self.next = Some(rest);
             }
             if !self.begin()? {
                 return Ok(0);
@@ -389,6 +705,84 @@ impl Kind {
         match self {
             Self::Bzip2 => 256 << 10,
             _ => 32 << 10,
+        }
+    }
+}
+
+/// Apple's programs make chunks of 16 MiB.
+const MAX_CHUNK: u64 = 32 << 20;
+const CHUNK_DICTIONARY: u64 = 64 << 20;
+
+/// What macOS packs the files of its installers with: chunks that are xz each, or as
+/// they are if that made them no smaller.
+struct Pbzx<R> {
+    input: Input<R>,
+    /// Of all chunks but the last one. `None` before the first.
+    size: Option<u64>,
+    chunk: io::Cursor<Vec<u8>>,
+    ended: bool,
+}
+
+impl<R: Read> Pbzx<R> {
+    fn new(input: Input<R>) -> Self {
+        Self {
+            input,
+            size: None,
+            chunk: io::Cursor::default(),
+            ended: false,
+        }
+    }
+
+    fn number(&mut self) -> io::Result<u64> {
+        let mut bytes = [0; 8];
+        self.input.read_exact(&mut bytes)?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    /// Whether there was another one.
+    fn next(&mut self) -> io::Result<bool> {
+        let whole = match self.size {
+            Some(size) => size,
+            None => {
+                self.input.read_exact(&mut [0; 4])?;
+                let size = self.number()?;
+                *self.size.insert(size)
+            }
+        };
+        // Only the last one is smaller. One that is as large can be the last too.
+        if self.ended || self.input.fill_buf()?.is_empty() {
+            return Ok(false);
+        }
+        let (size, packed) = (self.number()?, self.number()?);
+        if size > MAX_CHUNK || packed > MAX_CHUNK {
+            return Err(damaged());
+        }
+        self.ended = size < whole;
+        let bytes = super::exactly(&mut self.input, packed)?;
+        let chunk = if packed == size {
+            bytes
+        } else {
+            let kib = (CHUNK_DICTIONARY >> 10) as u32;
+            let mut reader = lzma_rust2::XzReader::new_mem_limit(&bytes[..], false, kib);
+            let chunk = super::exactly(&mut reader, size)?;
+            // Nothing may be left, neither unpacked nor packed.
+            if reader.read(&mut [0])? > 0 || !reader.into_inner().is_empty() {
+                return Err(damaged());
+            }
+            chunk
+        };
+        self.chunk = io::Cursor::new(chunk);
+        Ok(true)
+    }
+}
+
+impl<R: Read> Read for Pbzx<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let count = self.chunk.read(into)?;
+            if count > 0 || into.is_empty() || !self.next()? {
+                return Ok(count);
+            }
         }
     }
 }

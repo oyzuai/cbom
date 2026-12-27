@@ -4,7 +4,7 @@
 # planted.jar, Planted.dll and image.tar.zst already. build.sh runs it.
 #
 # It needs dpkg-deb, rpmbuild, cpio, lz4, node 22, python3 and what images.sh and
-# windows.sh do.
+# windows.sh do, and lzfse.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(cd "$1" && pwd)
@@ -72,3 +72,7 @@ cp "$work/initrd" "$out/initrd.img"
 
 bash "$here/images.sh" "$root" "$out"
 bash "$here/windows.sh" "$root" "$out"
+mac=$(mktemp -d)
+python3 -I "$here/mac.py" "$root" "$out" "$mac"
+for file in "$mac"/*; do node "$here/zstd.js" < "$file" > "$here/../images/$(basename "$file").zst"; done
+rm -r "$mac"

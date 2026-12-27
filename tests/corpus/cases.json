@@ -3379,6 +3379,46 @@
         "kind": "protocol",
         "evidence": "linked"
       }
+    ],
+    "android-connects": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
+    "kotlin": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-384",
+        "kind": "digest"
+      },
+      {
+        "name": "RSASSA-PKCS1",
+        "kind": "signature"
+      },
+      {
+        "name": "RSA-3072",
+        "kind": "signature"
+      },
+      {
+        "name": "EC-P-384",
+        "kind": "key exchange"
+      },
+      {
+        "name": "PBKDF2",
+        "kind": "password"
+      }
     ]
   },
   "cases": [
@@ -4187,6 +4227,72 @@
       "unread": [
         "an algorithm is chosen when it runs",
         "has code of its own"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted.pkg",
+      "stack": "Mac",
+      "shape": "pkg, with an install script and its signature",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "its format is not known",
+        "(list): is text that names cryptography, and what it sets is not read yet"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate",
+        "RSA-2048": "The key that the install script makes"
+      }
+    },
+    {
+      "artifact": "planted.dmg",
+      "stack": "Mac",
+      "shape": "dmg with HFS+, compressed with zlib",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "also": {
+        "HMAC-SHA-256": "PBKDF2 uses it in the jar",
+        "AES": "The call beside the choice of CBC in the assembly",
+        "RSA": "The calls that sign and encrypt in the assembly, without the size",
+        "RSASSA-PKCS1": "It signs the certificate",
+        "RSA-3072": "The key of the certificate"
+      }
+    },
+    {
+      "artifact": "planted-apfs.dmg",
+      "stack": "Mac",
+      "shape": "dmg with APFS, compressed with LZFSE",
+      "planted": [
+        "java@app.jar",
+        "dotnet@Planted.dll",
+        "package"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it in the jar",
@@ -5792,6 +5898,36 @@
         "RIPEMD-160": "The names of the packages were taken out",
         "X25519": "The names of the packages were taken out"
       }
+    },
+    {
+      "artifact": "android-connects.zip",
+      "stack": "Android",
+      "shape": "App that connects with OkHttp, made smaller together, beside its mapping file",
+      "planted": [
+        "android-connects"
+      ],
+      "coverage": "partial",
+      "also": {
+        "SHA-256": "What OkHttp itself checks certificates and names files by"
+      },
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "connects to an address that is only known when it runs"
+      ]
+    },
+    {
+      "artifact": "joined-kotlin.jar",
+      "stack": "Kotlin",
+      "shape": "Jar",
+      "planted": [
+        "kotlin"
+      ],
+      "coverage": "covered",
+      "also": {
+        "HMAC-SHA-1": "What PBKDF2 uses",
+        "SHA-256": "What the signature uses",
+        "SHA-512": "What the signature uses"
+      }
     }
   ],
   "joined": [
@@ -5834,6 +5970,11 @@
       "stack": "C and C++",
       "source": "c",
       "artifact": "c-shipped.zst"
+    },
+    {
+      "stack": "Kotlin",
+      "source": "kotlin",
+      "artifact": "joined-kotlin.jar"
     }
   ]
 }
