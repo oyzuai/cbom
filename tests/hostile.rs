@@ -102,7 +102,9 @@ fn secret_generator_reaches_a_resolved_mac_key_argument() {
         ("ticket.py", b"import random\nimport hmac\nvalue = str(random.randint(1, 10)).encode()\nhmac.digest(value, b'data', 'sha256')\n", "MT19937"),
         ("ticket.js", br#"import {createHmac} from 'node:crypto'; createHmac('sha256', Math.random().toString());"#, "Math.random"),
         ("ticket.php", br#"<?php hash_hmac('sha256', 'data', (string) \rand(1, 10));"#, "MT19937"),
-        ("ticket.rb", br#"OpenSSL::HMAC.hexdigest('SHA256', ::Kernel.rand(1..10).to_s, 'data')"#, "MT19937"),
+        ("ticket.rb", br#"require 'openssl'
+OpenSSL::HMAC.hexdigest('SHA256', ::Kernel.rand(1..10).to_s, 'data')
+"#, "MT19937"),
     ];
     for (path, bytes, name) in cases {
         let answer = scan(path, bytes, Limits::default());

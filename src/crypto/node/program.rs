@@ -32,6 +32,7 @@ pub(super) enum Value {
     MathUnknown,
     /// The generator call and whether its result crossed a function return.
     Random(u32, bool),
+    RandomToString(u32, bool),
 }
 
 pub(super) const HOLE: char = '\0';
@@ -2037,6 +2038,11 @@ impl<'a> Program<'a> {
         if !callee.open && callee.known.len() == 1 {
             match callee.known.first() {
                 Some(Value::MathRandom) => return Values::one(Value::Random(start, false)),
+                Some(Value::RandomToString(call, returned))
+                    if start != last && self.member_name(last) == b"toString" =>
+                {
+                    return Values::one(Value::Random(*call, *returned));
+                }
                 Some(Value::MathRound) => {
                     if let Some((from, to)) = first {
                         let values = self.value(from, to, depth);
@@ -2108,9 +2114,6 @@ impl<'a> Program<'a> {
             .extend(whole.map(|(name, path)| Value::Module(name.clone(), path.clone())));
         // Names are compared without regard to that.
         if start != last && matches!(name, b"toLowerCase" | b"toUpperCase" | b"trim") {
-            return callee.clone();
-        }
-        if self.text(last) == b"toString" && callee.random().is_some() {
             return callee.clone();
         }
         // What cryptography gives back isn't what it was given.
@@ -2221,6 +2224,9 @@ impl<'a> Program<'a> {
                 }
                 Value::MathRandom if matches!(name, b"call" | b"apply" | b"bind") => {
                     Values::one(Value::MathUnknown)
+                }
+                Value::Random(call, returned) if name == b"toString" => {
+                    Values::one(Value::RandomToString(*call, *returned))
                 }
                 // It is given back as it is by the calls that change nothing.
                 Value::Text(_) => Values::one(value.clone()),
