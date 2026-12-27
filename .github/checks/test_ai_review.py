@@ -340,6 +340,23 @@ class Pipeline(unittest.TestCase):
               patch.object(review, "load", return_value={"workflow_run": {"event": "pull_request_review"}})):
             self.assertIsNone(review.resolve(api))
 
+    def test_a_maintainer_can_start_a_review_of_our_own_pull_request(self):
+        own = PULL | {"head": PULL["head"] | {"repo": PULL["base"]["repo"]}}
+        api = Mock()
+        api.get.side_effect = lambda path, **_: own if path == "pulls/7" else self.fail(path)
+        by_hand = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": "event.json", "REQUESTED_PULL": "7"}
+        with (patch.dict(os.environ, by_hand), patch.object(review, "load", return_value={}),
+              patch.object(review, "find_pull", return_value=own)):
+            self.assertEqual(review.resolve(api), own)
+            closed = own | {"state": "closed"}
+            api.get.side_effect = lambda path, **_: closed
+            self.assertIsNone(review.resolve(api))
+
+        automatic = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json", "GITHUB_REPOSITORY_ID": "1"}
+        run = {"event": "pull_request", "head_sha": HEAD, "head_repository": {"id": 1}}
+        with (patch.dict(os.environ, automatic), patch.object(review, "load", return_value={"workflow_run": run})):
+            self.assertIsNone(review.resolve(api))
+
         with TemporaryDirectory() as folder:
             env = {"RESERVED": "true", "EXPECTED_HEAD": HEAD, "EXPECTED_PULL": "7", "GITHUB_RUN_ID": "1",
                    "EXPECTED_SCOPE": review.review_scope(review.identity(PULL)),

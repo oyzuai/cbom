@@ -86,7 +86,7 @@ def resolve(api):
         if not re.fullmatch(r"[1-9][0-9]{0,9}", raw):
             raise Problem("A pull request number is required.")
         pull = api.get(f"pulls/{int(raw)}")
-        if pull["state"] != "open" or not external(pull):
+        if pull["state"] != "open" or pull["head"]["repo"] is None:
             return None
         found = find_pull(api, checked_sha(pull["head"]["sha"]), int(pull["head"]["repo"]["id"]))
         if found["number"] != pull["number"]:
