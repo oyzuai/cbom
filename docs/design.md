@@ -32,7 +32,7 @@ say so if one is inside itself. What stands before the first and behind the last
 block of an image is shown as a file too, because a jar put there still opens. So is
 whatever stands between the partitions of a disk, what no table of a virtual disk
 leads to (`(unused)`), each of its snapshots, and each extended attribute of a file,
-where Linux keeps signatures. An image that changes while it is read is reported, and
+where Linux and macOS keep signatures. An image that changes while it is read is reported, and
 gets no digest.
 
 Installers for Windows are read in the same way: an msi is a small file system with
@@ -41,6 +41,19 @@ with an archive behind its end or among its resources, so a program is shown as 
 file, and what is attached to it is opened. Texts and scripts from the tables of an
 installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
 long text many times, so each use of it is paid for and counted as memory.
+
+Disk images for a Mac are told by their last bytes, so one that is inside another
+archive is only opened once all of it is there. It holds pieces that are compressed
+one by one, and in them a disk with HFS+ or APFS. Both file systems can compress a
+file and keep it beside its contents, which is undone too. An installer package is a
+list of files in XML with an archive in it. LZFSE and LZVN, which Apple uses for all
+of these, have a decoder of our own (`src/unpack/lzfse.rs`). Volumes that are sealed
+or behind a password, and the older files in snapshots, are named as not read. What a
+disk says of its own parts is compared with those parts, and shown as a file if it says
+something else. Nothing can tell whether the numbers of the changes in APFS are right, so
+they are shown once it takes more than 32 bytes to write them down, which is less than
+a private key in a file. A link to `/Applications` is left out below, because a disk
+image has one to drop the app on.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,

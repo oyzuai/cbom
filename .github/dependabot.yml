@@ -1,0 +1,22 @@
+# New versions of what we use, once a week. They wait seven days first, because a release
+# that somebody hijacked is mostly found out within days. One that closes a hole doesn't wait.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      libraries:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

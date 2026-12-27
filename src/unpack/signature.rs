@@ -1,8 +1,14 @@
 //! The signature of a program for Windows (Authenticode): PKCS #7, whose certificates
-//! others read. Here it is made sure that nothing else is in it: every value is where the
+//! others read. Installers for Macs have one too. Here it is made sure that nothing else is in it: every value is where the
 //! format has one and looks like what belongs there, or it is handed on as something else.
 
-use super::{is_empty, program::is_packed, Out};
+use super::{
+    disk::{Disk, Pieces},
+    is_empty,
+    program::is_packed,
+    Out,
+};
+use std::io::{self, Read};
 
 /// What PKCS #7 calls signed data (1.2.840.113549.1.7.2), as the first thing in it.
 const SIGNED: &[u8] = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
@@ -33,6 +39,8 @@ const CURVES: &[u8] = b"\x2a\x86\x48\xce\x3d";
 const DSA: &[u8] = b"\x2a\x86\x48\xce\x38\x04";
 /// Those of real programs have some ten thousand bytes.
 pub const MAX: usize = 4 << 20;
+/// Those of installers for Macs have ten thousand, with the room behind them.
+const MAX_APPLE: usize = 256 << 10;
 const MAX_DEPTH: usize = 64;
 /// How many signatures there can be, one beside or in the other. Real programs have one or
 /// two, and each of those one more with the time.
@@ -62,16 +70,55 @@ pub fn show(name: &str, (whole, values): Signature<'_>, out: &mut dyn Out) {
     }
 }
 
+/// One that is a file by itself, by Apple or by others.
+pub fn file(name: &str, disk: &dyn Disk, is_apple: bool, out: &mut dyn Out) -> io::Result<()> {
+    let (form, most, each) = match is_apple {
+        // Where each part ends is only known once all in it is read, for each it is in.
+        true => (Form::Loose, MAX_APPLE, MAX_DEPTH * MAX_DEPTH / 4),
+        false => (Form::Strict, MAX, MAX_DEPTH),
+    };
+    let size = disk.size().min(most as u64 + 1) as usize;
+    out.pay(size.saturating_mul(each))?;
+    out.hold(size as u64)?;
+    let mut bytes = Vec::new();
+    let mut content = Pieces::whole(disk).take(size as u64);
+    content.read_to_end(&mut bytes)?;
+    let read = match size > most {
+        true => Err(WRONG),
+        false => signature(&bytes, form),
+    };
+    match read {
+        Ok(signature) => show(name, signature, out),
+        Err(reason) => {
+            out.file(name, &mut Pieces::whole(disk));
+            out.missed(name, reason);
+        }
+    }
+    Ok(())
+}
+
 /// The signature without what fills it up. Fails with the reason if it isn't one, or has
 /// something else behind its end.
 pub fn read(bytes: &[u8]) -> Result<Signature<'_>, &'static str> {
-    let (whole, rest) = split(bytes).ok_or(WRONG)?;
-    let is_filled = rest.len() < 8 && is_empty(rest);
+    signature(bytes, Form::Strict)
+}
+
+/// Apple leaves room for a longer one behind it.
+fn signature(bytes: &[u8], form: Form) -> Result<Signature<'_>, &'static str> {
+    let (whole, rest) = split(bytes, form, 0).ok_or(WRONG)?;
+    let is_filled = is_empty(rest) && (rest.len() < 8 || form == Form::Loose);
     let is_one = whole.kind == SEQUENCE && whole.content.starts_with(SIGNED);
     if !is_one || !is_filled {
         return Err(WRONG);
     }
-    let mut reader = Reader::default();
+    let mut reader = Reader {
+        form,
+        values: Vec::new(),
+        wrong: None,
+        sums: 0,
+        signers: 0,
+        sealed: 0,
+    };
     reader.signed(whole.content, 0);
     match reader.wrong {
         Some(reason) => Err(reason),
@@ -85,6 +132,15 @@ pub fn work(size: usize) -> usize {
     size.min(MAX).saturating_mul(MAX_DEPTH)
 }
 
+/// How parts are written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// DER has one way to write each size, and only lists have parts.
+    Strict,
+    /// In BER something can go on until two zeros, and a value can come in pieces.
+    Loose,
+}
+
 /// Each part has a kind and a size, and has parts of its own or a value.
 #[derive(Clone, Copy)]
 struct Part<'a> {
@@ -96,6 +152,8 @@ const NUMBER: u8 = 2;
 const BITS: u8 = 3;
 const BYTES: u8 = 4;
 const NAME: u8 = 6;
+/// Bytes in pieces.
+const PIECES: u8 = 0x24;
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
 /// What it is depends on where it stands.
@@ -110,9 +168,28 @@ impl Part<'_> {
     }
 }
 
-/// DER has one way to write each size, and only lists have parts.
-fn split(bytes: &[u8]) -> Option<(Part<'_>, &[u8])> {
+fn split(bytes: &[u8], form: Form, depth: usize) -> Option<(Part<'_>, &[u8])> {
+    let is_loose = form == Form::Loose;
     let (kind, size) = (*bytes.first()?, *bytes.get(1)?);
+    let is_known = match kind {
+        SEQUENCE | SET => true,
+        PIECES => is_loose,
+        0..=0x1e => !matches!(kind, 0 | 0x10 | 0x11),
+        0x80..=0x9e | 0xa0..=0xbe => true,
+        _ => false,
+    };
+    if !is_known {
+        return None;
+    }
+    if size == 0x80 && is_loose && kind & 0x20 != 0 && depth < MAX_DEPTH {
+        let content = &bytes[2..];
+        let mut rest = content;
+        while !rest.starts_with(&[0, 0]) {
+            rest = split(rest, form, depth + 1)?.1;
+        }
+        let content = &content[..content.len() - rest.len()];
+        return Some((Part { kind, content }, &rest[2..]));
+    }
     let more = match size {
         0..=0x7f => 0,
         0x81..=0x84 => usize::from(size & 0xf),
@@ -127,26 +204,21 @@ fn split(bytes: &[u8]) -> Option<(Part<'_>, &[u8])> {
     };
     let is_short = match more {
         0 => true,
+        _ if is_loose => true,
         1 => size > 0x7f,
         _ => long[0] != 0,
     };
-    let is_known = match kind {
-        SEQUENCE | SET => true,
-        0..=0x1e => !matches!(kind, 0 | 0x10 | 0x11),
-        0x80..=0x9e | 0xa0..=0xbe => true,
-        _ => false,
-    };
     let (content, rest) = rest.split_at_checked(size)?;
-    (is_short && is_known).then_some((Part { kind, content }, rest))
+    is_short.then_some((Part { kind, content }, rest))
 }
 
 /// Whether this is parts down to the last one, without looking into the values.
-fn is_parts(mut bytes: &[u8], depth: usize) -> bool {
+fn is_parts(mut bytes: &[u8], form: Form, depth: usize) -> bool {
     while !bytes.is_empty() {
-        let Some((part, rest)) = split(bytes) else {
+        let Some((part, rest)) = split(bytes, form, depth) else {
             return false;
         };
-        if part.has_parts() && (depth == MAX_DEPTH || !is_parts(part.content, depth + 1)) {
+        if part.has_parts() && (depth == MAX_DEPTH || !is_parts(part.content, form, depth + 1)) {
             return false;
         }
         bytes = rest;
@@ -154,8 +226,8 @@ fn is_parts(mut bytes: &[u8], depth: usize) -> bool {
     true
 }
 
-#[derive(Default)]
 struct Reader<'a> {
+    form: Form,
     values: Vec<&'a [u8]>,
     wrong: Option<&'static str>,
     /// How many sums there can still be in what is read now.
@@ -171,7 +243,7 @@ impl<'a> Reader<'a> {
         if bytes.is_empty() || self.wrong.is_some() {
             return None;
         }
-        let Some((part, rest)) = split(bytes) else {
+        let Some((part, rest)) = split(bytes, self.form, 0) else {
             self.wrong = Some(WRONG);
             return None;
         };
@@ -383,7 +455,7 @@ impl<'a> Reader<'a> {
         };
         // Extensions of certificates have parts in what is a value from the outside.
         let has_more = matches!(part.kind, BITS | BYTES) && content.len() > 1;
-        match part.has_parts() || has_more && is_parts(content, depth) {
+        match part.has_parts() || has_more && is_parts(content, self.form, depth) {
             true => self.parts(content, depth + 1),
             false => self.value(part.kind, content),
         }
@@ -434,7 +506,7 @@ fn take_name(left: &mut Vec<&[u8]>, name: &[u8]) -> bool {
 
 /// What something is called, which it begins with.
 fn name(bytes: &[u8]) -> &[u8] {
-    let name = split(bytes).filter(|(name, _)| name.kind == NAME);
+    let name = split(bytes, Form::Strict, 0).filter(|(name, _)| name.kind == NAME);
     name.map_or(&[], |(name, _)| name.content)
 }
 
@@ -462,11 +534,11 @@ fn is_rsa(number: &[u8]) -> bool {
     matches!(number.len(), 128 | 192 | 256 | 384 | 512 | 768 | 1024)
 }
 
-/// Two numbers and nothing else, without the zero that is in front of large ones.
+/// Two numbers in DER and nothing else, without the zero that is in front of large ones.
 fn numbers(bytes: &[u8]) -> Option<[&[u8]; 2]> {
-    let (both, behind) = split(bytes)?;
-    let (first, rest) = split(both.content)?;
-    let (second, rest) = split(rest)?;
+    let (both, behind) = split(bytes, Form::Strict, 0)?;
+    let (first, rest) = split(both.content, Form::Strict, 0)?;
+    let (second, rest) = split(rest, Form::Strict, 0)?;
     let is_right = both.kind == SEQUENCE && first.kind == NUMBER && second.kind == NUMBER;
     (is_right && rest.is_empty() && behind.is_empty()).then(|| {
         [first, second].map(|part| match part.content {
