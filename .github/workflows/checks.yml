@@ -62,6 +62,8 @@ jobs:
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
       - run: cargo build --release --locked
       - run: bash action/test.sh target/release/oyzu-cbom
+      # One release, the way the watch measures them all.
+      - run: sudo sh watch/measure.sh "$RUNNER_TEMP/measured" node=22.24.0
 
   # One name that the rules for main can ask for.
   all:
