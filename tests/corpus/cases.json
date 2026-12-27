@@ -3635,6 +3635,13 @@
       ]
     },
     {
+      "artifact": "dotnet-library-calls.dll",
+      "stack": ".NET",
+      "shape": "Compiler-built assembly calling the BCrypt package",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "dotnet-library-clean.zip",
       "stack": "C#",
       "shape": "A checkout calls its own type in a cryptography-named namespace",

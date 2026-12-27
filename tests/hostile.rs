@@ -8265,6 +8265,82 @@ fn assembly_library_calls_use_the_same_meanings() {
 }
 
 #[test]
+fn csharp_known_imports_keep_their_coverage_reason() {
+    for (source, library) in [
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Key => AeadAlgorithm.Aes256Gcm; }", "NSec.Cryptography"),
+        ("using Sodium; using Microsoft.Extensions.Logging; class A { string F(byte[] b) => Utilities.BinaryToHex(b); }", "Sodium"),
+        ("using HashLib; using Newtonsoft.Json; class A { object F() => HashFactory.Crypto.CreateSHA256(); }", "HashLib"),
+        ("using Isopoh.Cryptography.Argon2; using Newtonsoft.Json; class A { object F() => new Argon2Config(); }", "Isopoh.Cryptography"),
+        ("using MimeKit.Cryptography; using Microsoft.Extensions.Logging; class A { object F() => new TemporarySecureMimeContext(); }", "MimeKit.Cryptography"),
+        ("using Microsoft.AspNetCore.Authentication.JwtBearer; using Microsoft.Extensions.Logging; class A { void F(Services s) => s.AddAuthentication().AddJwtBearer(); }", "Microsoft.AspNetCore.Authentication.JwtBearer"),
+        ("using Org.BouncyCastle.Crypto.Engines; using Newtonsoft.Json; class A { object F() => new CamelliaLightEngine(); }", "Org.BouncyCastle"),
+        ("using Org.BouncyCastle.Security; using Microsoft.Extensions.Logging; class A { object F() => new SecureRandom(); }", "Org.BouncyCastle"),
+        ("using NSec.Cryptography; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("using N = NSec.Cryptography; using Newtonsoft.Json; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("using static NSec.Cryptography.HashAlgorithm; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("namespace App { using NSec.Cryptography; using Newtonsoft.Json; class A { object F() => AeadAlgorithm.Aes256Gcm; } }", "NSec.Cryptography"),
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Known => HashAlgorithm.Sha256; object Other => AeadAlgorithm.Aes256Gcm; }", "NSec.Cryptography"),
+        ("using static NSec.Cryptography.HashAlgorithm; class A { object Known => Sha256; object Other => NewHashAlgorithm(); }", "NSec.Cryptography"),
+    ] {
+        let answer = csharp_source(source);
+        assert_eq!(state(&answer), "partial", "{source}\n{answer}");
+        assert!(unread(&answer).contains(library), "{source}\n{answer}");
+    }
+
+    let clean = csharp_source("using Newtonsoft.Json; using Microsoft.Extensions.Logging; class A { object F() => JsonConvert.SerializeObject(1); }");
+    assert_eq!(state(&clean), "covered", "{clean}");
+    assert!(used(&clean).is_empty(), "{clean}");
+    let mapped = csharp_source("using NSec.Cryptography; using Newtonsoft.Json; class A { object F() => HashAlgorithm.Sha256; }");
+    assert_eq!(state(&mapped), "covered", "{mapped}");
+    assert_eq!(used(&mapped), ["SHA-256"], "{mapped}");
+}
+
+#[test]
+fn csharp_extern_aliases_name_the_assembly_root() {
+    let answer = csharp_source(
+        "extern alias Bouncy;
+         using Bouncy::Org.BouncyCastle.Crypto.Engines;
+         class A { object F() => new RC4Engine(); object D() => new Bouncy::Org.BouncyCastle.Crypto.Engines.DesEngine(); }",
+    );
+    assert_eq!(used(&answer), ["DES", "RC4"], "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn csharp_nsecs_truncated_sha512_has_a_distinct_name() {
+    let answer =
+        csharp_source("class A { object F() => NSec.Cryptography.HashAlgorithm.Sha512_256; }");
+    assert_eq!(
+        used(&answer),
+        ["SHA-512 (truncated to 256 bits)"],
+        "{answer}"
+    );
+}
+
+#[test]
+fn csharp_global_using_reaches_the_file_with_the_call() {
+    let bytes = zip(&[
+        ("Imports.cs", b"global using NSec.Cryptography;"),
+        (
+            "Calls.cs",
+            b"using Newtonsoft.Json; class A { object F() => AeadAlgorithm.Aes256Gcm; }",
+        ),
+    ]);
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        &bytes,
+        "global.zip",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let parts = unread(&answer);
+    assert!(
+        parts.contains("Calls.cs") && parts.contains("NSec.Cryptography"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn repeated_external_csharp_names_take_bounded_work() {
     let calls = "External.Cryptography.Tool.Run();\n".repeat(100_000);
     let source = format!("class A {{ void Run() {{ {calls} }} }}");
