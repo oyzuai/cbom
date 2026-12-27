@@ -49,6 +49,34 @@
       "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
     }
   },
+  "SunJSSE": {
+    "25.0.4": {
+      "sources": [
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4-ga/src/java.base/share/conf/security/java.security"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    "25.0.5": {
+      "sources": [
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5-ga/src/java.base/share/conf/security/java.security"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "tls13-only": ["X25519MLKEM768"]
+    },
+    "25.0.5.1": {
+      "sources": [
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
+        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/conf/security/java.security"
+      ],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "tls13-only": ["X25519MLKEM768"]
+    }
+  },
   "golang.org/x/crypto": {
     "v0.62.0": {
       "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"],

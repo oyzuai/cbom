@@ -313,6 +313,8 @@ pub struct Cryptography {
     /// What waits until all Java classes are known.
     java: java::Later,
     runtimes: java::runtime::Runtimes,
+    java_sets_groups: bool,
+    java_options_set_groups: bool,
     nodes: node::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
@@ -702,6 +704,7 @@ impl Detector for Cryptography {
             }
         }
         native::openssl::package(self, file)?;
+        java::runtime::options(self, file)?;
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,

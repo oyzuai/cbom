@@ -496,6 +496,14 @@ When no `libssl.so.3` was read, the program uses that of the machine it runs
 on. The reader recognizes the group setter macros when the control code is
 known. It leaves the default out if a program passes an unread group choice.
 
+Java classes identify the Java API they use. A single bundled JDK's `release`
+file identifies the SunJSSE release used for the lookup. An external JDK or
+multiple possible runtimes give no default. A class that calls
+`SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
+property takes precedence. The reader also recognizes that property in
+`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
+reader or reports that the program's choice was not followed.
+
 The TLS or SSH finding names the version and the file that supplied it. For a
 verified release, the record also has the upstream group list and protocol
 versions. Go's hybrid TLS groups in the table are available with TLS 1.3.

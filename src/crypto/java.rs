@@ -1933,6 +1933,16 @@ impl<'a, 'b> Reading<'a, 'b> {
         flow: &Flow<'a>,
     ) -> Option<()> {
         let budget = self.file.budget;
+        budget.spend(flow.calls.len())?;
+        into.java_sets_groups |= flow.calls.values().any(|call| {
+            match (call.owner, call.name, call.arguments.as_slice()) {
+                ("java/lang/System", "setProperty", [Value::One(Source::Text(name)), _]) => {
+                    runtime::groups(name)
+                }
+                ("javax/net/ssl/SSLParameters", "setNamedGroups", _) => true,
+                _ => false,
+            }
+        });
         budget.spend(of.kind.len())?;
         let (parameters, back) = types(of.kind)?;
         let own = (!of.is_static()).then_some("L;");
