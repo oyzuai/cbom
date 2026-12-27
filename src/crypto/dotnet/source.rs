@@ -2107,6 +2107,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     self.given = value.of;
                 }
             }
+            What::Name(AWAIT) if matches!(self.ahead(1), What::Name(FOREACH | USING)) => {
+                self.at += 1;
+            }
             What::Name(FOREACH) => {
                 self.at += 1;
                 self.takes(b'(');
