@@ -255,6 +255,17 @@ fn is_alike(one: &Value, other: &Value) -> bool {
     if one["kind"] != other["kind"] {
         return false;
     }
+    match one["kind"].as_str() {
+        Some("key") => {
+            return one["type"] == other["type"]
+                && one["public_fingerprint"].is_string()
+                && one["public_fingerprint"] == other["public_fingerprint"]
+        }
+        Some("certificate") => {
+            return one["fingerprint"].is_string() && one["fingerprint"] == other["fingerprint"]
+        }
+        _ => {}
+    }
     // `cipher.NewCTR(block, iv)`, where nothing says what the block cipher is.
     let is_unknown = |finding: &Value| {
         let name = finding["name"].as_str().unwrap_or_default();

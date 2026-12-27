@@ -143,7 +143,7 @@ it is, and has a reader for each:
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
-  text inside any other file. Only the kind of a private key is ever kept.
+  text inside any other file. They are indexed by public key when it can be read.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
@@ -469,6 +469,26 @@ a project has its own code for are found by their constants, as in programs.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key identity
+
+![Certificate and key readers pass public fields to the SPKI encoder. Its digest joins certificates and key entries. Keys without public fields use their locations.](key-identity.svg)
+
+The material reader writes public fields as DER SubjectPublicKeyInfo (SPKI) and
+takes their SHA-256. It takes the RSA modulus and public exponent from PKCS #1
+and PKCS #8. For DSA it uses the public integer in the older encoding. For DSA
+and DH in PKCS #8 it computes the public integer from the group and exponent,
+with a modulus limit and a charge to the file's work budget. For EC it takes
+the point from SEC 1 or PKCS #8, and for OpenSSH and PuTTY PPK v2/v3 it reads
+the public fields outside the private payload. RFC 5958 private keys can also
+carry an explicit public field.
+
+When the file holds only private values, as with PKCS #8 Ed25519 and EC without
+its point, the key is indexed by its file and entry. The same applies to each
+locked private key in a Java key store and to symmetric keys named by settings.
+The scanner reports unread public records, wholly encrypted key blocks, unknown
+formats, and files that exceed its limits as incomplete. Key identities never
+use private or symmetric key fields or passwords as hash input.
 
 ## Bills inside bills
 

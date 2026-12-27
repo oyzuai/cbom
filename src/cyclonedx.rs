@@ -37,6 +37,14 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         let mut properties = coverage(record);
         let lines = Layers::lines(artifact.answer);
         properties.extend(lines.iter().map(|line| property("layer", line)));
+        for finding in findings(artifact.answer).filter(|one| one["with_certificate"] == true) {
+            if let Some(public) = finding["public_fingerprint"].as_str() {
+                properties.push(property(
+                    "key-and-certificate",
+                    &format!("private key and matching certificate: {public}"),
+                ));
+            }
+        }
         let mut component = json!({"type": "file", "bom-ref": reference, "name": artifact.name,
             "properties": properties});
         if artifact.is_source {
@@ -57,7 +65,7 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         compositions.push(json!({"aggregate": aggregate(record), "dependencies": [reference]}));
         let (mut uses, mut has) = (contents.references(""), BTreeSet::new());
         for finding in findings(artifact.answer) {
-            let asset = reference_of(finding);
+            let asset = reference_of(finding, index + 1);
             // What is only there is provided, not used.
             if words(finding, "occurrences", "evidence").all(|word| word == "library-name") {
                 has.insert(asset.clone());
@@ -137,7 +145,7 @@ impl<'a> Inside<'a> {
                 let mut inner = around(location).rev();
                 if let Some(path) = inner.find(|path| paths.contains(path)) {
                     let assets = assets.entry(path).or_default();
-                    let is_used = assets.entry(reference_of(finding)).or_default();
+                    let is_used = assets.entry(reference_of(finding, index)).or_default();
                     *is_used |= place["evidence"] != "library-name";
                 }
             }
@@ -258,10 +266,25 @@ fn words<'a>(finding: &'a Value, list: &str, key: &'a str) -> impl Iterator<Item
     places.filter_map(move |place| place[key].as_str())
 }
 
-fn reference_of(finding: &Value) -> String {
+fn key_reference(kind: &str, fingerprint: &str) -> String {
+    format!("crypto:key:{kind}:{fingerprint}")
+}
+
+fn reference_of(finding: &Value, artifact: usize) -> String {
     let word = |key: &str| finding[key].as_str().unwrap_or("?").to_lowercase();
     match finding["kind"].as_str() {
         Some("certificate") => format!("crypto:certificate:{}", word("fingerprint")),
+        Some("key") if finding["public_fingerprint"].is_string() => key_reference(
+            &word("type"),
+            finding["public_fingerprint"].as_str().unwrap_or_default(),
+        ),
+        Some("key") if finding["key_place"].is_array() => {
+            format!(
+                "crypto:key:{}:place:{artifact}:{}",
+                word("type"),
+                finding["key_place"]
+            )
+        }
         Some("key") if finding["encrypted"] == true => {
             format!("crypto:key:{}:encrypted", word("name").replace(' ', "-"))
         }
@@ -335,10 +358,25 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         Some("certificate") => certificate(first, known),
         Some("key") => {
             let material = json!({"type": first["type"]});
-            let mut material = related(material, [&first["algorithm"]], known);
-            if first["encrypted"] == true {
+            let algorithms = uses.iter().map(|(.., one)| &one["algorithm"]);
+            let mut material = related(material, algorithms, known);
+            if let Some(public) = first["public_fingerprint"].as_str() {
+                material["fingerprint"] = json!({"alg": "SHA-256", "content": public});
+                if first["type"] == "private-key" {
+                    related_public(&mut material, public, known);
+                }
+            }
+            if first["public_half_missing"] == true {
+                properties.push(property("public-half", "not in the file"));
+            }
+            if uses.iter().any(|(.., one)| one["encrypted"] == true) {
                 properties.push(property("encrypted", "true"));
-                material["securedBy"] = json!({"mechanism": "Password"});
+                if uses
+                    .iter()
+                    .all(|(.., one)| one["encrypted"] == true && one["also_unencrypted"] != true)
+                {
+                    material["securedBy"] = json!({"mechanism": "Password"});
+                }
             }
             json!({"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": material})
         }
@@ -478,7 +516,10 @@ fn certificate(finding: &Value, known: &BTreeSet<&str>) -> Value {
         }
     }
     let algorithms = finding["algorithms"].as_array().into_iter().flatten();
-    let out = related(out, algorithms, known);
+    let mut out = related(out, algorithms, known);
+    if let Some(public) = finding["public_fingerprint"].as_str() {
+        related_public(&mut out, public, known);
+    }
     json!({"assetType": "certificate", "certificateProperties": out})
 }
 
@@ -487,17 +528,31 @@ fn related<'a>(
     algorithms: impl IntoIterator<Item = &'a Value>,
     known: &BTreeSet<&str>,
 ) -> Value {
+    let mut listed = BTreeSet::new();
     let assets: Vec<_> = algorithms
         .into_iter()
         .filter_map(Value::as_str)
         .map(|name| format!("crypto:algorithm:{}", name.to_lowercase()))
         .filter(|reference| known.contains(reference.as_str()))
+        .filter(|reference| listed.insert(reference.clone()))
         .map(|reference| json!({"type": "algorithm", "ref": reference}))
         .collect();
     if !assets.is_empty() {
         out["relatedCryptographicAssets"] = json!(assets);
     }
     out
+}
+
+fn related_public(out: &mut Value, fingerprint: &str, known: &BTreeSet<&str>) {
+    let reference = key_reference("public-key", fingerprint);
+    if known.contains(reference.as_str()) {
+        let asset = json!({"type": "publicKey", "ref": reference});
+        if let Some(assets) = out["relatedCryptographicAssets"].as_array_mut() {
+            assets.push(asset);
+        } else {
+            out["relatedCryptographicAssets"] = json!([asset]);
+        }
+    }
 }
 
 /// A curve in the words of CycloneDX.

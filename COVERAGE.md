@@ -57,6 +57,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
 | Certificates and keys | Repeated and distinct keys, a matching certificate, and public-only exports | Yes | – | – | – | – | – | – | 1 of 1 | 11 of 11 |
 | Certificates and keys | ZIP without keys or certificates | Yes | – | – | – | – | – | – | – | – |
+| Certificates and keys | Curl CA Extract certificate and sshj's PuTTYgen test key | Yes | – | – | – | – | – | – | 1 of 1 | 1 of 1 |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
@@ -332,7 +333,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS; public key identity | **Started** | – |
+| Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |

@@ -44,7 +44,7 @@
     {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
   ],
   "Settings and keys": [
-    {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
+    {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
     {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
     {"name": "Terraform, OpenTofu", "forms": "Plans, modules", "artifact": "Terraform", "source": "Terraform"},
     {"name": "CloudFormation", "forms": "Templates", "artifact": "CloudFormation", "source": "CloudFormation"},

@@ -174,6 +174,7 @@ fn key_fingerprints_survive_a_move() {
     let bytes = identity_fixture("a.key");
     let scan_at = |name| {
         let answer = scan(name, &bytes, Limits::default());
+        assert!(answer["artifact_sha256"].is_null());
         let log = sarif::log(&[Artifact {
             name,
             sha256: None,
@@ -191,6 +192,81 @@ fn key_fingerprints_survive_a_move() {
     let first = scan_at("first.pem");
     assert!(first.is_object());
     assert_eq!(first, scan_at("moved.pem"));
+}
+
+#[test]
+fn published_key_files_have_the_public_spki_openssl_reports() {
+    let answer = scan(
+        "key-identity-published.zip",
+        &built("key-identity-published.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "covered");
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    for (name, public) in [
+        (
+            "EC-P-384 public key",
+            "e7ca91bbfbb18788057b3a8070446ea5291160194102f7dcc3b9848c63cb9cd5",
+        ),
+        (
+            "Ed25519 private key",
+            "086da12c74d0868aa156dbe588ea9e7c7408c26d70a257f4c5cb3ac66eb0b2d5",
+        ),
+    ] {
+        assert!(all
+            .iter()
+            .any(|one| one["name"] == name && one["public_fingerprint"] == public));
+    }
+    let certificate = all
+        .iter()
+        .filter(|one| one["kind"] == "certificate")
+        .count();
+    let private = all
+        .iter()
+        .filter(|one| one["type"] == "private-key" && one["encrypted"] == true)
+        .count();
+    assert_eq!((certificate, private), (1, 1));
+}
+
+#[test]
+fn missing_putty_public_lines_are_reported() {
+    let bytes = b"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 5000\n";
+    let answer = scan("short.ppk", bytes, Limits::default());
+    assert!(unread(&answer).contains("PuTTY key whose public part could not be read"));
+}
+
+#[test]
+fn a_key_matches_a_certificate_in_another_layer() {
+    let key = tar(&[("a.key", b'0', &identity_fixture("a.key"))]);
+    let public = tar(&[
+        ("a.pub", b'0', &identity_fixture("a.pub")),
+        ("a.crt", b'0', &identity_fixture("a.crt")),
+    ]);
+    let bytes = image(
+        &[("key.tar", &key), ("public.tar", &public)],
+        &["key.tar", "public.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "image.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let public: Vec<_> = bill["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["name"] == "RSA-2048 public key")
+        .collect();
+    assert_eq!(public.len(), 1);
+    assert!(bill
+        .to_string()
+        .contains("private key and matching certificate"));
+    let dependencies = bill["dependencies"].as_array().unwrap();
+    assert!(dependencies.iter().any(|one| one["dependsOn"]
+        .as_array()
+        .is_some_and(|assets| assets.contains(&public[0]["bom-ref"]))));
 }
 
 #[test]

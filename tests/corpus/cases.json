@@ -47,6 +47,10 @@
       {"name": "DSA-2048 private key", "kind": "private key", "in": "dsa.key"},
       {"name": "DH-2048 private key", "kind": "private key", "in": "dh.key"}
     ],
+    "key-identity-published": [
+      {"name": "C=GB, ST=Greater Manchester, L=Salford, O=COMODO CA Limited, CN=COMODO ECC Certification Authority", "kind": "certificate", "in": "curl-one.pem"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "sshj-ed25519.ppk"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -4037,6 +4041,19 @@
       "shape": "ZIP without keys or certificates",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "key-identity-published.zip",
+      "stack": "Certificates and keys",
+      "shape": "Curl CA Extract certificate and sshj's PuTTYgen test key",
+      "planted": ["key-identity-published"],
+      "coverage": "covered",
+      "also": {
+        "EC-P-384": "The root certificate's public key",
+        "ECDSA": "The root certificate's signature",
+        "SHA-384": "Part of the certificate signature",
+        "Ed25519": "The public part of the PuTTYgen key"
+      }
     },
     {
       "artifact": "keys.tar.gz",

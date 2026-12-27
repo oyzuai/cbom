@@ -40,6 +40,29 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Keys and certificates
+
+A key entry with a known public half has a `bom-ref` of
+`crypto:key:<type>:<digest>`. The digest is SHA-256 of its public
+SubjectPublicKeyInfo in DER. Private and public entries have different types.
+Copies of a key of the same type share one entry, including when they are in
+different image layers. CycloneDX 1.7 writes the digest in
+`relatedCryptoMaterialProperties.fingerprint`. A certificate and a private
+key each link to the corresponding public key in `relatedCryptographicAssets`.
+A public key may be present only through one of those links. The certificate
+still has its own `bom-ref` and certificate fingerprint.
+
+Keys without a readable public half have a `bom-ref` scoped to their artifact
+and place. For private keys the `oyzu-cbom:public-half` property says `not in
+the file`. An artifact with a private key and its matching certificate has an
+`oyzu-cbom:key-and-certificate` property with the public digest. File hashes on
+artifacts describe containers and programs.
+
+SARIF records the public digest as `fingerprints.spkiSha256` and uses it in the
+key's `primaryLocationLineHash`, so moving the key keeps its identity. A
+private key result with a matching certificate in the artifact has the
+`matching_certificate_in_artifact` property.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what

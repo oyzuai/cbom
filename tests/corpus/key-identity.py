@@ -1,8 +1,14 @@
-"""Make disposable test keys with OpenSSL 3.2.3 and OpenSSH 9.5p2."""
+"""Make disposable test keys with OpenSSL 3.2.3 and OpenSSH 9.5p2.
+
+Pass the Mozilla bundle from https://curl.se/docs/caextract.html (December
+2026) and sshj v0.40.0's test_ed25519_puttygen_protected.ppk to make the
+published fixture as well. The two input files are data from the projects.
+"""
 
 from pathlib import Path
 from shutil import copyfile
 from subprocess import DEVNULL, run
+from sys import argv
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -51,3 +57,10 @@ with TemporaryDirectory(dir=here) as temp:
                 archive.writestr(path.name, path.read_bytes())
     with ZipFile(here / "built/key-identity-clean.zip", "w") as archive:
         archive.writestr("readme.txt", "This is an ordinary text file.\n")
+
+    if len(argv) == 3:
+        bundle, ppk = (Path(argument).resolve() for argument in argv[1:])
+        make("openssl", "x509", "-in", bundle, "-out", "curl-one.pem")
+        with ZipFile(here / "built/key-identity-published.zip", "w", ZIP_DEFLATED) as archive:
+            archive.write(work / "curl-one.pem", "curl-one.pem")
+            archive.write(ppk, "sshj-ed25519.ppk")

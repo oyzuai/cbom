@@ -6,9 +6,7 @@ use oyzu_cbom::{
     TOOL,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -112,7 +110,6 @@ struct Scanned {
     name: String,
     /// Where it is from the folder that the command is run in, if it is in there.
     path: Option<String>,
-    sha256: Option<String>,
     answer: Value,
 }
 
@@ -127,7 +124,7 @@ fn run(options: &Options) -> Result<(), String> {
         .iter()
         .map(|scanned| Artifact {
             name: &scanned.name,
-            sha256: scanned.sha256.as_deref(),
+            sha256: scanned.answer["artifact_sha256"].as_str(),
             answer: &scanned.answer,
             is_source: scanned.is_source,
         })
@@ -162,7 +159,6 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
         let name = name.to_string_lossy().into_owned();
         let state = |path: &Path| walk::state(&path.metadata()?);
         let before = state(&path).map_err(failed)?;
-        let sha256 = digest(&path).map_err(failed)?;
         let mut detector = match is_source {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
@@ -180,7 +176,6 @@ fn scan(options: &Options) -> Result<Vec<Scanned>, String> {
             is_source,
             path: from_here(&path),
             name,
-            sha256,
             answer,
         });
     }
@@ -203,26 +198,6 @@ fn from_here(path: &Path) -> Option<String> {
     let inner = path.strip_prefix(here).ok()?;
     let parts: Option<Vec<_>> = inner.iter().map(|part| part.to_str()).collect();
     Some(parts?.join("/"))
-}
-
-fn digest(path: &Path) -> io::Result<Option<String>> {
-    if path.is_dir() {
-        return Ok(None);
-    }
-    let mut hasher = Sha256::new();
-    let mut file = File::open(path)?;
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        let count = io::Read::read(&mut file, &mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    let digest = hasher.finalize();
-    Ok(Some(
-        digest.iter().map(|byte| format!("{byte:02x}")).collect(),
-    ))
 }
 
 fn summary(name: &str, answer: &Value) {
