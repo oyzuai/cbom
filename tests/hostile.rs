@@ -59,6 +59,128 @@ fn mozilla_cose_manifest_is_signing_metadata() {
     assert!(unread(&answer).contains("names cryptography"));
 }
 
+#[test]
+fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
+    for (file, text, group, algorithm) in [
+        (
+            "nginx.conf",
+            "server { ssl_ecdh_curve X25519MLKEM768; }\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "httpd.conf",
+            "SSLOpenSSLConfCmd Groups SecP256r1MLKEM768\n",
+            "SecP256r1MLKEM768",
+            "secp256r1 + ML-KEM-768",
+        ),
+        (
+            "haproxy.cfg",
+            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\n",
+            "SecP384r1MLKEM1024",
+            "secp384r1 + ML-KEM-1024",
+        ),
+        (
+            "openssl.cnf",
+            "Groups = ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            "stunnel.conf",
+            "[service]\naccept = 443\nconnect = 80\nconfig = Groups:ffdhe3072\n",
+            "ffdhe3072",
+            "DH-ffdhe3072",
+        ),
+        (
+            "envoy.yaml",
+            "tls_params:\n  ecdh_curves: [ffdhe4096]\n",
+            "ffdhe4096",
+            "DH-ffdhe4096",
+        ),
+        (
+            "postfix/main.cf",
+            "tls_ffdhe_auto_groups = ffdhe6144,\n    ffdhe8192\n",
+            "ffdhe8192",
+            "DH-ffdhe8192",
+        ),
+        (
+            "Caddyfile",
+            "example.test {\n tls {\n  curves x25519mlkem768\n }\n}\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "jvm.options",
+            "17-:-Djdk.tls.namedGroups=X25519MLKEM768\n-Djdk.tls.client.protocols=TLSv1.3\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "app.vmoptions",
+            "-Djdk.tls.namedGroups=ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            ".env",
+            "JAVA_TOOL_OPTIONS=-Djdk.tls.namedGroups=ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            "start.sh",
+            "java -Djdk.tls.namedGroups=ffdhe2048 -jar app.jar\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        let findings = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        let tls = findings
+            .iter()
+            .find(|finding| finding["name"] == "TLS")
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        assert_eq!(tls["groups_from"], "config", "{file}: {answer}");
+        assert!(
+            tls["groups"].as_array().unwrap().contains(&json!(group)),
+            "{file}: {answer}"
+        );
+        assert!(
+            findings.iter().any(|finding| finding["name"] == algorithm),
+            "{file}: {answer}"
+        );
+        if file == "jvm.options" {
+            assert_eq!(tls["versions"], json!(["1.3"]));
+        }
+    }
+}
+
+#[test]
+fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
+    let groups = "ffdhe2048:".repeat(4000);
+    let text = format!("curves = X25519MLKEM768:future-group\nconfig = Groups:{groups}\n");
+    let answer = scan("stunnel.conf", text.as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("not known"));
+    assert!(unread(&answer).contains("more settings than are read"));
+    assert!(!unread(&answer).contains("future-group"));
+
+    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\nconfig = Groups:ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
+    let answer = scan("stunnel.conf", text, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let tls = findings
+        .iter()
+        .find(|finding| finding["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["groups"], json!(["ffdhe3072"]));
+    assert_eq!(tls["suites"], json!(["TLS_AES_128_GCM_SHA256"]));
+    assert!(!findings
+        .iter()
+        .any(|finding| finding["name"] == "DH-ffdhe2048" || finding["name"] == "DH-ffdhe8192"));
+}
+
 fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String]) -> Value {
     let answer = scan(file, text.as_bytes(), Limits::default());
     let actual: BTreeSet<_> = answer["findings"]["cryptography"]

@@ -108,11 +108,13 @@ the lists under the table say what is known to go wrong.
 | TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
-| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – |
+| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – |
+| stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – |
+| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
-| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
-| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
-| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – |
+| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – |
+| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 5 of 5 | – | 1 of 1 | – | – |
+| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
@@ -162,7 +164,7 @@ the lists under the table say what is known to go wrong.
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – |
 | Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
-| Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 | – | – |
+| Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 2 of 2 | 3 of 3 | 1 of 1 | – | – |
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
@@ -334,6 +336,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| stunnel settings | Files | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
 | TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
