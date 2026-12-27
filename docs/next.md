@@ -7,7 +7,7 @@ only called supported once planted artifacts show it.
 
 | | What is missing | Who notices | State |
 | --- | --- | --- | --- |
-| 1 | That the check of certificates is off with OpenSSL in C and with rustls in Rust (#46), and TLS through less common libraries there (#40) | Programs that talk to a server. The answer looks clean | Next |
+| 1 | TLS through less common libraries in C, C++ and Rust source (#40) | Programs that talk to a server. The answer looks clean | Next |
 | 2 | Swift and Objective-C source | Every app for iPhone and Mac. The apps are read already | Being built |
 | 3 | Dart source | Flutter apps. The apps are read already | Being built |
 | 4 | Libraries for cryptography in Java and C# source that aren't on our lists | Larger servers. What isn't on a list isn't named | Open |
