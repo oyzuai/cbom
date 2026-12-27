@@ -32,7 +32,7 @@ of Rust by itself.
 git clone https://github.com/oyzuai/cbom
 cd cbom
 cargo build --release
-./target/release/oyzu-cbom scan ./target/release/oyzu-cbom | head
+./target/release/oyzu-cbom scan --output cbom.json tests/corpus/built/planted.jar
 ```
 
 These have to pass before you send a change. The tests take a few minutes:
@@ -111,11 +111,11 @@ git commit --amend --signoff --no-edit
 git push --force-with-lease
 ```
 
-For all commits of your branch, where `upstream` is this repository:
+For all commits of your branch:
 
 ```sh
-git fetch upstream
-git rebase --signoff upstream/main
+git fetch https://github.com/oyzuai/cbom main
+git rebase --signoff FETCH_HEAD
 git push --force-with-lease
 ```
 
