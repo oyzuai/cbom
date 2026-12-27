@@ -63,6 +63,8 @@ for triple; do
     x86_64-apple-*) export MACOSX_DEPLOYMENT_TARGET=10.12 ;;
     aarch64-apple-*) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
   esac
+  # A program for Windows has the time from above in it, and Cargo doesn't see that it changed.
+  rm -rf "$target/$triple/release/.fingerprint/oyzu-cbom-"*
   cargo zigbuild --locked --release --target "$triple" --target-dir "$target"
   built=$target/$triple/release
   name=oyzu-cbom-$version-$triple
