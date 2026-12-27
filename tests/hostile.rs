@@ -2260,6 +2260,39 @@ fn an_import_by_its_name_goes_first_in_kotlin() {
             "{import}\n{code} in two files: {answer}"
         );
     }
+    // One that doesn't take what is given isn't the one that is called.
+    let digest = "import java.security.MessageDigest.getInstance";
+    let two = "fun getInstance(n: String, m: Int) = n";
+    let call = "fun f() = getInstance(\"MD5\")";
+    let handed = "fun f() = listOf(\"MD5\").map(::getInstance)";
+    let one = "fun getInstance(n: String) = n";
+    for (code, other) in [
+        (format!("{call}\n{two}"), ""),
+        (call.to_owned(), two),
+        (format!("class A {{ {two}\n{call} }}"), ""),
+        (format!("fun f() = java.security.MessageDigest::class.run {{ getInstance(\"MD5\") }}\n{two}"), ""),
+        // Without a call.
+        (handed.to_owned(), ""),
+        (handed.to_owned(), one),
+        (format!("{handed}\n{one}"), ""),
+        ("fun f() = listOf(\"MD5\").map(::md)".to_owned(), "fun md(n: String) = n"),
+    ] {
+        let import = if code.contains("::md") { format!("{digest} as md") } else { digest.to_owned() };
+        let text = format!("package a\n{import}\n{code}\n");
+        let answer = two_sources("overloads", &text, &format!("package a\n{other}\n"));
+        assert_eq!(used(&answer), ["MD5"], "{text}{other}: {answer}");
+    }
+    // What makes an object is a function too.
+    for (import, name) in [
+        ("DigestUtils", "DigestUtils"),
+        ("DigestUtils as D", "D"),
+        ("*", "DigestUtils"),
+    ] {
+        let answer = kotlin_source(&format!(
+            "import org.apache.commons.codec.digest.{import}\nfun f() = listOf(\"MD5\").map(::{name})\n"
+        ));
+        assert_eq!(used(&answer), ["MD5"], "{import}: {answer}");
+    }
 }
 
 #[test]
@@ -2379,6 +2412,7 @@ fn known_libraries_are_known_in_kotlin_too() {
         ("DigestUtils.md5Hex as m", "m(b)", "MD5"),
         ("DigestUtils", "DigestUtils(\"SHA3-512\")", "SHA3-512"),
         ("DigestUtils", "b.let(DigestUtils::md5Hex)", "MD5"),
+        ("DigestUtils.md5Hex as m", "b.let(::m)", "MD5"),
         ("*", "HmacUtils(HmacAlgorithms.HMAC_MD5, b)", "HMAC-MD5"),
         ("HmacAlgorithms", "HmacAlgorithms.HMAC_MD5", "HMAC-MD5"),
         ("HmacAlgorithms.HMAC_MD5", "HMAC_MD5", "HMAC-MD5"),

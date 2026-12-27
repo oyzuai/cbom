@@ -1463,7 +1463,10 @@ impl<'a> Follower<'a> {
                 let about = self.all.method(*at);
                 self.unit(at.0).classes[about.class as usize].is_file
             };
-            let found = matches!(target, Target::Methods(all) if all.iter().any(is_file));
+            let found = match target {
+                Target::Methods(all) => all.iter().any(is_file),
+                _ => true,
+            };
             let outside = found.then(|| self.outside_by_import(program, file, about.name));
             if let Some(outside) = outside.flatten() {
                 return Some(outside);
@@ -2788,9 +2791,15 @@ impl<'a> Follower<'a> {
         libraries: &mut HashSet<(u32, Name)>,
     ) {
         let target = self.target(&mut into.java.program, &self.known[file], file, call);
-        if matches!(target, Target::Methods(_)) {
+        // None that has the name takes what is given, so it is another one.
+        let is_nowhere = matches!(target, Target::Outside(owner)
+            if into.java.program.name(owner).is_empty());
+        if is_nowhere || matches!(target, Target::Methods(_)) {
             if let Some(owner) = self.hidden(&mut into.java.program, (file, call), &target) {
                 self.reaches(into, (file, call), Target::Outside(owner), libraries);
+                if is_nowhere {
+                    return;
+                }
             }
         }
         self.reaches(into, (file, call), target, libraries);
