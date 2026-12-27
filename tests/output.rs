@@ -187,7 +187,9 @@ fn a_terminal_defaults_to_text_and_honors_explicit_formats() {
 fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
     let demo = Demo::new("keys");
     let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/keys.tar.gz");
-    let text = stdout(demo.scan(&["--format", "text"]).arg(keys).output().unwrap());
+    let ran = demo.scan(&["--format", "text"]).arg(keys).output().unwrap();
+    assert!(ran.status.success());
+    let text = String::from_utf8(ran.stdout).unwrap();
     let (before_keys, keys) = text.split_once("Keys\n").unwrap();
     assert!(before_keys
         .lines()
@@ -205,16 +207,19 @@ fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || byte == b'-')
         }),
-        "{certificates}"
+        "the report must give a certificate end date as a day"
     );
     let entries = keys.lines().take_while(|line| !line.is_empty());
     let private: Vec<_> = entries
         .filter(|line| line.contains("private key"))
         .collect();
-    assert!(private.contains(&"  Encrypted private key"), "{keys}");
+    assert!(
+        private.contains(&"  Encrypted private key"),
+        "the report must list the encrypted private key by kind"
+    );
     assert!(
         private.iter().all(|line| line.ends_with(" private key")),
-        "{keys}"
+        "a private key entry must end with the kind"
     );
 }
 

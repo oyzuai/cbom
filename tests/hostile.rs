@@ -4314,10 +4314,13 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
     let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
     let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
     let hash = b"#!/bin/sh\ncurl -k https://example.org\nmd5sum f\nsha1sum f\nsha224sum f\nsha256sum f\nsha384sum f\nsha512sum f\nb2sum f\n";
-    let files: Vec<_> = [(long.as_str(), &b"x"[..]), ("hashes.sh", &hash[..])]
-        .into_iter()
-        .chain(names.iter().map(|name| (name.as_str(), &b"x"[..])))
-        .collect();
+    let files: Vec<_> = [
+        (long.as_str(), &b"x"[..]),
+        ("a\x1b[2K\n\u{202e}.sh", &hash[..]),
+    ]
+    .into_iter()
+    .chain(names.iter().map(|name| (name.as_str(), &b"x"[..])))
+    .collect();
     fs::write(&file, zip(&files)).unwrap();
     let ran = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
         .args(["scan", "--format", "text"])
@@ -4344,6 +4347,10 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
     assert!(coverage.contains("2001 times"), "{said}");
     assert!(
         rest.contains("Hashes\n") && rest.contains("Protocols\n"),
+        "{said}"
+    );
+    assert!(
+        rest.contains(r"many.zip!/a\u{1b}[2K\u{a}\u{202e}.sh:2"),
         "{said}"
     );
     assert!(said.contains("2 more findings"), "{said}");
