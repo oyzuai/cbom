@@ -264,11 +264,26 @@ fn is_alike(one: &Value, other: &Value) -> bool {
         return one["mode"] == other["mode"];
     }
     let fits = |key: &str| one[key].is_null() || other[key].is_null() || one[key] == other[key];
+    let is_legacy_set = |bare: &Value, set: &Value| {
+        let Some(base @ ("Kyber" | "Dilithium" | "SPHINCS+")) = bare["name"].as_str() else {
+            return false;
+        };
+        let Some(parameter) = set["parameter"].as_str().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        bare["parameter"].is_null()
+            && bare["family"].is_null()
+            && set["family"].is_null()
+            && set["name"]
+                .as_str()
+                .and_then(|name| name.strip_suffix(parameter))
+                .is_some_and(|name| name.strip_suffix('-').unwrap_or(name) == base)
+    };
     one["name"] == other["name"]
-        || !one["family"].is_null()
-            && one["family"] == other["family"]
-            && fits("parameter")
-            && fits("mode")
+        || fits("mode")
+            && ((!one["family"].is_null() && one["family"] == other["family"] && fits("parameter"))
+                || is_legacy_set(one, other)
+                || is_legacy_set(other, one))
 }
 
 /// The path of the file that a place is in, and its line.
@@ -828,6 +843,11 @@ mod tests {
             (
                 &algorithm("RSA", None, None),
                 &algorithm("RSA-2048", None, Some("2048")),
+                false,
+            ),
+            (
+                &algorithm("RSAES-OAEP", Some("RSAES-OAEP"), None),
+                &algorithm("RSAES-OAEP-2048", Some("RSAES-OAEP"), Some("2048")),
                 true,
             ),
             (
