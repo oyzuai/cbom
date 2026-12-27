@@ -7003,7 +7003,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
     let images = [("am\u{202e}\u{1b}[2Jd64](https://evil.example)", &layers[..])];
     let text = told(&packed(&layout(&images, &json!(history))));
     assert!(text.contains("RUN login (cut)"), "{text}");
-    for secret in [
+    for cut in [
         "hunter2",
         "tok_SECRET",
         "correcthorse",
@@ -7012,7 +7012,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
         "\u{202e}",
         "\\u001b",
     ] {
-        assert!(!text.contains(secret), "{secret}: {text}");
+        assert!(!text.contains(cut), "{cut}: {text}");
     }
     // What `docker save` calls a layer is text of the image, too.
     let name = "a/1](evil.example){0}/layer.tar";
