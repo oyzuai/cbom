@@ -23,6 +23,11 @@ for name; do
         f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
       tar -xzf "$folder/download" -C "$folder" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
       ;;
+    cargo-fuzz)
+      get https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz \
+        b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+      tar -xzf "$folder/download" -C "$folder" cargo-fuzz
+      ;;
     gitleaks)
       get https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
         551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
