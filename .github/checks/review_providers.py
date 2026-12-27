@@ -20,7 +20,7 @@ ATTEMPT_SECONDS = 270
 OIDC_SECONDS = 20
 AUTH_SECONDS = 15
 RETRY_DELAY_SECONDS = 2
-MAX_FINDINGS = 100
+MAX_FINDINGS = 20
 KINDS = ("prompt", "build", "code", "dependency", "data")
 SEVERITIES = ("critical", "high", "medium", "low")
 FIELDS = {
@@ -32,7 +32,7 @@ FIELDS = {
 }
 SCHEMA = {
     "type": "object", "required": ["findings"], "additionalProperties": False,
-    "properties": {"findings": {"type": "array", "items": {
+    "properties": {"findings": {"type": "array", "maxItems": MAX_FINDINGS, "items": {
         "type": "object", "required": list(FIELDS), "additionalProperties": False, "properties": FIELDS,
     }}},
 }
@@ -199,6 +199,11 @@ def access_token(provider, env, oidc, timeout):
 def request_body(provider, instructions, text):
     fmt = {"type": "json_schema", "schema": SCHEMA}
     if provider.name == "Claude":
+        # Claude's schema supports a description for the array limit.
+        findings = SCHEMA["properties"]["findings"].copy()
+        maximum = findings.pop("maxItems")
+        findings["description"] = f"At most {maximum} findings."
+        fmt["schema"] = SCHEMA | {"properties": {"findings": findings}}
         return {"model": provider.model, "max_tokens": MAX_OUTPUT, "system": instructions, "service_tier": "standard_only",
                 "thinking": {"type": "adaptive"},
                 "messages": [{"role": "user", "content": text}], "output_config": {"format": fmt}}

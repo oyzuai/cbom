@@ -55,7 +55,7 @@ class GitHub(API):
             with archive.open(filename) as file:
                 return json.load(file)
 
-    def run_artifact(self, run_id, name, filename, *, wait=0):
+    def run_artifact(self, run_id, name, filename, *, wait=0, interval=4):
         deadline = monotonic() + wait
         while True:
             path = f"actions/runs/{int(run_id)}/artifacts"
@@ -65,9 +65,10 @@ class GitHub(API):
                 raise Problem("Multiple copies of a review artifact were found.")
             if matches:
                 return self.artifact_json(matches[0], filename)
-            if monotonic() >= deadline:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
                 return None
-            sleep(4)
+            sleep(min(interval, remaining))
 
 
 def openssl(args, data=b"", *, pem=None):

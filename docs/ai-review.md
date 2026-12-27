@@ -1,13 +1,17 @@
 # AI review of pull requests from outside
 
 AI review starts after Contribution runs for a pull request event from a fork.
-A maintainer can also dispatch **Fork AI review** on `main` with an open pull
-request number. A later run leaves a started review running. The status belongs
-to the exact head commit. A model's opinion never counts as approval.
+It reviews pull requests against `main`. Other bases get a pending
+`Not reviewed: not for main` status. Changing the base to `main` starts
+Contribution again and allows a review of the same head. A maintainer can also
+dispatch **Fork AI review** on `main` with an open pull request number. The
+status records the head commit and the base used for the review. AI review is
+advisory.
 
 ![The read, ask, private delivery and status jobs and their inputs](ai-review.svg)
 
-**Read** looks up the pull request in GitHub's API. It makes one JSON value from
+**Read** jobs queue and take turns reserving reviews. Read checks the current
+head and base for a completed review before reading reservation history. It makes one JSON value from
 the title, description, commit messages and diff. The value uses escapes for hidden
 letters and fits in 300 KB. Binary files, unavailable patches and omitted parts
 make the review partial. No job checks out the pull request.
@@ -16,14 +20,15 @@ make the review partial. No job checks out the pull request.
 user message and has no tools or prior conversation. Claude Opus 5.6 is first.
 GPT-6.2 Sol is the fallback when Claude cannot return a valid answer. Each
 request allows up to 16,000 output tokens, including reasoning, and can run for
-270 seconds. On a timeout the review moves to the next provider. The Ask job
+270 seconds. Each answer can include up to 20 findings. On a timeout the review moves to the next provider. The Ask job
 allows 26 minutes for preparation, attempts at both providers and delivery of
 the report artifact. It prints token counts.
 
 **Private delivery** sends the model's sentences to Code Scanning on `main`.
 The job holds a one-use decryption key in memory. The run's artifacts can
 contain its public certificate and encrypted findings. The key and the
-provider credentials never go into an artifact. The receiver has
+provider credentials never go into an artifact. It checks for the report every
+30 seconds. The receiver has
 `security-events: write` as its only write permission.
 
 **Say** publishes one status. A high or critical finding fails it. A partial
@@ -34,16 +39,19 @@ When provenance is uncertain, the status points the maintainer to the private
 review without giving finding details. If delivery fails, the status says the
 details could not be delivered. It is pending unless a high or critical finding
 made it fail. Findings outside the supplied diff are dropped and counted. A
-changed head needs its own review. If a prior reservation holder has stopped
+changed head or base needs its own review. If a prior reservation holder has stopped
 and left no AI review status, the status says `Not reviewed: an earlier try
-did not finish` and stays pending.
+did not finish` and stays pending. A run that cannot start admission also
+leaves a pending status.
 
-The admission job reserves at most one automatic review per head. A maintainer
+The admission job reserves at most one automatic review per head and base. A maintainer
 can start another attempt after the earlier run ends. Each attempt counts
 toward three per pull request and thirty across the repository in a rolling day.
-Each provider has its own monthly limit. The admission job reads this
-repository's `main` reservations for the current UTC month or the past day.
-It uses the bytes in the input, instructions, and request framing
+Each provider has its own monthly limit. Each reservation stores running
+totals for the current UTC month and the entries used to count the rolling
+day and identify earlier reviews. Admission reads the latest reservation
+from this workflow on `main` and checks its receipt. When history is unavailable,
+the status stays pending. Admission uses the bytes in the input, instructions, and request framing
 as the upper bound for input tokens. It reserves that bound and the full
 output allowance for each possible attempt. Keep the reservation history for
 at least 45 days and let it expire on schedule. The reservation counts even if
@@ -106,4 +114,3 @@ See [GitHub Actions federation](https://developers.openai.com/api/docs/guides/wo
 and the [OpenAI token exchange](https://developers.openai.com/api/reference/workload-identity-federation).
 
 With neither provider configured, the status says `Not reviewed: not set up yet`.
-Check the result in GitHub before making any change to the rules for `main`.

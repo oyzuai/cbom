@@ -186,6 +186,11 @@ class Providers(unittest.TestCase):
             providers.check_findings({"findings": findings + findings[:1]})
         self.assertEqual(providers.SCHEMA["properties"]["findings"]["maxItems"], 20)
         self.assertIn("20 findings", review.review_instructions())
+        claude = providers.request_body(providers.CLAUDE, "", "")["output_config"]["format"]["schema"]
+        self.assertEqual(claude["properties"]["findings"]["description"], "At most 20 findings.")
+        self.assertNotIn("maxItems", claude["properties"]["findings"])
+        openai = providers.request_body(providers.OPENAI, "", "")["text"]["format"]["schema"]
+        self.assertEqual(openai["properties"]["findings"]["maxItems"], 20)
 
 
 class Pipeline(unittest.TestCase):
@@ -200,22 +205,29 @@ class Pipeline(unittest.TestCase):
         api = Mock()
         run = {"path": review.WORKFLOW, "head_branch": "main", "event": "workflow_run",
                "head_repository": {"id": 1}, "status": "completed"}
-        latest = {"head": BASE, "pull": 8, "base": BASE, "providers": ["Claude"],
-                  "history": {"month": "2026-11", "totals": {"Claude": review.MONTHLY_BUDGET, "OpenAI": 0},
-                              "entries": [[8, BASE, BASE, 40, "2026-11-30T13:00:00+00:00"]]}}
+        latest = {"head": BASE, "pull": 8, "base": BASE, "base_ref": "main", "providers": ["Claude"]}
+        latest["history"] = {"month": "2026-11", "totals": {"Claude": review.MONTHLY_BUDGET, "OpenAI": 0},
+                             "entries": [[8, BASE, review.review_scope(latest), 40, "2026-11-30T13:00:00+00:00"]]}
         api.get.side_effect = lambda path, **_: (PULL if path == "pulls/7" else
                                                  {"tree": [], "truncated": False} if path.startswith("git/trees/") else run)
         api.artifact_json.return_value = latest
         env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {
             "GITHUB_RETENTION_DAYS": "90", "GITHUB_REPOSITORY_ID": "1", "GITHUB_RUN_ID": "99"}
-        for listed, expected, downloads in [(items, {"send": "true"}, 1),
-                                            (items[1:], {"reason": "reservation history unavailable"}, 0),
-                                            ([], {"send": "true"}, 0)]:
+        for listed, record, status, expected, downloads in [
+            (items, latest, None, {"send": "true"}, 1),
+            (items[1:], latest, None, {"reason": "reservation history unavailable"}, 0),
+            (items, {}, None, {"reason": "reservation history unavailable"}, 1),
+            ([], latest, None, {"send": "true"}, 0),
+            (items, latest, {"context": "AI review", "description": "Review complete",
+                             "target_url": "https://example.org/run#ai-review-" + review.review_scope(review.identity(PULL))},
+             {"duplicate": "true"}, 0),
+        ]:
             api.reset_mock()
+            api.artifact_json.return_value = record
 
             def pages(path, *, name=None):
                 if path.startswith("commits/"):
-                    return []
+                    return [[status]] if status else []
                 if name == "cbom-ai-review-reservation":
                     return [{"artifacts": markers if listed else []}]
                 return [{"artifacts": foreign + listed}]
@@ -232,6 +244,9 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(api.pages.call_args_list[0].args, (f"commits/{HEAD}/statuses",))
             self.assertEqual(api.artifact_json.call_count, downloads)
             self.assertLessEqual(api.get.call_count, 4)
+            if status:
+                self.assertEqual(api.pages.call_count, 1)
+                api.get.assert_not_called()
 
     def test_review_follows_a_pull_request_onto_main(self):
         api = Mock()
@@ -255,54 +270,83 @@ class Pipeline(unittest.TestCase):
                 review.publish(api, Path(folder))
             _, status = api.post.call_args.args
             self.assertEqual((status["state"], status["description"]), ("pending", "Not reviewed: not for main"))
+            self.assertTrue(status["target_url"].endswith(review.review_scope(review.identity(other))))
             api.pages.side_effect = lambda path, **_: [[status]] if path.startswith("commits/") else []
             api.get.side_effect = [{"truncated": False, "tree": []}, PULL]
             resolve.return_value = PULL
-            review.prepare(api, Path(folder))
+            now = datetime.now(timezone.utc)
+            history = {"month": now.strftime("%Y-%m"), "totals": {"Claude": 800_000, "OpenAI": 0},
+                       "entries": [[7, HEAD, review.review_scope(review.identity(other)), 72, now.isoformat()]]}
+            with patch.object(review, "reservation_history", return_value=history):
+                review.prepare(api, Path(folder))
             self.assertEqual(output.call_args.kwargs, {"send": "true"})
+            self.assertNotEqual(review.review_scope(review.identity(other)), review.review_scope(review.identity(PULL)))
 
     def test_admission_jobs_wait_in_the_queue(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
         read = workflow.split("\n  read:\n")[1].split("\n  ask:\n")[0]
         self.assertIn("      group: fork-ai-review-admission\n      queue: max\n", read)
         self.assertNotIn("cancel-in-progress: true", read)
+        say = workflow.split("\n  say:\n")[1]
+        self.assertIn("needs.read.result == 'cancelled'", say)
+        with TemporaryDirectory() as folder:
+            env = {"READ_RESULT": "cancelled", "GITHUB_RUN_ID": "1",
+                   "GITHUB_STEP_SUMMARY": str(Path(folder) / "summary.md"),
+                   "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "test/repo"}
+            api = Mock()
+            api.pages.return_value = []
+            api.get.return_value = PULL
+            with patch.dict(os.environ, env, clear=True), patch.object(review, "resolve", return_value=PULL):
+                review.publish(api, Path(folder))
+            path, status = api.post.call_args.args
+            self.assertEqual(path, f"statuses/{HEAD}")
+            self.assertEqual((status["state"], status["description"]), ("pending", "Not reviewed: review could not start"))
 
     def test_reserved_reviews_finish_and_manual_tries_use_quota(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
-        self.assertIn("\n  cancel-in-progress: false\n", workflow.split("\njobs:\n")[0])
+        self.assertNotIn("concurrency:", workflow.split("\njobs:\n")[0])
+        self.assertIn("\n      cancel-in-progress: false\n", workflow)
         now = datetime.now(timezone.utc)
-        slot = {"pull": 7, "head": HEAD, "created": now, "providers": ["Claude"], "run_status": "completed"}
+        slot = [7, HEAD, review.review_scope(review.identity(PULL)), 31, now.isoformat()]
         api = Mock()
         api.pages.return_value = []
         env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90",
-                                                                                 "GITHUB_REPOSITORY_ID": "1"}
+                                                                                 "GITHUB_RUN_ID": "99"}
         cases = [
-            ("workflow_run", [slot | {"run_status": "in_progress"}], {"duplicate": "true"}),
-            ("workflow_run", [slot], {"reason": "an earlier try did not finish"}),
-            ("workflow_dispatch", [slot | {"run_status": "in_progress"}], {"duplicate": "true"}),
-            ("workflow_dispatch", [slot], {"send": "true"}),
-            ("workflow_dispatch", [slot] * 3, {"reason": "daily review limit reached"}),
+            ("workflow_run", "in_progress", [slot], {"duplicate": "true"}),
+            ("workflow_run", "completed", [slot], {"reason": "an earlier try did not finish"}),
+            ("workflow_dispatch", "in_progress", [slot], {"duplicate": "true"}),
+            ("workflow_dispatch", "completed", [slot], {"send": "true"}),
+            ("workflow_dispatch", "completed", [slot] * 3, {"reason": "daily review limit reached"}),
         ]
-        for event, slots, expected in cases:
+        for event, status, entries, expected in cases:
             with self.subTest(event=event, expected=expected), TemporaryDirectory() as folder:
-                api.get.side_effect = [{"truncated": False, "tree": []}, PULL]
+                api.get.side_effect = [{"status": status}, {"truncated": False, "tree": []}, PULL]
+                history = {"month": now.strftime("%Y-%m"), "totals": {"Claude": 2_000_000, "OpenAI": 0}, "entries": entries}
                 with (patch.dict(os.environ, env | {"GITHUB_EVENT_NAME": event}, clear=True),
                       patch.object(review, "resolve", return_value=PULL),
                       patch.object(review, "get_changes", return_value=guard.Changes([], [], {}, {}, [])),
-                      patch.object(review, "old_slots", return_value=slots),
+                      patch.object(review, "reservation_history", return_value=history),
                       patch.object(review, "output") as output):
                     review.prepare(api, Path(folder))
                 self.assertEqual(output.call_args.kwargs, expected)
                 self.assertEqual((Path(folder) / "slot.json").exists(), expected == {"send": "true"})
+                if expected == {"send": "true"}:
+                    written = review.load(Path(folder) / "slot.json")
+                    self.assertEqual(len(written["history"]["entries"]), 2)
+                    self.assertEqual(written["history"]["totals"]["Claude"], 2_000_000 + written["reservations"]["Claude"])
 
         with (patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json"}),
               patch.object(review, "load", return_value={"workflow_run": {"event": "pull_request_review"}})):
             self.assertIsNone(review.resolve(api))
 
         with TemporaryDirectory() as folder:
-            env = {"RESERVED": "true", "EXPECTED_HEAD": HEAD, "GITHUB_RUN_ID": "1",
+            env = {"RESERVED": "true", "EXPECTED_HEAD": HEAD, "EXPECTED_PULL": "7", "GITHUB_RUN_ID": "1",
+                   "EXPECTED_SCOPE": review.review_scope(review.identity(PULL)),
                    "GITHUB_STEP_SUMMARY": str(Path(folder) / "summary.md"),
                    "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "test/repo"}
+            api.get.side_effect = None
+            api.get.return_value = PULL | {"head": PULL["head"] | {"sha": BASE}}
             with patch.dict(os.environ, env, clear=True), patch.object(review, "matched_target", return_value=None):
                 review.publish(api, Path(folder))
         path, status = api.post.call_args.args
@@ -312,7 +356,7 @@ class Pipeline(unittest.TestCase):
     def test_only_recent_repository_slots_are_read(self):
         now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
         source = {"id": 12, "head_repository_id": 1, "head_branch": "main"}
-        recent = {"name": review.SLOT, "expired": False, "created_at": "2026-11-30T13:00:00Z",
+        recent = {"id": 33, "name": review.SLOT, "expired": False, "created_at": "2026-11-30T13:00:00Z",
                   "workflow_run": source}
         unrelated = [recent | {"workflow_run": run} for run in
                      (source | {"head_repository_id": 2}, source | {"head_branch": "topic"},
@@ -324,9 +368,9 @@ class Pipeline(unittest.TestCase):
                                 "head_repository": {"id": 1}, "status": "completed"}
         api.artifact_json.return_value = {"pull": 7, "head": HEAD}
         with patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "1"}):
-            self.assertEqual(len(list(review.old_slots(api, now))), 1)
+            self.assertEqual(review.latest_artifact(api, review.SLOT, now - timedelta(days=1), {}), recent)
         api.get.assert_called_once_with("actions/runs/12")
-        api.artifact_json.assert_called_once_with(recent, "slot.json")
+        api.artifact_json.assert_not_called()
 
     def payload(self, files=FILES, limit=300_000):
         changes = guard.Changes(files, [{"sha": HEAD, "commit": {"message": "A change"}}],
@@ -377,53 +421,53 @@ class Pipeline(unittest.TestCase):
 
     def test_daily_limits_and_head_deduplication(self):
         now = datetime(2026, 12, 26, tzinfo=timezone.utc)
-        slots = [{"pull": 7, "head": str(i) * 40, "providers": ["Claude"],
-                  "created": now - timedelta(hours=1)} for i in (2, 3, 4)]
+        issued = (now - timedelta(hours=1)).isoformat()
+        target = review.identity(PULL) | {"head": "3" * 40}
+        scope = review.review_scope(target)
+        entries = [[7, str(i) * 40, scope, i, issued] for i in (2, 3, 4)]
         requested = {"Claude": review.MONTHLY_BUDGET // 2, "OpenAI": review.MONTHLY_BUDGET // 2}
-        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, requested)[1])
-        self.assertIn("already", review.limit_slots(slots, 9, "2" * 40, now, requested)[1])
-        slots = [slot | {"pull": i} for i, slot in enumerate(slots * 10, 100)]
-        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, requested)[1])
-        available, reason = review.limit_slots(slots[:2], 9, HEAD, now, requested)
-        self.assertEqual((available, reason), (["OpenAI"], None))
+        self.assertTrue(review.day_at_limit(entries, 7, now))
+        self.assertFalse(review.day_at_limit(entries[:2], 7, now))
+        self.assertTrue(review.day_at_limit([[i, HEAD, scope, i, issued] for i in range(30)], 7, now))
+        self.assertFalse(review.day_at_limit(entries, 7, now + timedelta(days=1)))
+        self.assertEqual(review.reservation_run(entries, target), 3)
+        self.assertIsNone(review.reservation_run(entries, target | {"base": HEAD}))
+        self.assertEqual(review.within_monthly_limit({"Claude": review.MONTHLY_BUDGET, "OpenAI": 0}, requested), ["OpenAI"])
 
     def test_thirty_small_reviews_fit_in_the_month(self):
         estimate = {provider.name: review.MONTHLY_BUDGET // 31 for provider in providers.PROVIDERS}
-        slots = []
+        history = {"month": "", "totals": {}}
         for day in range(1, 31):
             now = datetime(2026, 12, day, tzinfo=timezone.utc)
-            head = f"{day:040x}"
-            accepted, reason = review.limit_slots(slots, day, head, now, estimate)
-            self.assertEqual((accepted, reason), (["Claude", "OpenAI"], None), f"day {day}")
-            slots.append({"pull": day, "head": head, "created": now, "providers": accepted,
-                          "reservations": estimate})
+            totals = review.month_totals(history, now)
+            accepted = review.within_monthly_limit(totals, estimate)
+            self.assertEqual(accepted, ["Claude", "OpenAI"], f"day {day}")
+            history = {"month": now.strftime("%Y-%m"), "totals": {name: totals[name] + estimate[name] for name in accepted}}
 
     def test_maximum_requests_stop_each_provider_at_its_own_limit(self):
         instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
         estimate = providers.reservations("x" * review.MAX_INPUT, instructions)
-        slots = []
+        history = {"month": "", "totals": {}}
         for day in range(1, 31):
             now = datetime(2026, 12, day, tzinfo=timezone.utc)
-            head = f"{day:040x}"
-            accepted, reason = review.limit_slots(slots, day, head, now, estimate)
+            totals = review.month_totals(history, now)
+            accepted = review.within_monthly_limit(totals, estimate)
             expected = [name for name, amount in estimate.items()
                         if day <= review.MONTHLY_BUDGET // amount]
-            if not accepted:
-                self.assertEqual(expected, [])
-                self.assertEqual(reason, "monthly limit reached")
-                break
             self.assertEqual(accepted, expected)
-            slots.append({"pull": day, "head": head, "created": now, "providers": accepted,
-                          "reservations": {name: estimate[name] for name in accepted}})
+            if not accepted:
+                break
+            for name in accepted:
+                totals[name] += estimate[name]
+            history = {"month": now.strftime("%Y-%m"), "totals": totals}
         else:
             self.fail("The largest requests did not reach the monthly limit")
-        self.assertNotEqual(sum("Claude" in slot["providers"] for slot in slots),
-                            sum("OpenAI" in slot["providers"] for slot in slots))
+        self.assertNotEqual(totals["Claude"] // estimate["Claude"], totals["OpenAI"] // estimate["OpenAI"])
 
     def test_slot_records_the_budget_for_the_sent_input(self):
         instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
-        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90",
-                                                                                 "GITHUB_REPOSITORY_ID": "1"}
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {
+            "GITHUB_RETENTION_DAYS": "90", "GITHUB_REPOSITORY_ID": "1", "GITHUB_RUN_ID": "99"}
         api = Mock()
         api.pages.return_value = []
         api.get.side_effect = [{"tree": [], "truncated": False}, PULL]
@@ -449,6 +493,7 @@ class Pipeline(unittest.TestCase):
                 item = FINDINGS["findings"][0] | {"file": "old.rs", "line": 1, "severity": severity}
                 public, _ = review.classify(self.payload(), [item])
                 api = Mock()
+                api.pages.return_value = []
                 api.run_artifact.return_value = {"target": target, "public": public, "sealed": "sealed details"}
                 folder = Path(scratch)
                 summary = folder / "summary.md"

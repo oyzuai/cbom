@@ -16,10 +16,6 @@ permissions: {}
 env:
   REQUESTED_PULL: ${{ inputs.pull }}
 
-concurrency:
-  group: fork-ai-review-${{ github.event.workflow_run.event || github.event_name }}-${{ github.event.workflow_run.head_repository.id || 'manual' }}-${{ github.event.workflow_run.head_branch || inputs.pull }}
-  cancel-in-progress: false
-
 jobs:
   read:
     if: >-
@@ -31,6 +27,7 @@ jobs:
     # One writer to the reservation history, including manual dispatches.
     concurrency:
       group: fork-ai-review-admission
+      queue: max
       cancel-in-progress: false
     permissions:
       actions: read
@@ -40,6 +37,7 @@ jobs:
       external: ${{ steps.read.outputs.external }}
       head: ${{ steps.read.outputs.head }}
       pull: ${{ steps.read.outputs.pull }}
+      scope: ${{ steps.read.outputs.scope }}
       send: ${{ steps.read.outputs.send }}
       reason: ${{ steps.read.outputs.reason }}
       duplicate: ${{ steps.read.outputs.duplicate }}
@@ -59,6 +57,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -B -E -s .github/checks/ai_review.py read
+      - if: steps.read.outputs.send == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cbom-ai-review-reservation
+          path: ${{ runner.temp }}/cbom-ai-review/slot.json
+          retention-days: 90
+          if-no-files-found: error
       - if: steps.read.outputs.send == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -88,6 +93,7 @@ jobs:
     env:
       EXPECTED_HEAD: ${{ needs.read.outputs.head }}
       EXPECTED_PULL: ${{ needs.read.outputs.pull }}
+      EXPECTED_SCOPE: ${{ needs.read.outputs.scope }}
       ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
       ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
       ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
@@ -131,6 +137,7 @@ jobs:
     env:
       EXPECTED_HEAD: ${{ needs.read.outputs.head }}
       EXPECTED_PULL: ${{ needs.read.outputs.pull }}
+      EXPECTED_SCOPE: ${{ needs.read.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,8 +168,9 @@ jobs:
   say:
     needs: [read, ask, private]
     if: >-
-      !cancelled() && needs.read.outputs.external == 'true' &&
+      always() && (needs.read.outputs.external == 'true' || needs.read.result == 'cancelled') &&
       needs.read.outputs.duplicate != 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request') &&
       github.event.repository.private != true && github.repository == 'oyzuai/cbom' && github.ref == 'refs/heads/main'
     name: Set the AI review status
     runs-on: ubuntu-24.04
@@ -181,7 +189,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           EXPECTED_HEAD: ${{ needs.read.outputs.head }}
           EXPECTED_PULL: ${{ needs.read.outputs.pull }}
+          EXPECTED_SCOPE: ${{ needs.read.outputs.scope }}
           READ_REASON: ${{ needs.read.outputs.reason }}
+          READ_RESULT: ${{ needs.read.result }}
           RESERVED: ${{ needs.read.outputs.send }}
           PRIVATE_RESULT: ${{ needs.private.result }}
         run: python3 -B -E -s .github/checks/ai_review.py say
