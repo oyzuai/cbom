@@ -1,11 +1,15 @@
 import base64
 import json
+import os
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
 import ai_review as review
 import guard
@@ -209,12 +213,90 @@ class Pipeline(unittest.TestCase):
         now = datetime(2026, 12, 26, tzinfo=timezone.utc)
         slots = [{"pull": 7, "head": str(i) * 40, "providers": ["Claude"],
                   "created": now - timedelta(hours=1)} for i in (2, 3, 4)]
-        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, ["Claude"])[1])
-        self.assertIn("already", review.limit_slots(slots, 9, "2" * 40, now, ["Claude"])[1])
+        requested = {"Claude": review.MONTHLY_BUDGET // 2, "OpenAI": review.MONTHLY_BUDGET // 2}
+        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, requested)[1])
+        self.assertIn("already", review.limit_slots(slots, 9, "2" * 40, now, requested)[1])
         slots = [slot | {"pull": i} for i, slot in enumerate(slots * 10, 100)]
-        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, ["Claude"])[1])
-        available, reason = review.limit_slots(slots[:2], 9, HEAD, now, ["Claude", "OpenAI"])
+        self.assertIn("daily", review.limit_slots(slots, 7, HEAD, now, requested)[1])
+        available, reason = review.limit_slots(slots[:2], 9, HEAD, now, requested)
         self.assertEqual((available, reason), (["OpenAI"], None))
+
+    def test_thirty_small_reviews_fit_in_the_month(self):
+        estimate = {provider.name: review.MONTHLY_BUDGET // 31 for provider in providers.PROVIDERS}
+        slots = []
+        for day in range(1, 31):
+            now = datetime(2026, 12, day, tzinfo=timezone.utc)
+            head = f"{day:040x}"
+            accepted, reason = review.limit_slots(slots, day, head, now, estimate)
+            self.assertEqual((accepted, reason), (["Claude", "OpenAI"], None), f"day {day}")
+            slots.append({"pull": day, "head": head, "created": now, "providers": accepted,
+                          "reservations": estimate})
+
+    def test_maximum_requests_stop_each_provider_at_its_own_limit(self):
+        instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
+        estimate = providers.reservations("x" * review.MAX_INPUT, instructions)
+        slots = []
+        for day in range(1, 31):
+            now = datetime(2026, 12, day, tzinfo=timezone.utc)
+            head = f"{day:040x}"
+            accepted, reason = review.limit_slots(slots, day, head, now, estimate)
+            expected = [name for name, amount in estimate.items()
+                        if day <= review.MONTHLY_BUDGET // amount]
+            if not accepted:
+                self.assertEqual(expected, [])
+                self.assertEqual(reason, "monthly limit reached")
+                break
+            self.assertEqual(accepted, expected)
+            slots.append({"pull": day, "head": head, "created": now, "providers": accepted,
+                          "reservations": {name: estimate[name] for name in accepted}})
+        else:
+            self.fail("The largest requests did not reach the monthly limit")
+        self.assertNotEqual(sum("Claude" in slot["providers"] for slot in slots),
+                            sum("OpenAI" in slot["providers"] for slot in slots))
+
+    def test_slot_records_the_budget_for_the_sent_input(self):
+        instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {"GITHUB_RETENTION_DAYS": "90"}
+        api = Mock()
+        api.pages.return_value = []
+        api.get.side_effect = [{"tree": [], "truncated": False}, PULL]
+        changes = guard.Changes(FILES, [], {}, {"old.rs": "100644", "new.rs": "100644"}, [])
+        with (TemporaryDirectory() as scratch, patch.dict(os.environ, env, clear=True),
+              patch.object(review, "resolve", return_value=PULL), patch.object(review, "output"),
+              patch.object(review, "get_changes", return_value=changes)):
+            folder = Path(scratch)
+            review.prepare(api, folder)
+            text = review.json_text(review.load(folder / "input.json")["payload"])
+            slot = review.load(folder / "slot.json")
+        self.assertEqual(slot["providers"], ["Claude"])
+        estimate = providers.reservations(text, instructions)
+        self.assertEqual(slot["reservations"], {"Claude": estimate["Claude"]})
+        self.assertTrue(all(amount <= review.MONTHLY_BUDGET // 31 for amount in estimate.values()))
+
+    def test_reports_undelivered_private_findings_at_every_severity(self):
+        target = review.identity(PULL)
+        env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
+               "GITHUB_REPOSITORY": "test/repo", "PRIVATE_RESULT": "failure"}
+        for severity in providers.SEVERITIES:
+            with self.subTest(severity=severity), TemporaryDirectory() as scratch:
+                item = FINDINGS["findings"][0] | {"file": "old.rs", "line": 1, "severity": severity}
+                public, _ = review.classify(self.payload(), [item])
+                api = Mock()
+                api.run_artifact.return_value = {"target": target, "public": public, "sealed": "sealed details"}
+                folder = Path(scratch)
+                summary = folder / "summary.md"
+                with (patch.dict(os.environ, env | {"GITHUB_STEP_SUMMARY": str(summary)}, clear=True),
+                      patch.object(review, "matched_target", return_value=target)):
+                    review.publish(api, folder)
+                path, status = api.post.call_args.args
+                self.assertEqual(path, f"statuses/{HEAD}")
+                self.assertEqual(status["state"], "failure" if severity in ("critical", "high") else "pending")
+                self.assertEqual(status["description"], "Review details could not be delivered")
+                text = summary.read_text(encoding="utf-8")
+                self.assertIn(status["description"], text)
+                self.assertNotIn(review.PRIVATE, text)
+                self.assertNotIn(item["file"], text)
+                self.assertNotIn(item["sentence"], text)
 
     def test_head_changed_and_ours(self):
         self.assertTrue(review.is_current(PULL, PULL))
