@@ -1,0 +1,77 @@
+name: Maintain AI review
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: Pull request number
+        type: number
+        required: true
+      head:
+        description: Full 40-character pull request commit
+        type: string
+        required: true
+      answer:
+        description: What to do with this review
+        type: choice
+        options: [show, clear, tracked, change, fixed]
+        required: true
+      certificate:
+        description: One-use public certificate (show only)
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  show:
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'oyzuai/cbom' &&
+      github.event.repository.private != true && inputs.answer == 'show'
+    name: Show AI review alerts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUESTED_PULL: ${{ inputs.pull }}
+          REQUESTED_HEAD: ${{ inputs.head }}
+          REQUESTED_ANSWER: ${{ inputs.answer }}
+          REQUESTED_CERTIFICATE: ${{ inputs.certificate }}
+        run: python3 -B -E -s .github/checks/ai_review.py show
+
+  settle:
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'oyzuai/cbom' &&
+      github.event.repository.private != true && inputs.answer != 'show'
+    name: Settle the AI review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: fork-ai-review-status
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUESTED_PULL: ${{ inputs.pull }}
+          REQUESTED_HEAD: ${{ inputs.head }}
+          REQUESTED_ANSWER: ${{ inputs.answer }}
+        run: python3 -B -E -s .github/checks/ai_review.py settle
