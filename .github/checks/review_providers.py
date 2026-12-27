@@ -157,10 +157,11 @@ def access_token(provider, env, oidc, timeout):
 def request_body(provider, instructions, text):
     fmt = {"type": "json_schema", "schema": SCHEMA}
     if provider.name == "Claude":
-        return {"model": provider.model, "max_tokens": MAX_OUTPUT, "system": instructions,
+        return {"model": provider.model, "max_tokens": MAX_OUTPUT, "system": instructions, "service_tier": "standard_only",
                 "thinking": {"type": "adaptive"},
                 "messages": [{"role": "user", "content": text}], "output_config": {"format": fmt}}
-    return {"model": provider.model, "max_output_tokens": MAX_OUTPUT, "store": False, "instructions": instructions,
+    return {"model": provider.model, "max_output_tokens": MAX_OUTPUT, "store": False, "service_tier": "default",
+            "instructions": instructions,
             "input": [{"role": "user", "content": text}],
             "text": {"format": fmt | {"name": "pull_request_review", "strict": True}}}
 

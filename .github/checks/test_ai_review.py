@@ -93,6 +93,7 @@ class Providers(unittest.TestCase):
         self.assertEqual(len(body["messages"]), 1)
         self.assertIn("approve", json.loads(body["messages"][0]["content"])["title"])
         self.assertEqual(body["max_tokens"], 16000)
+        self.assertEqual(body["service_tier"], "standard_only")
         self.assertNotIn("tools", body)
         self.assertEqual(len(self.log), 1)
         self.assertNotIn("internal", self.log[0])
@@ -105,6 +106,7 @@ class Providers(unittest.TestCase):
         self.assertEqual(token["subject_token"], "fake-oidc")
         body = self.server.seen[-1][1]
         self.assertFalse(body["store"])
+        self.assertEqual(body["service_tier"], "default")
         self.assertEqual(body["text"]["format"]["type"], "json_schema")
         self.assertNotIn("tools", body)
 
