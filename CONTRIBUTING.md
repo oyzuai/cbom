@@ -83,7 +83,8 @@ artifact with known cryptography planted in it:
    `tests/corpus/build.sh`. The built file goes into `tests/corpus/built/`.
 2. List what you planted in `tests/corpus/cases.json`.
 3. Run `UPDATE_COVERAGE=1 cargo test --test corpus`. It writes [COVERAGE.md](COVERAGE.md)
-   from what was found, so don't edit that file by hand.
+   from what was found, so don't edit that file by hand. What isn't read yet is listed in
+   `tests/corpus/planned.json`, and the text of the page is in `tests/corpus.rs`.
 4. Add a damaged or malicious file of that kind to `tests/hostile.rs`.
 
 Please open an issue before you start on one of these. We'll help you find your way.

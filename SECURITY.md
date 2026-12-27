@@ -23,7 +23,8 @@ People run oyzu-cbom on files they don't trust. So these are vulnerabilities:
 
 Cryptography that it doesn't find is usually a bug and can go into a
 [public issue](https://github.com/oyzuai/cbom/issues/new/choose). Report it privately if
-someone could use it to hide something on purpose.
+someone could use it to hide something on purpose, for example with a damaged file that is
+passed over without a "not read" line.
 
 ## Which versions get fixes
 
