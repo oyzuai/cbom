@@ -10,4 +10,5 @@ New-Item -ItemType Directory -Path (Join-Path $work 'web') | Out-Null
 $work = (Resolve-Path -LiteralPath $work).Path
 Copy-Item -LiteralPath "$sources/Default.aspx", "$sources/Hash.ascx", "$sources/Hash.ashx" -Destination "$work/web"
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/aspnet_compiler.exe'
-& $compiler -v / -p "$work/web" "$work/compiled"
+& $compiler -v / -p "$work/web" "$work/compiled/web"
+Compress-Archive -LiteralPath "$work/compiled/web" -DestinationPath "$PSScriptRoot/built/webforms-compiled.zip" -Force

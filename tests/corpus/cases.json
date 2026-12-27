@@ -394,6 +394,11 @@
       {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"},
       {"name": "SHA-384", "kind": "digest", "in": "Hash.razor"}
     ],
+    "webforms-compiled": [
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
     "basic": [
       {
         "name": "AES-ECB",
@@ -3896,6 +3901,13 @@
       "planted": [],
       "coverage": "covered",
       "source": true
+    },
+    {
+      "artifact": "webforms-compiled.zip",
+      "stack": "ASP.NET Web Forms",
+      "shape": "Precompiled pages, controls and handlers for .NET Framework 4.8.1",
+      "planted": ["webforms-compiled"],
+      "coverage": "covered"
     },
     {
       "artifact": "Basic.dll",
