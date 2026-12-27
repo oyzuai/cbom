@@ -3567,13 +3567,23 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         } else {
             self.all.external_path(&on.qualified, true)
         };
-        let Some(path) = path.as_deref().or(on.of.external.as_deref()) else {
+        // A namespace can win lookup over an imported type of the same name.
+        let namespace = on.space.filter(|node| *node != ROOT && !on.is_type);
+        let imported = || {
+            let word = self.all.places[namespace? as usize].word;
+            self.all.unresolved(self.file, &[word], false)
+        };
+        let path = path
+            .map(Rc::from)
+            .or_else(|| on.of.external.clone())
+            .or_else(imported);
+        let Some(path) = path else {
             return false;
         };
         reader.place.line = Some(line);
         reader
             .into
-            .missed(&reader.place.location, libraries::reason(path));
+            .missed(&reader.place.location, libraries::reason(&path));
         true
     }
 

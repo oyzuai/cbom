@@ -3331,7 +3331,7 @@ fn csharp_source_is_read_as_csharp_reads_it() {
     for (text, names) in [
         ("using X = System.Security.Cryptography.MD5; class A { object a = X.Create(); }", &["MD5"][..]),
         ("using static System.Security.Cryptography.MD5; class A { object a = Create(); }", &["MD5"]),
-        ("using BCrypt.Net; class A { string F(string a) => BCrypt.HashPassword(a); }", &["bcrypt"]),
+        ("using Sodium; class A { byte[] F(byte[] a) => CryptoHash.Sha256(a); }", &["SHA-256"]),
         ("namespace System.Security.Cryptography; class A { object a = MD5.Create(); }", &["MD5"]),
         ("namespace System.Security { using Cryptography; class A { object a = MD5.Create(); } }", &["MD5"]),
         ("using System.Security.Cryptography; class MD5 { static object Create() => null; }
@@ -3362,6 +3362,7 @@ fn csharp_source_says_what_it_does_not_follow() {
         "class A { void F(Other a) { a.ComputeHash(null); } }",
         "using System.Security.Cryptography; class A { void F(string a) { HashAlgorithm.Create(a); } }",
         "using System.Security.Cryptography; class A { void F(string a) { ECCurve.CreateFromFriendlyName(a); } }",
+        "using BCrypt.Net; class A { void F(string a) { BCrypt.HashPassword(a); } }",
         "using Sodium; class A { string F(byte[] a) => Utilities.BinaryToHex(a); }",
         "using System.Runtime.InteropServices; class A { [DllImport(\"libcrypto\")] static extern int MD5(); }",
         "namespace Org.BouncyCastle.Crypto { class A { } }",
