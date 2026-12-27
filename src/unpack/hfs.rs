@@ -14,7 +14,7 @@ use super::{
 use crate::shortened;
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     io,
 };
 
@@ -94,7 +94,7 @@ fn pieces(bytes: &[u8], aside: &mut Aside) -> Vec<(u32, u32)> {
 }
 
 /// Whose pieces, of which fork.
-type More = HashMap<(u32, u8), Vec<(u32, Vec<(u32, u32)>)>>;
+type More = BTreeMap<(u32, u8), Vec<(u32, Vec<(u32, u32)>)>>;
 
 struct Volume<'a> {
     disk: &'a dyn Disk,
@@ -223,7 +223,7 @@ enum Value {
 }
 
 /// By the number of whose they are, in the order of their names.
-type Attributes = HashMap<u32, Vec<(String, Value)>>;
+type Attributes = BTreeMap<u32, Vec<(String, Value)>>;
 
 impl<'a> Volume<'a> {
     /// Where the pieces of a fork are, and those that the head has no room for.
@@ -517,7 +517,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     volume.slack(STARTUP, 0, &startup, "(startup)", out)?;
 
-    let mut folders: HashMap<u32, (u32, String)> = HashMap::new();
+    let mut folders: BTreeMap<u32, (u32, String)> = BTreeMap::new();
     let mut files = Vec::new();
     let mut threads: Vec<(bool, u32, u32, String)> = Vec::new();
     let mut ways = HashSet::new();
@@ -733,7 +733,7 @@ fn map(volume: &Volume, fork: &Fork, out: &mut dyn Out) -> io::Result<()> {
 }
 
 fn path(
-    folders: &HashMap<u32, (u32, String)>,
+    folders: &BTreeMap<u32, (u32, String)>,
     mut folder: u32,
     name: &str,
     out: &mut dyn Out,

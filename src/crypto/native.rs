@@ -58,14 +58,34 @@ const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Libraries that aren't known to be without cryptography, and the first
     /// program that needs each.
+    #[serde(with = "crate::wire::path_values")]
     needs: BTreeMap<String, String>,
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> usize {
+        let Self { needs, has } = other;
+        self.has.extend(has);
+        let mut duplicate = 0;
+        for (name, path) in needs {
+            match self.needs.entry(name) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().len() + path.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(path);
+                }
+            }
+        }
+        duplicate
+    }
 }
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
@@ -455,7 +475,7 @@ fn found(
     if code.is_some() && calls.is_none() {
         reasons.insert(WORK);
     }
-    let mut by_name: HashMap<usize, Vec<calls::Call>> = HashMap::new();
+    let mut by_name: BTreeMap<usize, Vec<calls::Call>> = BTreeMap::new();
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }

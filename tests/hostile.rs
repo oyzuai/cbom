@@ -46,6 +46,114 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
+#[test]
+fn chrome_p256_rejects_bad_extension_shapes() {
+    for (file, extension, inner_tag) in [
+        ("root.der", 19, 0x30),      // basicConstraints
+        ("root.der", 14, 0x04),      // subjectKeyIdentifier
+        ("alternate.der", 35, 0x30), // authorityKeyIdentifier
+        ("site.der", 37, 0x30),      // extendedKeyUsage
+    ] {
+        let original = built(&format!("chrome-p256/{file}"));
+        let oid = [0x06, 3, 0x55, 0x1d, extension];
+        let mut octets = original
+            .windows(oid.len())
+            .position(|at| at == oid)
+            .unwrap()
+            + oid.len();
+        if original[octets] == 0x01 {
+            octets += 3;
+        }
+        assert_eq!(original[octets], 0x04);
+        assert_eq!(original[octets + 2], inner_tag);
+        let mut changes = vec![
+            (octets, 0x30),
+            (octets + 1, 0x7f),
+            (octets + 2, inner_tag ^ 0x20),
+            (octets + 3, 0x7f),
+        ];
+        if inner_tag == 0x30 {
+            changes.push((octets + 4, 0x30));
+        }
+        if extension == 35 {
+            let key_id = octets + 4;
+            assert_eq!(original[key_id], 0x80);
+            let names = key_id + 2 + usize::from(original[key_id + 1]);
+            assert_eq!(original[names], 0xa1);
+            assert_eq!(original[names + 2], 0xa4);
+            assert_eq!(original[names + 4], 0x30);
+            let serial = names + 2 + usize::from(original[names + 1]);
+            assert_eq!(original[serial], 0x82);
+            changes.extend([
+                (names + 1, 0x7f),
+                (names + 3, 0x7f),
+                (names + 5, 0x7f),
+                (names + 7, 0x7f),
+                (serial + 1, 0x7f),
+            ]);
+        }
+        for (offset, byte) in changes {
+            let mut bytes = original.clone();
+            bytes[offset] = byte;
+            let answer = scan("a.der", &bytes, Limits::default());
+            assert_ne!(state(&answer), "covered", "{file} {offset}: {answer}");
+            assert!(
+                !answer.to_string().contains("\"chrome_p256_plan\""),
+                "{answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chrome_p256_rejects_bad_signature_shapes() {
+    let original = built("chrome-p256/site.der");
+    let oid = [0x06, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2];
+    let bits = original
+        .windows(oid.len())
+        .rposition(|at| at == oid)
+        .unwrap()
+        + oid.len();
+    assert_eq!(original[bits], 0x03);
+    assert_eq!(original[bits + 3], 0x30);
+    for (offset, byte) in [
+        (bits + 1, 0x7f),
+        (bits + 2, 1),
+        (bits + 3, 0x31),
+        (bits + 4, 0x7f),
+        (bits + 5, 0x04),
+        (bits + 6, 0x7f),
+    ] {
+        let mut bytes = original.clone();
+        bytes[offset] = byte;
+        let answer = scan("a.der", &bytes, Limits::default());
+        assert_ne!(state(&answer), "covered", "{offset}: {answer}");
+        assert!(
+            !answer.to_string().contains("\"chrome_p256_plan\""),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn chrome_p256_reads_repeated_certificates_once_per_place() {
+    let one = built("chrome-p256/root.der");
+    let bytes = one.repeat(2_000);
+    let start = Instant::now();
+    let answer = scan("bundle.der", &bytes, Limits::default());
+    assert!(start.elapsed() < limit::seconds(20));
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let certificates: Vec<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "certificate")
+        .collect();
+    assert_eq!(certificates.len(), 1);
+    assert_eq!(certificates[0]["seen"], 1);
+    assert_eq!(certificates[0]["chrome_p256_plan"], json!(["authority"]));
+}
+
 fn built(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     let bytes = fs::read(folder.join(name)).unwrap();
@@ -255,6 +363,95 @@ fn damaged_rust_programs() {
 }
 
 #[test]
+fn beam_code_version_and_opcode_are_not_guessed() {
+    let bytes = built("cbom_planted.beam");
+    let header = bytes.windows(4).position(|word| word == b"Code").unwrap() + 8;
+    for (at, reason) in [(header + 7, "instruction set"), (header + 20, "opcode")] {
+        let mut bad = bytes.clone();
+        bad[at] = 255;
+        let answer = scan("module.beam", &bad, Limits::default());
+        assert_ne!(state(&answer), "covered");
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    let mut bad = bytes;
+    bad[header + 21] |= 5;
+    let answer = scan("module.beam", &bad, Limits::default());
+    assert!(unread(&answer).contains("incomplete or malformed BEAM code"));
+}
+
+#[test]
+fn beam_counts_cannot_request_unbounded_memory() {
+    let mut bytes = built("cbom_clean.beam");
+    let count = bytes.windows(4).position(|word| word == b"AtU8").unwrap() + 8;
+    bytes[count..count + 4].copy_from_slice(&0x7fff_ffff_u32.to_be_bytes());
+    let start = Instant::now();
+    let answer = scan("module.beam", &bytes, Limits::default());
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("atom table"), "{answer}");
+    assert!(start.elapsed() < limit::seconds(2));
+}
+
+#[test]
+fn beam_compiler_labels_are_read_as_unsigned() {
+    let bytes = built("cbom_planted.beam");
+    let answer = scan("module.beam", &bytes, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().any(|found| found["name"] == "SHA-256"));
+}
+
+#[test]
+fn beam_literal_options_are_attached_to_the_tls_call() {
+    let bytes = built("cbom_planted.beam");
+    let answer = scan("module.beam", &bytes, Limits::default());
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["versions"], json!(["1.3"]));
+    assert_eq!(tls["suites"], json!(["TLS_AES_128_GCM_SHA256"]));
+    assert_eq!(tls["certificate_check"], "off");
+    assert_eq!(tls["occurrences"][0]["symbol"], "ssl:connect/2");
+}
+
+#[test]
+fn beam_compiled_capture_names_the_algorithm() {
+    let answer = scan("cur.beam", &built("cur.beam"), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let md5 = findings
+        .iter()
+        .find(|found| found["name"] == "MD5")
+        .unwrap();
+    assert!(md5["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|place| place["symbol"] == "crypto:md5/1" && place["evidence"] == "own-call"));
+    assert!(!unread(&answer).contains("target is chosen when it runs"));
+}
+
+#[test]
+fn erlang_release_files_are_recognized_by_their_contents() {
+    for (path, data) in [
+        ("example.app", &b"% example\n{application, demo, []}.\n"[..]),
+        (
+            "example.rel",
+            &b"{release, {\"demo\", \"1\"}, {erts, \"13\"}, []}.\n"[..],
+        ),
+        ("notes.app", &b"Just some notes.\n"[..]),
+        ("notes.boot", &b"Just some notes.\n"[..]),
+    ] {
+        let answer = scan(path, data, Limits::default());
+        assert!(!unread(&answer).contains("Erlang release"), "{answer}");
+    }
+    let boot = b"\x83h\x03d\x00\x06script";
+    let answer = scan("example.boot", boot, Limits::default());
+    assert!(unread(&answer).contains("Erlang release"), "{answer}");
+}
+
+#[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
     survives("own.dll", 3000);
@@ -275,6 +472,136 @@ fn damaged_programs_of_c() {
 #[test]
 fn damaged_images() {
     survives("image-layers.tar.zst", 1000);
+}
+
+#[test]
+fn image_layers_share_the_artifacts_file_limit() {
+    let entries: Vec<_> = (0..30).map(|index| format!("file-{index}.txt")).collect();
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|name| (name.as_str(), b'0', b"plain text\n".as_slice()))
+        .collect();
+    let layer = tar(&entries);
+    let names: Vec<_> = (0..16).map(|index| format!("{index}/layer.tar")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let layers: Vec<_> = names.iter().map(|name| (*name, layer.as_slice())).collect();
+    let bytes = image(&layers, &names);
+    let limits = Limits {
+        files: 40,
+        ..Limits::default()
+    };
+    let old = scan("image.tar", &bytes, limits);
+    assert!(unread(&old).contains("past the limit"));
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&bytes, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+/// Before the first layer, in one, and after them all.
+#[test]
+fn a_limit_gives_the_same_answer_wherever_it_falls() {
+    let script = b"#!/bin/sh\nopenssl dgst -md5 a\n".as_slice();
+    let layer = tar(&[("a.sh", b'0', script), ("b.sh", b'0', script)]);
+    let blob = "0/layer.tar";
+    let inner = image(
+        &[(blob, &layer), ("1/layer.tar", &layer)],
+        &[blob, "1/layer.tar"],
+    );
+    let whole = tar(&[
+        ("first.sh", b'0', script),
+        (
+            "second.zip",
+            b'0',
+            &zip(&[("c.sh", script), ("d.sh", script)]),
+        ),
+        ("image.tar", b'0', &inner),
+        ("last.sh", b'0', script),
+        ("other.tar", b'0', &inner),
+    ]);
+    let all = Limits::default();
+    let files = (1..40).map(|files| Limits { files, ..all });
+    let work = (1..60).map(|step| Limits {
+        work: step * 400,
+        ..all
+    });
+    let total = (1..60).map(|step| Limits {
+        total: step * 1_000,
+        ..all
+    });
+    let held = (1..40).map(|step| Limits {
+        held: step * 1_000,
+        ..all
+    });
+    let mut answers = BTreeSet::new();
+    for limits in files.chain(work).chain(total).chain(held) {
+        let old = scan("whole.tar", &whole, limits);
+        let mut detector = Cryptography::new([]);
+        let new = walk::bytes_layers(&whole, "whole.tar", &mut detector, limits);
+        assert_eq!(new, old, "{limits:?}");
+        answers.insert(old.to_string());
+    }
+    assert!(answers.len() > 20, "{}", answers.len());
+}
+
+#[test]
+fn a_nested_image_obeys_the_same_limit_on_retry() {
+    let layer = tar(&[("openssl.cnf", b'0', b"[ssl_sect]\n")]);
+    let inner = image(&[("a/layer.tar", &layer)], &["a/layer.tar"]);
+    let outer = image(
+        &[("b/layer.tar", &inner), ("c/layer.tar", &layer)],
+        &["b/layer.tar", "c/layer.tar"],
+    );
+    let limits = Limits {
+        files: 5,
+        ..Limits::default()
+    };
+    let old = scan("image.tar", &outer, limits);
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&outer, "image.tar", &mut detector, limits),
+        old
+    );
+}
+
+#[test]
+fn code_can_use_a_script_and_a_java_runtime_from_another_layer() {
+    // watch/probes/java/Client.java, compiled for Java 17.
+    let app = tar(&[
+        (
+            "app/Client.class",
+            b'0',
+            include_bytes!("made/Client.class"),
+        ),
+        ("app/start.sh", b'0', b"#!/bin/sh\n. /etc/crypto.sh\n"),
+    ]);
+    let system = tar(&[
+        (
+            "etc/crypto.sh",
+            b'0',
+            b"#!/bin/sh\nopenssl dgst -md5 /app/value\n",
+        ),
+        ("java/release", b'0', b"JAVA_VERSION=\"25.0.5.1\"\n"),
+    ]);
+    let bytes = image(
+        &[("a/layer.tar", &app), ("b/layer.tar", &system)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let limits = Limits::default();
+    let old = scan("image.tar", &bytes, limits);
+    let tls = old["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == "TLS")
+        .unwrap();
+    assert!(tls["groups"].to_string().contains("X25519MLKEM768"));
+    let mut detector = Cryptography::new([]);
+    assert_eq!(
+        walk::bytes_layers(&bytes, "image.tar", &mut detector, limits),
+        old
+    );
 }
 
 #[test]
@@ -4703,6 +5030,70 @@ fn a_name_cannot_act_on_the_terminal() {
     let name = "a\x1b[2K\nfake.jar: read completely, 0 findings\u{202e}.swift";
     let said = is_cheap("odd.zip", &zip(&[(name, b"x")]));
     assert_eq!(said.lines().count(), 2, "{said}");
+    assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_names_distinguish_literal_text_from_controls() {
+    let control = is_cheap("unit\x1b.pyx", b"x");
+    let literal = is_cheap(r"unit\u{1b}.pyx", b"x");
+    assert!(control.starts_with(r"unit\u{1b}.pyx:"));
+    assert!(literal.starts_with(r"unit\\u{1b}.pyx:"));
+    assert_ne!(control, literal);
+}
+
+#[test]
+fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
+    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let file = folder.join("many.zip");
+    let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
+    let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
+    let hash = b"#!/bin/sh\ncurl -k https://example.org\nmd5sum f\nsha1sum f\nsha224sum f\nsha256sum f\nsha384sum f\nsha512sum f\nb2sum f\n";
+    let files: Vec<_> = [
+        (long.as_str(), &b"x"[..]),
+        ("a\x1b[2K\n\u{202e}.sh", &hash[..]),
+    ]
+    .into_iter()
+    .chain(names.iter().map(|name| (name.as_str(), &b"x"[..])))
+    .collect();
+    fs::write(&file, zip(&files)).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "text"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let said = String::from_utf8(ran.stdout).unwrap();
+    assert!(
+        said.starts_with("many.zip: not read completely\n"),
+        "{said}"
+    );
+    let (coverage, rest) = said.split_once("TLS certificate check is off").unwrap();
+    assert!(coverage.lines().count() <= 3, "{said}");
+    let coverage = coverage.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        coverage.matches("Cython is not read yet").count(),
+        1,
+        "{said}"
+    );
+    assert!(coverage.contains("2001 times"), "{said}");
+    assert!(
+        rest.contains("Hashes\n") && rest.contains("Protocols\n"),
+        "{said}"
+    );
+    assert!(
+        rest.contains(r"many.zip!/a\u{1b}[2K\u{a}\u{202e}.sh:2"),
+        "{said}"
+    );
+    assert!(said.contains("Also there: SHA-384, SHA-512"), "{said}");
+    assert!(coverage.contains("chars omitted"), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
 }
 
