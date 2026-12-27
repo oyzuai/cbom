@@ -49,7 +49,7 @@ pub(super) struct Call {
     pub line: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Pass {
     Place,
     Name(Sym),
@@ -57,7 +57,7 @@ pub(super) enum Pass {
     Spread,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Take {
     Any,
     NameOnly,

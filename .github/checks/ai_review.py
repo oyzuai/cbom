@@ -792,6 +792,9 @@ def publish(api, folder):
             return
         result, summary = status_report(api, None, "pull request changed")
     api.post(f"statuses/{head}", status_value(result["state"], result["description"], scope))
+    if reviewed(result) and result["description"] != UNDELIVERED:
+        # "Reviewed in part" doesn't say which of the two it was. Only the numbers go into the log.
+        print(f"Left out: {int(result['omitted_count'])}. Dropped as outside the change: {int(result['dropped'])}.")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
         file.write(summary.getvalue())
 

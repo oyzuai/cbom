@@ -11,10 +11,12 @@
 //! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
 //! Nothing of a private key is ever written but what kind it is.
 
+mod absorb;
 mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
 mod android;
+mod beam;
 mod checks;
 mod dart;
 mod derivations;
@@ -38,6 +40,7 @@ use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
+pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +85,9 @@ fn shown(text: &str) -> String {
 }
 
 /// How sure a finding is that the program uses the algorithm.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 enum Evidence {
     /// The project's own code asks for it.
     OwnCall,
@@ -115,9 +120,10 @@ impl Evidence {
 }
 
 /// One place an algorithm was seen.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 struct Occurrence {
     evidence: Evidence,
+    #[serde(with = "crate::wire::path")]
     location: String,
     /// In the source, where the artifact says it.
     line: Option<u32>,
@@ -138,8 +144,9 @@ impl Occurrence {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 struct Places {
+    #[serde(with = "crate::wire::pairs")]
     all: BTreeMap<Occurrence, Checks>,
     /// The worst of all, also of places that there was no room for.
     checks: Checks,
@@ -206,20 +213,27 @@ impl Places {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 struct Finding {
     /// CycloneDX crypto functions. Empty when none could be told.
+    #[serde(deserialize_with = "crate::wire::labels")]
     functions: BTreeSet<&'static str>,
+    #[serde(deserialize_with = "crate::wire::labels")]
     paddings: BTreeSet<&'static str>,
     /// The key exchanges a protocol offers when nothing else is set.
+    #[serde(deserialize_with = "crate::wire::labels")]
     groups: BTreeSet<&'static str>,
     /// Those that a setting names.
+    #[serde(deserialize_with = "crate::wire::labels")]
     set_groups: BTreeSet<&'static str>,
     /// The cipher suites that a setting names, as IANA calls them.
+    #[serde(deserialize_with = "crate::wire::labels")]
     suites: BTreeSet<&'static str>,
     /// The versions of a protocol that the code names.
+    #[serde(deserialize_with = "crate::wire::labels")]
     versions: BTreeSet<&'static str>,
     /// The protocols whose own code uses it, and whether anything else does.
+    #[serde(deserialize_with = "crate::wire::labels")]
     protocols: BTreeSet<&'static str>,
     is_used_elsewhere: bool,
     places: Places,
@@ -275,19 +289,26 @@ fn script_name(path: &str) -> String {
     name(path.rsplit('/').next().unwrap_or(path))
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Cryptography {
+    #[serde(with = "crate::wire::pairs")]
     findings: BTreeMap<Algorithm, Finding>,
     /// By fingerprint.
     certificates: BTreeMap<String, (material::Certificate, Places)>,
     /// By name, what it is, and whether a password protects it.
+    #[serde(
+        serialize_with = "crate::wire::pairs::serialize",
+        deserialize_with = "absorb::keys"
+    )]
     keys: BTreeMap<(String, &'static str, bool), Places>,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
+    #[serde(with = "crate::wire::path_values")]
     runtimes: java::runtime::Runtimes,
+    #[serde(with = "crate::wire::path_values")]
     nodes: node::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
     native: native::Later,
@@ -299,12 +320,18 @@ pub struct Cryptography {
     rust: rust::Later,
     /// Programs that only start the assembly beside them, and the assemblies
     /// that were read, both without the end of their names.
+    #[serde(with = "crate::wire::paths")]
     launchers: BTreeSet<String>,
     /// Scripts and settings that others run or include, why that matters, and the
     /// place that does. Then the names of all texts that were read, alone and
     /// with their folder.
+    #[serde(
+        serialize_with = "crate::wire::path_values::serialize",
+        deserialize_with = "absorb::needed"
+    )]
     needed: BTreeMap<(String, &'static str), String>,
     texts: BTreeSet<String>,
+    #[serde(with = "crate::wire::paths")]
     assemblies: BTreeSet<String>,
     read: usize,
     /// A checkout is read, and not something that was built.
@@ -315,13 +342,16 @@ pub struct Cryptography {
     /// The uses in Go source, until all modules are known.
     go: go::Later,
     /// The same for C#.
+    #[serde(skip)]
     dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
+    #[serde(with = "absorb::path_reasons")]
     unread: Reasons,
     /// What doesn't make the answer incomplete, and is good to know.
+    #[serde(with = "absorb::path_reasons")]
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
@@ -333,6 +363,7 @@ enum Kind {
     Plist,
     /// Dart that is only compiled in part.
     Dart,
+    Beam,
     Go,
     GoSource,
     Java,
@@ -649,6 +680,7 @@ impl Detector for Cryptography {
             "perl",
             "lua",
             "python",
+            "erlang",
             "native",
             "webassembly",
             "rust",
@@ -785,6 +817,7 @@ impl Detector for Cryptography {
                 return Ok(());
             }
             Kind::Dart => dart::unfinished(self, file)?,
+            Kind::Beam => beam::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -870,8 +903,22 @@ impl Detector for Cryptography {
             .iter()
             .map(|(algorithm, finding)| finding.render(*algorithm, named))
             .collect();
+        let issuers = chrome_p256::issuers(
+            self.certificates
+                .values()
+                .filter_map(|(cert, _)| cert.chrome.as_ref()),
+        );
         for (fingerprint, (certificate, places)) in &self.certificates {
             let mut out = certificate.render(fingerprint);
+            if let Some(chrome) = &certificate.chrome {
+                let roles = chrome.roles(&issuers);
+                if roles.contains(&chrome_p256::AUTHORITY) {
+                    out["chrome_p256_ca_key"] = json!(chrome.public_key());
+                }
+                if !roles.is_empty() {
+                    out["chrome_p256_plan"] = json!(roles);
+                }
+            }
             places.render(&mut out, named);
             findings.push(out);
         }
@@ -1123,6 +1170,27 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension == "beam" || beam::is_beam(bytes) {
+        return Kind::Beam;
+    }
+    if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
+        return Kind::Other("Elixir or Erlang source code is not read yet");
+    }
+    if matches!(extension, "app" | "rel")
+        && beam::release_manifest(extension, bytes)
+        && settings::is_text(bytes)
+    {
+        return Kind::Inert;
+    }
+    if extension == "appup"
+        || extension == "boot" && beam::release_boot(bytes)
+        || matches!(name, "sys.config" | "vm.args")
+    {
+        return Kind::Other("Erlang release metadata or settings are not read yet");
+    }
+    if extension == "ez" {
+        return Kind::Other("is not an OTP application archive that can be read");
+    }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
     }

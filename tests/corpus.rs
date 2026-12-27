@@ -1874,6 +1874,203 @@ fn no_two_lists_have_one_name() {
     assert!(!seen.is_empty());
 }
 
+#[test]
+fn chrome_p256_roles_follow_issuer_keys() {
+    let answer = scan("chrome-p256", false);
+    let properties = |serial: &str, expected: &[&str]| {
+        let artifact = Artifact {
+            name: "chrome-p256",
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        };
+        let bill = cyclonedx::bill(&[artifact]);
+        let cert = bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| {
+                component["cryptoProperties"]["certificateProperties"]["serialNumber"] == serial
+            })
+            .unwrap();
+        let roles: BTreeSet<_> = cert["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:chrome-p256-plan")
+            .map(|property| text(&property["value"]))
+            .collect();
+        assert_eq!(roles, expected.iter().copied().collect(), "serial {serial}");
+        if !expected.is_empty() {
+            assert!(
+                cert["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |property| property["name"] == "oyzu-cbom:chrome-p256-plan-date"
+                            && property["value"] == "2027-03-15"
+                    ),
+                "serial {serial}"
+            );
+            assert_eq!(
+                cert["externalReferences"][0]["url"],
+                "https://blog.google/security/keeping-https-connections-safe-in-chrome/"
+            );
+        }
+    };
+    properties("0100", &["authority"]);
+    properties("0101", &[]);
+    properties("0103", &["authority"]);
+    properties("0104", &["issued-by-authority", "server-key"]);
+    properties("0105", &["may-be-issued-by-authority"]);
+    properties("0106", &[]);
+    properties("0107", &[]);
+    properties("0108", &[]);
+    properties("0109", &["server-key"]);
+}
+
+#[test]
+fn chrome_p256_notes_group_a_bundle_and_qualify_an_unseen_issuer() {
+    let one = |files: &[&str]| {
+        let bytes: Vec<_> = files
+            .iter()
+            .flat_map(|file| {
+                fs::read(folder().join("corpus/built/chrome-p256").join(file)).unwrap()
+            })
+            .collect();
+        let name = "bundle.der";
+        let answer = walk::bytes(
+            &bytes,
+            name,
+            &mut [&mut Cryptography::new([])],
+            Limits::default(),
+        );
+        sarif::log(&[Artifact {
+            name,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }])
+    };
+    let sarif = one(&["root.der", "cross.der", "parent.der", "other.der"]);
+    let notes: Vec<_> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["ruleId"] == "chrome-p256-plan")
+        .collect();
+    assert_eq!(notes.len(), 1, "{sarif}");
+    assert_eq!(notes[0]["level"], "note");
+    assert_eq!(notes[0]["properties"]["authority"], 1);
+    assert!(text(&notes[0]["message"]["text"]).contains("March 15, 2027"));
+    let sarif = one(&["alternate.der", "root.der"]);
+    let note = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert_eq!(note["properties"]["may-be-issued-by-authority"], 1);
+    assert!(note["properties"]["issued-by-authority"].is_null());
+    let sarif = one(&["clean.der", "parent.der"]);
+    assert!(sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|result| result["ruleId"] != "chrome-p256-plan"));
+}
+
+#[test]
+fn chrome_p256_accepts_an_empty_authority_key_identifier() {
+    let artifact = include_bytes!("corpus/built/chrome-p256/empty-identifier.der");
+    let oid = [6, 3, 0x55, 0x1d, 35];
+    let mut identifiers = artifact.windows(9).filter(|at| at.starts_with(&oid));
+    assert_eq!(
+        identifiers.next(),
+        Some(&[6, 3, 0x55, 0x1d, 35, 4, 2, 0x30, 0][..])
+    );
+    assert!(identifiers.next().is_none());
+    let answer = scan("chrome-p256/empty-identifier.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert_eq!(cert["chrome_p256_plan"], json!(["server-key"]));
+}
+
+#[test]
+fn chrome_p256_extension_coverage_requires_a_possible_role() {
+    let answer = scan("chrome-p256/rsa-inventory.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert!(cert["chrome_p256_plan"].is_null());
+}
+
+#[test]
+fn chrome_p256_sarif_describes_possible_server_certificates() {
+    let name = "chrome-p256/self.der";
+    let answer = scan(name, false);
+    let log = sarif::log(&[Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    let note = results
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert!(text(&note["message"]["text"])
+        .contains("certificates that may be a server's and have P-256 keys"));
+}
+
+#[test]
+fn chrome_p256_sarif_notes_follow_findings_at_the_result_limit() {
+    let cert = json!({"findings": {"cryptography": [{
+        "kind": "certificate", "name": "CA", "fingerprint": "cert",
+        "chrome_p256_plan": ["authority"], "chrome_p256_ca_key": "key",
+        "occurrences": [{"location": "first.der", "evidence": "certificate"}]
+    }]}});
+    let finding = json!({"kind": "protocol", "name": "TLS",
+        "occurrences": [{"location": "second", "symbol": "connect",
+                         "evidence": "own-call", "certificate_check": "off"}]});
+    let ordinary = json!({"findings": {"cryptography": vec![finding; 25_000]}});
+    let log = sarif::log(&[
+        Artifact {
+            name: "first.der",
+            sha256: None,
+            is_source: false,
+            answer: &cert,
+        },
+        Artifact {
+            name: "second",
+            sha256: None,
+            is_source: false,
+            answer: &ordinary,
+        },
+    ]);
+    let run = &log["runs"][0];
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 25_000);
+    assert_eq!(results[0]["ruleId"], "certificate/CA");
+    assert!(results[1..]
+        .iter()
+        .all(|result| result["ruleId"] == "protocol/TLS"));
+    let notifications = run["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        notifications.last().unwrap()["message"]["text"],
+        "2 more places are not in this list, which is full."
+    );
+}
+
 /// What the TLS of a script offers is up to the Node.js that is there with it.
 #[test]
 fn tls_of_a_script_goes_by_its_node() {
