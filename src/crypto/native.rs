@@ -586,11 +586,6 @@ fn found(
                 return None;
             }
         }
-        if library.is_none()
-            && matches!(&known, Some(Meaning::Unread(why)) if [system::Library::Ssh, system::Library::Gss].iter().any(|one| *why == one.unread()))
-        {
-            return None;
-        }
         known.map(|meaning| (name, meaning, used))
     });
     let called: Vec<(&str, Meaning, Evidence)> = imports

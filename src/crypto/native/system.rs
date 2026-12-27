@@ -904,15 +904,6 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         name if name.starts_with("libssh2_") => Unread(SSH2),
         name if name.starts_with("s2n_") => Unread(S2N),
         name if name.starts_with("krb5_") => Unread(KERBEROS),
-        name if name.starts_with("gss_") => Unread(GSS),
-        name if has_prefix(
-            name,
-            &["ssh_channel_", "ssh_userauth_", "ssh_pki_", "ssh_key_"],
-        ) =>
-        {
-            Unread(SSH)
-        }
-        "ssh_new" | "ssh_connect" | "ssh_bind_new" | "ssh_options_set" => Unread(SSH),
         _ => return nss(name).or_else(|| mangled(name)),
     })
 }
