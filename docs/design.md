@@ -133,6 +133,12 @@ it is, and has a reader for each:
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. Only the kind of a private key is ever kept.
+- *DNS records and BIND keys* (`crypto/dns.rs`): DNS master files are identified
+  by their records, including inherited owners, optional class and TTL, comments
+  and parentheses around continued data. The reader checks the shape of the file
+  before reporting DNS findings, so a record-like line in unrelated text is
+  insufficient. BIND `key` blocks at the top level and within a `view` report the
+  configured TSIG algorithm and never report the secret or key name.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
@@ -140,6 +146,24 @@ it is, and has a reader for each:
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
 - *Any other text* that names cryptography is reported as not read.
+
+![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
+
+DNSKEY and CDNSKEY name the key algorithm, including the modulus bit length of
+RSA public keys. DS and CDS name the key algorithm and digest. RRSIG names the
+signature algorithm. NSEC3 and NSEC3PARAM name the hash. TLSA names TLS and the
+matching hash, when present. SSHFP names the public key algorithm and fingerprint
+hash. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
+findings. They do not verify signatures or resolve delegations.
+
+The reader reports unknown numbers, malformed recognized records, unread RSA key
+sizes, and TLSA associations that contain a full certificate or key. It names
+`$INCLUDE` and `$GENERATE` without opening other files or expanding ranges.
+RFC 3597 generic record data and other cryptographic record types, such as KEY,
+SIG, CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
+RKEY, are reported as unread. It reads text master files and reports other BIND
+statements, including includes and trust-anchor or DNSSEC policy blocks, as unread.
+The reader reports when it reaches the record or work limits.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 

@@ -58,6 +58,76 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn dns_reports_open_zone_forms_and_keeps_what_it_reads() {
+    let data = b"$ORIGIN example.\n\
+        @ IN DNSKEY 256 3 250 AQID\n\
+        @ IN DNSKEY 256 3 8 ( AQAB )\n\
+        $INCLUDE other.zone\n\
+        $GENERATE 1-4294967295 host$ IN A 192.0.2.1\n\
+        @ IN TYPE48 \\# 4 0100030F\n\
+        _443._tcp IN TLSA 3 1 0 0102\n";
+    let answer = scan("anything", data, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    for reason in ["250", "RSA key size", "included", "generated", "generic"] {
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    assert!(answer["findings"].to_string().contains("TLS"), "{answer}");
+}
+
+#[test]
+fn dns_requires_records_and_does_not_read_text_or_comments_as_keys() {
+    for text in [
+        &b"These are notes\nexample. IN DS 1 8 99 0102\n"[..],
+        b"DS 1 8 99 0102\nA picture of a KEY\n",
+        b"example. IN TXT \"example. IN DS 1 8 99 0102\"\n; example. IN DS 1 8 99 0102\n",
+        b"example. IN DS 1 8 99 0102\nexample. IN A this-is-not-an-address\n",
+    ] {
+        let answer = scan("document.txt", text, Limits::default());
+        assert!(
+            answer["findings"]["cryptography"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn bind_reads_algorithms_in_key_blocks_and_never_copies_values() {
+    let text = b"// key fake { algorithm hmac-sha512; };\n\
+        view \"external\" { key \"example\" {\n\
+        secret \"private; key fake { algorithm hmac-sha384; };\";\n\
+        algorithm \"hmac-sha256-128\"; }; };\n\
+        key \"other\" { secret \"kept-private\"; algorithm unrecognized-secret; };\n";
+    let answer = scan("named.conf", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    let written = answer.to_string();
+    assert!(written.contains("HMAC-SHA-256"), "{answer}");
+    for word in [
+        "kept-private",
+        "unrecognized-secret",
+        "SHA-384",
+        "SHA-512",
+        "private;",
+    ] {
+        assert!(!written.contains(word), "{answer}");
+    }
+}
+
+#[test]
+fn dns_bounds_continuations_and_repeated_records() {
+    let mut text = String::from("$ORIGIN example.\n@ IN DNSKEY 256 3 15 (\n");
+    text.push_str(&"AAAA \n".repeat(100_000));
+    text.push_str(")\n");
+    text.push_str(&"@ IN NSEC3PARAM 1 0 0 -\n".repeat(40_000));
+    let start = Instant::now();
+    let answer = scan("anything", text.as_bytes(), Limits::default());
+    assert!(start.elapsed() < limit::seconds(15));
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("too large"), "{answer}");
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 

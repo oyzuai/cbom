@@ -11,6 +11,10 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – |
+| DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – |
+| DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -319,6 +323,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| DNSSEC and BIND TSIG | DNS master files, BIND key stanzas | **Started** | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |

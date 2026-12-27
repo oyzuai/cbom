@@ -1,0 +1,677 @@
+//! Presentation format of DNS master files (RFC 1035, section 5).
+
+use super::{found, missed, Cryptography, File, Lexer, Syntax, SPENT};
+use crate::crypto::{
+    algorithms::{named, size, tls},
+    material,
+};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+const BAD: &str = "has a malformed DNS master file record";
+const LARGE: &str = "has a DNS master file record that is too large to read";
+const GENERIC: &str = "has generic DNS record data that is not read";
+const OTHER: &str = "has a DNS record type that is not read";
+const MAX_ROW: usize = 128 << 10;
+const MAX_WORDS: usize = 256;
+
+pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
+    let mut seen = false;
+    let mut anchored = false;
+    let mut bad = None;
+    let stopped = rows(file, text, |line, row| {
+        match row {
+            Row::Anchor => {
+                seen = true;
+                anchored = true;
+            }
+            Row::Plain | Row::Crypto(..) | Row::Gap(..) | Row::Large => seen = true,
+            Row::Bad => {
+                if seen {
+                    bad = Some(line);
+                }
+                return false;
+            }
+        }
+        true
+    });
+    // A plausible record on a random line doesn't turn surrounding prose into a zone.
+    if let Some(line) = bad.filter(|_| anchored || zone_name(file.name())) {
+        missed(into, file, line, BAD);
+        return true;
+    }
+    if !seen || bad.is_some() {
+        return false;
+    }
+    if stopped.is_err() {
+        into.missed(file.path, SPENT);
+        return true;
+    }
+    if rows(file, text, |line, row| {
+        if file.budget.spend(16 + file.path.len().min(1024)).is_none() {
+            into.missed(file.path, SPENT);
+            return false;
+        }
+        match row {
+            Row::Crypto(kind, action) => action.report(into, file, line, kind),
+            Row::Gap(reason) => missed(into, file, line, reason),
+            Row::Large => missed(into, file, line, LARGE),
+            Row::Bad | Row::Plain | Row::Anchor => {}
+        }
+        true
+    })
+    .is_err()
+    {
+        into.missed(file.path, SPENT);
+    }
+    true
+}
+
+// A name can corroborate damaged input. Only the records identify a readable zone.
+fn zone_name(name: &str) -> bool {
+    let mark = crate::mark(&crate::turned(b".zone"));
+    name.as_bytes()
+        .last_chunk::<5>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(&mark))
+}
+
+enum Row<'a> {
+    Anchor,
+    Plain,
+    Crypto(&'a str, Action<'a>),
+    Gap(&'static str),
+    Bad,
+    Large,
+}
+
+fn rows(file: &File, text: &str, mut row: impl FnMut(u32, Row<'_>) -> bool) -> Result<(), ()> {
+    let mut lexer = Lexer::new(text, Syntax::Zone);
+    let mut words = Vec::new();
+    let (mut start, mut owner, mut grouped, mut large) = (None, false, false, false);
+    loop {
+        let token = match lexer.next() {
+            Ok(token) => token,
+            Err(line) => {
+                row(line, Row::Bad);
+                break;
+            }
+        };
+        let done = token.is_none();
+        let end = done || token.is_some_and(|token| token.text == "\n" && !grouped);
+        if end {
+            if let Some((line, offset, indented)) = start.take() {
+                file.budget.spend(1 + lexer.at - offset).ok_or(())?;
+                let value = match parse(&words, indented, &mut owner) {
+                    Row::Bad if large && owner => Row::Large,
+                    other if !matches!(other, Row::Bad) && large => Row::Large,
+                    other => other,
+                };
+                let value = if grouped { Row::Bad } else { value };
+                if !row(line, value) {
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+            words.clear();
+            large = false;
+        } else if let Some(token) = token.filter(|token| token.text != "\n") {
+            let (_, offset, _) =
+                *start.get_or_insert((token.line, lexer.at - token.text.len(), token.indented));
+            match token.text {
+                "(" if !grouped => grouped = true,
+                ")" if grouped => grouped = false,
+                "(" | ")" => {
+                    row(token.line, Row::Bad);
+                    break;
+                }
+                _ if lexer.at - offset > MAX_ROW || words.len() == MAX_WORDS => large = true,
+                _ if !large => words.push(token.text),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> {
+    let Some((&first, rest)) = words.split_first() else {
+        return Row::Bad;
+    };
+    if first.starts_with('$') {
+        return match rest {
+            [origin] if word!(first, b"$ORIGIN") && domain(origin) => Row::Anchor,
+            [value] if word!(first, b"$TTL") && ttl(value) => Row::Anchor,
+            [_] | [_, _] if word!(first, b"$INCLUDE") => {
+                Row::Gap("has an included DNS master file that is not read here")
+            }
+            [_, _, _, ..] if word!(first, b"$GENERATE") => {
+                Row::Gap("has generated DNS records that are not read")
+            }
+            _ => Row::Bad,
+        };
+    }
+    let mut fields = if indented {
+        if !*owner {
+            return Row::Bad;
+        }
+        words
+    } else {
+        if !domain(first) {
+            return Row::Bad;
+        }
+        *owner = true;
+        rest
+    };
+    let (mut has_ttl, mut has_class) = (false, false);
+    while let Some((&field, rest)) = fields.split_first() {
+        if !has_ttl && ttl(field) {
+            has_ttl = true;
+        } else if !has_class
+            && (word!(field, b"IN", b"CH", b"HS", b"CS")
+                || numeric(field, &crate::turned(b"CLASS")).is_some())
+        {
+            has_class = true;
+        } else {
+            break;
+        }
+        fields = rest;
+    }
+    let Some((&kind, data)) = fields.split_first().filter(|(_, data)| !data.is_empty()) else {
+        return Row::Bad;
+    };
+    if data.first() == Some(&r"\#") || numeric(kind, &crate::turned(b"TYPE")).is_some() {
+        return match data {
+            [r"\#", length, body @ ..]
+                if number::<u16>(length).is_some_and(|len| {
+                    (body.is_empty() || hex(body))
+                        && body.iter().map(|part| part.len()).sum::<usize>() == usize::from(len) * 2
+                }) =>
+            {
+                Row::Gap(GENERIC)
+            }
+            _ => Row::Bad,
+        };
+    }
+    let action = if word!(kind, b"DNSKEY", b"CDNSKEY") {
+        key(kind, data)
+    } else if word!(kind, b"DS", b"CDS") {
+        ds(kind, data)
+    } else if word!(kind, b"RRSIG") {
+        signature(data)
+    } else if word!(kind, b"NSEC3", b"NSEC3PARAM") {
+        nsec3(kind, data)
+    } else if word!(kind, b"TLSA") {
+        tlsa(data)
+    } else if word!(kind, b"SSHFP") {
+        sshfp(data)
+    } else if word!(
+        kind,
+        b"KEY",
+        b"SIG",
+        b"CERT",
+        b"DLV",
+        b"TA",
+        b"IPSECKEY",
+        b"OPENPGPKEY",
+        b"HIP",
+        b"SMIMEA",
+        b"TKEY",
+        b"TSIG",
+        b"ZONEMD",
+        b"RKEY"
+    ) {
+        return Row::Gap(OTHER);
+    } else {
+        return match ordinary(kind, data) {
+            true if word!(kind, b"SOA") => Row::Anchor,
+            true => Row::Plain,
+            false => Row::Bad,
+        };
+    };
+    match action {
+        Some(Action::Delete) => Row::Plain,
+        Some(action) => Row::Crypto(kind, action),
+        None if has_class || indented || number::<u16>(data[0]).is_some() => Row::Gap(BAD),
+        None => Row::Bad,
+    }
+}
+
+fn numeric<const N: usize>(text: &str, prefix: &'static [u8; N]) -> Option<u16> {
+    if !text
+        .as_bytes()
+        .get(..N)?
+        .eq_ignore_ascii_case(&crate::mark(prefix))
+    {
+        return None;
+    }
+    number(text.get(N..)?)
+}
+
+fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+fn ttl(mut value: &str) -> bool {
+    let mut total = 0u32;
+    while let Some(end) = value.bytes().position(|byte| !byte.is_ascii_digit()) {
+        let Some(n) = number::<u32>(&value[..end]) else {
+            return false;
+        };
+        let unit = match value.as_bytes()[end].to_ascii_lowercase() {
+            b'w' => 604800,
+            b'd' => 86400,
+            b'h' => 3600,
+            b'm' => 60,
+            b's' => 1,
+            _ => return false,
+        };
+        let Some(sum) = n.checked_mul(unit).and_then(|n| total.checked_add(n)) else {
+            return false;
+        };
+        total = sum;
+        value = &value[end + 1..];
+        if value.is_empty() {
+            return true;
+        }
+    }
+    number::<u32>(value)
+        .and_then(|n| total.checked_add(n))
+        .is_some()
+}
+
+fn domain(value: &str) -> bool {
+    if matches!(value, "." | "@") {
+        return true;
+    }
+    let mut bytes = value.bytes();
+    let mut label = 0;
+    let mut length = 1;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'.' if label > 0 => {
+                if bytes.as_slice().is_empty() {
+                    return true;
+                }
+                length += label + 1;
+                label = 0;
+                continue;
+            }
+            b'\\' => match bytes.next() {
+                Some(first) if first.is_ascii_digit() => {
+                    let (Some(second), Some(third)) = (bytes.next(), bytes.next()) else {
+                        return false;
+                    };
+                    if !second.is_ascii_digit()
+                        || !third.is_ascii_digit()
+                        || u16::from(first - b'0') * 100
+                            + u16::from(second - b'0') * 10
+                            + u16::from(third - b'0')
+                            > 255
+                    {
+                        return false;
+                    }
+                }
+                Some(_) => {}
+                None => return false,
+            },
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'*' => {}
+            _ => return false,
+        }
+        label += 1;
+        if label > 63 || length + label >= 255 {
+            return false;
+        }
+    }
+    label != 0
+}
+
+fn rrtype(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 16
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn ordinary(kind: &str, data: &[&str]) -> bool {
+    match data {
+        [address] if word!(kind, b"A") => address.parse::<Ipv4Addr>().is_ok(),
+        [address] if word!(kind, b"AAAA") => address.parse::<Ipv6Addr>().is_ok(),
+        [host] if word!(kind, b"NS", b"PTR", b"CNAME", b"DNAME", b"MB", b"MG", b"MR") => {
+            domain(host)
+        }
+        [first, second, serial, times @ ..] if word!(kind, b"SOA") => {
+            domain(first)
+                && domain(second)
+                && number::<u32>(serial).is_some()
+                && times.len() == 4
+                && times.iter().all(|time| ttl(time))
+        }
+        [priority, host] if word!(kind, b"MX", b"AFSDB", b"RT", b"KX", b"LP") => {
+            number::<u16>(priority).is_some() && domain(host)
+        }
+        [priority, weight, port, host] if word!(kind, b"SRV") => {
+            [priority, weight, port]
+                .iter()
+                .all(|n| number::<u16>(n).is_some())
+                && domain(host)
+        }
+        [next, types @ ..] if word!(kind, b"NSEC") => {
+            domain(next) && types.iter().all(|kind| rrtype(kind))
+        }
+        [priority, host, ..] if word!(kind, b"SVCB", b"HTTPS") => {
+            number::<u16>(priority).is_some() && domain(host)
+        }
+        [flags, tag, _] if word!(kind, b"CAA") => number::<u8>(flags).is_some() && !tag.is_empty(),
+        [order, preference, _, _, _, host] if word!(kind, b"NAPTR") => {
+            number::<u16>(order).is_some() && number::<u16>(preference).is_some() && domain(host)
+        }
+        [_, _] if word!(kind, b"HINFO", b"RP", b"MINFO") => true,
+        _ => word!(
+            kind, b"TXT", b"SPF", b"LOC", b"URI", b"EUI48", b"EUI64", b"APL", b"WKS", b"X25",
+            b"ISDN", b"NSAP", b"DHCID"
+        ),
+    }
+}
+
+fn hex(words: &[&str]) -> bool {
+    !words.is_empty()
+        && words
+            .iter()
+            .flat_map(|word| word.bytes())
+            .all(|byte| byte.is_ascii_hexdigit())
+        && words
+            .iter()
+            .map(|word| word.len())
+            .sum::<usize>()
+            .is_multiple_of(2)
+}
+
+fn base64_words(words: &[&str]) -> bool {
+    let (mut digits, mut pad) = (0usize, 0);
+    for byte in words.iter().flat_map(|word| word.bytes()) {
+        match byte {
+            b'=' => pad += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => digits += 1,
+            _ => return false,
+        }
+    }
+    digits > 0 && matches!((digits % 4, pad), (0 | 2 | 3, 0) | (2, 2) | (3, 1))
+}
+
+enum Action<'a> {
+    Key(u8, &'a [&'a str]),
+    Ds(u8, u8),
+    Sig(u8),
+    Nsec(u8),
+    Tlsa(u8, u8, u8),
+    Sshfp(u8, u8),
+    Delete,
+}
+
+fn key<'a>(kind: &str, data: &'a [&'a str]) -> Option<Action<'a>> {
+    let [flags, protocol, algorithm, body @ ..] = data else {
+        return None;
+    };
+    let flags = number::<u16>(flags)?;
+    let algorithm = number::<u8>(algorithm)?;
+    if number::<u8>(protocol)? != 3 {
+        return None;
+    }
+    if flags == 0 && algorithm == 0 && body == ["AA=="] && word!(kind, b"CDNSKEY") {
+        return Some(Action::Delete);
+    }
+    base64_words(body).then_some(Action::Key(algorithm, body))
+}
+
+fn ds<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
+    let [tag, algorithm, digest, body @ ..] = data else {
+        return None;
+    };
+    let (tag, algorithm, digest) = (
+        number::<u16>(tag)?,
+        number::<u8>(algorithm)?,
+        number::<u8>(digest)?,
+    );
+    if (tag, algorithm, digest) == (0, 0, 0) && matches!(body, ["0" | "00"]) && word!(kind, b"CDS")
+    {
+        return Some(Action::Delete);
+    }
+    hex(body).then_some(Action::Ds(algorithm, digest))
+}
+
+fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
+    let [covered, algorithm, labels, original, end, start, tag, signer, sig @ ..] = data else {
+        return None;
+    };
+    let time = |value: &str| {
+        number::<u32>(value).is_some() || value.len() == 14 && number::<u64>(value).is_some()
+    };
+    let algorithm = number(algorithm)?;
+    (rrtype(covered)
+        && number::<u8>(labels).is_some()
+        && ttl(original)
+        && time(end)
+        && time(start)
+        && number::<u16>(tag).is_some()
+        && domain(signer)
+        && base64_words(sig))
+    .then_some(Action::Sig(algorithm))
+}
+
+fn nsec3<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
+    let [algorithm, flags, iterations, salt, rest @ ..] = data else {
+        return None;
+    };
+    let algorithm = number(algorithm)?;
+    number::<u8>(flags)?;
+    number::<u16>(iterations)?;
+    let next = match rest {
+        [] => word!(kind, b"NSEC3PARAM"),
+        [next, types @ ..] => {
+            word!(kind, b"NSEC3")
+                && next
+                    .bytes()
+                    .all(|byte| matches!(byte.to_ascii_uppercase(), b'0'..=b'9' | b'A'..=b'V'))
+                && types.iter().all(|kind| rrtype(kind))
+        }
+    };
+    (next && (*salt == "-" || hex(&[*salt]))).then_some(Action::Nsec(algorithm))
+}
+
+fn tlsa<'a>(data: &[&str]) -> Option<Action<'a>> {
+    let [usage, selector, matching, body @ ..] = data else {
+        return None;
+    };
+    hex(body).then_some(Action::Tlsa(
+        number(usage)?,
+        number(selector)?,
+        number(matching)?,
+    ))
+}
+
+fn sshfp<'a>(data: &[&str]) -> Option<Action<'a>> {
+    let [algorithm, digest, body @ ..] = data else {
+        return None;
+    };
+    hex(body).then_some(Action::Sshfp(number(algorithm)?, number(digest)?))
+}
+
+fn rsa_bits(words: &[&str]) -> Option<i32> {
+    let text = words.concat();
+    let bytes = material::base64(text.as_bytes())?;
+    let (&first, rest) = bytes.split_first()?;
+    let (exponent, rest) = if first == 0 {
+        let (length, rest) = rest.split_first_chunk::<2>()?;
+        (usize::from(u16::from_be_bytes(*length)), rest)
+    } else {
+        (usize::from(first), rest)
+    };
+    if exponent == 0 || rest.get(..exponent)?.first() == Some(&0) {
+        return None;
+    }
+    material::bit_length(rest.get(exponent..)?)
+}
+
+impl Action<'_> {
+    fn report(self, into: &mut Cryptography, file: &File, line: u32, kind: &str) {
+        let label = kind.to_ascii_uppercase();
+        let mut report = |field: &str, code, names: &[&str]| {
+            if names.is_empty() {
+                missed(
+                    into,
+                    file,
+                    line,
+                    format!("has an unknown {label} {field} ({code})"),
+                );
+            } else {
+                for name in names {
+                    let algorithm = match *name {
+                        "ECDSA-P-256" => {
+                            named("ECDSA").map(|algorithm| algorithm.with(Some("P-256")))
+                        }
+                        "ECDSA-P-384" => {
+                            named("ECDSA").map(|algorithm| algorithm.with(Some("P-384")))
+                        }
+                        name => named(name),
+                    };
+                    if let Some(algorithm) = algorithm {
+                        found(into, file, line, &label, algorithm);
+                    }
+                }
+            }
+        };
+        match self {
+            Self::Key(code, body) if rsa(code) => {
+                let bits = rsa_bits(body);
+                if bits.is_none() {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has a DNS RSA key size that could not be read",
+                    );
+                }
+                if let Some(algorithm) = named("RSASSA-PKCS1") {
+                    let parameter = bits.and_then(size);
+                    let place = match bits.filter(|_| parameter.is_none()) {
+                        Some(bits) => format!("{label} ({bits}-bit RSA)"),
+                        None => label.clone(),
+                    };
+                    found(into, file, line, &place, algorithm.with(parameter));
+                }
+                if let Some(digest) = signature_names(code).get(1).and_then(|name| named(name)) {
+                    found(into, file, line, &label, digest);
+                }
+            }
+            Self::Key(code, _) | Self::Sig(code) => {
+                report("algorithm number", code, signature_names(code))
+            }
+            Self::Ds(code, digest) => {
+                report("algorithm number", code, signature_names(code));
+                report(
+                    "digest type",
+                    digest,
+                    match digest {
+                        1 => &["SHA-1"],
+                        2 => &["SHA-256"],
+                        3 => &["GOST R 34.11-94"],
+                        4 => &["SHA-384"],
+                        5 => &["GOST R 34.11-2012-256"],
+                        6 => &["SM3"],
+                        _ => &[],
+                    },
+                );
+            }
+            Self::Nsec(code) => report(
+                "hash algorithm",
+                code,
+                if code == 1 { &["SHA-1"] } else { &[] },
+            ),
+            Self::Tlsa(usage, selector, matching) => {
+                if usage > 3 {
+                    report("certificate usage", usage, &[]);
+                }
+                if selector > 2 {
+                    report("selector", selector, &[]);
+                }
+                if matching != 0 {
+                    report(
+                        "matching type",
+                        matching,
+                        match matching {
+                            1 => &["SHA-256"],
+                            2 => &["SHA-512"],
+                            _ => &[],
+                        },
+                    );
+                } else {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has full TLSA association data whose key or certificate is not read",
+                    );
+                }
+                found(into, file, line, &label, tls());
+            }
+            Self::Sshfp(code, digest) => {
+                report(
+                    "key algorithm",
+                    code,
+                    match code {
+                        1 => &["RSA"],
+                        2 => &["DSA"],
+                        3 => &["ECDSA"],
+                        4 => &["Ed25519"],
+                        6 => &["Ed448"],
+                        7 => &["ML-DSA-44", "Ed25519"],
+                        8 => &["ML-DSA-87", "ECDSA-P-384"],
+                        _ => &[],
+                    },
+                );
+                report(
+                    "fingerprint type",
+                    digest,
+                    match digest {
+                        1 => &["SHA-1"],
+                        2 => &["SHA-256"],
+                        _ => &[],
+                    },
+                );
+            }
+            Self::Delete => {}
+        }
+    }
+}
+
+fn rsa(code: u8) -> bool {
+    matches!(code, 1 | 5 | 7 | 8 | 10)
+}
+
+fn signature_names(code: u8) -> &'static [&'static str] {
+    match code {
+        1 => &["RSASSA-PKCS1", "MD5"],
+        2 => &["DH"],
+        3 | 6 => &["DSA", "SHA-1"],
+        5 | 7 => &["RSASSA-PKCS1", "SHA-1"],
+        8 => &["RSASSA-PKCS1", "SHA-256"],
+        10 => &["RSASSA-PKCS1", "SHA-512"],
+        12 => &["GOST R 34.10-2001", "GOST R 34.11-94"],
+        13 => &["ECDSA-P-256", "SHA-256"],
+        14 => &["ECDSA-P-384", "SHA-384"],
+        15 => &["Ed25519"],
+        16 => &["Ed448"],
+        17 => &["SM2", "SM3"],
+        18 => &["ML-DSA-44"],
+        19 => &["MTL-ML-DSA-44"],
+        23 => &["GOST R 34.10-2012", "GOST R 34.11-2012-256"],
+        _ => &[],
+    }
+}

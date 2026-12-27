@@ -17,6 +17,7 @@ mod android;
 mod checks;
 mod dart;
 mod derivations;
+mod dns;
 mod dotnet;
 mod go;
 mod java;
@@ -688,6 +689,11 @@ impl Detector for Cryptography {
             self.text(file.path);
         }
         let marks = material::embedded(self, file, is_text);
+        if matches!(kind, Kind::Text | Kind::Settings(_)) && dns::read(self, file) {
+            // The DNS reader knows which parts are settings and which are data.
+            self.read += 1;
+            return Ok(());
+        }
         match kind {
             Kind::Go => {
                 if let Err(why) = go::read(self, file) {

@@ -138,10 +138,14 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
 }
 
 /// A curve by its number.

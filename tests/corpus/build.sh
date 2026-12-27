@@ -272,6 +272,7 @@ pack "$work/rust-joined/release/shop" rust-joined
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings
+python3 "$here/dnssec-fixtures.py"
 helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"

@@ -214,6 +214,18 @@
       "::<"]
   },
   {
+    "name": "dns",
+    "runs": 10000,
+    "reads": ["crypto/dns"],
+    "names": ["db.example.org", "example.zone", "named.root.key", "named.conf", "anything"],
+    "seeds": ["tests/corpus/built/db.dnssec-example", "tests/corpus/built/clean-dns.zone",
+      "tests/corpus/built/planted-dnssec.conf", "tests/corpus/built/clean-dnssec.conf"],
+    "words": ["$ORIGIN example.\n", "$TTL 1h\n", "$INCLUDE ", "$GENERATE ", " IN DNSKEY ",
+      " CDNSKEY ", " IN DS ", " CDS ", " RRSIG ", " NSEC3 ", " NSEC3PARAM ", " TLSA ",
+      " SSHFP ", " TYPE48 \\# ", "(\n", ") ;", "key \"example\" {", "algorithm hmac-md5;",
+      "secret \"", "};", "view \"external\" {", "/*", "*/"]
+  },
+  {
     "name": "settings",
     "runs": 10000,
     "reads": ["crypto/settings", "crypto/algorithms", "crypto/address", "crypto/knowledge",

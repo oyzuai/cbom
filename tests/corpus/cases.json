@@ -1,5 +1,19 @@
 {
   "planted": {
+    "dnssec": [
+      {"name": "RSASSA-PKCS1-1024", "kind": "signature", "evidence": "config"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "config"},
+      {"name": "ECDSA-P-256", "kind": "signature", "evidence": "config"},
+      {"name": "Ed25519", "kind": "signature", "evidence": "config"},
+      {"name": "SHA-1", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-384", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-512", "kind": "digest", "evidence": "config"},
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
+    "bind-tsig": [
+      {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3422,6 +3436,34 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "db.dnssec-example",
+      "stack": "DNSSEC",
+      "shape": "Zone",
+      "planted": ["dnssec"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dns.zone",
+      "stack": "DNSSEC",
+      "shape": "Unsigned zone",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND key",
+      "planted": ["bind-tsig"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND without keys",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "go-linux-amd64.zst",
       "stack": "Go",
