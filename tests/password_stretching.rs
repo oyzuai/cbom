@@ -309,3 +309,20 @@ fn php_reports_password_options_by_algorithm() {
         json!({"memory-kib": 65536, "passes": 3, "lanes": 4})
     );
 }
+
+#[test]
+fn ruby_reads_positional_and_keyword_work_parameters() {
+    let answer = scan(
+        include_bytes!("corpus/built/stretch-ruby.zip"),
+        "stretch-ruby.zip",
+    );
+    let work =
+        |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
+    assert_eq!(work("PBKDF2-SHA-256", 0), json!({"iterations": 10000}));
+    assert_eq!(
+        work("PBKDF2", 0),
+        json!({"iterations": "chosen when it runs"})
+    );
+    assert_eq!(work("scrypt", 0), json!({"n": 65536, "r": 8, "p": 2}));
+    assert_eq!(work("bcrypt", 0), json!({"cost": 10}));
+}

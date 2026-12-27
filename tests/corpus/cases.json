@@ -33,6 +33,13 @@
       {"name": "bcrypt", "kind": "password"},
       {"name": "Argon2", "kind": "password"}
     ],
+    "stretch-ruby": [
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-1", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "bcrypt", "kind": "password"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3493,6 +3500,20 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-ruby.zip",
+      "stack": "Ruby",
+      "shape": "Source with OpenSSL KDF arguments and bcrypt cost",
+      "planted": ["stretch-ruby"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-ruby-clean.zip",
+      "stack": "Ruby",
+      "shape": "Source with an unrelated function",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "stretch-php.zip",
       "stack": "PHP",

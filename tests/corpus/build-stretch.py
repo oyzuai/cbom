@@ -154,3 +154,17 @@ function derive($word, $configured) {
 }
 """})
 archive("stretch-php-clean", {"derive.php": "<?php function count_words($word) { return strlen($word); }\n"})
+
+archive("stretch-ruby", {"derive.rb": """\
+require 'openssl'
+require 'bcrypt'
+
+def keys(word, material, configured)
+  count = 10_000
+  OpenSSL::KDF.pbkdf2_hmac(word, salt: material, iterations: count, length: 32, hash: 'SHA256')
+  OpenSSL::PKCS5.pbkdf2_hmac_sha1(word, material, configured, 32)
+  OpenSSL::KDF.scrypt(word, salt: material, N: 1 << 16, r: 8, p: 2, length: 32)
+  BCrypt::Password.create(word, cost: 10)
+end
+"""})
+archive("stretch-ruby-clean", {"derive.rb": "def count_words(word)\n  word.size\nend\n"})

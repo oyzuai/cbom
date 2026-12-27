@@ -164,7 +164,7 @@ enum What {
     /// The mode of this cipher, and its number of bits.
     Mode(&'static str, Option<&'static str>),
     /// This with a digest.
-    With(&'static str),
+    With(&'static str, Option<WorkValue>),
     /// The same, where both are found by themselves.
     And(&'static str),
     /// This with so many bits.
@@ -197,7 +197,7 @@ impl What {
                 let all = names::bare_cipher(cipher)?.into_iter();
                 Some(all.map(|cipher| cipher.in_mode(mode).with(bits)).collect())
             }
-            Self::With(of) => {
+            Self::With(of, _) => {
                 let known = names::digest(name)?;
                 let digest = known.first().map(|digest| digest.name);
                 Some(vec![one(of).with(digest)])
@@ -217,7 +217,7 @@ impl What {
     /// What is certain when the text isn't known.
     fn at_least(self) -> Option<Algorithm> {
         match self {
-            Self::With(of) | Self::And(of) | Self::Bits(of) => Some(one(of)),
+            Self::With(of, _) | Self::And(of) | Self::Bits(of) => Some(one(of)),
             Self::Mode(of, bits) => Some(names::bare_cipher(of)?.into_iter().next()?.with(bits)),
             Self::Mac => Some(one("HMAC")),
             _ => None,
@@ -310,7 +310,7 @@ fn told(
         _ if text.is_empty() => unknown(into, what, function, place),
         Some(all) => {
             for algorithm in all {
-                report(into, algorithm, function, place.clone());
+                report_derived(into, what, algorithm, function, place.clone());
             }
         }
         None if text.contains(HOLE) => unknown(into, what, function, place),
@@ -334,6 +334,26 @@ fn unknown(into: &mut Cryptography, what: What, function: Option<&'static str>, 
 
 fn least(into: &mut Cryptography, what: What, function: Option<&'static str>, place: Occurrence) {
     if let Some(algorithm) = what.at_least() {
+        report_derived(into, what, algorithm, function, place);
+    }
+}
+
+fn report_derived(
+    into: &mut Cryptography,
+    what: What,
+    algorithm: Algorithm,
+    function: Option<&'static str>,
+    place: Occurrence,
+) {
+    if let What::With(_, Some(iterations)) = what {
+        let own = algorithm.only_function();
+        into.found_with_work(
+            algorithm,
+            own.or(function),
+            place,
+            Box::new([("iterations", iterations)]),
+        );
+    } else {
         report(into, algorithm, function, place);
     }
 }
@@ -1099,6 +1119,33 @@ impl Reader<'_, '_> {
         skip: usize,
         place: Occurrence,
     ) {
+        let iterations = match (self.program.language, place.symbol.as_str()) {
+            (Language::Php, "hash_pbkdf2" | "openssl_pbkdf2") => Some(Given::At(3)),
+            (Language::Ruby, "OpenSSL::PKCS5.pbkdf2_hmac" | "OpenSSL::PKCS5.pbkdf2_hmac_sha1") => {
+                Some(Given::At(2))
+            }
+            (Language::Ruby, "OpenSSL::KDF.pbkdf2_hmac") => Some(Given::Key("iterations")),
+            _ => None,
+        }
+        .map(|given| {
+            if self.has_spread(found) {
+                WorkValue::AtRuntime
+            } else {
+                let range = if self.program.language == Language::Php {
+                    self.argument(Given::Key("iterations"), found, skip)
+                        .or_else(|| {
+                            found
+                                .arguments
+                                .get(3 + skip)
+                                .copied()
+                                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                        })
+                } else {
+                    self.argument(given, found, skip)
+                };
+                self.work_number(range)
+            }
+        });
         let mut look = |what: What, given: Given, usual: Option<&str>| {
             let range = self.argument(given, found, skip);
             // One in options that come from elsewhere isn't the usual one.
@@ -1108,16 +1155,31 @@ impl Reader<'_, '_> {
         };
         match ask {
             Ask::Nothing => {}
-            Ask::Is(name) => report(self.into, one(name), function, place),
+            Ask::Is(name) => {
+                let work = self.ruby_work(&place.symbol, found, skip);
+                let algorithm = one(name);
+                self.into.found_with_work(
+                    algorithm,
+                    algorithm.only_function().or(function),
+                    place,
+                    work,
+                );
+            }
             Ask::All(names) => {
                 for name in names {
-                    report(self.into, one(name), function, place.clone());
+                    report_derived(
+                        self.into,
+                        What::With(name, iterations.filter(|_| *name == "PBKDF2")),
+                        one(name),
+                        function,
+                        place.clone(),
+                    );
                 }
             }
             Ask::Hash(given, usual) => look(What::Digest, given, usual),
             Ask::Hmac(given, usual) => look(What::Mac, given, usual),
             Ask::Cipher(given, usual) => look(What::Cipher, given, usual),
-            Ask::Derive(name, given, usual) => look(What::With(name), given, usual),
+            Ask::Derive(name, given, usual) => look(What::With(name, iterations), given, usual),
             Ask::SignedBy(name, given, usual) => look(What::And(name), given, usual),
             Ask::Signature(given, usual) => {
                 look(What::Digest, given, usual);
@@ -1667,6 +1729,35 @@ impl Reader<'_, '_> {
                         }
                     }
                     Some(_) => WorkValue::AtRuntime,
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn has_spread(&self, found: &Use) -> bool {
+        found
+            .arguments
+            .iter()
+            .any(|&(from, _)| matches!(self.program.text(from), b"..." | b"*" | b"**"))
+    }
+
+    fn ruby_work(&self, symbol: &str, found: &Use, skip: usize) -> WorkParameters {
+        if self.program.language != Language::Ruby {
+            return Box::default();
+        }
+        let (keys, default): (&[(&str, &str)], _) = match symbol {
+            "OpenSSL::KDF.scrypt" => (&[("n", "N"), ("r", "r"), ("p", "p")], false),
+            "BCrypt::Password.create" => (&[("cost", "cost")], true),
+            _ => return Box::default(),
+        };
+        keys.iter()
+            .map(|&(name, key)| {
+                let range = self.argument(Given::Key(key), found, skip);
+                let work = match range {
+                    _ if self.has_spread(found) => WorkValue::AtRuntime,
+                    None if default && found.arguments.len() == skip + 1 => WorkValue::Default,
+                    _ => self.work_number(range),
                 };
                 (name, work)
             })

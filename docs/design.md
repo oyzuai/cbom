@@ -164,6 +164,9 @@ it is, and has a reader for each:
   including named options and values followed in the same file. An omitted
   option uses the library default. When the array comes from code the reader
   can't follow, the work parameters are open on the call.
+  Ruby reads the positional count in OpenSSL's PKCS5 module and keyword
+  work parameters in its KDF module, plus the cost of a bcrypt creation
+  call. A spread that can supply a work parameter leaves it open.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
