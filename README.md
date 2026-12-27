@@ -37,8 +37,8 @@ product uses, or to find the dependency that still calls MD5.
   is there and that nothing seems to use: every find says which, and where.
 - **It works anywhere.** One program with no account, no network access and no build step. It
   never runs what it scans.
-- **It tells you what it couldn't read.** Every part it couldn't open or make sense of is
-  listed, so that a gap doesn't pass for a clean result.
+- **It tells you what it couldn't read.** Parts it couldn't open or make sense of are listed
+  next to the finds, and [COVERAGE.md](COVERAGE.md) names the gaps we know of.
 
 ## Quick start
 

@@ -43,7 +43,8 @@ that their own builds and registries know them by.
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. So what
-can't be read is said each time, on standard error and in the document. In CycloneDX the
+can't be read is said each time, on standard error and in the document. The exceptions we
+know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the
 artifact is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and
 each part that wasn't read is a property `oyzu-cbom:not-read`.
 
