@@ -704,7 +704,7 @@ fn found(
         );
     }
     if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names);
+        by_text(into, file, object, names, rust.is_some());
     }
 }
 
@@ -721,18 +721,28 @@ const LOADS: &[&str] = &[
     "dlvsym",
 ];
 
-/// Whether it only starts like a function. Compilers put texts of 16 bytes next to
-/// each other with nothing in between, so `crypto_shorthash` and `HashAlgorithmNam`
-/// can look like one name. Those libraries have no capitals in theirs.
-fn is_joined(text: &str) -> bool {
-    const SMALL: [&str; 6] = ["crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "psa_"];
-    SMALL.iter().any(|start| text.starts_with(start))
-        && text.contains(|c: char| c.is_ascii_uppercase())
+/// Whether a text is only a part of what is there. Rust's compiler puts texts of 8, 16
+/// or 32 bytes next to each other with nothing in between, so `crypto_shorthash` and
+/// `HashAlgorithmNam` can look like one name. A name that is asked for has a zero behind
+/// it, and that counts, so it is longer and has no fixed place.
+fn is_joined(text: &str, address: u64) -> bool {
+    [8_u8, 16, 32].into_iter().any(|size| {
+        address.is_multiple_of(size.into())
+            && text
+                .split_at_checked(size.into())
+                .is_some_and(|(first, rest)| !rest.starts_with('_') && names::is_whole(first))
+    })
 }
 
 /// The libraries and functions with cryptography that a program can load, by the
 /// texts in it.
-fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
+fn by_text(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    is_rust: bool,
+) {
     // One that offers cryptography has such texts for many reasons.
     if names.offers.iter().any(|name| function(name).is_some()) {
         return;
@@ -740,12 +750,11 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
     let is_name = |text: &str| {
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
-            && !is_joined(text)
             && spelled(text).is_empty()
     };
     let mut functions = BTreeMap::new();
     let mut libraries = BTreeSet::new();
-    texts(object, file, |text| {
+    texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
@@ -762,7 +771,9 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
             {
                 libraries.insert(library.to_owned());
             }
-        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+        } else if let Some(meaning) = function(text).filter(|_| {
+            is_name(text) && !(is_rust && address.is_some_and(|at| is_joined(text, at)))
+        }) {
             functions.insert(text.to_owned(), meaning);
         }
     });
@@ -945,7 +956,7 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
 fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text| {
+    texts(object, file, |text, _| {
         if text.len() > 48 || found.contains_key(text) {
             return;
         }
@@ -960,8 +971,9 @@ fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>
     found
 }
 
-/// Each text in the data of a program, up to the length of a long name.
-fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
+/// Each text in the data of a program, up to the length of a long name, and the address
+/// of those in letters of one byte.
+fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str, Option<u64>)) {
     const MOST: usize = 128;
     let data = [
         SectionKind::ReadOnlyString,
@@ -975,10 +987,15 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
         if file.budget.spend(bytes.len()).is_none() {
             break;
         }
+        let mut next = section.address();
         for text in bytes.split(|byte| *byte == 0) {
+            let address = next;
+            next = next.wrapping_add(text.len() as u64 + 1);
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
             if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
-                std::str::from_utf8(text).into_iter().for_each(&mut each);
+                if let Ok(text) = std::str::from_utf8(text) {
+                    each(text, Some(address));
+                }
             }
         }
         // Those of Windows, in letters of two bytes.
@@ -987,7 +1004,7 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
                 let is_plain = |letter: &[u8; 2]| letter[1] == 0 && letter[0].is_ascii_graphic();
                 if (2..=MOST).contains(&text.len()) && text.iter().all(is_plain) {
                     let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
-                    each(&text);
+                    each(&text, None);
                 }
             }
         }

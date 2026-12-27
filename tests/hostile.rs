@@ -7529,18 +7529,34 @@ fn libraries_that_a_program_loads_itself_are_named() {
         Limits::default(),
     );
     assert!(!finds(&answer, "MD5"), "{answer}");
-    // Two texts that a compiler put together are not a function.
-    let loads = |texts| {
-        scan(
-            "tool",
-            &with_names(&["dlsym"], &[], texts),
-            Limits::default(),
-        )
-    };
-    let answer = loads(b"crypto_shorthashHashAlgorithmNamurce\0");
-    assert!(!finds(&answer, "SipHash"), "{answer}");
-    let answer = loads(b"crypto_shorthash_siphash24\0");
-    assert!(finds(&answer, "SipHash"), "{answer}");
+    // In Rust, texts of 16 bytes can be next to each other, and are not a function.
+    for (text, is_there) in [
+        ("crypto_shorthashHashAlgorithmNamurce", false),
+        ("crypto_sign_opengnutls_hmac_fast", false),
+        ("crypto_secretbox", false),
+        ("crypto_secretbox_easy", true),
+        ("crypto_auth_hmacsha256", true),
+        ("a\0crypto_sign_open", true),
+    ] {
+        // Where such a text can be, which is every 16 bytes.
+        let bytes = (0..16)
+            .map(|more| {
+                let start = "a".repeat(more);
+                let texts = format!("rustc version 1.99.1 (000000000)\0{start}\0{text}\0");
+                with_names(&["dlsym"], &[], texts.as_bytes())
+            })
+            .find(|bytes| {
+                let at = bytes
+                    .windows(text.len())
+                    .position(|part| part == text.as_bytes());
+                at.unwrap() % 16 == 0
+            })
+            .unwrap();
+        let answer = scan("tool", &bytes, Limits::default());
+        let names = ["SipHash", "Ed25519", "XSalsa20-Poly1305", "HMAC-SHA-256"];
+        let found = names.iter().any(|name| finds(&answer, name));
+        assert_eq!(found, is_there, "{text}: {answer}");
+    }
     // And one that loads something else is like any other.
     let answer = scan(
         "tool",

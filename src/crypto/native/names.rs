@@ -797,6 +797,11 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
     })
 }
 
+/// Whether a name is one that the tables here have, and not only the start of it.
+pub(super) fn is_whole(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || start(name).is_none() && function(name).is_some()
+}
+
 fn start(name: &str) -> Option<Meaning> {
     if let Some(meaning) = swift::function(name).or_else(|| apple::constant(name)) {
         return Some(meaning);
