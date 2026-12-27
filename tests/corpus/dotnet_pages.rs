@@ -170,3 +170,87 @@ fn visual_basic_recovers_across_many_members() {
         "{answer}"
     );
 }
+
+#[test]
+fn visual_basic_reads_accessors_attributes_and_inheritance() {
+    let source = r#"Imports System
+Imports System.Security.Cryptography
+Interface ICounter
+    Function Count() As Integer
+End Interface
+Class Base
+End Class
+Class Child
+    Inherits Base
+    Implements ICounter
+    <Obsolete()> Public Function Count() As Integer Implements ICounter.Count
+        Return 0
+    End Function
+    Public ReadOnly Property Hash As SHA256
+        Get
+            Return SHA256.Create()
+        End Get
+    End Property
+    Public Sub Update(<System.Runtime.InteropServices.Out> ByRef value As Integer)
+        value = 0
+    End Sub
+End Class
+"#;
+    let answer = read("Child.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let found = &findings(&answer)[0];
+    assert_eq!(found["name"], "SHA-256", "{answer}");
+    assert_eq!(
+        found["occurrences"][0]["caller"], "Child.get_Hash",
+        "{answer}"
+    );
+}
+
+#[test]
+fn visual_basic_reads_calls_in_expressions_and_block_heads() {
+    let source = r#"Imports System.Security.Cryptography
+Class Sample
+    Sub F()
+        Dim h = DirectCast(If(True, SHA256.Create(), SHA384.Create()), HashAlgorithm)
+        Dim factory = Function() SHA512.Create()
+        For i = SHA256.Create().HashSize To 1
+        Next i
+        Select Case SHA384.Create().HashSize
+            Case SHA512.Create().HashSize
+                Do While SHA256.Create() IsNot Nothing
+                Loop Until SHA384.Create() Is Nothing
+        End Select
+        SyncLock SHA256.Create()
+        End SyncLock
+        Try
+        Catch ex As System.Exception When SHA512.Create() Is Nothing
+        End Try
+    End Sub
+End Class
+"#;
+    let answer = read("Sample.vb", source);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let known_lines = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .filter_map(|place| place["line"].as_u64())
+        .collect::<std::collections::BTreeSet<_>>();
+    for line in [4, 5, 6, 8, 9, 10, 11, 13, 16] {
+        assert!(known_lines.contains(&line), "line {line}: {answer}");
+    }
+}
+
+#[test]
+fn razor_reads_expressions_in_markup_inside_a_code_block() {
+    let source = r#"@using System.Security.Cryptography
+@{
+    var heading = "Example";
+    <p>@heading @SHA256.Create().HashSize</p>
+    <text>@(SHA384.Create().HashSize)</text>
+    @:Value: @SHA512.Create().HashSize
+}
+"#;
+    let answer = read("Example.cshtml", source);
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    assert_eq!(findings(&answer).len(), 3, "{answer}");
+}
