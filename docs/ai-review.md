@@ -4,7 +4,8 @@ AI review starts after Contribution runs for a pull request event from a fork.
 It reviews pull requests against `main`. Other bases get a pending
 `Not reviewed: not for main` status. Changing the base to `main` starts
 Contribution again and allows a review of the same head. A maintainer can also
-dispatch **Fork AI review** on `main` with an open pull request number. The
+dispatch **Fork AI review** on `main` with the number of any open pull request,
+including one from a branch of this repository. The
 status records the head commit and the base used for the review. AI review is
 advisory.
 
@@ -18,7 +19,7 @@ make the review partial. No job checks out the pull request.
 
 **Ask** sends that value with the instructions from `main`. The model gets one
 user message and has no tools or prior conversation. Claude Opus 5.6 is first.
-GPT-6.2 Sol is the fallback when Claude cannot return a valid answer. Each
+When OpenAI is connected, GPT-6.2 Sol is the fallback if Claude cannot return a valid answer. Each
 request allows up to 16,000 output tokens, including reasoning, and can run for
 270 seconds. Each answer can include up to 20 findings. On a timeout the review moves to the next provider. The Ask job
 allows 26 minutes for preparation, attempts at both providers and delivery of
@@ -57,7 +58,15 @@ output allowance for each possible attempt. Keep the reservation history for
 at least 45 days and let it expire on schedule. The reservation counts even if
 a run stops before using it.
 
+A reservation is two artifacts of the same run, `cbom-ai-review-reservation` and
+then `cbom-ai-review-slot`. If only the first one was uploaded, every review says
+`Not reviewed: reservation history unavailable`. Delete that lone artifact to
+start reviews again, and keep the pairs from earlier runs.
+
 ## Setup
+
+Reviews run on Claude alone for now. OpenAI is not connected. A provider is
+skipped while its repository variables are missing.
 
 Use a dedicated Claude workspace and OpenAI project. Set the monthly limit
 at each provider before adding the repository variables.
