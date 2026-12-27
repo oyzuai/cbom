@@ -373,6 +373,32 @@ static CNG: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new(strings).expect("fixed CNG names")
 });
 
+#[cfg(test)]
+#[test]
+fn runtime_exports_name_the_algorithms_they_provide() {
+    for (export, algorithm) in [
+        ("RsaEncrypt", "RSA"),
+        ("EvpPKeyCreateRsa", "RSA"),
+        ("DsaSign", "DSA"),
+        ("EcKeyGenerateKey", "EC"),
+        ("EcDsaSignHash", "ECDSA"),
+        ("EvpPKeyDeriveSecretAgreement", "ECDH"),
+        ("HmacOneShot", "HMAC"),
+        ("SslDoHandshake", "TLS"),
+        ("EvpSha3_256", "SHA3-256"),
+        ("EvpSha3_384", "SHA3-384"),
+        ("EvpSha3_512", "SHA3-512"),
+    ] {
+        assert_eq!(
+            shim(export).map(|found| found.name),
+            Some(algorithm),
+            "{export}"
+        );
+    }
+    assert!(shim("ErrClearError").is_none());
+    assert!(shim("EvpMacInit").is_none());
+}
+
 fn cng(
     file: &File,
     bytes: &[u8],

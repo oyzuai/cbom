@@ -1,5 +1,11 @@
 {
   "planted": {
+    "aot-dotnet-linux": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-384", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-512", "kind": "digest", "evidence": "linked"}
+    ],
     "aot-layout": [
       {
         "name": "SHA-256",
@@ -5984,6 +5990,32 @@
       "planted": [],
       "coverage": "partial",
       "nameless": true,
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": ".NET 10.0.1 Native AOT, Linux x86-64",
+      "planted": ["aot-dotnet-linux"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own", "can load"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-clean.zst",
+      "stack": "Compiled ahead",
+      "shape": "Clean .NET 10.0.1 Native AOT, Linux x86-64",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"],
+      "also": {"SHA-1": "Constants in the Native AOT runtime"}
+    },
+    {
+      "artifact": "graal-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
       "unread": ["GraalVM Native Image", "has code of its own"]
     }
   ],
