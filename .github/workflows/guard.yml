@@ -1,0 +1,68 @@
+name: Pull request guard
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- Checkout is main-only. PR data comes from the API. No artifacts are downloaded or PR code run.
+    workflows: [Contribution]
+    types: [completed]
+
+permissions: {}
+
+# The result belongs to the head commit. Later runs read the current PR and reviews.
+concurrency:
+  group: guard-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    if: github.event.repository.private != true
+    name: Read the pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Mark the head commit pending
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context=Guard -f state=pending -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Read PR changes and reviews as text
+        id: scan
+        timeout-minutes: 8
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/checks/guard.py
+      - name: Set the final Guard status
+        if: always()
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN: ${{ steps.scan.outcome }}
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          state=failure
+          if [ "$SCAN" = success ]; then
+            state=success
+          elif [ "$SCAN" != failure ]; then
+            echo 'The guard could not finish running.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          status() {
+            gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+              -f context=Guard -f "state=$1" -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          }
+          if ! status "$state"; then
+            status failure
+            exit 1
+          fi
