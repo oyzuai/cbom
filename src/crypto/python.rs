@@ -113,6 +113,8 @@ const DAMAGED: &str = "is not Python 3 that can be read";
 const COMPILED: &str = "is compiled Python without its source, which is not read yet";
 const FULL: &str = "is past the limit on how much Python is followed";
 
+pub(super) use libraries::provided_by as distribution;
+
 /// Whether the file is Python, also if its name doesn't say so.
 pub(super) fn is_source(bytes: &[u8], extension: &str) -> bool {
     if matches!(extension, "py" | "pyw") {

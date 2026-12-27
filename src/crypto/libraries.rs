@@ -1,0 +1,620 @@
+//! Package claims and library attribution for CycloneDX.
+
+mod manifests;
+
+use super::{shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, MAX_NAME};
+use crate::{mark, turned, Budget, SPENT};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Kind {
+    Npm,
+    Maven,
+    Python,
+    Go,
+    Cargo,
+    Nuget,
+    Composer,
+    Gem,
+    Pub,
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Origin {
+    Observed,
+    Declared,
+    Package,
+    Manifest,
+    GoBuild,
+    Auditable,
+    Assembly,
+    Banner,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Claim {
+    kind: Kind,
+    package: String,
+    version: String,
+    path: String,
+    origin: Origin,
+}
+
+impl Claim {
+    fn component(&self, observed: bool) -> Value {
+        let (group, name) = match self.kind {
+            Kind::Maven => self.package.split_once('/').unwrap_or(("", &self.package)),
+            _ => ("", self.package.as_str()),
+        };
+        let mut properties = vec![];
+        if !self.version.is_empty() {
+            properties.push(json!({"name": "oyzu-cbom:version-from", "value": self.path}));
+        }
+        if self.origin == Origin::Declared && !observed {
+            properties.push(json!({"name": "oyzu-cbom:usage", "value": "declared-no-use-seen"}));
+        }
+        let mut component = json!({"type": "library", "name": name, "properties": properties});
+        if !group.is_empty() {
+            component["group"] = json!(group);
+        }
+        if !self.version.is_empty() {
+            component["version"] = json!(self.version);
+        }
+        if let Some(purl) = self.purl() {
+            component["purl"] = json!(purl);
+        }
+        component
+    }
+
+    fn purl(&self) -> Option<String> {
+        // Assembly versions and native banners do not identify registry releases.
+        if !matches!(
+            self.origin,
+            Origin::Package | Origin::GoBuild | Origin::Auditable
+        ) {
+            return None;
+        }
+        let version = self.version.as_str();
+        if !concrete(version, self.kind) {
+            return None;
+        }
+        let (kind, package) = match self.kind {
+            Kind::Npm => ("npm", self.package.clone()),
+            Kind::Maven => ("maven", self.package.clone()),
+            Kind::Python => (
+                "pypi",
+                self.package.to_ascii_lowercase().replace(['_', '.'], "-"),
+            ),
+            Kind::Go => ("golang", self.package.clone()),
+            Kind::Cargo => ("cargo", self.package.clone()),
+            Kind::Nuget => ("nuget", self.package.clone()),
+            Kind::Composer => ("composer", self.package.to_ascii_lowercase()),
+            Kind::Gem => ("gem", self.package.clone()),
+            Kind::Pub => ("pub", self.package.clone()),
+            Kind::Native => return None,
+        };
+        let name = package.split('/').map(encode).collect::<Vec<_>>().join("/");
+        Some(format!("pkg:{kind}/{name}@{}", encode(version)))
+    }
+
+    fn called(&self, place: &Occurrence) -> bool {
+        let symbol = place.symbol.as_str();
+        match self.kind {
+            Kind::Npm => npm_symbol(place) == Some(self.package.as_str()),
+            Kind::Maven => maven_namespace(&self.package).is_some_and(|namespace| {
+                below(symbol, namespace, ".")
+                    || place
+                        .location
+                        .rsplit_once("!/")
+                        .is_some_and(|(_, path)| below(&path.replace('/', "."), namespace, "."))
+            }),
+            Kind::Python => super::python::distribution(&self.package)
+                .is_some_and(|module| below(symbol, module, ".")),
+            Kind::Go => {
+                let is_module =
+                    |name: &str| below(name, &self.package, "/") || below(name, &self.package, ".");
+                is_module(symbol) || place.caller.as_deref().is_some_and(is_module)
+            }
+            Kind::Cargo => {
+                let module = self.package.replace('-', "_");
+                let names_crate = |name: &str| {
+                    below(name.trim_start_matches('<'), &module, "::")
+                        || below(name, &self.package, "-") && name.contains("/src/")
+                };
+                names_crate(symbol) || place.caller.as_deref().is_some_and(names_crate)
+            }
+            Kind::Nuget => {
+                self.package
+                    .eq_ignore_ascii_case("BouncyCastle.Cryptography")
+                    && below(symbol, "Org.BouncyCastle", ".")
+            }
+            Kind::Composer if self.package == "phpseclib/phpseclib" => {
+                below(symbol, "phpseclib3", "\\") || below(symbol, "phpseclib", "\\")
+            }
+            Kind::Gem if self.package == "openssl" => below(symbol, "OpenSSL", "::"),
+            Kind::Gem if self.package == "rbnacl" => below(symbol, "RbNaCl", "::"),
+            Kind::Pub => symbol
+                .strip_prefix("package:")
+                .is_some_and(|path| below(path, &self.package, "/")),
+            _ => false,
+        }
+    }
+
+    fn owns(&self, scope: &str, place: &Occurrence) -> bool {
+        if self.origin == Origin::Declared {
+            return false;
+        }
+        match self.kind {
+            Kind::Npm
+                if matches!(
+                    place.evidence,
+                    Evidence::DependencyCall | Evidence::LibraryName | Evidence::Linked
+                ) || scope.ends_with("!/package") =>
+            {
+                // A nested node_modules can hold a different package.
+                place
+                    .location
+                    .strip_prefix(scope)
+                    .is_some_and(|rest| !rest.contains("/node_modules/"))
+            }
+            Kind::Python => super::python::distribution(&self.package).is_some_and(|module| {
+                place
+                    .location
+                    .strip_prefix(scope)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|path| {
+                        let path = path
+                            .strip_prefix("lib/")
+                            .or_else(|| path.strip_prefix("src/"))
+                            .unwrap_or(path);
+                        below(path, module, "/") || below(path, module, ".")
+                    })
+            }),
+            Kind::Nuget | Kind::Native => scope == place.location,
+            Kind::Composer => scope.contains("/vendor/"),
+            Kind::Gem => place.location.contains("!/data.tar"),
+            Kind::Cargo => self.origin == Origin::Package && place.location.ends_with(".rs"),
+            _ => false,
+        }
+    }
+}
+
+fn below(text: &str, start: &str, delimiter: &str) -> bool {
+    text.strip_prefix(start)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(delimiter))
+}
+
+fn concrete(version: &str, kind: Kind) -> bool {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let starts_with_number = version.as_bytes().first().is_some_and(u8::is_ascii_digit);
+    let version_chars = version
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-+_!".contains(&b));
+    let wildcard = version
+        .split('.')
+        .any(|part| part.eq_ignore_ascii_case("x"));
+    starts_with_number
+        && version_chars
+        && !wildcard
+        && (kind != Kind::Npm
+            || version.split(['-', '+']).next().is_some_and(|core| {
+                let parts: Vec<_> = core.split('.').collect();
+                parts.len() == 3
+                    && parts
+                        .iter()
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            }))
+}
+
+fn encode(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => {
+                out.push(char::from(b))
+            }
+            _ => write!(out, "%{b:02X}").expect("writing a string"),
+        }
+    }
+    out
+}
+
+fn maven_namespace(package: &str) -> Option<&'static str> {
+    let (group, name) = package.split_once('/')?;
+    Some(match (group, name) {
+        ("org.bouncycastle", name) if name.starts_with("bcprov-") => "org.bouncycastle",
+        ("org.conscrypt", name) if name.starts_with("conscrypt-") => "org.conscrypt",
+        ("com.google.crypto.tink", "tink" | "tink-android") => "com.google.crypto.tink",
+        ("org.mindrot", "jbcrypt") => "org.mindrot.jbcrypt",
+        ("de.mkammerer", "argon2-jvm" | "argon2-jvm-nolibs") => "de.mkammerer.argon2",
+        ("com.password4j", "password4j") => "com.password4j",
+        ("org.jasypt", "jasypt") => "org.jasypt",
+        ("org.jose4j", "jose4j") | ("org.bitbucket.b_c", "jose4j") => "org.jose4j",
+        ("io.jsonwebtoken", "jjwt" | "jjwt-api") => "io.jsonwebtoken",
+        ("com.nimbusds", "nimbus-jose-jwt") => "com.nimbusds.jose",
+        ("com.auth0", "java-jwt") => "com.auth0.jwt",
+        ("at.favre.lib", "bcrypt") => "at.favre.lib.crypto.bcrypt",
+        _ => return None,
+    })
+}
+
+fn known(kind: Kind, package: &str) -> bool {
+    match kind {
+        Kind::Npm => super::node::is_library(package),
+        Kind::Maven => maven_namespace(package).is_some(),
+        Kind::Python => super::python::distribution(package).is_some(),
+        Kind::Go => matches!(
+            package,
+            "golang.org/x/crypto" | "github.com/cloudflare/circl" | "filippo.io/edwards25519"
+        ),
+        Kind::Cargo => super::rust::is_crypto_crate(&package.replace('-', "_")),
+        Kind::Nuget => [
+            "BouncyCastle.Cryptography",
+            "Portable.BouncyCastle",
+            "BouncyCastle",
+            "Sodium.Core",
+        ]
+        .iter()
+        .any(|known| package.eq_ignore_ascii_case(known)),
+        Kind::Composer | Kind::Gem => super::scripts::is_crypto_package(package),
+        Kind::Pub => super::dart::is_crypto_package(package),
+        Kind::Native => package == "OpenSSL",
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Inventory {
+    by_scope: BTreeMap<String, BTreeSet<Claim>>,
+    npm_uses: BTreeMap<String, BTreeSet<String>>,
+}
+
+pub(super) fn npm_use(into: &mut Cryptography, file: &File, package: &str) {
+    if !known(Kind::Npm, package) {
+        return;
+    }
+    if file
+        .budget
+        .spend(file.path.len() + package.len() + 1)
+        .is_none()
+        || !into.keep(file.path.len() + package.len() + 128)
+    {
+        into.missed(file.path, SPENT);
+        return;
+    }
+    into.libraries
+        .npm_uses
+        .entry(shown(file.path))
+        .or_default()
+        .insert(shown(package));
+}
+
+pub(super) fn add(
+    into: &mut Cryptography,
+    file: &File,
+    kind: Kind,
+    package: &str,
+    version: &str,
+    scope: &str,
+    origin: Origin,
+) {
+    if package.is_empty()
+        || !package
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/.@_-".contains(&b))
+        || package
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || !known(kind, package)
+    {
+        return;
+    }
+    if package.len() > MAX_NAME
+        || scope.len() > MAX_NAME
+        || version.len() > MAX_NAME
+        || file
+            .budget
+            .spend(scope.len() + package.len() + version.len() + 1)
+            .is_none()
+        || !into.keep(scope.len() + package.len() + version.len() + file.path.len() + 256)
+    {
+        into.missed(file.path, "has more library metadata than could be kept");
+        return;
+    }
+    let suffix = match origin {
+        Origin::GoBuild => " (Go build information)",
+        Origin::Auditable => " (.dep-v0)",
+        Origin::Assembly => " (assembly metadata)",
+        Origin::Banner => " (version text)",
+        _ => "",
+    };
+    let version = if version.contains("://") { "" } else { version };
+    let claim = Claim {
+        kind,
+        package: shown(package),
+        version: shown(version),
+        path: shown(&format!("{}{suffix}", file.path)),
+        origin,
+    };
+    into.libraries
+        .by_scope
+        .entry(shown(scope))
+        .or_default()
+        .insert(claim);
+}
+
+impl Inventory {
+    pub(super) fn report(
+        &self,
+        findings: &BTreeMap<Algorithm, Finding>,
+    ) -> (Vec<Value>, Option<String>) {
+        let mut used = BTreeMap::<&Claim, BTreeSet<String>>::new();
+        let mut inferred = BTreeMap::<Claim, BTreeSet<String>>::new();
+        let mut called = BTreeSet::new();
+        let work = Budget::of(32 << 20);
+        let mut unread = None;
+        'uses: for (path, packages) in &self.npm_uses {
+            for package in packages {
+                let mut scope = parent(path);
+                while !scope.is_empty() {
+                    if work.spend(scope.len() + package.len() + 1).is_none() {
+                        unread = Some(path.clone());
+                        break 'uses;
+                    }
+                    if let Some(claims) = self.by_scope.get(scope) {
+                        for claim in claims {
+                            if work.spend(claim.package.len() + 1).is_none() {
+                                unread = Some(path.clone());
+                                break 'uses;
+                            }
+                            if claim.origin == Origin::Declared
+                                && claim.kind == Kind::Npm
+                                && claim.package == *package
+                            {
+                                called.insert(claim);
+                            }
+                        }
+                    }
+                    scope = parent(scope);
+                }
+            }
+        }
+        if unread.is_none() {
+            'findings: for (algorithm, finding) in findings {
+                let kind = if algorithm.primitive.is_some() {
+                    "algorithm"
+                } else {
+                    "protocol"
+                };
+                let reference = crate::cyclonedx::reference_of(
+                    &json!({"kind": kind, "name": algorithm.full_name()}),
+                );
+                for place in finding.places.all.keys().filter(|place| {
+                    !matches!(place.evidence, Evidence::Config | Evidence::Certificate)
+                }) {
+                    let Some(claims) = self.at(place, &work) else {
+                        unread = Some(shown(&place.location));
+                        break 'findings;
+                    };
+                    match claims {
+                        Some(claim) => {
+                            used.entry(claim).or_default().insert(reference.clone());
+                        }
+                        None => {
+                            if let Some(claim) = observed(place) {
+                                inferred.entry(claim).or_default().insert(reference.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for claim in self
+            .by_scope
+            .values()
+            .flatten()
+            .filter(|claim| claim.origin == Origin::Declared && !called.contains(*claim))
+        {
+            used.entry(claim).or_default();
+        }
+        let report = used
+            .into_iter()
+            .map(|(claim, assets)| (claim.clone(), assets))
+            .chain(inferred)
+            .map(|(claim, assets)| {
+                json!({
+                    "component": claim.component(!assets.is_empty()),
+                    "provides": assets,
+                })
+            })
+            .collect();
+        (report, unread)
+    }
+
+    fn at<'a>(&'a self, place: &Occurrence, work: &Budget) -> Option<Option<&'a Claim>> {
+        let npm = npm_symbol(place);
+        let mut scope = place.location.as_str();
+        loop {
+            work.spend(scope.len() + 1)?;
+            if let Some(npm) = npm {
+                let installed = format!("{scope}/node_modules/{npm}");
+                if let Some(claims) = self.by_scope.get(&installed) {
+                    let mut packages = claims.iter().filter(|claim| {
+                        claim.kind == Kind::Npm
+                            && claim.package == npm
+                            && claim.origin == Origin::Package
+                    });
+                    if let Some(first) = packages.next().filter(|_| packages.next().is_none()) {
+                        return Some(Some(first));
+                    }
+                }
+            }
+            let mut calls = Vec::new();
+            let mut owners = Vec::new();
+            for claim in self.by_scope.get(scope).into_iter().flatten() {
+                work.spend(place.symbol.len() + place.location.len() + 1)?;
+                if claim.called(place) {
+                    calls.push(claim);
+                }
+                if claim.owns(scope, place) {
+                    owners.push(claim);
+                }
+            }
+            // Within one scope, a concrete package takes precedence over a declaration.
+            if calls.iter().any(|claim| claim.origin != Origin::Declared) {
+                calls.retain(|claim| claim.origin != Origin::Declared);
+            }
+            if calls.iter().any(|claim| claim.origin == Origin::Package) {
+                calls.retain(|claim| claim.origin != Origin::Manifest);
+            }
+            if !owners.is_empty() || !calls.is_empty() {
+                let matches = if calls.is_empty() { owners } else { calls };
+                // An occurrence that names only a namespace cannot choose between
+                // packages or versions that use it in the same scope.
+                return Some((matches.len() == 1).then(|| matches[0]));
+            }
+            match scope.rsplit_once('/') {
+                Some((parent, _)) => scope = parent,
+                None => return Some(None),
+            }
+        }
+    }
+}
+
+fn npm_symbol(place: &Occurrence) -> Option<&str> {
+    let path = place.location.trim_end_matches(".gz");
+    let extension = path.rsplit_once('.')?.1;
+    if !matches!(
+        extension,
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts" | "html" | "vue" | "svelte"
+    ) {
+        return None;
+    }
+    let symbol = place.symbol.trim_matches('"');
+    let (package, _) = symbol.split_once('.').unwrap_or((symbol, ""));
+    known(Kind::Npm, package).then_some(package)
+}
+
+fn observed(place: &Occurrence) -> Option<Claim> {
+    let symbol = place.symbol.as_str();
+    let name = |kind, package: &str| known(kind, package).then_some(kind);
+    let (kind, package) = if let Some(package) = npm_symbol(place) {
+        (Kind::Npm, package)
+    } else if let Some((package, _)) = symbol
+        .strip_prefix("package:")
+        .and_then(|path| path.split_once('/'))
+    {
+        (name(Kind::Pub, package)?, package)
+    } else if let Some((package, _)) = symbol
+        .trim_start_matches('<')
+        .split_once("::")
+        .filter(|(package, _)| known(Kind::Cargo, package))
+    {
+        (Kind::Cargo, package)
+    } else {
+        let package = [
+            "golang.org/x/crypto",
+            "github.com/cloudflare/circl",
+            "filippo.io/edwards25519",
+        ]
+        .into_iter()
+        .find(|package| below(symbol, package, "/"))?;
+        (Kind::Go, package)
+    };
+    Some(Claim {
+        kind,
+        package: shown(package),
+        version: String::new(),
+        path: String::new(),
+        origin: Origin::Observed,
+    })
+}
+
+pub(super) fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+pub(super) use manifests::read;
+
+pub(super) fn go_build(into: &mut Cryptography, file: &File, modules: &str) {
+    if file.budget.spend(modules.len()).is_none() {
+        into.missed(file.path, SPENT);
+        return;
+    }
+    let mut lines = modules.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(line) = line.strip_prefix("dep\t") else {
+            continue;
+        };
+        let mut fields = line.split('\t');
+        let Some(package) = fields.next() else {
+            continue;
+        };
+        let version = fields.next().unwrap_or_default();
+        let version = if lines.peek().is_some_and(|line| line.starts_with("=>\t")) {
+            ""
+        } else {
+            version
+        };
+        add(
+            into,
+            file,
+            Kind::Go,
+            package,
+            version,
+            file.path,
+            Origin::GoBuild,
+        );
+    }
+}
+
+pub(super) fn native(into: &mut Cryptography, file: &File) {
+    let name = file.name();
+    if !matches!(name, "openssl" | "openssl.exe")
+        && !["libcrypto.", "libcrypto-", "libssl.", "libssl-"]
+            .iter()
+            .any(|start| name.starts_with(start))
+    {
+        return;
+    }
+    static OPENSSL: [u8; 8] = turned(b"OpenSSL ");
+    let search =
+        aho_corasick::AhoCorasick::new([mark(&OPENSSL)]).expect("one fixed version prefix");
+    let mut versions = BTreeSet::new();
+    for found in search.find_iter(file.bytes) {
+        let bytes = &file.bytes[found.end()..];
+        if file.budget.spend(48).is_none() {
+            into.missed(file.path, SPENT);
+            return;
+        }
+        let bytes = &bytes[..bytes.len().min(48)];
+        let end = bytes
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || *b == 0);
+        let version = end.and_then(|end| std::str::from_utf8(&bytes[..end]).ok());
+        if let Some(version) = version.filter(|version| {
+            concrete(version, Kind::Native) && version.bytes().filter(|b| *b == b'.').count() >= 2
+        }) {
+            versions.insert(version);
+        }
+        if versions.len() > 1 {
+            break;
+        }
+    }
+    let version = if versions.len() == 1 {
+        versions.first().copied().unwrap_or_default()
+    } else {
+        ""
+    };
+    add(
+        into,
+        file,
+        Kind::Native,
+        "OpenSSL",
+        version,
+        file.path,
+        Origin::Banner,
+    );
+}

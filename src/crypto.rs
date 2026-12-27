@@ -22,6 +22,7 @@ mod dotnet;
 mod go;
 mod java;
 mod knowledge;
+mod libraries;
 mod licence;
 mod marks;
 mod material;
@@ -278,6 +279,8 @@ fn script_name(path: &str) -> String {
 #[derive(Default)]
 pub struct Cryptography {
     findings: BTreeMap<Algorithm, Finding>,
+    libraries: libraries::Inventory,
+    library_report: Vec<Value>,
     /// By fingerprint.
     certificates: BTreeMap<String, (material::Certificate, Places)>,
     /// By name, what it is, and whether a password protects it.
@@ -629,6 +632,9 @@ impl Detector for Cryptography {
             if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
                 return Ok(());
             }
+        }
+        libraries::read(self, file);
+        if self.is_source {
             match file.name() {
                 "go.mod" => {
                     go::module(self, file);
@@ -779,6 +785,11 @@ impl Detector for Cryptography {
                 self.missed(&launcher, LAUNCHES);
             }
         }
+        let (libraries, unread) = self.libraries.report(&self.findings);
+        self.library_report = libraries;
+        if let Some(path) = unread {
+            self.missed(&path, "has more library attributions than could be read");
+        }
         let parts = lines(&self.unread);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
@@ -817,6 +828,14 @@ impl Detector for Cryptography {
             reason,
             parts,
             findings,
+        }
+    }
+
+    fn details(&mut self) -> Value {
+        if self.library_report.is_empty() {
+            Value::Null
+        } else {
+            json!({"libraries": std::mem::take(&mut self.library_report)})
         }
     }
 }

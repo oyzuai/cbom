@@ -90,6 +90,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Err(PACKED.into());
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
+    super::libraries::native(into, file);
     let code = Contents::of(&object);
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());

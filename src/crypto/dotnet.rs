@@ -211,6 +211,7 @@ struct Broken {
 
 struct Assembly<'a> {
     broken: Broken,
+    identity: Option<(&'a str, [usize; 4])>,
     /// The native libraries for cryptography that it calls.
     native: Vec<&'a str>,
     /// What it uses from others, by the number its code has for each.
@@ -651,8 +652,22 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let table = if method & 1 == 0 { METHOD } else { MEMBER };
         chosen.push(table | u32::try_from(method >> 1).ok()?);
     }
+    let identity = (rows[0x20] == 1)
+        .then(|| {
+            let row = start(0x20);
+            let version = [
+                u16_at(tables, row + 4)?,
+                u16_at(tables, row + 6)?,
+                u16_at(tables, row + 8)?,
+                u16_at(tables, row + 10)?,
+            ];
+            Some((text(row + 16 + blob)?, version))
+        })
+        .flatten();
+    broken.code |= rows[0x20] > 0 && identity.is_none();
     Some(Assembly {
         broken,
+        identity,
         shapes,
         chosen,
         native,
@@ -769,6 +784,19 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
     let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
+    if let Some((name, [major, minor, build, revision])) = assembly.identity {
+        use super::libraries::{add, Kind, Origin};
+        let version = format!("{major}.{minor}.{build}.{revision}");
+        add(
+            into,
+            file,
+            Kind::Nuget,
+            name,
+            &version,
+            file.path,
+            Origin::Assembly,
+        );
+    }
     if assembly.broken.code {
         into.missed(file.path, "has methods whose code could not be read");
     }

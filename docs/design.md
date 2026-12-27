@@ -459,6 +459,31 @@ a project has its own code for are found by their constants, as in programs.
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
 
+**Library attribution** (`src/crypto/libraries.rs`) matches the detector's
+existing findings to metadata in the scope of the finding. A nested
+`node_modules` gets its own scope, as do the classes in a JAR and the Go or
+Rust modules listed in one program. A namespace shared by multiple candidate
+versions leaves the precise version unresolved. The occurrence evidence
+continues to come from the language reader.
+
+- npm and Composer use the name and version in package JSON. Maven uses
+  matching Maven coordinates in `META-INF/maven/**/pom.properties`. A known
+  Bouncy Castle bundle manifest can supply its bundle version. Python reads
+  distribution headers in `.dist-info/METADATA`. Ruby reads the version
+  object in the gem's metadata, and a Rust registry archive can name
+  itself in `Cargo.toml`.
+- Go's build information and Rust's cargo-auditable list describe one binary.
+  A Go replacement and a Cargo non-registry source leave the package URL
+  open. The .NET assembly table and OpenSSL version texts are claims about
+  an individual program or library.
+- Declarations are read from literal dependency sections in `package.json`,
+  `requirements.txt`, `pyproject.toml`, `pom.xml`, Gradle build files,
+  `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
+  `Gemfile`, and `pubspec.yaml`. They can carry requirements, exact
+  versions, or references to versions set elsewhere. Version catalogs,
+  inherited versions, build expressions, and package-manager resolution
+  are outside this reading. A declaration alone supplies no algorithm.
+
 ## Bills inside bills
 
 ![An image has a layer, the layer has a jar, and the jar has a class that asks for MD5. Each one has its own digest, and the same digest is in the bill that was made when the jar was built](containers.svg)

@@ -80,6 +80,16 @@
       "application/vnd.oci.image.manifest.v1+json", "\"annotations\":", "ustar\u0000"]
   },
   {
+    "name": "library-metadata",
+    "runs": 2000,
+    "reads": ["crypto/libraries"],
+    "names": ["package.json", "composer.json", "pom.xml", "packages.config"],
+    "source": ["requirements.txt", "pyproject.toml", "Cargo.toml", "go.mod",
+      "build.gradle.kts", "app.csproj", "Gemfile", "pubspec.yaml"],
+    "words": ["\"dependencies\"", "\"version\"", "[dependencies]", "require (",
+      "<PackageReference Include=\"", "<dependency>", "gem '", "dependencies:"]
+  },
+  {
     "name": "native",
     "runs": 5000,
     "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist"],
