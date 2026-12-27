@@ -1186,6 +1186,20 @@ impl<'a> Program<'a> {
         Some(())
     }
 
+    pub(super) fn imported(&self) -> impl Iterator<Item = String> + '_ {
+        (0..self.count()).filter_map(|at| {
+            if self.kind(at) != Some(Kind::Text) || self.budget.spend(1).is_none() {
+                return None;
+            }
+            let previous = self.before(at);
+            let named = matches!(previous, b"import" | b"from")
+                || previous == b"("
+                    && at >= 2
+                    && matches!(self.text(at - 2), b"require" | b"import");
+            named.then(|| self.decoded(self.quoted(at))).flatten()
+        })
+    }
+
     fn member_name(&self, index: u32) -> &'a [u8] {
         match self.kind(index) {
             Some(Kind::Text) => self.quoted(index),

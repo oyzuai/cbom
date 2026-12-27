@@ -218,6 +218,8 @@ const DAMAGED: &str = "is not Python 3 that can be read";
 const COMPILED: &str = "is compiled Python without its source, which is not read yet";
 const FULL: &str = "is past the limit on how much Python is followed";
 
+pub(super) use libraries::provided_by as distribution;
+
 /// Whether the file is Python, also if its name doesn't say so.
 pub(super) fn is_source(bytes: &[u8], extension: &str) -> bool {
     if matches!(extension, "py" | "pyw") {
@@ -630,6 +632,22 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
     if !into.keep(size) {
         into.python.is_full = true;
         return Err(FULL.into());
+    }
+    if super::libraries::own_source(file.path) {
+        let imports: std::collections::BTreeSet<_> = module
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                module::Node::Import(0, symbol) => {
+                    let name = into.python.names.text(*symbol).split('.').next()?;
+                    Some(super::name(name))
+                }
+                _ => None,
+            })
+            .collect();
+        for name in imports {
+            super::libraries::import(into, file, super::libraries::Kind::Python, &name);
+        }
     }
     into.python.modules.push(module);
     Ok(())

@@ -24,6 +24,7 @@ mod dotnet;
 mod go;
 mod java;
 mod knowledge;
+mod libraries;
 mod licence;
 mod marks;
 mod material;
@@ -293,6 +294,9 @@ fn script_name(path: &str) -> String {
 pub struct Cryptography {
     #[serde(with = "crate::wire::pairs")]
     findings: BTreeMap<Algorithm, Finding>,
+    libraries: libraries::Inventory,
+    #[serde(skip)]
+    library_report: Vec<Value>,
     /// By fingerprint.
     certificates: BTreeMap<String, (material::Certificate, Places)>,
     /// By name, what it is, and whether a password protects it.
@@ -611,6 +615,7 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+        self.libraries.partial_source(path);
         add(&mut self.unread, path, reason.as_ref());
     }
 
@@ -719,6 +724,9 @@ impl Detector for Cryptography {
             if folders.any(|part| matches!(part, ".git" | ".hg" | ".svn")) {
                 return Ok(());
             }
+        }
+        libraries::read(self, file);
+        if self.is_source {
             match file.name() {
                 "go.mod" => {
                     go::module(self, file);
@@ -855,6 +863,7 @@ impl Detector for Cryptography {
             }
             Kind::Inert => return Ok(()),
         }
+        self.libraries.read_source(file.path);
         self.read += 1;
         Ok(())
     }
@@ -880,6 +889,11 @@ impl Detector for Cryptography {
                 self.missed(&launcher, LAUNCHES);
             }
         }
+        let (libraries, unread) = self.libraries.report(&self.findings);
+        self.library_report = libraries;
+        if let Some(path) = unread {
+            self.missed(&path, "has more library attributions than could be read");
+        }
         let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {
             (0, true) if self.is_empty() => (
@@ -887,7 +901,7 @@ impl Detector for Cryptography {
                 Some("It holds no code, no certificates or keys, and no settings that name cryptography.".to_owned()),
             ),
             (_, true) => (State::Covered, None),
-            (0, false) if self.is_empty() => (State::NotCovered, None),
+            (0, false) if self.is_empty() && self.library_report.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
         let reason = reason.or_else(|| {
@@ -934,6 +948,14 @@ impl Detector for Cryptography {
             reason,
             parts,
             findings,
+        }
+    }
+
+    fn details(&mut self) -> Value {
+        if self.library_report.is_empty() {
+            Value::Null
+        } else {
+            json!({"libraries": std::mem::take(&mut self.library_report)})
         }
     }
 }

@@ -556,6 +556,10 @@ impl Walk<'_, '_> {
             if !outcome.parts.is_empty() {
                 record["parts"] = json!(outcome.parts);
             }
+            let details = detector.details();
+            if !details.is_null() {
+                record["details"] = details;
+            }
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
         });

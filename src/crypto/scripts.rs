@@ -2019,6 +2019,8 @@ pub(super) fn is_about(path: &str, name: &str) -> bool {
     }
 }
 
+pub(super) use table::is_package as is_crypto_package;
+
 /// The files in which packages say what they are and need. They name packages for
 /// cryptography, which uses none. `true` for one of these.
 pub(super) fn package(into: &mut Cryptography, file: &File, name: &str) -> bool {

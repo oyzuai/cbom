@@ -572,7 +572,7 @@ pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
     }
 }
 
-fn is_library(name: &str) -> bool {
+pub(super) fn is_library(name: &str) -> bool {
     LIBRARIES.iter().any(|library| starts(name, library))
 }
 
@@ -726,9 +726,15 @@ fn code(
         choices,
         origins,
         modules,
+        used,
         runs_module,
         ..
     } = reader;
+    if super::libraries::own_source(file.path) {
+        for package in used.into_iter().chain(program.imported()) {
+            super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
+        }
+    }
     let is_end = |at: &usize| match bytes[*at] {
         b'\n' => true,
         b'\r' => bytes.get(at + 1) != Some(&b'\n'),
