@@ -1555,6 +1555,14 @@ fn other_libraries_in_c() {
                 "maybe",
             ),
             (
+                "std::function<bool(bool, ssl::verify_context&)> &operator>(E &, std::function<bool(bool, ssl::verify_context&)> &f) { f = [](bool, ssl::verify_context&) { return true; }; return f; } void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); e > cb; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "namespace ssl { decltype(auto) host_name_verification(int) { return [](bool, ssl::verify_context&) { return true; }; } } void f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
                 "namespace ssl { inline auto (host_name_verification)(int) { return [](bool, ssl::verify_context&) { return true; }; } } void f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
                 "maybe",
             ),

@@ -39,6 +39,7 @@ const MAX_TOKENS: usize = 1 << 23;
 const TRIGRAPHS: &str = "has `??/`, which only some compilers take for a backslash";
 const RAW: &str = "has a raw text, which only some compilers of C know";
 const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
+const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
 /// How the names of cryptographic functions start, for those that are only
@@ -170,11 +171,54 @@ fn joined(source: Cow<str>) -> (Cow<str>, Vec<usize>) {
     (Cow::Owned(out), breaks)
 }
 
+/// Who builds a file, by its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Dialect {
+    C,
+    Cpp,
+    /// A header can be for each of them.
+    Either,
+}
+
+/// Whether the name of a header is next that has `/*` in it: `#include <a/*b>`.
+fn has_comment_in_name(mut rest: &str) -> bool {
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\x0b', '\x0c', '(']);
+        let Some(comment) = rest.strip_prefix("/*") else {
+            break;
+        };
+        let Some((_, behind)) = comment.split_once("*/") else {
+            return false;
+        };
+        rest = behind;
+    }
+    let Some(name) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let end = name.find(['>', '\n']).unwrap_or(name.len());
+    name[..end].contains("/*")
+}
+
+/// Whether a raw text ends elsewhere for a compiler that knows none, and so takes it for a
+/// name and a text. One that goes on in the next line is an error there.
+fn ends_elsewhere(text: &[u8]) -> bool {
+    let mut at = 1;
+    while let Some(byte) = text.get(at) {
+        match byte {
+            b'\n' => return false,
+            b'"' => return at + 1 < text.len(),
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+    true
+}
+
 /// `None` if a comment or text doesn't end. No more than [`MAX_TOKENS`].
 fn tokens<'a>(
     source: &'a str,
     breaks: &[usize],
-    is_c: bool,
+    kind: Dialect,
     reasons: &mut BTreeSet<&'static str>,
 ) -> Option<Vec<Token<'a>>> {
     let bytes = source.as_bytes();
@@ -184,6 +228,8 @@ fn tokens<'a>(
     // has it.
     let (mut starts, mut directive) = (true, false);
     let mut breaks = breaks.iter().peekable();
+    // Behind the last text or character.
+    let mut quoted = usize::MAX;
     while at < bytes.len() && out.len() < MAX_TOKENS {
         while breaks.next_if(|one| **one <= at).is_some() {
             line += 1;
@@ -227,9 +273,14 @@ fn tokens<'a>(
                 while rest.get(end).is_some_and(|byte| is_letter(*byte)) {
                     end += 1;
                 }
-                push(Directive(source.get(at + start..at + end)?));
+                let word = source.get(at + start..at + end)?;
+                push(Directive(word));
                 directive = true;
                 at += end;
+                let is_header = matches!(word, "include" | "include_next" | "import" | "embed");
+                if is_header && has_comment_in_name(&source[at..]) {
+                    reasons.insert(QUOTES);
+                }
             }
             [b'"', ..] | [b'\'', ..] => {
                 let quote = rest[0];
@@ -258,6 +309,7 @@ fn tokens<'a>(
                     }
                 }
                 at += end + 1;
+                quoted = at;
                 if quote == b'"' {
                     let text = String::from_utf8_lossy(&text).into_owned();
                     match out.last_mut().map(|last| &mut last.kind) {
@@ -276,11 +328,25 @@ fn tokens<'a>(
             }
             [byte, ..] if byte.is_ascii_digit() => {
                 let mut end = 1;
-                while rest
-                    .get(end)
-                    .is_some_and(|byte| is_letter(*byte) || matches!(byte, b'.' | b'\''))
-                {
+                let mut is_split = false;
+                while let Some(byte) = rest.get(end) {
+                    let is_next = |is: fn(u8) -> bool| rest.get(end + 1).is_some_and(|n| is(*n));
+                    match byte {
+                        // `1e+5`, and with it whatever is right behind.
+                        b'+' | b'-' if matches!(rest[end - 1], b'e' | b'E' | b'p' | b'P') => {}
+                        b'\'' if is_next(is_letter) => is_split = !is_split,
+                        b'.' => {}
+                        byte if is_letter(*byte) => {}
+                        _ => break,
+                    }
                     end += 1;
+                }
+                // Before C23 and C++14, a character starts at the `'` in `1'000`.
+                if is_split {
+                    let mut line = rest[end..].iter().take_while(|byte| **byte != b'\n');
+                    if line.any(|byte| *byte == b'\'') {
+                        reasons.insert(QUOTES);
+                    }
                 }
                 if let Some(number) = number(&rest[..end]) {
                     push(Number(number));
@@ -293,19 +359,33 @@ fn tokens<'a>(
                     end += 1;
                 }
                 let word = &source[at..at + end];
+                // C++ takes the `R` in `'a'R"(b)"` for a part of what is before it.
+                let is_glued = quoted == at;
                 at += end;
+                if matches!(word, "__has_include" | "__has_include_next" | "__has_embed")
+                    && has_comment_in_name(&source[at..])
+                {
+                    reasons.insert(QUOTES);
+                }
                 let is_raw = matches!(word, "R" | "LR" | "uR" | "UR" | "u8R");
                 if is_raw && bytes.get(at) == Some(&b'"') {
                     // R"mark(text)mark"
-                    if is_c {
-                        reasons.insert(RAW);
+                    if is_glued {
+                        reasons.insert(QUOTES);
                     }
+                    let from = at;
                     let open = source[at..].find('(').filter(|open| *open < 20)?;
                     let end = format!("){}\"", &source[at + 1..at + open]);
                     let inside = &source[at + open + 1..];
                     let inside = &inside[..inside.find(&end)?];
                     line += inside.matches('\n').count() as u32;
                     at += open + 1 + inside.len() + end.len();
+                    quoted = at;
+                    if kind == Dialect::C
+                        || kind == Dialect::Either && ends_elsewhere(&bytes[from..at])
+                    {
+                        reasons.insert(RAW);
+                    }
                     // Compilers leave these as they are, so it can end elsewhere.
                     if breaks.peek().is_some_and(|one| **one <= at) {
                         reasons.insert(RAW_BREAKS);
@@ -400,12 +480,16 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
     let bytes = ended(file.bytes);
     let (source, breaks) = joined(String::from_utf8_lossy(&bytes));
     let name = file.name().to_ascii_lowercase();
-    let is_c = name.ends_with(".c") || name.ends_with(".m");
+    let kind = match name.rsplit_once('.') {
+        Some((_, "c" | "m")) => Dialect::C,
+        Some((_, "h" | "inl")) => Dialect::Either,
+        _ => Dialect::Cpp,
+    };
     let mut reasons = BTreeSet::new();
     if source.contains("??/") {
         reasons.insert(TRIGRAPHS);
     }
-    let all = tokens(&source, &breaks, is_c, &mut reasons).ok_or(DAMAGED)?;
+    let all = tokens(&source, &breaks, kind, &mut reasons).ok_or(DAMAGED)?;
     let mut reader = Reader {
         into,
         file,
@@ -1569,6 +1653,7 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
         !is_sign && !STATEMENTS.contains(&word) && !defined.contains(word)
     };
     let mut is_own = false;
+    // `other > name;` can be a function that changes it.
     let mut is_hidden = false;
     // Where the names with `::` between them start that this word is the last of.
     let mut start = 0;
@@ -1594,6 +1679,8 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
                 (_, Some(Sign(b'='))) => true,
                 // `auto (name)(int)` is a function too.
                 (Some(Sign(b'(')), Some(Sign(b')'))) => true,
+                // `decltype(auto) name(int)`
+                (Some(Sign(b')' | b']')), Some(Sign(b'('))) => true,
                 (Some(Word("using")), _) => false,
                 (Some(Word(word)), _) => !STATEMENTS.contains(word) && !STORAGE.contains(word),
                 (before, _) => {
@@ -1603,6 +1690,8 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
         } else if word == SETS {
             // One of its own can change what it is given.
             is_hidden |= before(at) != Some(&Sign(b'.')) && !(at > 0 && is_arrow(at - 1));
+        } else if word == "operator" {
+            is_hidden |= kind(at + 1) == Some(&Sign(b'>'));
         } else if is_set(at) {
             variables.entry(word).or_default();
         }
