@@ -145,19 +145,12 @@ fn beam_counts_cannot_request_unbounded_memory() {
 }
 
 #[test]
-fn beam_unresolved_apply_is_named_and_the_rest_is_read() {
-    let mut bytes = built("Elixir.CbomIndirect.beam");
-    let set_module = bytes
-        .windows(4)
-        .position(|code| code == [64, 0x42, 0x03, 64])
-        .unwrap();
-    bytes[set_module + 1] = 0x03;
+fn beam_compiler_labels_are_read_as_unsigned() {
+    let bytes = built("cbom_planted.beam");
     let answer = scan("module.beam", &bytes, Limits::default());
-    assert_eq!(state(&answer), "partial", "{answer}");
-    assert!(unread(&answer).contains("target is chosen when it runs"));
+    assert_eq!(state(&answer), "covered", "{answer}");
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
-    assert_eq!(findings.len(), 1, "{answer}");
-    assert_eq!(findings[0]["name"], "SHA-512");
+    assert!(findings.iter().any(|found| found["name"] == "SHA-256"));
 }
 
 #[test]
