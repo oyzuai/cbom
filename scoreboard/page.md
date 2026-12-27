@@ -2,7 +2,8 @@
 
 How much of the cryptography in real projects do the open source tools find? Here three
 of them look at the same twelve Java and Python projects, and what they list is held
-against what is really there. `scoreboard/scoreboard.py` writes this page.
+against what is really there. `scoreboard/scoreboard.py` writes this page. For more tools and
+more languages, see [how oyzu-cbom compares](docs/comparison.md).
 
 ## Projects that our tool had never seen
 
@@ -49,8 +50,7 @@ read besides them, and what it can't, is in [COVERAGE.md](COVERAGE.md).
   does. Ciphers that the project wrote itself count too, however weak they are.
 - Random numbers, checksums, Kerberos and the mask function inside of RSA are left out for
   everyone.
-- Whether the place that a tool names is right isn't counted. `cdxgen` names none for
-  these.
+- Whether the place that a tool names is right isn't counted.
 
 ## What each one misses
 
