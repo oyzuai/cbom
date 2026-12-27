@@ -561,7 +561,7 @@
         "kind": "digest"
       },
       {
-        "name": "BLAKE2b",
+        "name": "BLAKE2b-512",
         "kind": "digest"
       },
       {
