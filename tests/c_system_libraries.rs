@@ -3,6 +3,111 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
+use std::io::{Cursor, Read, Write};
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+#[test]
+fn project_declarations_and_definitions_explain_calls_in_either_order() {
+    let cases = [
+        (
+            "#include \"local.h\"\nvoid f(void) { find_hash(\"x\"); }",
+            "local.h",
+            "int find_hash(const char *name);",
+        ),
+        (
+            "void f(void) { find_hash(\"x\"); }",
+            "local.c",
+            "int find_hash(const char *name) { return name[0]; }",
+        ),
+        (
+            "void f(void) { ssh_new(); gss_wrap(1); }",
+            "local.h",
+            "void ssh_new(void); void gss_wrap(int);",
+        ),
+    ];
+    for (source, name, other) in cases {
+        let files = [("work.c", source), (name, other)];
+        for entries in [
+            files.into_iter().collect::<Vec<_>>(),
+            files.into_iter().rev().collect(),
+        ] {
+            let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+            for (path, source) in entries {
+                archive
+                    .start_file(path, SimpleFileOptions::default())
+                    .unwrap();
+                archive.write_all(source.as_bytes()).unwrap();
+            }
+            let bytes = archive.finish().unwrap().into_inner();
+            let mut detector = Cryptography::of_source([]);
+            let answer = walk::bytes(
+                &bytes,
+                "project.zip",
+                &mut [&mut detector],
+                Limits::default(),
+            );
+            assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+            assert_eq!(
+                answer["findings"]["cryptography"],
+                serde_json::json!([]),
+                "{answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unqualified_source_names_need_a_library_declaration() {
+    let clean = scan("work.c", "#include <mygame/rng.h>\nvoid f(void) { rng_seed(1); register_tempfile(1); ssh_key_local(); gss_game(1); }");
+    assert_eq!(clean["detectors"][0]["state"], "covered", "{clean}");
+    for name in [
+        "find_hash",
+        "register_hash",
+        "des_free",
+        "ssh_new",
+        "gss_init_sec_context",
+    ] {
+        let answer = scan("work.c", &format!("void f(void) {{ {name}(1); }}"));
+        assert_eq!(
+            answer["detectors"][0]["state"], "partial",
+            "{name}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn unassigned_imports_are_filtered_and_summarized() {
+    let fixture = include_bytes!("corpus/built/system-tomcrypt.so.zst");
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&fixture[..]).unwrap();
+    let mut bytes = Vec::new();
+    decoder.read_to_end(&mut bytes).unwrap();
+    for (from, to) in [
+        (&b"register_hash\0"[..], &b"sha256_weird\0\0"[..]),
+        (&b"hash_memory\0"[..], &b"inflate\0\0\0\0\0"[..]),
+    ] {
+        let mut changed = false;
+        for at in 0..=bytes.len() - from.len() {
+            if &bytes[at..at + from.len()] == from {
+                bytes[at..at + to.len()].copy_from_slice(to);
+                changed = true;
+            }
+        }
+        assert!(changed);
+    }
+    let mut detector = Cryptography::new([]);
+    let answer = walk::bytes(
+        &bytes,
+        "library.so",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let parts = answer["detectors"][0]["parts"].to_string();
+    assert!(
+        parts.contains("1 import without a named library") && parts.contains("sha256_weird"),
+        "{answer}"
+    );
+    assert!(!parts.contains("inflate"), "{answer}");
+}
 
 fn has(answer: &Value, name: &str) -> bool {
     answer["findings"]["cryptography"]
