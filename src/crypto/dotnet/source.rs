@@ -8,7 +8,7 @@ use super::{
     addresses::{self, Gives, How, Place as Taker, Program, Value as From},
     api::{self, Constant, Overload, API},
     basic, checks, cipher,
-    commands::{Kind, Text},
+    commands::{Kind, Text, INTERACTION},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
     derives, implements, numbers, pages,
     tokens::*,
@@ -44,7 +44,6 @@ const WORK_PER_BYTE: u64 = 8;
 /// What starts a program, and what says how.
 const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
-const INTERACTION: &str = "Microsoft.VisualBasic.Interaction";
 
 /// The namespaces of libraries that use cryptography for who calls them, or are
 /// for nothing else. Source that only names them doesn't say what they do.
@@ -3216,6 +3215,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return value;
             }
         }
+        if self.all.files[self.file].basic
+            && self.is(b'.')
+            && self.all.words.text(name) == "Interaction"
+        {
+            if let Some(owner) = self.all.words.find(INTERACTION) {
+                return Value::kind(Type::of(Is::Outside(owner)));
+            }
+        }
         Value {
             // A type that isn't known, or a name of the namespace it is in.
             of: Type::of(Is::Outside(self.all.alias(self.file, name))),
@@ -3257,6 +3264,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 || gets(&format!("get_{name}"))
                 || gets(&format!("set_{name}"))
         })
+    }
+
+    fn has_method(known: usize, name: &str) -> bool {
+        API.line(known)
+            .any(|at| API.types[at].members.contains_key(name))
     }
 
     fn at_node(&self, node: Node) -> Value {
@@ -3378,10 +3390,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             if let Some(known) = self.all.known(&own) {
                 let name = self.all.words.text(name);
-                if API
-                    .line(known)
-                    .any(|at| API.types[at].members.contains_key(name))
-                {
+                if Self::has_method(known, name) {
                     let given = self.arguments(&[]);
                     return Value::of(self.known(known, name, &given, line));
                 }
@@ -3652,10 +3661,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         if let Some(known) = all.known(of) {
-            let has = API
-                .line(known)
-                .any(|at| API.types[at].members.contains_key(text));
-            if has {
+            if Self::has_method(known, text) {
                 let given = self.arguments(&[]);
                 return Value::of(self.known(known, text, &given, line));
             }
@@ -3673,6 +3679,26 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some(extends) = API.extensions.get(text) {
             let given = self.arguments(&[]);
             return Value::of(self.known(*extends, text, &given, line));
+        }
+        // A name can also name a class with a member the local's type lacks.
+        if let Some(local) = on.local.filter(|_| {
+            !(all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0)
+        }) {
+            if let Some(node) = all
+                .find(self.file, self.node, local, 0, 0)
+                .filter(|&node| all.is_type(node))
+            {
+                let owner = all.type_of(node);
+                let has = all
+                    .own(&owner)
+                    .is_some_and(|node| all.methods(node, name).is_some())
+                    || all
+                        .known(&owner)
+                        .is_some_and(|known| Self::has_method(known, text));
+                if has {
+                    return self.call(&Value::kind(owner), name, types, line);
+                }
+            }
         }
         // `keys.Select(key => key.SignData(…))`
         let element = one_of(of);

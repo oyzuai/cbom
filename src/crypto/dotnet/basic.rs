@@ -908,7 +908,7 @@ impl<'a> Lower<'a> {
                 } else {
                     self.type_tokens(&of[..end])?;
                 }
-                if let Some(end) = indexer.filter(|_| keyword == "property") {
+                if let Some(end) = indexer.filter(|&end| keyword == "property" && end > 3) {
                     self.word(THIS, property.line);
                     self.sign(b'[', line);
                     self.parameters(&rest[3..end])?;
