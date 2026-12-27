@@ -6,7 +6,7 @@ use super::settings;
 /// Whether each line that names cryptography does so as a licence does, and none has
 /// something in it that could be a key.
 pub(super) fn is_one(bytes: &[u8]) -> bool {
-    bytes.split(|byte| *byte == b'\n').all(|line| {
+    bytes.split(|byte| b"\n\r".contains(byte)).all(|line| {
         let mut words = line.split(u8::is_ascii_whitespace);
         !words.any(is_key) && (settings::word(line).is_none() || is_list(line) || is_said(line))
     })
@@ -52,6 +52,9 @@ fn is_list(line: &[u8]) -> bool {
 
 /// Whole words for a reader, and no code, command or setting.
 fn is_said(line: &[u8]) -> bool {
+    if is_code(line) {
+        return false;
+    }
     let mut count = 0;
     let mut names_licence = false;
     for (at, word) in line
@@ -72,8 +75,8 @@ fn is_said(line: &[u8]) -> bool {
         };
         let inside = &word[start..=end];
         // `name(s)`
-        let is_code = |byte: &u8| b"=;$|&\\`{}[]<>(\"".contains(byte);
-        if inside.iter().any(is_code) && !inside.ends_with(b"(s") {
+        let is_sign = |byte: &u8| b"=;$|&\\`{}[]<>(\"".contains(byte);
+        if inside.iter().any(is_sign) && !inside.ends_with(b"(s") {
             return false;
         }
         names_licence |= [&b"licen"[..], b"Licen", b"LICEN"]
@@ -85,6 +88,47 @@ fn is_said(line: &[u8]) -> bool {
     let rest = line.split(u8::is_ascii_whitespace);
     let mut rest = rest.filter(|word| !is_address(word));
     names_licence || count >= 5 || !rest.any(|word| settings::word(word).is_some())
+}
+
+/// Whether signs or words of code are in a line, whatever else it says.
+/// `h = md5()  # Licensed under the MIT License`
+fn is_code(line: &[u8]) -> bool {
+    let words: Vec<&[u8]> = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (words.first(), words.len().checked_sub(1)) else {
+        return false;
+    };
+    let begins = match *first {
+        b"import" | b"#include" => true,
+        b"from" => words.contains(&&b"import"[..]),
+        b"use" | b"using" | b"require" | b"include" => words.get(1).is_some_and(|name| {
+            let inside = name.strip_suffix(b".").unwrap_or(name);
+            name.ends_with(b";") || inside.iter().any(|byte| b".:'\"<".contains(byte))
+        }),
+        _ => false,
+    };
+    begins
+        || words.iter().enumerate().any(|(at, word)| {
+            // `== aes ==`, and `&` between two names.
+            let is_rule = (at == 0 || at == last) && word.iter().all(|byte| *byte == b'=');
+            let is_sign = word
+                .iter()
+                .all(|byte| b"=|&<>{}[]():;+-*/%!?".contains(byte))
+                && word.iter().any(|byte| b"=|&<>{};".contains(byte));
+            // A comment behind something else.
+            let is_comment = at > 0
+                && match word {
+                    [b'#'] | [b'/', b'/' | b'*', ..] => true,
+                    [b'#', next, ..] => next.is_ascii_alphabetic(),
+                    _ => false,
+                };
+            is_sign && !is_rule && *word != b"&"
+                || is_comment
+                || word.windows(2).any(|two| two == b"()")
+                || word.ends_with(b";") && settings::word(word).is_some()
+        })
 }
 
 /// `-md5`, and not a dash between words.

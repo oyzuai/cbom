@@ -1130,7 +1130,10 @@ fn a_licence_is_told_by_what_it_says() {
         This product includes software developed by the OpenSSL Project\n\
         for use in the OpenSSL Toolkit. (http://www.openssl.org/)\nOpenSSL License\n\
         This package is an SSL implementation written by Eric Young (eay@cryptsoft.com).\n\
-        The word(s) of the DES library are free for commercial and non-commercial use.\n";
+        The word(s) of the DES library are free for commercial and non-commercial use.\n\
+        import, possession, use, or re-export of encryption software; see\n\
+        use of the OpenSSL library & others; the import of cryptography\r\
+        from the OpenSSL Project; and\r\n";
     let names = ["LICENSE", "license.txt", "NOTICE", "ThirdPartyNotices.txt"];
     for name in names {
         let answer = scan(name, list.as_bytes(), Limits::default());
@@ -1152,6 +1155,14 @@ fn a_licence_is_told_by_what_it_says() {
         "tls:\n  minVersion: TLS1.0\n  cipherSuites: [TLS_RSA_WITH_RC4_128_MD5]",
         "AES-256-GCM",
         "cipher = AES",
+        "h = hashlib.md5()  # Licensed under the MIT License",
+        "import hashlib; m = hashlib.md5  # License",
+        "from Crypto.Cipher import AES  # License",
+        "from Crypto.Cipher import AES as cipher",
+        "use md5::Md5; // Licensed under the MIT License",
+        "return hashlib.md5 # Licensed under the MIT License",
+        "Licensed under the MIT License\rcipher BF-CBC\rtls-version-min 1.0",
+        "Licensed under the MIT License\ropenssl dgst -md5 a",
     ] {
         for name in names {
             is_reported(name, format!("{list}{other}\n").as_bytes(), "names cryptography");
