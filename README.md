@@ -85,16 +85,17 @@ oyzu-cbom scan --format sarif --output crypto.sarif ./server
 ```
 
 > [!NOTE]
-> The first release, with programs for Linux, macOS and Windows, is on its way. Until then,
-> oyzu-cbom is built from source as above.
+> The first release, with programs for Linux, macOS and Windows, is on its way. It will be
+> signed, and [you can verify what you download](release/README.md#verify-a-download). Until
+> then, oyzu-cbom is built from source as above.
 
 ## What it reads
 
 | Kind | Formats |
 | --- | --- |
-| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java, .NET and .NET Framework, WebAssembly, Flutter |
+| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java and Kotlin, .NET and .NET Framework, WebAssembly, Flutter |
 | **Scripts and bundles** | JavaScript and TypeScript, also minified, Electron, Bun and Deno; Python; PHP; Ruby; Perl; Lua; shell; PowerShell; SQL |
-| **Packages** | jar, war, NuGet, npm, wheel, gem, crate, Composer, deb, rpm, apk, Arch, AppImage, Snap, Flatpak, msi and other Windows installers |
+| **Packages** | jar, war, NuGet, npm, wheel, gem, crate, Composer, deb, rpm, apk, Arch, AppImage, Snap, Flatpak, dmg, pkg, msi and other Windows installers |
 | **Apps and images** | Android (apk, aab, aar), iOS (ipa), Mac apps, Docker and OCI images, iso, qcow2, vmdk |
 | **Settings** | nginx, Apache, HAProxy, Envoy, OpenSSL, OpenSSH, Tomcat, IIS, Kubernetes and Helm, Terraform, CloudFormation, Bicep, Pulumi, Ansible, Puppet, Chef, Dockerfiles |
 | **Certificates and keys** | PEM, DER, PKCS#12, JKS, OpenSSH |
