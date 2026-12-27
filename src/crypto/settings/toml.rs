@@ -1,6 +1,6 @@
 //! TOML 1.0. Read a document to its end before using any assignment in it.
 
-use super::meaning::{Reader, SettingPath, BROKEN, TOO_MUCH};
+use super::meaning::{Reader, SettingPath, BROKEN, OPEN, OPEN_NAMED, TOO_MUCH};
 use crate::Budget;
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -339,6 +339,11 @@ impl<'a> Toml<'a, '_> {
                 u32::from_str_radix(code, 16)
                     .ok()
                     .and_then(char::from_u32)
+                    .map(|c| match c {
+                        // These stand for a variable here, and TOML has none.
+                        OPEN | OPEN_NAMED => char::REPLACEMENT_CHARACTER,
+                        c => c,
+                    })
                     .ok_or(BROKEN)
             }
             _ => Err(BROKEN),
@@ -420,7 +425,9 @@ impl<'a> Toml<'a, '_> {
     ) {
         match value {
             Value::Scalar(value) => {
-                if !super::meaning::is_open(value) {
+                let is_kept = value.contains(['$', '{'])
+                    && reader.password_hash(value, &path.shown(name), line);
+                if !is_kept {
                     reader.generic(path, name, value, line, list);
                 }
             }

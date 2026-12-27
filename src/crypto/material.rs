@@ -1066,23 +1066,51 @@ fn open_ssh(into: &mut Cryptography, file: &File, content: &[u8]) -> Option<()> 
 }
 
 /// A line of `authorized_keys`, a `.pub` file or a setting: its algorithm and
-/// comment.
+/// comment. What follows a key in quotes or behind a `=` can be anything, also
+/// a password, and is never taken for a comment.
 pub(super) fn ssh_key(line: &[u8]) -> Option<(Algorithm, String)> {
     // No key is as short as most lines.
     if line.len() < 40 {
         return None;
     }
     let line = std::str::from_utf8(line).ok()?;
-    let words = line.split(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''));
-    let mut words = words.filter(|word| !word.is_empty());
-    words.find(|word| {
+    let is_end = |c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'');
+    let mut words = line.split(is_end).filter(|word| !word.is_empty());
+    while let Some(word) = words.next() {
         // `key=ssh-ed25519 AAAA...`
-        let word = word.rsplit('=').next().unwrap_or(word);
-        ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
+        let name = word.rsplit('=').next().unwrap_or(word);
+        let is_name = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
             .iter()
-            .any(|start| word.starts_with(start))
-    })?;
-    let algorithm = ssh_algorithm(&base64(words.next()?.as_bytes())?)?;
-    let comment = words.next().unwrap_or("public-key").to_owned();
-    Some((algorithm, comment))
+            .any(|start| name.starts_with(start));
+        if !is_name {
+            continue;
+        }
+        // Options before a key can begin with the same letters.
+        let mut next = words.clone();
+        let Some(key) = next.next() else { break };
+        let Some(algorithm) = base64(key.as_bytes()).and_then(|key| ssh_algorithm(&key)) else {
+            continue;
+        };
+        let at = name.as_ptr() as usize - line.as_ptr() as usize;
+        let is_plain = name == word && !is_quoted(&line[..at]);
+        let comment = next.next().filter(|_| is_plain).unwrap_or("public-key");
+        return Some((algorithm, comment.to_owned()));
+    }
+    None
+}
+
+/// Whether a quote is still open at the end of this, or ends right there.
+fn is_quoted(before: &str) -> bool {
+    let mut open = None;
+    let mut is_escaped = false;
+    for c in before.chars() {
+        match (open, c) {
+            _ if is_escaped => {}
+            (None, '"' | '\'') => open = Some(c),
+            (Some(quote), c) if c == quote => open = None,
+            _ => {}
+        }
+        is_escaped = c == '\\' && !is_escaped;
+    }
+    open.is_some() || before.ends_with(['"', '\''])
 }

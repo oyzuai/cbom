@@ -158,6 +158,9 @@ fn assignments<'t>(
             reader.compatible_line(path, original, value, line, command, literal.is_some());
             continue;
         }
+        if value.contains(['$', '{']) && reader.password_hash(value, &path.shown(name), line) {
+            continue;
+        }
         let value = if literal.is_none() && value.contains('$') {
             Cow::Owned(variables(value))
         } else {

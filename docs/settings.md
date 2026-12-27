@@ -66,8 +66,10 @@ key. Earlier parts and enclosing tables carry TLS or cryptography context throug
 levels. For example, `[tls]` makes `min_version` a TLS version. The occurrence shows
 the two closest enclosing names and the last key part, at the line of the assignment.
 A name that selects algorithms can use a TOML list. Without a selecting name, only
-a scalar with a specific full algorithm or suite name counts. Bare labels such as
-`AES`, `DES` and `RSA`, and lists of features or keywords supply no choice. Fields
+a scalar with a specific full algorithm or suite name counts, or a scalar with several
+of them, separated by commas, colons, semicolons or spaces. A text that names one among
+other words gives an unread reason. Bare labels such as `AES`, `DES` and `RSA`, TOML
+arrays, and lists of features or keywords supply no choice and give no reason. Fields
 for exclusions and disabled algorithms supply none either. A checksum digest is data.
 An explicit hash name in a checksum setting can name the algorithm.
 

@@ -125,6 +125,112 @@ fn public_keys_in_plain_settings_are_told() {
 }
 
 #[test]
+fn what_follows_a_public_key_in_a_setting_is_not_shown() {
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+    for (file, text) in [
+        ("a.sh", format!("DEPLOY_KEY=\"{key}\" DB_PASS=hunter2\n")),
+        ("b.sh", format!("DEPLOY_KEY='{key} hunter2'\n")),
+        ("c.sh", format!("KEY=\"a \\\" {key} hunter2\"\n")),
+        ("a.properties", format!("deploy.key={key} hunter2\n")),
+        ("a.cnf", format!("[x]\nkey = \"{key} hunter2\"\n")),
+        ("a.txt", format!("key=\"{key}\" hunter2\n")),
+        ("a.yaml", format!("key: \"{key} hunter2\"\n")),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
+        let artifacts = [Artifact {
+            name: file,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        for output in [
+            answer.to_string(),
+            cyclonedx::bill(&artifacts).to_string(),
+            sarif::log(&artifacts).to_string(),
+        ] {
+            assert!(!output.contains("hunter2"), "{file}: {output}");
+        }
+    }
+    // Options before a key can look like one, and its comment is still told.
+    let line = format!("command=\"ssh-wrapper --x\",no-pty ssh-hop {key} me@host\n");
+    let answer = scan("authorized_keys", line.as_bytes(), Limits::default());
+    assert!(finds(&answer, "Ed25519 public key"), "{answer}");
+    assert!(answer.to_string().contains("me@host"), "{answer}");
+}
+
+#[test]
+fn lists_under_names_that_say_nothing_are_told() {
+    let both = ["AES-GCM-256", "ChaCha20-Poly1305"];
+    for (file, text) in [
+        (
+            "a.toml",
+            "prefer = \"aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\"\n",
+        ),
+        (
+            "b.toml",
+            "[ciphers]\nallowed = \"AES-256-GCM:CHACHA20-POLY1305\"\n",
+        ),
+        ("a.conf", "allowed = AES-256-GCM CHACHA20-POLY1305\n"),
+    ] {
+        setting_result(file, text, &both, &[]);
+    }
+    for (file, text) in [
+        (
+            "a.cfg",
+            "[ssl]\nsuites = TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\n",
+        ),
+        (
+            "c.toml",
+            "[ssl]\nsuites = \"TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\"\n",
+        ),
+        (
+            "b.conf",
+            "kex = curve25519-sha256,diffie-hellman-group14-sha256\n",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{file}: {answer}");
+        assert!(finds(&answer, "SHA-256") || finds(&answer, "AES-GCM-128"));
+    }
+    for (file, text) in [
+        ("d.toml", "allowed = \"AES-256-GCM:unheard-of\"\n"),
+        ("e.toml", "allowed = \"digest(HMAC-SHA256)\"\n"),
+        ("f.toml", "allowed = \"HIGH:!MD5\"\n"),
+        ("c.conf", "allowed = AES-256-GCM:${OTHER}\n"),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{file}: {answer}");
+    }
+}
+
+#[test]
+fn toml_escapes_hide_no_setting() {
+    for text in [
+        "cipher = \"AES-256-GCM\\u0000\"\n",
+        "cipher = \"AES-256-GCM\\u0001\"\n",
+        "prefer = \"AES-256-GCM\\U00000001\"\n",
+        "[tls]\ncipher = \"AES-256-GCM\"\nmin_version = \"TLS1.0\\u0001\"\n",
+    ] {
+        let answer = scan("a.toml", text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{text}: {answer}");
+    }
+}
+
+#[test]
+fn password_hashes_in_settings_of_any_program_are_told() {
+    let hash = format!("$2y$10${}", "a".repeat(53));
+    for (file, text) in [
+        ("a.toml", format!("password_hash = \"{hash}\"\n")),
+        ("a.conf", format!("password_hash = {hash}\n")),
+        ("b.conf", format!("users = \"me:{hash}\"\n")),
+    ] {
+        let answer = setting_result(file, &text, &["bcrypt"], &[]);
+        assert!(!answer.to_string().contains("aaaa"), "{file}: {answer}");
+    }
+}
+
+#[test]
 fn plain_files_say_which_checks_they_skip_and_what_they_join() {
     for (file, text) in [
         ("a.conf", "port = 1\nskip_tls_verify = true\n"),
