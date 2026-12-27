@@ -122,6 +122,7 @@ class Changes:
     before: dict
     after: dict
     unreadable: list
+    contribution_changed: bool | None = False
 
 
 @dataclass
@@ -136,7 +137,6 @@ class Target:
     number: int
     head: str
     repo: int
-    review: bool = False
 
 
 class Problem(Exception):
@@ -234,10 +234,32 @@ def event_target(api, name, event):
                 if not matches:
                     raise Problem("No open pull request matches the head commit and repository.")
                 # Pick a matching PR to schedule the check. The check requires a unique match.
-                return Target(min(matches), head, repo, source == "pull_request_review")
+                return Target(min(matches), head, repo)
     except (KeyError, TypeError):
         raise Problem("GitHub did not supply a complete Guard event.") from None
     raise Problem("GitHub did not supply a supported Guard event.")
+
+
+CONTRIBUTION_WORKFLOW = ".github/workflows/contribution.yml"
+
+
+def contribution_change(files, trees, complete):
+    if any(file["filename"] == CONTRIBUTION_WORKFLOW
+           or (file["status"] == "renamed" and file.get("previous_filename") == CONTRIBUTION_WORKFLOW)
+           for file in files):
+        return True
+    if complete:
+        return False
+    versions = []
+    for tree in trees:
+        entry = next((item for item in tree["tree"] if item["path"] == CONTRIBUTION_WORKFLOW), None)
+        if entry is None:
+            if tree["truncated"]:
+                return None
+            versions.append(None)
+        else:
+            versions.append((entry["mode"], checked_sha(entry.get("sha"))))
+    return versions[0] != versions[1]
 
 
 def get_changes(api, pull):
@@ -264,21 +286,26 @@ def get_changes(api, pull):
         unreadable.append("GitHub did not list all changed files.")
     if old_tree["truncated"] or new_tree["truncated"]:
         unreadable.append("GitHub did not list all file modes.")
+    complete = len(files) == len(listed) == pull["changed_files"] <= 3000
     return Changes(files, commits, {entry["path"]: entry["mode"] for entry in old_tree["tree"]},
-                   {entry["path"]: entry["mode"] for entry in new_tree["tree"]}, unreadable)
+                   {entry["path"]: entry["mode"] for entry in new_tree["tree"]}, unreadable,
+                   contribution_change(files, (old_tree, new_tree), complete))
 
 
-def approved(api, pull):
+def pull_reviews(api, pull):
+    return [review for page in api.pages(f"pulls/{int(pull['number'])}/reviews") for review in page]
+
+
+def approved(api, pull, reviews):
     decisions = {}
-    for page in api.pages(f"pulls/{int(pull['number'])}/reviews"):
-        for review in page:
-            user = review["user"]
-            if not user or user["type"] != "User" or user["id"] == pull["user"]["id"]:
-                continue
-            if review.get("performed_via_github_app"):
-                continue
-            if review["state"] in ("APPROVED", "DISMISSED", "CHANGES_REQUESTED"):
-                decisions[user["id"]] = review
+    for review in reviews:
+        user = review["user"]
+        if not user or user["type"] != "User" or user["id"] == pull["user"]["id"]:
+            continue
+        if review.get("performed_via_github_app"):
+            continue
+        if review["state"] in ("APPROVED", "DISMISSED", "CHANGES_REQUESTED"):
+            decisions[user["id"]] = review
     for review in decisions.values():
         if review["state"] == "APPROVED" and review["commit_id"] == pull["head"]["sha"]:
             login = quote(review["user"]["login"], safe="")
@@ -466,7 +493,7 @@ def snapshot(pull):
     return (pull["state"], branches, pull["title"], pull["body"], pull["changed_files"])
 
 
-def inspect(api, head, repository_id):
+def inspect(api, head, repository_id, reviews=None):
     found = find_pull(api, head, repository_id)
     endpoint = f"pulls/{int(found['number'])}"
     pull = api.get(endpoint)
@@ -484,13 +511,19 @@ def inspect(api, head, repository_id):
         name = file["filename"]
         findings.extend(scan_file(file, changes.before.get(file.get("previous_filename", name)), changes.after.get(name)))
 
-    if any(finding.rule == "hidden" for finding in findings):
+    ours = repository_id == pull["base"]["repo"]["id"]
+    if not ours and changes.contribution_changed is True:
+        result = Result(False, "A maintainer can make this Contribution workflow change on a branch of this repository.",
+                        findings)
+    elif any(finding.rule == "hidden" for finding in findings):
         result = Result(False, "Hidden text must be removed.", findings)
+    elif not ours and changes.contribution_changed is None:
+        result = Result(False, "Guard could not confirm the Contribution workflow is unchanged.", findings)
     elif not findings:
         result = Result(True, "No findings.", findings)
-    elif repository_id == pull["base"]["repo"]["id"]:
+    elif ours:
         result = Result(True, "Findings on a branch of this repository are shown below.", findings)
-    elif approved(api, pull):
+    elif approved(api, pull, reviews if reviews is not None else pull_reviews(api, pull)):
         result = Result(True, "A maintainer approved this commit.", findings)
     else:
         result = Result(False, "A maintainer other than the author must approve this commit.", findings)
@@ -558,21 +591,25 @@ def set_status(api, target, url, state, description, *, expected=None):
 def run_check(api, target, url):
     pull = current_pull(api, target)
     expected = snapshot(pull)
-    digest = hashlib.sha256(json.dumps([target.number, pull.get("updated_at"), expected]).encode()).hexdigest()
+    reviews = pull_reviews(api, pull)
+    review_keys = sorted(
+        ((item["id"], item["state"], item["commit_id"], (item["user"] or {}).get("id")) for item in reviews),
+        key=lambda item: item[0],
+    )
+    digest = hashlib.sha256(json.dumps([target.number, expected, review_keys]).encode()).hexdigest()
     receipt = f"Checked PR {target.number} · {digest[:24]}"
-    if not target.review:
-        previous = latest_status(api, target)
-        if (previous.get("description") == receipt and previous.get("state") in ("success", "failure")
-                and (previous.get("creator") or {}).get("login") == "github-actions[bot]"):
-            found = open_pulls_at_head(api, target.head)
-            if len(found) == 1 and found[0]["number"] == target.number:
-                if snapshot(current_pull(api, target)) != expected:
-                    raise Problem("The pull request changed while the guard was reading it.")
-                return Result(previous["state"] == "success", "Guard already checked these changes.", [])
+    previous = latest_status(api, target)
+    if (previous.get("description") == receipt and previous.get("state") in ("success", "failure")
+            and (previous.get("creator") or {}).get("login") == "github-actions[bot]"):
+        found = open_pulls_at_head(api, target.head)
+        if len(found) == 1 and found[0]["number"] == target.number:
+            if snapshot(current_pull(api, target)) != expected:
+                raise Problem("The pull request changed while the guard was reading it.")
+            return Result(previous["state"] == "success", "Guard already checked these changes.", [])
 
     set_status(api, target, url, "pending", "Guard is checking this pull request", expected=expected)
     try:
-        result = inspect(api, target.head, target.repo)
+        result = inspect(api, target.head, target.repo, reviews)
     except Problem as error:
         result = Result(False, str(error), [])
         receipt = "Guard could not complete the check"
@@ -592,10 +629,10 @@ def main(stage):
         if stage == "route":
             with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
                 target = event_target(api, os.environ["GITHUB_EVENT_NAME"], json.load(file))
-            write_outputs(number=target.number, head=target.head, repo=target.repo, review=int(target.review))
+            write_outputs(number=target.number, head=target.head, repo=target.repo)
             return 0
         target = Target(checked_id(int(os.environ["GUARD_NUMBER"])), checked_sha(os.environ["GUARD_HEAD"]),
-                        checked_id(int(os.environ["GUARD_REPO"])), os.environ["GUARD_REVIEW"] == "1")
+                        checked_id(int(os.environ["GUARD_REPO"])))
         url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
         if stage == "finish":
             previous = latest_status(api, target)

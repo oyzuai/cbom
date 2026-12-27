@@ -12,15 +12,19 @@ leaves no cache behind for others.
 | Code | CodeQL finds something critical or high in Rust, Python or the workflows | It is under Security once it ran |
 | Workflows | Anything that actionlint or zizmor finds, such as an action that isn't pinned to a commit | `actionlint` and `zizmor .` |
 | Contribution | A pull request from outside without a sign-off by the author on each commit, or that doesn't say what AI had to do with it | `git log --format='%an <%ae>%n%(trailers:key=Signed-off-by)'` |
-| Guard | Hidden text, or a change from outside that needs a look and has no approval of this commit by someone else who may write here | Open the `Guard` status to see the run's summary |
+| Guard | Hidden text, a change to the Contribution workflow from a fork, or a change from outside that needs a look and has no approval of this commit by someone else who may write here | Open the `Guard` status to see the run's summary |
 | AI review | This check is advisory. A failed or pending status asks for a person's look | Open the `AI review` status or see [how it runs](ai-review.md) |
 
 Guard runs from `main` when a pull request opens or changes and after Contribution.
-It reads the pull request through GitHub's API. It asks for a look at words aimed
-at AI tools, files that give those tools instructions, changes to what runs, and
-changes GitHub couldn't show in full. A push
-needs a new approval. On branches in this repository, the summary shows the same
-findings and only hidden text stops the check.
+It queues checks by pull request and head commit. The result records the reviews
+on that pull request, so submitting or dismissing a review calls for a fresh
+check. A push needs a new approval.
+
+Guard reads the pull request through GitHub's API. It asks for a look at words
+aimed at AI tools, files that give those tools instructions, changes to what
+runs, and changes GitHub couldn't show in full. A maintainer can make changes to
+`.github/workflows/contribution.yml` on a branch of this repository. On those
+branches, the summary shows the same findings and only hidden text stops the check.
 
 `.github/checks/tools.sh FOLDER actionlint cargo-deny gitleaks zizmor` gets the scanners for
 Linux in the versions that the checks use, each by its digest.

@@ -28,7 +28,7 @@ def changed(path="hello.txt", text="Good morning.", **fields):
 
 
 def review(user=REVIEWER, commit=HEAD, state="APPROVED", **fields):
-    return {"user": user, "commit_id": commit, "state": state, "author_association": "OWNER"} | fields
+    return {"id": 20, "user": user, "commit_id": commit, "state": state, "author_association": "OWNER"} | fields
 
 
 class FakeAPI(guard.API):
@@ -164,7 +164,7 @@ class Events(unittest.TestCase):
         self.assertEqual(guard.event_target(self.api, "pull_request_target", direct), guard.Target(7, HEAD, 1))
         self.assertEqual(guard.event_target(self.api, "workflow_run", completed), guard.Target(7, HEAD, 1))
         event = self.completed | {"workflow_run": self.completed["workflow_run"] | {"event": "pull_request_review"}}
-        self.assertEqual(guard.event_target(self.api, "workflow_run", event), guard.Target(7, HEAD, 1, True))
+        self.assertEqual(guard.event_target(self.api, "workflow_run", event), guard.Target(7, HEAD, 1))
 
     def test_event_requires_valid_identity_fields(self):
         for name, event in [
@@ -193,14 +193,31 @@ class Events(unittest.TestCase):
                 self.assertTrue(guard.run_check(self.api, target, self.url).passed)
             self.assertEqual([item["state"] for item in self.api.statuses], ["success", "pending"])
 
-    def test_review_notification_refreshes_the_verdict(self):
+    def test_receipt_tracks_reviews_in_a_fixed_order(self):
         self.api.files = [changed("AGENTS.md")]
         self.api.after = {"AGENTS.md": "100644"}
+        target = guard.Target(7, HEAD, 1)
         self.api.reviews = [review()]
-        self.assertTrue(guard.run_check(self.api, guard.Target(7, HEAD, 1), self.url).passed)
-        self.api.reviews = [review(state="DISMISSED")]
-        self.assertFalse(guard.run_check(self.api, guard.Target(7, HEAD, 1, True), self.url).passed)
-        self.assertEqual([item["state"] for item in self.api.statuses], ["failure", "pending", "success", "pending"])
+        self.assertTrue(guard.run_check(self.api, target, self.url).passed)
+        receipt = self.api.statuses[0]["description"]
+        comment = review(state="COMMENTED", id=21)
+        self.api.reviews.append(comment)
+        self.assertTrue(guard.run_check(self.api, target, self.url).passed)
+        self.assertNotEqual(self.api.statuses[0]["description"], receipt)
+
+        for approval, passes in [(review(id=22), True), (review(id=22, commit=OLD), False),
+                                 (review(id=22, commit=OLD, user=REVIEWER | {"id": 12}), False),
+                                 (review(id=22, commit=OLD, user=REVIEWER | {"id": 12}, state="DISMISSED"), False)]:
+            receipt = self.api.statuses[0]["description"]
+            self.api.reviews = [comment, approval]
+            self.assertEqual(guard.run_check(self.api, target, self.url).passed, passes)
+            self.assertNotEqual(self.api.statuses[0]["description"], receipt)
+
+        count = len(self.api.statuses)
+        self.api.reviews.reverse()
+        self.api.pull["updated_at"] = "2026-12-27T00:00:00Z"
+        self.assertFalse(guard.run_check(self.api, target, self.url).passed)
+        self.assertEqual(len(self.api.statuses), count)
 
     def test_status_requires_the_current_head(self):
         target = guard.Target(7, HEAD, 1)
@@ -267,6 +284,36 @@ class PullRequests(unittest.TestCase):
         self.assertEqual({f.rule for f in result.findings}, {"prompt", "execution"})
         self.api.pull["body"] = "Watch \u202e"
         self.assertFalse(self.scan(OURS).passed)
+
+    def test_contribution_workflow_changes_use_repository_branches(self):
+        path = ".github/workflows/contribution.yml"
+        self.api.reviews = [review()]
+        cases = [
+            changed(path, status="modified"),
+            changed(path, status="removed", patch="@@ -1 +0,0 @@\n-old", additions=0, deletions=1),
+            changed("other.yml", status="renamed", previous_filename=path),
+            changed(path, status="renamed", previous_filename="other.yml"),
+        ]
+        for file in cases:
+            with self.subTest(file=file["filename"], status=file["status"]):
+                self.api.files = [file]
+                self.api.before = {file.get("previous_filename", path): "100644"}
+                self.api.after = {} if file["status"] == "removed" else {file["filename"]: "100644"}
+                self.api.pull["head"]["repo"] = FORK
+                result = self.scan()
+                self.assertFalse(result.passed)
+                self.assertIn("a branch of this repository", result.message)
+                self.api.pull["head"]["repo"] = OURS
+                self.assertTrue(self.scan(OURS).passed)
+
+        self.api.pull["head"]["repo"] = FORK
+        self.api.pull["changed_files"] = 3001
+        self.api.files = [changed()]
+        for commit in (OLD, HEAD):
+            self.api.answers[f"git/trees/{commit}", 1] = ({
+                "tree": [{"path": path, "mode": "100644", "sha": commit}], "truncated": False,
+            }, False)
+        self.assertFalse(self.scan().passed)
 
     def test_hidden_metadata_cannot_be_approved(self):
         self.api.reviews = [review()]
