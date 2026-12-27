@@ -1,6 +1,8 @@
 //! Whether a program checks the certificates of its connections. It is only said
 //! to be off where that is written, and one that can't be told is never left out.
 
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -8,7 +10,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
@@ -939,6 +941,25 @@ fn many_settings_take_no_long_time() {
         ),
         ("b.js", "rejectUnauthorized = ".repeat(100_000)),
         (
+            "a.c",
+            format!(
+                "void f() {{ {} }}",
+                "SSL_CTX_set_verify(a, SSL_VERIFY_NONE, 0);".repeat(20_000)
+            ),
+        ),
+        (
+            "b.c",
+            format!("void f() {{ {} }}", "SSL_set_verify(".repeat(50_000)),
+        ),
+        ("a.rs", "fn verify_server_cert(".repeat(50_000)),
+        (
+            "b.rs",
+            format!(
+                "fn f() {{ {} }}",
+                "a.set_verify(b); a.verify_hostname(c);".repeat(20_000)
+            ),
+        ),
+        (
             "a.java",
             format!(
                 "class A {{ void checkServerTrusted(X509Certificate[] a, String b) {{ {} }} }}",
@@ -1060,7 +1081,7 @@ fn many_settings_take_no_long_time() {
         let start = Instant::now();
         scan(name, &text);
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{name} took {took:?}");
+        assert!(took < limit::seconds(20), "{name} took {took:?}");
     }
 }
 
@@ -1087,6 +1108,24 @@ fn nginx_in_front_of_another_server() {
             ),
         ],
     );
+}
+
+#[test]
+fn apache_in_front_of_another_server() {
+    let site = |lines: &str| {
+        format!("<VirtualHost *:80>\nSSLProxyEngine on\n{lines}\nProxyPass / https://b.example/\n</VirtualHost>\n")
+    };
+    for (lines, expected) in [
+        ("SSLProxyVerify none", "off tls"),
+        // It takes a certificate that nobody known has signed.
+        ("SSLProxyVerify optional_no_ca", "off tls"),
+        ("SSLProxyVerify require", "tls"),
+        ("SSLProxyCheckPeerName off", "hostname-off tls"),
+        ("SSLProxyCheckPeerName on", "tls"),
+        ("SSLProxyVerify ${MODE}", "maybe tls"),
+    ] {
+        check("httpd.conf", &[(&site(lines), expected)]);
+    }
 }
 
 #[test]
@@ -1301,6 +1340,256 @@ fn clients_in_rust() {
         unread.contains("only known when it runs, maybe with TLS"),
         "{answer}"
     );
+}
+
+#[test]
+fn other_libraries_in_c() {
+    let openssl = |method: &str, set: &str| {
+        format!("void f(int m) {{ SSL_CTX *c = SSL_CTX_new({method}()); {set} }}")
+    };
+    let none = "SSL_CTX_set_verify(c, SSL_VERIFY_NONE, NULL);";
+    let peer = "SSL_CTX_set_verify(c, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);";
+    let client = "TLS_client_method";
+    for (program, expected) in [
+        (openssl(client, none), "off tls"),
+        (openssl(client, "SSL_CTX_set_verify(c, 0, 0);"), "off tls"),
+        (openssl(client, peer), "tls"),
+        (
+            openssl(client, "SSL_CTX_set_verify(c, SSL_VERIFY_PEER, any);"),
+            "maybe tls",
+        ),
+        (openssl(client, "SSL_CTX_set_verify(c, 1 - 1, NULL);"), "maybe tls"),
+        (openssl(client, "SSL_CTX_set_verify(c, m, NULL);"), "maybe tls"),
+        (
+            openssl(
+                client,
+                "SSL_CTX_set_verify(c, m ? SSL_VERIFY_NONE : SSL_VERIFY_PEER, NULL);",
+            ),
+            "maybe tls",
+        ),
+        // Few servers want to see who connects to them.
+        (openssl("TLS_server_method", none), "tls"),
+        (
+            openssl(client, &format!("{none} SSL_accept(s);")),
+            "maybe tls",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_config_defaults(&c, MBEDTLS_SSL_IS_CLIENT, 0, 0); mbedtls_ssl_conf_authmode(&c, MBEDTLS_SSL_VERIFY_NONE); }".into(),
+            "off",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_config_defaults(&c, MBEDTLS_SSL_IS_CLIENT, 0, 0); mbedtls_ssl_conf_authmode(&c, MBEDTLS_SSL_VERIFY_OPTIONAL); }".into(),
+            "maybe",
+        ),
+        // Whom a client talks to is called a server too.
+        (
+            format!(
+                "void f(const char *upstream_server) {{ SSL_CTX *c = SSL_CTX_new({client}()); {none} }}"
+            ),
+            "off tls",
+        ),
+        (
+            format!("struct cfg {{ const char *api_server; }}; {}", openssl("m", none)),
+            "off tls",
+        ),
+        (
+            "void f(void) { setup(conf, tls_server); mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_NONE); }".into(),
+            "off",
+        ),
+        // A function in place of the check.
+        (
+            openssl(client, "SSL_CTX_set_cert_verify_callback(c, ok, NULL);"),
+            "maybe tls",
+        ),
+        (
+            openssl(client, "SSL_CTX_set_cert_verify_callback(c, NULL, NULL);"),
+            "tls",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_conf_verify(&conf, ok, NULL); }".into(),
+            "maybe",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_conf_verify(&conf, NULL, NULL); }".into(),
+            "none",
+        ),
+    ] {
+        check("a.c", &[(&program, expected)]);
+    }
+    check(
+        "a.cpp",
+        &[
+            (
+                "void f() { ctx.set_verify_mode(boost::asio::ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_peer); }",
+                "none",
+            ),
+            (
+                "void f() { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
+                "off",
+            ),
+            (
+                "namespace ssl = boost::asio::ssl; void connect_server(ssl::context &ctx) { ctx.set_verify_mode(ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "void f() { ssl::context ctx(ssl::context::tls_server); ctx.set_verify_mode(ssl::verify_none); }",
+                "none",
+            ),
+            (
+                "void f() { s.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::server); }",
+                "none",
+            ),
+            (
+                "enum class Role { client, server }; void f(Role r) { if (r == Role::server) return; ctx.set_verify_mode(ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "namespace ssl = boost::asio::ssl; void f(ssl::context &ctx) { ctx.set_verify_mode(ssl::verify_peer); ctx.set_verify_callback([](bool, ssl::verify_context&) { return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_callback([](bool, boost::asio::ssl::verify_context&) { return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_callback(boost::asio::ssl::host_name_verification(\"example.org\")); }",
+                "none",
+            ),
+            // Only by itself does it compare the name.
+            (
+                "void f() { ctx.set_verify_callback([v = ssl::host_name_verification(h)](bool p, ssl::verify_context &c) { v(p, c); return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { auto v = ssl::host_name_verification(h); ctx.set_verify_callback([v](bool p, ssl::verify_context &c) { v(p, c); return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); if (insecure) cb = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f(std::function<bool(bool, ssl::verify_context&)> cb) { if (!insecure) cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb{accept_all}; if (!insecure) cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { auto cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "none",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb; cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "none",
+            ),
+            // Another file can give it.
+            (
+                "struct A { std::function<bool(bool, ssl::verify_context&)> cb_; void f() { ctx.set_verify_callback(cb_); } };",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::handshake_type::server); }",
+                "none",
+            ),
+            (
+                "void f(QSslServer *s) { c.setPeerVerifyMode(QSslSocket::VerifyNone); s->setSslConfiguration(c); }",
+                "none",
+            ),
+            (
+                "void f(QSslSocket *s, QString backend_server) { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
+                "off",
+            ),
+            ("void f() { reply->ignoreSslErrors(); }", "off"),
+            (
+                "void f() { connect(r, &QNetworkReply::sslErrors, r, &QNetworkReply::ignoreSslErrors); }",
+                "off",
+            ),
+            (
+                "void f() { connect(r, &QNetworkReply::sslErrors, r, qOverload<>(&QNetworkReply::ignoreSslErrors)); }",
+                "off",
+            ),
+            ("void f() { reply->ignoreSslErrors(expected); }", "maybe"),
+            ("void f() { cpr::Get(u, cpr::VerifySsl{false}); }", "off"),
+            ("void f() { cpr::Get(u, cpr::VerifySsl(true)); }", "none"),
+            (
+                "void f() { cli.enable_server_certificate_verification(false); }",
+                "off",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn rustls_and_openssl_in_rust() {
+    let own = |body: &str| {
+        format!("impl ServerCertVerifier for Any {{ fn verify_server_cert(&self, c: &CertificateDer<'_>, n: &[u8; 3]) -> Result<ServerCertVerified, Error> {{ {body} }} }}")
+    };
+    let used = "fn f() { let c = ClientConfig::builder().dangerous().with_custom_certificate_verifier(v); }";
+    let accepts = "Ok(rustls::client::danger::ServerCertVerified::assertion())";
+    for (program, expected) in [
+        (own(accepts), "off tls"),
+        (format!("{} {used}", own(accepts)), "off tls"),
+        (
+            own("self.pinned(c)?; Ok(ServerCertVerified::assertion())"),
+            "maybe",
+        ),
+        (used.into(), "maybe"),
+        (
+            "trait V { fn verify_server_cert(&self, n: [u8; 3]) -> R; }".into(),
+            "none",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::NONE); }"
+                .into(),
+            "off",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::PEER); }"
+                .into(),
+            "none",
+        ),
+        (
+            "fn f(n: bool) { let mut b = SslConnector::builder(m); b.set_verify(if n { SslVerifyMode::NONE } else { SslVerifyMode::PEER }); }".into(),
+            "maybe",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT); }".into(),
+            "none",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify(mode); }".into(),
+            "maybe",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify_callback(SslVerifyMode::NONE, |_, _| true); }".into(),
+            "off",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify_callback(SslVerifyMode::PEER, |_, _| true); }".into(),
+            "maybe",
+        ),
+        (
+            "fn f() { let mut b = SslAcceptor::builder(m); b.set_verify(SslVerifyMode::NONE); }"
+                .into(),
+            "none",
+        ),
+        (
+            "fn f() { let c = k.configure(); c.verify_hostname(false); }".into(),
+            "hostname-off",
+        ),
+    ] {
+        check("a.rs", &[(&program, expected)]);
+    }
 }
 
 /// Java ends a line at a carriage return too, and with it a comment.

@@ -1253,6 +1253,73 @@ const CLIENTS: &[&str] = &[
     "ureq",
 ];
 
+/// Of the crate openssl, for one that connects and for one that others connect to.
+const CLIENT: &[&str] = &["SslConnector", "connect", "tls_client"];
+const SERVER: &[&str] = &["SslAcceptor", "tls_server"];
+/// It can accept anything.
+const ACCEPT: &[&str] = &["accept"];
+
+/// Whether the method that begins here takes any certificate, which it does if all it
+/// does is to say so. Nothing if it is only declared.
+fn accepts(source: &Source, at: usize) -> Option<bool> {
+    const WORDS: &[&str] = &[
+        "Ok",
+        "ServerCertVerified",
+        "assertion",
+        "client",
+        "danger",
+        "return",
+        "rustls",
+        "tokio_rustls",
+        "verify",
+    ];
+    let (mut depth, mut inside, mut says, mut only) = (0_usize, false, false, true);
+    for token in &source.tokens[at..] {
+        if source.budget.spend(1).is_none() {
+            break;
+        }
+        match token.kind {
+            Kind::Sign(b'{') if depth == 0 => {
+                inside = true;
+                depth = 1;
+            }
+            Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+            Kind::Sign(b')' | b']' | b'}') => {
+                depth = depth.saturating_sub(1);
+                if inside && depth == 0 {
+                    return Some(says && only);
+                }
+            }
+            Kind::Sign(b';') if depth == 0 => return None,
+            Kind::Word(word) if inside => {
+                says |= word == "assertion";
+                only &= WORDS.contains(&word);
+            }
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
+/// Whether what `set_verify` is given asks for a certificate:
+/// `SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT`.
+fn is_peer(source: &Source, at: usize) -> Option<bool> {
+    let (mut peer, mut none) = (false, false);
+    for at in at..at + 16 {
+        match source.kind(at)? {
+            Kind::Sign(b')' | b',') if peer != none => return Some(peer),
+            Kind::Word("PEER") => peer = true,
+            Kind::Word("NONE") => none = true,
+            Kind::Word("SslVerifyMode" | "FAIL_IF_NO_PEER_CERT" | "CLIENT_ONCE")
+            | Kind::Word("openssl" | "ssl" | "boring")
+            | Kind::Path
+            | Kind::Sign(b'|') => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Whether the path that begins here is called, and makes or asks for a connection:
 /// `ureq::get(…)`, `reqwest::blocking::Client::new()`. `start` is what its first word
 /// stands for.
@@ -1325,6 +1392,13 @@ fn connections(
     let is_client = |name: &str| CLIENTS.contains(&name) && !source.modules.contains(name);
     let mut client = named.find(|name| is_client(name));
     let (mut sends, mut checks) = (false, Vec::new());
+    // What a program does itself in place of the check of rustls.
+    let (mut takes_own, mut has_own) = (false, false);
+    let mut server = None;
+    let has = |wanted: &[&str]| {
+        let mut tokens = source.tokens.iter();
+        tokens.any(|token| matches!(token.kind, Kind::Word(word) if wanted.contains(&word)))
+    };
     for (at, token) in source.tokens.iter().enumerate() {
         let Kind::Word(word) = token.kind else {
             continue;
@@ -1346,6 +1420,14 @@ fn connections(
                 }
             }
         }
+        if word == "verify_server_cert" && before == Some(Kind::Word("fn")) {
+            match accepts(source, at) {
+                Some(true) => checks.push((Checks::Off, token.line, word)),
+                Some(false) => into.missed(file.path, MAYBE),
+                None => continue,
+            }
+            has_own = true;
+        }
         let is_option = match word {
             "DANGER_ACCEPT_INVALID_CERTS" => Some(Checks::Off),
             "DANGER_ACCEPT_INVALID_HOSTS" => Some(Checks::HostnameOff),
@@ -1357,6 +1439,40 @@ fn connections(
         }
         let is_call = after(1) == Some(Kind::Sign(b'('));
         sends |= is_method && is_call && matches!(word, "send" | "execute" | "call");
+        let is_call = is_call && (is_method || in_path);
+        takes_own |= is_call
+            && matches!(
+                word,
+                "with_custom_certificate_verifier" | "set_certificate_verifier"
+            );
+        // Of the crate openssl. What a server doesn't want to see is no check left out.
+        let takes_function = matches!(word, "set_verify_callback" | "set_custom_verify_callback");
+        if is_call && (word == "set_verify" || takes_function) {
+            let (server, accepts) = *server.get_or_insert_with(|| {
+                let client = has(CLIENT);
+                (has(SERVER) && !client, has(ACCEPT) && !client)
+            });
+            if server {
+                continue;
+            }
+            match is_peer(source, at + 2).filter(|_| is_method) {
+                // The function has the last word on every certificate.
+                Some(true) if takes_function => into.missed(file.path, MAYBE),
+                Some(true) => {}
+                Some(false) if accepts => into.missed(file.path, MAYBE),
+                Some(false) => checks.push((Checks::Off, token.line, word)),
+                None => into.missed(file.path, MAYBE),
+            }
+            continue;
+        }
+        if is_call && matches!(word, "set_verify_hostname" | "verify_hostname") {
+            match given(source, at + 1, usize::from(in_path)) {
+                Some(false) => checks.push((Checks::HostnameOff, token.line, word)),
+                Some(true) => {}
+                None => into.missed(file.path, MAYBE),
+            }
+            continue;
+        }
         let off = match word {
             "danger_accept_invalid_certs" | "tls_danger_accept_invalid_certs"
             // Of ureq 3.
@@ -1380,6 +1496,9 @@ fn connections(
             Some(false) => {}
             None => into.missed(file.path, MAYBE),
         }
+    }
+    if takes_own && !has_own {
+        into.missed(file.path, MAYBE);
     }
     let place = |line: u32, symbol: &str| Occurrence {
         evidence: Evidence::Source,

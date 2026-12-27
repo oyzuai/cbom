@@ -1,11 +1,13 @@
 //! Connections that a program opens with something that uses TLS by itself. Only
 //! the address says so, and one that can't be told is never left out.
 
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// It is listed.
 const TLS: [bool; 3] = [true, false, false];
@@ -484,6 +486,6 @@ fn many_connections_take_no_long_time() {
         );
         let took = started.elapsed();
         eprintln!("{name}: {took:?}");
-        assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+        assert!(took < limit::seconds(30), "{name}: {took:?}");
     }
 }
