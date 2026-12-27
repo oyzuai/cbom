@@ -39,10 +39,13 @@ jobs:
           .github/checks/tools.sh "$RUNNER_TEMP/tools" $TOOL
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - if: matrix.tool == 'cargo-deny'
-        run: cargo-deny --locked check
-      # The log is public, so it only says where a key is.
+        run: |
+          cargo-deny --locked check
+          cargo-deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
+      # The log is public, so it only says where a key is. Without HEAD it would read all
+      # branches, and what is on one would turn every pull request red.
       - if: matrix.tool == 'gitleaks'
-        run: gitleaks git . --no-banner --redact --verbose
+        run: gitleaks git . --log-opts=HEAD --no-banner --redact --verbose
       - if: matrix.tool == 'actionlint zizmor'
         env:
           GH_TOKEN: ${{ github.token }}

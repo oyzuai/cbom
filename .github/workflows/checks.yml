@@ -60,9 +60,10 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scoreboard/test_scoreboard.py
+      - run: python3 fuzz/test_run.py
       - run: python3 .github/checks/test_contribution.py
       - run: python3 .github/checks/test_guard.py
-      - run: python3 .github/checks/test_ai_review.py Providers Pipeline PrivateTransport
+      - run: python3 .github/checks/test_ai_review.py
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
@@ -70,6 +71,21 @@ jobs:
       - run: bash action/test.sh target/release/oyzu-cbom
       # One release, the way the watch measures them all.
       - run: sudo sh watch/measure.sh "$RUNNER_TEMP/measured" node=22.24.0
+
+  # Broken files for every reader, always the same ones. `fuzz.yml` does it for hours.
+  fuzz:
+    if: github.event.repository.private != true
+    name: Fuzzing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          .github/checks/tools.sh "$RUNNER_TEMP/tools" cargo-fuzz
+          PATH="$RUNNER_TEMP/tools:$PATH" fuzz/run.py build
+      - run: fuzz/run.py quick
 
   security:
     if: github.event.repository.private != true
@@ -82,7 +98,7 @@ jobs:
   # One name that the rules for main can ask for.
   all:
     name: All checks
-    needs: [rust, scripts, security]
+    needs: [rust, scripts, fuzz, security]
     if: always() && github.event.repository.private != true
     runs-on: ubuntu-24.04
     permissions: {}

@@ -1,5 +1,6 @@
 //! Artifacts that are broken, or made to break what reads them.
 
+mod limit;
 mod made;
 
 use made::{
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
@@ -230,7 +231,7 @@ fn survives_in(name: &str, whole: &[u8], rounds: usize) {
         let start = Instant::now();
         scan(name, &bytes, Limits::default());
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{name} {round}: {took:?}");
+        assert!(took < limit::seconds(20), "{name} {round}: {took:?}");
     }
 }
 
@@ -294,7 +295,7 @@ fn damaged_python() {
         }
         let start = Instant::now();
         scan("a.py", &pieces.concat(), Limits::default());
-        assert!(start.elapsed() < Duration::from_secs(20), "{round}");
+        assert!(start.elapsed() < limit::seconds(20), "{round}");
     }
 }
 
@@ -1257,6 +1258,58 @@ fn a_name_does_not_make_a_file_harmless() {
     }
 }
 
+#[test]
+fn a_licence_is_told_by_what_it_says() {
+    let list = "sha2 0.11.3: MIT OR Apache-2.0\naes 0.8.4, sha1 0.10.6\n\
+        ===== Cargo aes 0.8.4 / LICENSE-MIT =====\nSee: https://example.org/cipher/index.html\n\
+        It works with an Apache+mod_ssl server to encrypt what it sends.\ncrypto-js@4.2.0\n\
+        This product includes software developed by the OpenSSL Project\n\
+        for use in the OpenSSL Toolkit. (http://www.openssl.org/)\nOpenSSL License\n\
+        This package is an SSL implementation written by Eric Young (eay@cryptsoft.com).\n\
+        The word(s) of the DES library are free for commercial and non-commercial use.\n\
+        import, possession, use, or re-export of encryption software; see\n\
+        use of the OpenSSL library & others; the import of cryptography\r\
+        from the OpenSSL Project; and\r\n";
+    let names = ["LICENSE", "license.txt", "NOTICE", "ThirdPartyNotices.txt"];
+    for name in names {
+        let answer = scan(name, list.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+    }
+    let key = "MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC";
+    for other in [
+        "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS\",\"d\":\"nWGxne_9WmC6hE\"}",
+        "\"crv\": \"Ed25519\",",
+        key,
+        "openssl enc -des-ede3-cbc -k secret -in a -out b",
+        "openssl dgst -md5 a",
+        "openssl passwd secret and some other words",
+        "md5sum a b c d e f",
+        "import hashlib\nprint(hashlib.md5(b\"a\").hexdigest())",
+        "class A { void f() throws Exception { java.security.MessageDigest.getInstance(\"MD5\"); } }",
+        "ssl_protocols TLSv1 TLSv1.1;\nssl_ciphers RC4-MD5;",
+        "tls-version-min 1.2\ncipher AES-256-CBC",
+        "tls:\n  minVersion: TLS1.0\n  cipherSuites: [TLS_RSA_WITH_RC4_128_MD5]",
+        "AES-256-GCM",
+        "cipher = AES",
+        "h = hashlib.md5()  # Licensed under the MIT License",
+        "import hashlib; m = hashlib.md5  # License",
+        "from Crypto.Cipher import AES  # License",
+        "from Crypto.Cipher import AES as cipher",
+        "use md5::Md5; // Licensed under the MIT License",
+        "return hashlib.md5 # Licensed under the MIT License",
+        "Licensed under the MIT License\rcipher BF-CBC\rtls-version-min 1.0",
+        "Licensed under the MIT License\ropenssl dgst -md5 a",
+    ] {
+        for name in names {
+            is_reported(name, format!("{list}{other}\n").as_bytes(), "names cryptography");
+            // Alone, a key without its first line says nothing of what it is.
+            if other != key {
+                is_reported(name, format!("{other}\r\n").as_bytes(), "names cryptography");
+            }
+        }
+    }
+}
+
 /// An empty folder of its own for one test.
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -1268,9 +1321,10 @@ fn folder(name: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_link_out_of_a_folder_is_named() {
-    let outer = folder("links");
+    // The name of a socket can't be long, and where the tests are built can be deep.
+    let outer = std::env::temp_dir().join(format!("cbom-links-{}", std::process::id()));
     let inner = outer.join("app");
-    fs::create_dir(&inner).unwrap();
+    fs::create_dir_all(&inner).unwrap();
     fs::write(outer.join("A.class"), md5()).unwrap();
     fs::write(inner.join("readme.txt"), "hello").unwrap();
     std::os::unix::fs::symlink("readme.txt", inner.join("inside")).unwrap();
@@ -1292,6 +1346,7 @@ fn a_link_out_of_a_folder_is_named() {
         parts.contains("app/socket: is not a file or folder"),
         "{parts}"
     );
+    fs::remove_dir_all(outer).unwrap();
 }
 
 #[test]
@@ -1317,10 +1372,10 @@ fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
 }
 
 fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
-    // Tests run beside each other, and may use the same name.
+    // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = folder(&format!("cheap-{next}"));
+    let folder = folder(&format!("cheap-{}-{next}", std::process::id()));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -1345,7 +1400,7 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     let (ran, took) = (ran.unwrap(), start.elapsed());
     let said = String::from_utf8(ran.stderr).unwrap();
     assert!(ran.status.success(), "{name}: {said}");
-    assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+    assert!(took < limit::seconds(30), "{name}: {took:?}");
     let size = fs::metadata(&out).unwrap().len();
     assert!(size < 4 << 20, "{name}: an answer of {size} bytes");
     fs::remove_dir_all(folder).unwrap();
@@ -1882,7 +1937,7 @@ fn many_symbols_of_rust_with_one_long_name_end_somewhere() {
             let start = Instant::now();
             let answer = scan("program", &program, Limits::default());
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(20), "{took:?}");
+            assert!(took < limit::seconds(20), "{took:?}");
             assert_eq!(state(&answer), "partial", "{answer}");
             assert!(!unread(&answer).contains("has no names"), "{answer}");
         }
@@ -1904,7 +1959,7 @@ fn many_symbols_with_a_name_that_has_no_end_end_somewhere() {
         let start = Instant::now();
         let answer = scan("planted", &program, Limits::default());
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert!(took < limit::seconds(20), "{took:?}");
         assert!(unread(&answer).contains("too much work"), "{answer}");
     }
 }
@@ -1934,7 +1989,7 @@ fn many_sections_with_one_long_name_end_somewhere() {
     let start = Instant::now();
     let answer = scan("planted", &program, Limits::default());
     let took = start.elapsed();
-    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(took < limit::seconds(20), "{took:?}");
     assert_eq!(state(&answer), "partial", "{answer}");
 }
 
@@ -4199,7 +4254,7 @@ fn calls_in_calls_end_somewhere() {
     let calls = "sha256.Sum256(hmac.New(".repeat(200_000);
     let imports = "import (\"crypto/hmac\"; \"crypto/sha256\")";
     let answer = go_source(&format!("package a\n{imports}\nfunc f() {{ {calls} }}"));
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < limit::seconds(20));
     assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
@@ -4293,7 +4348,7 @@ fn many_uses_that_look_the_same_are_joined_in_time() {
     }
     let start = Instant::now();
     oyzu_cbom::join::join(&mut source, &mut [("b".to_owned(), &mut built)]);
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < limit::seconds(20));
     assert!(source.to_string().contains("\"unknown\":50000"));
 }
 
@@ -5146,7 +5201,7 @@ fn structures_that_ask_for_much_end_soon() {
         is_cheap("a.p7b", store);
         is_cheap("tool", &signed_with(store));
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(8), "{index}: {took:?}");
+        assert!(took < limit::seconds(8), "{index}: {took:?}");
     }
 }
 
@@ -5219,7 +5274,7 @@ fn one_mapping_for_many_files_is_read_once() {
         files.extend(names.iter().map(|name| (&**name, &*dex)));
         let start = Instant::now();
         is_cheap("maps.apk", &zip(&files));
-        assert!(start.elapsed() < Duration::from_secs(15), "{name}");
+        assert!(start.elapsed() < limit::seconds(15), "{name}");
     }
 }
 
@@ -7083,7 +7138,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
     let images = [("am\u{202e}\u{1b}[2Jd64](https://evil.example)", &layers[..])];
     let text = told(&packed(&layout(&images, &json!(history))));
     assert!(text.contains("RUN login (cut)"), "{text}");
-    for secret in [
+    for cut in [
         "hunter2",
         "tok_SECRET",
         "correcthorse",
@@ -7092,7 +7147,7 @@ fn what_an_image_was_made_with_stays_out_of_reports() {
         "\u{202e}",
         "\\u001b",
     ] {
-        assert!(!text.contains(secret), "{secret}: {text}");
+        assert!(!text.contains(cut), "{cut}: {text}");
     }
     // What `docker save` calls a layer is text of the image, too.
     let name = "a/1](evil.example){0}/layer.tar";
@@ -7120,7 +7175,7 @@ fn many_images_with_many_layers_make_a_short_answer() {
     bytes.extend(END);
     let start = Instant::now();
     is_cheap("image.tar.gz", &gzip(&bytes));
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < limit::seconds(10));
 }
 
 /// The lists of sections and of segments of a program for Linux, by where the
@@ -7248,7 +7303,7 @@ fn processors_that_share_their_bytes_end_somewhere() {
         let start = Instant::now();
         let answer = is_cheap("tool", &fat);
         assert!(!answer.contains("\"covered\""), "{answer:.300}");
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < limit::seconds(10));
     }
 }
 
@@ -7532,7 +7587,7 @@ fn many_libraries_with_one_long_name_end_somewhere() {
     });
     let start = Instant::now();
     is_cheap("late.exe", &bytes);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < limit::seconds(10));
 }
 
 #[test]
@@ -7903,7 +7958,7 @@ fn webassembly_with_a_great_many_names_or_modules_is_read_in_time() {
     ] {
         let start = Instant::now();
         let answer = scan(name, bytes, Limits::default());
-        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+        assert!(start.elapsed() < limit::seconds(20), "{name}");
         assert_ne!(state(&answer), "covered", "{name}");
     }
 }
@@ -8465,4 +8520,38 @@ fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
     let answer = scan("tool", &program(1 << 30), Limits::default());
     let said = "Dart program behind it that could not be read";
     assert!(unread(&answer).contains(said), "{answer}");
+}
+
+/// Only five words make the text behind them a raw one, which ends elsewhere.
+#[test]
+fn a_word_that_ends_like_a_raw_text_hides_nothing() {
+    for (word, is_raw) in [
+        ("R", true),
+        ("LR", true),
+        ("uR", true),
+        ("UR", true),
+        ("u8R", true),
+        ("XR", false),
+        ("AR", false),
+        ("_R", false),
+        ("u9R", false),
+    ] {
+        let source = format!(
+            "#define XR\nconst char *s = {word}\"(\"; void f() {{ g(EVP_md5()); }} const char *t = \")\";"
+        );
+        let answer = scan("a.cpp", source.as_bytes(), Limits::default());
+        let found = answer.to_string().contains("MD5");
+        assert_eq!(found, !is_raw, "{source}: {answer}");
+    }
+}
+
+#[test]
+fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
+    let start = "void f() { ctx.set_verify_callback(cb); } int z = ";
+    for (count, padding) in [(42_000, 0), (84_000, limit::size(50_000_000))] {
+        let names = "host_name_verification::".repeat(count);
+        let source = format!("{start}{names}x; /*{}*/", " ".repeat(padding));
+        let said = is_cheap_as("a.cpp", source.as_bytes(), false);
+        assert!(!said.contains("too much work"), "{count}: {said}");
+    }
 }

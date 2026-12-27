@@ -28,6 +28,8 @@ them into a draft. Nothing is published until an owner publishes the draft.
    which makes the tag. The rules let nobody else make one or move it.
 6. Try what was published, from another repository: `uses: oyzuai/cbom@v…`, once with
    `code-scanning: true`.
+7. Put the new version into the commands in the [README](../README.md),
+   [docs/tools.md](../docs/tools.md) and *Verify a download* below.
 
 ## What a release has
 

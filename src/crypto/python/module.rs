@@ -5,7 +5,10 @@ use super::{
     parser::{Call, Def, Expr, Pass, Stmt, Take, DH_PRIME, ED25519_ORDER},
     Names, Sym,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::LazyLock,
+};
 
 /// The place of a value among those of its file.
 pub(super) type At = u32;
@@ -158,6 +161,14 @@ impl Module {
             + size_of::<Self>()
     }
 }
+
+/// What only the code of bcrypt and of ChaCha has. This program must not have it.
+static TEXTS: LazyLock<[String; 2]> = LazyLock::new(|| {
+    static BCRYPT: [u8; 24] = crate::turned(b"OrpheanBeholderScryDoubt");
+    static CHACHA: [u8; 16] = crate::turned(b"expand 32-byte k");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    [text(&crate::mark(&BCRYPT)), text(&crate::mark(&CHACHA))]
+});
 
 /// Numbers that belong to one algorithm. The first of its constants is enough:
 /// nothing else has a reason to write them.
@@ -694,8 +705,9 @@ impl<'n> Builder<'n> {
             }
             Expr::Text(text) => {
                 let written = self.names.text(text);
-                let is_bcrypt = written == "OrpheanBeholderScryDoubt";
-                if written.contains("expand 32-byte k") {
+                let [bcrypt, chacha] = &*TEXTS;
+                let is_bcrypt = written == bcrypt;
+                if written.contains(chacha.as_str()) {
                     self.constant("ChaCha20");
                 }
                 if is_bcrypt {

@@ -24,6 +24,11 @@ allow = [
   "Zlib",
 ]
 
+# Only the fuzzer has it, and that isn't given to anyone.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
