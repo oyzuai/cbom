@@ -7,8 +7,9 @@ cargo build --release
 cargo test
 ```
 
-[oyzu](https://github.com/oyzuai/oyzu) builds it too, on x86-64, and brings its own Rust.
-Its plugin for Rust is a preview, which it wants to be told once:
+[oyzu](https://github.com/oyzuai/oyzu) builds it too, and brings its own Rust. It runs on
+x86-64 only, so on ARM use cargo. Its plugin for Rust is a preview, which it wants to be
+told once:
 
 ```sh
 oyzu config set --global plugins.preview true
