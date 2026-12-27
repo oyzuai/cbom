@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build small layout models. No output of this script is a compiler artifact."""
 
+import gzip
 from pathlib import Path
 from struct import pack, pack_into
 
@@ -32,16 +33,16 @@ def elf(data):
     return header + segment + data
 
 
-def pe(section, data, imports=0):
+def pe(section, data, imports=0, sbom=None):
     raw_size = (len(data) + 0x1FF) & ~0x1FF
     header = bytearray(0x200)
     header[:2] = b"MZ"
     pack_into("<I4x", header, 60, 64)
-    pack_into("<4sHHIIIHH", header, 64, b"PE\0\0", 0x8664, 1, 0, 0, 0, 240, 2)
+    pack_into("<4sHHIIIHH", header, 64, b"PE\0\0", 0x8664, 1 + (sbom is not None), 0, 0, 0, 240, 2)
     opt = 88
     pack_into("<H", header, opt, 0x20B)
     pack_into("<QII", header, opt + 24, PE_BASE, 0x1000, 0x200)
-    pack_into("<II", header, opt + 56, 0x2000, 0x200)
+    pack_into("<II", header, opt + 56, 0x3000 if sbom is not None else 0x2000, 0x200)
     pack_into("<I", header, opt + 108, 16)
     if imports:
         pack_into("<II", header, opt + 120, PE_RVA + imports, 40)
@@ -49,7 +50,15 @@ def pe(section, data, imports=0):
         "<8sIIII12xI", header, opt + 240,
         section, len(data), PE_RVA, raw_size, len(header), 0xC0000040,
     )
-    return bytes(header) + data.ljust(raw_size, b"\0")
+    image_data = data.ljust(raw_size, b"\0")
+    if sbom is not None:
+        size = (len(sbom) + 0x1FF) & ~0x1FF
+        pack_into(
+            "<8sIIII12xI", header, opt + 280,
+            b".sbom", len(sbom), 0x2000, size, len(header) + raw_size, 0x40000040,
+        )
+        image_data += sbom.ljust(size, b"\0")
+    return bytes(header) + image_data
 
 
 def cng():
@@ -71,11 +80,15 @@ def main():
     shim = b"CryptoNative_EvpSha256"
     provider = b"sun.security.provider.SHA2$SHA256"
     java = JAVA_PROPERTIES + pack("<I", len(provider)) + provider + b"\0"
+    sbom = gzip.compress(
+        b'{"bomFormat":"CycloneDX","components":[{"group":"org.bouncycastle","name":"bcprov-jdk18on"}]}',
+        mtime=0,
+    )
     for name, data in {
         "aot-layout-dotnet-linux": elf(module() + bytes([2 * len(shim)]) + shim),
         "aot-layout-dotnet-windows.exe": cng(),
         "aot-layout-graal-linux": elf(java),
-        "aot-layout-graal-windows.exe": pe(b".svm_hea", java),
+        "aot-layout-graal-windows.exe": pe(b".svm_hea", java, sbom=sbom),
         "aot-layout-dotnet-clean": elf(module() + b"\0CryptoNative_EvpSha256\0"),
         "aot-layout-graal-clean": elf(JAVA_PROPERTIES + b"\0" + provider + b"\0"),
     }.items():

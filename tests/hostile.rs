@@ -135,6 +135,24 @@ fn repeated_aot_heap_names_have_bounded_work_and_output() {
 }
 
 #[test]
+fn unreadable_aot_sbom_keeps_the_other_evidence() {
+    let mut image = include_bytes!("corpus/built/aot-layout-graal-windows.exe").to_vec();
+    let sbom = image
+        .windows(2)
+        .position(|bytes| bytes == [0x1f, 0x8b])
+        .unwrap();
+    image[sbom] = 0;
+    let answer = scan("app.exe", &image, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(
+        unread(&answer).contains("GraalVM SBOM that could not be read"),
+        "{answer}"
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings[0]["name"], "SHA-256", "{answer}");
+}
+
+#[test]
 fn damaged_programs_that_can_be_placed_anywhere() {
     survives("go-darwin-arm64.zst", 40);
     survives("go-pie.zst", 40);

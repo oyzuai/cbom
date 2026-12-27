@@ -6,6 +6,7 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod aot;
 mod apple;
 mod calls;
 mod lines;
@@ -94,6 +95,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
     }
+    let aot = aot::identify(&object, file)?;
+    if let Some(runtime) = &aot {
+        into.missed(file.path, runtime.gap());
+    }
     let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
@@ -101,7 +106,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
             into.needs_libraries(&object, file, &names);
-            found(into, file, &object, &names, rust.as_ref());
+            if let Some(runtime) = &aot {
+                if let Err(why) = aot::read(runtime, into, file, &object, &names) {
+                    into.missed(file.path, why);
+                }
+            }
+            found(into, file, &object, &names, rust.as_ref(), aot.is_some());
         }
         // What is Rust was read.
         Err(why) if rust.is_some() => into.missed(file.path, why),
@@ -234,6 +244,9 @@ struct Names {
     has: BTreeMap<String, u64>,
     /// Libraries with cryptography, of which it calls functions by number.
     by_number: BTreeSet<String>,
+    /// A real import of the entry point that takes a CNG algorithm identifier.
+    bcrypt_open: bool,
+    sbom: aot::Sbom,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
     /// The libraries it needs, and how it calls itself.
@@ -248,6 +261,8 @@ impl Names {
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
+            bcrypt_open: false,
+            sbom: aot::Sbom::default(),
             is_unclear: false,
             needs: Vec::new(),
             itself: None,
@@ -277,6 +292,7 @@ impl Names {
             if symbol.is_undefined() {
                 names.calls.insert(plain(name));
             } else if symbol.is_definition() {
+                names.sbom.symbol(name, symbol.address());
                 let is_code = symbol.kind() == SymbolKind::Text;
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
@@ -299,6 +315,9 @@ impl Names {
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
+            if let object::ExportTarget::Address { address } = symbol.target() {
+                names.sbom.symbol(&name, address);
+            }
             names.offers.insert(plain(&name));
         }
         if object.format() == object::BinaryFormat::Pe {
@@ -351,6 +370,8 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
+            self.bcrypt_open |=
+                name == aot::CNG_OPEN.as_bytes() && library.eq_ignore_ascii_case("bcrypt.dll");
             self.calls
                 .insert(String::from_utf8_lossy(name).into_owned());
         } else if is_known(library) {
@@ -384,17 +405,24 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
+    aot: bool,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
-    let used = match is_dependency(file.path, is_library(object, file)) {
-        true => Evidence::DependencyCall,
-        false => Evidence::OwnCall,
+    let used = match (aot, is_dependency(file.path, is_library(object, file))) {
+        (true, _) => Evidence::Linked,
+        (false, true) => Evidence::DependencyCall,
+        (false, false) => Evidence::OwnCall,
     };
     // Who asks, and where that is in the source.
     type Site = (Option<String>, Option<String>);
     let nobody: Site = (None, None);
     let shown = |name: &str| crate::printable(&super::name(name));
     let place = |evidence, symbol: &str, (caller, source): &Site| {
+        let evidence = if aot && evidence == Evidence::LibraryName {
+            Evidence::Linked
+        } else {
+            evidence
+        };
         let swift = caller.as_deref().and_then(|name| {
             let name = name.strip_prefix('_').unwrap_or(name);
             name.starts_with("$s").then(|| swift::plain(name))
@@ -432,6 +460,7 @@ fn found(
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
         .iter()
+        .filter(|name| !aot || name.as_str() != aot::CNG_OPEN || names.bcrypt_open)
         .map(|name| (name, used))
         .chain(own_names.map(|name| (name, Evidence::Linked)))
         .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
@@ -459,13 +488,20 @@ fn found(
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
-    let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
+    let at: Vec<_> = if aot {
+        Vec::new()
+    } else {
+        by_name.values().flatten().map(|call| call.at).collect()
+    };
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
+            if aot {
+                return nobody.clone();
+            }
             let function = code.as_ref().and_then(|code| code.function(call.at));
             (function.map(str::to_owned), lines.get(&call.at).cloned())
         };
@@ -632,7 +668,7 @@ fn found(
     }
 
     // Where a name decides, those in the file are what it can be.
-    if chooses {
+    if chooses && !aot {
         for (text, all) in candidates(object, file) {
             for (algorithm, _) in all {
                 into.found(
@@ -672,7 +708,7 @@ fn found(
             format!("calls functions of {library} by their numbers, which are not told"),
         );
     }
-    if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
+    if !aot && names.calls.iter().any(|name| LOADS.contains(&&**name)) {
         by_text(into, file, object, names);
     }
 }

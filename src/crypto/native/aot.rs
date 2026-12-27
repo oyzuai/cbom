@@ -1,0 +1,556 @@
+//! Evidence that survives .NET Native AOT and GraalVM Native Image.
+
+use super::{
+    names::{spelled, windows},
+    Cryptography, Evidence, File, Names, Occurrence,
+};
+use crate::{
+    crypto::algorithms::{hash, hmac, named, Algorithm},
+    mark, turned, Look, SPENT,
+};
+use aho_corasick::AhoCorasick;
+use flate2::bufread::GzDecoder;
+use object::{BinaryFormat, Object, ObjectSection, ObjectSegment};
+use serde_json::Value;
+use std::{collections::BTreeSet, io::Read, ops::Range, sync::LazyLock};
+
+static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    static RTR: [u8; 4] = turned(b"RTR\0");
+    static JAVA_VERSION: [u8; 36] = turned(b"com.oracle.svm.core.VM.Java.Version\0");
+    static TARGET_PLATFORM: [u8; 39] = turned(b"com.oracle.svm.core.VM.Target.Platform\0");
+    AhoCorasick::new([
+        &mark(&RTR)[..],
+        &mark(&JAVA_VERSION)[..],
+        &mark(&TARGET_PLATFORM)[..],
+    ])
+    .expect("fixed runtime marks")
+});
+static SHIM: [u8; 13] = turned(b"CryptoNative_");
+static JAVA: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    static SUN: [u8; 22] = turned(b"sun.security.provider.");
+    static JCE: [u8; 24] = turned(b"com.sun.crypto.provider.");
+    AhoCorasick::new([&mark(&SUN)[..], &mark(&JCE)[..]]).expect("fixed provider prefixes")
+});
+
+pub(super) enum Runtime {
+    Dotnet { frozen: Option<Range<u64>> },
+    Graal,
+}
+
+impl Runtime {
+    pub(super) fn gap(&self) -> &'static str {
+        match self {
+            Self::Dotnet { .. } => "has .NET Native AOT code, whose application calls are not read",
+            Self::Graal => "has GraalVM Native Image code, whose application calls are not read",
+        }
+    }
+}
+
+/// Read the module table from loadable bytes, even in an ELF without sections.
+pub(super) fn identify(
+    object: &object::File,
+    file: &File,
+) -> Result<Option<Runtime>, &'static str> {
+    if !matches!(object.format(), BinaryFormat::Elf | BinaryFormat::Pe)
+        || !object.is_little_endian()
+    {
+        return Ok(None);
+    }
+    let (mut version, mut platform) = (false, false);
+    for segment in object.segments() {
+        file.budget.spend(32).ok_or(SPENT)?;
+        let Ok(bytes) = segment.data() else {
+            continue;
+        };
+        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        for hit in RUNTIME.find_iter(bytes) {
+            file.budget.spend(16).ok_or(SPENT)?;
+            match hit.pattern().as_usize() {
+                0 => {
+                    if let Some(runtime) = module(&bytes[hit.start()..], object.is_64(), file)? {
+                        return Ok(Some(runtime));
+                    }
+                }
+                1 => version = true,
+                _ => platform = true,
+            }
+        }
+    }
+    if version && platform {
+        return Ok(Some(Runtime::Graal));
+    }
+    // Older images can still name their heap even if they lack these properties.
+    Ok(section(object, file, is_heap)?.map(|_| Runtime::Graal))
+}
+
+/// Native AOT module headers differ from the ReadyToRun headers in CLI assemblies.
+fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Runtime>, &'static str> {
+    let Some(header) = bytes.first_chunk::<16>() else {
+        return Ok(None);
+    };
+    let major = u16::from_le_bytes([header[4], header[5]]);
+    let count = usize::from(u16::from_le_bytes([header[12], header[13]]));
+    let width = if wide { 8 } else { 4 };
+    let row = 8 + width * 2;
+    if major < 8 || header[14] as usize != row || header[15] != 1 || !(2..=128).contains(&count) {
+        return Ok(None);
+    }
+    let Some(table) = bytes.get(16..16 + count * row) else {
+        return Ok(None);
+    };
+    file.budget.spend(table.len()).ok_or(SPENT)?;
+    let mut previous = 0;
+    let mut manager = false;
+    let mut frozen = None;
+    let mut has_frozen = false;
+    for entry in table.chunks_exact(row) {
+        let id = u32::from_le_bytes(entry[..4].try_into().expect("section ID"));
+        if !(200..400).contains(&id) || previous >= id {
+            return Ok(None);
+        }
+        previous = id;
+        if id == 204 {
+            manager = true;
+        }
+        if id == 206 {
+            has_frozen = true;
+            if entry[4] & 1 != 0 {
+                let address = |at: usize| {
+                    let mut raw = [0; 8];
+                    raw[..width].copy_from_slice(&entry[at..at + width]);
+                    u64::from_le_bytes(raw)
+                };
+                let (start, end) = (address(8), address(8 + width));
+                frozen = (start != 0 && end > start).then_some(start..end);
+            }
+        }
+    }
+    Ok((manager && has_frozen).then_some(Runtime::Dotnet { frozen }))
+}
+
+fn is_heap(name: &str) -> bool {
+    matches!(name, ".svm_heap" | ".svm_hea")
+}
+
+fn section<'a>(
+    object: &object::File<'a>,
+    file: &File,
+    accept: impl Fn(&str) -> bool,
+) -> Result<Option<&'a [u8]>, &'static str> {
+    for section in object.sections() {
+        let name = section.name();
+        file.budget
+            .spend(32 + name.map_or(file.bytes.len(), str::len))
+            .ok_or(SPENT)?;
+        if name.is_ok_and(&accept) {
+            return Ok(Some(section.data().unwrap_or_default()));
+        }
+    }
+    Ok(None)
+}
+
+fn data_at<'a>(
+    object: &object::File<'a>,
+    file: &File,
+    address: u64,
+    length: usize,
+) -> Result<Option<&'a [u8]>, &'static str> {
+    for segment in object.segments() {
+        file.budget.spend(32).ok_or(SPENT)?;
+        let Some(at) = address.checked_sub(segment.address()) else {
+            continue;
+        };
+        let Ok(at) = usize::try_from(at) else {
+            continue;
+        };
+        if let Some(data) = segment
+            .data()
+            .ok()
+            .and_then(|bytes| bytes.get(at..))
+            .and_then(|bytes| bytes.get(..length))
+        {
+            return Ok(Some(data));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn read(
+    runtime: &Runtime,
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+) -> Look {
+    let mut found = BTreeSet::new();
+    let read = match runtime {
+        Runtime::Dotnet { frozen } => {
+            if object.format() == BinaryFormat::Elf {
+                shims(object, file, names, &mut found)
+            } else if names.bcrypt_open {
+                let mut bytes = None;
+                if let Some(region) = frozen {
+                    if let Ok(size) = usize::try_from(region.end - region.start) {
+                        bytes = data_at(object, file, region.start, size)?;
+                    }
+                }
+                if let Some(bytes) = bytes {
+                    cng(file, bytes, &mut found)
+                } else {
+                    into.missed(
+                        file.path,
+                        "has a Native AOT frozen object region that is not available in the file",
+                    );
+                    Ok(())
+                }
+            } else {
+                Ok(())
+            }
+        }
+        Runtime::Graal => heap(object, file, &mut found),
+    };
+    for (algorithm, symbol) in found {
+        into.found(
+            algorithm,
+            None,
+            Occurrence {
+                evidence: Evidence::Linked,
+                location: file.path.to_owned(),
+                line: None,
+                symbol,
+                caller: None,
+                source: None,
+            },
+        );
+    }
+    read?;
+    if matches!(runtime, Runtime::Graal) {
+        names.sbom.read(into, file, object)?;
+    }
+    Ok(())
+}
+
+fn shims(
+    object: &object::File,
+    file: &File,
+    names: &Names,
+    found: &mut BTreeSet<(Algorithm, String)>,
+) -> Result<(), &'static str> {
+    let prefix = mark(&SHIM);
+    let prefix = std::str::from_utf8(&prefix).expect("ASCII prefix");
+    let mut seen = BTreeSet::new();
+    let mut add = |name: &str| {
+        if let Some(suffix) = name.strip_prefix(prefix) {
+            if !seen.contains(name) {
+                let Some(algorithm) = shim(suffix) else {
+                    return;
+                };
+                let name = super::super::name(name);
+                seen.insert(name.clone());
+                found.insert((algorithm, name));
+            }
+        }
+    };
+    for name in names
+        .calls
+        .iter()
+        .chain(&names.offers)
+        .chain(names.has.keys())
+    {
+        file.budget.spend(16).ok_or(SPENT)?;
+        add(name);
+    }
+    let search = AhoCorasick::new([prefix]).expect("fixed shim prefix");
+    for segment in object.segments() {
+        file.budget.spend(32).ok_or(SPENT)?;
+        let Ok(bytes) = segment.data() else {
+            continue;
+        };
+        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        for hit in search.find_iter(bytes) {
+            // NativeFormat writes short string lengths as a byte with its low bit clear.
+            let Some(&size) = hit.start().checked_sub(1).and_then(|at| bytes.get(at)) else {
+                continue;
+            };
+            file.budget.spend(64).ok_or(SPENT)?;
+            let len = usize::from(size / 2);
+            if size & 1 == 0 && (prefix.len() + 1..=64).contains(&len) {
+                if let Some(name) = bytes
+                    .get(hit.start()..)
+                    .and_then(|rest| rest.get(..len))
+                    .and_then(|name| std::str::from_utf8(name).ok())
+                {
+                    add(name);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn shim(suffix: &str) -> Option<Algorithm> {
+    match suffix {
+        "Hkdf" => return named("HKDF"),
+        "Pbkdf2" => return named("PBKDF2"),
+        "SslCtxCreate" => return named("TLS"),
+        _ => {}
+    }
+    let evp = suffix.strip_prefix("Evp")?;
+    match evp {
+        "Md5" | "Sha1" | "Sha256" | "Sha384" | "Sha512" | "Shake128" | "Shake256" => hash(evp),
+        "Sha3" => named("SHA-3"),
+        "ChaCha20Poly1305" => named("ChaCha20-Poly1305"),
+        _ => {
+            let (cipher, mode) = if let Some(aes) = evp.strip_prefix("Aes") {
+                let (bits, mode) = aes.split_at_checked(3)?;
+                if !matches!(bits, "128" | "192" | "256") {
+                    return None;
+                }
+                evp.split_at_checked(evp.len() - mode.len())?
+            } else if let Some(mode) = evp.strip_prefix("Des3") {
+                ("3DES", mode)
+            } else if let Some(mode) = evp.strip_prefix("Des") {
+                ("DES", mode)
+            } else if let Some(mode) = evp.strip_prefix("RC2") {
+                ("RC2", mode)
+            } else {
+                return None;
+            };
+            if !matches!(
+                mode,
+                "Cbc" | "Ccm" | "Cfb8" | "Cfb64" | "Cfb128" | "Ecb" | "Gcm"
+            ) {
+                return None;
+            }
+            spelled(&format!("{cipher}-{mode}"))
+                .first()
+                .map(|one| one.0)
+        }
+    }
+}
+
+pub(super) const CNG_OPEN: &str = "BCryptOpenAlgorithmProvider";
+const CNG_NAMES: &[&str] = &[
+    "3DES",
+    "AES",
+    "AES-CMAC",
+    "AES-GMAC",
+    "DES",
+    "DH",
+    "DSA",
+    "ECDH_P256",
+    "ECDH_P384",
+    "ECDH_P521",
+    "ECDSA_P256",
+    "ECDSA_P384",
+    "ECDSA_P521",
+    "MD5",
+    "PBKDF2",
+    "RC2",
+    "RC4",
+    "RSA",
+    "SHA1",
+    "SHA256",
+    "SHA384",
+    "SHA512",
+    "SHA3-256",
+    "SHA3-384",
+    "SHA3-512",
+];
+static CNG: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    let strings = CNG_NAMES.iter().map(|name| {
+        (name.len() as u32)
+            .to_le_bytes()
+            .into_iter()
+            .chain(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))
+            .collect::<Vec<_>>()
+    });
+    AhoCorasick::new(strings).expect("fixed CNG names")
+});
+
+fn cng(
+    file: &File,
+    bytes: &[u8],
+    found: &mut BTreeSet<(Algorithm, String)>,
+) -> Result<(), &'static str> {
+    file.budget.spend(bytes.len()).ok_or(SPENT)?;
+    let mut seen = [false; CNG_NAMES.len()];
+    for hit in CNG.find_iter(bytes) {
+        file.budget.spend(16).ok_or(SPENT)?;
+        seen[hit.pattern().as_usize()] = true;
+    }
+    for (name, seen) in CNG_NAMES.iter().zip(seen) {
+        if seen {
+            for (algorithm, _) in windows(name) {
+                found.insert((
+                    algorithm,
+                    super::super::name(&format!("{CNG_OPEN}: {name}")),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn heap(
+    object: &object::File,
+    file: &File,
+    found: &mut BTreeSet<(Algorithm, String)>,
+) -> Result<(), &'static str> {
+    let heap = section(object, file, is_heap)?.filter(|bytes| !bytes.is_empty());
+    let mut seen = BTreeSet::new();
+    let mut read = |bytes: &[u8]| {
+        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        for hit in JAVA.find_iter(bytes) {
+            file.budget.spend(64).ok_or(SPENT)?;
+            // The name lives in a compact Java string's byte array.
+            let Some(at) = hit.start().checked_sub(4) else {
+                continue;
+            };
+            let len = u32::from_le_bytes(bytes[at..hit.start()].try_into().expect("length"));
+            if !(hit.len() as u32 + 1..=96).contains(&len) {
+                continue;
+            }
+            let Some(name) = bytes
+                .get(hit.start()..)
+                .and_then(|rest| rest.get(..len as usize))
+                .and_then(|name| std::str::from_utf8(name).ok())
+            else {
+                continue;
+            };
+            if !seen.contains(name) {
+                if let Some(algorithm) = provider(hit.pattern().as_usize(), &name[hit.len()..]) {
+                    let name = super::super::name(name);
+                    seen.insert(name.clone());
+                    found.insert((algorithm, name));
+                }
+            }
+        }
+        Ok(())
+    };
+    if let Some(bytes) = heap {
+        return read(bytes);
+    }
+    for segment in object.segments() {
+        file.budget.spend(32).ok_or(SPENT)?;
+        if let Ok(bytes) = segment.data() {
+            read(bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn provider(package: usize, class: &str) -> Option<Algorithm> {
+    if package == 0 {
+        return match class {
+            "MD2" | "MD4" | "MD5" | "SHA" => hash(class),
+            "SHA2$SHA224" | "SHA2$SHA256" | "SHA5$SHA384" | "SHA5$SHA512" | "SHA5$SHA512_224"
+            | "SHA5$SHA512_256" => hash(class.split_once('$')?.1),
+            "SHA3$SHA224" => named("SHA3-224"),
+            "SHA3$SHA256" => named("SHA3-256"),
+            "SHA3$SHA384" => named("SHA3-384"),
+            "SHA3$SHA512" => named("SHA3-512"),
+            "SHA3$SHAKE128Hash" => named("SHAKE128"),
+            "SHA3$SHAKE256Hash" => named("SHAKE256"),
+            _ => None,
+        };
+    }
+    match class {
+        "AESCrypt" => named("AES"),
+        "GaloisCounterMode$AESGCM" => named("AES-GCM"),
+        "DESCrypt" => named("DES"),
+        "DESedeCrypt" => named("3DES"),
+        "ChaCha20Cipher$ChaCha20Only" => named("ChaCha20"),
+        "ChaCha20Cipher$ChaCha20Poly1305" => named("ChaCha20-Poly1305"),
+        "HmacMD5" => hmac("MD5"),
+        "HmacSHA1" => hmac("SHA1"),
+        _ => {
+            if let Some(digest) = class.strip_prefix("HmacCore$Hmac") {
+                return hmac(digest);
+            }
+            let class = class
+                .strip_prefix("AESCipher$")?
+                .strip_suffix("_NoPadding")?;
+            spelled(class).first().map(|one| one.0)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sbom {
+    start: Option<u64>,
+    length: Option<u64>,
+}
+
+impl Sbom {
+    pub(super) fn symbol(&mut self, name: &str, address: u64) {
+        match name {
+            "sbom" => self.start = Some(address),
+            "sbom_length" => self.length = Some(address),
+            _ => {}
+        }
+    }
+
+    fn read(&self, into: &mut Cryptography, file: &File, object: &object::File) -> Look {
+        const UNREAD: &str = "has a GraalVM SBOM that could not be read";
+        const MAX_COMPRESSED: usize = 4 << 20;
+        let section = section(object, file, |name| matches!(name, ".sbom" | "sbom"))?;
+        if section.is_none() && self.start.is_none() && self.length.is_none() {
+            return Ok(());
+        }
+        let data = match (section, self.start, self.length) {
+            (Some(bytes), _, _) => Some(bytes),
+            (None, Some(start), Some(length)) => {
+                let size = data_at(object, file, length, 8)?
+                    .and_then(|bytes| bytes.first_chunk().copied())
+                    .map(u64::from_le_bytes)
+                    .and_then(|size| usize::try_from(size).ok())
+                    .filter(|size| *size <= MAX_COMPRESSED)
+                    .ok_or(UNREAD)?;
+                data_at(object, file, start, size)?
+            }
+            _ => None,
+        };
+        let bytes = data
+            .filter(|bytes| bytes.len() <= MAX_COMPRESSED)
+            .ok_or(UNREAD)?;
+        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        let mut gzip = GzDecoder::new(bytes);
+        let mut json = Vec::new();
+        let mut chunk = [0; 8192];
+        loop {
+            let count = gzip.read(&mut chunk).map_err(|_| UNREAD)?;
+            if count == 0 {
+                break;
+            }
+            file.budget.spend(count).ok_or(SPENT)?;
+            if json.len() + count > 4 << 20 {
+                return Err(UNREAD.into());
+            }
+            json.extend_from_slice(&chunk[..count]);
+        }
+        let bom: Value = serde_json::from_slice(&json).map_err(|_| UNREAD)?;
+        if bom["bomFormat"] != "CycloneDX" {
+            return Err(UNREAD.into());
+        }
+        let Some(components) = bom.get("components") else {
+            return Ok(());
+        };
+        for component in components.as_array().ok_or(UNREAD)? {
+            file.budget.spend(16).ok_or(SPENT)?;
+            if matches!(
+                component["group"].as_str(),
+                Some(
+                    "org.bouncycastle"
+                        | "com.google.crypto.tink"
+                        | "org.conscrypt"
+                        | "org.openjsse"
+                )
+            ) {
+                into.missed(file.path, "names a cryptography package in its GraalVM SBOM, whose algorithms are not told by the SBOM");
+                break;
+            }
+        }
+        Ok(())
+    }
+}
