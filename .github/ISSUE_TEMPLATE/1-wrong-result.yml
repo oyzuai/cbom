@@ -1,0 +1,46 @@
+name: It missed something, or got it wrong
+description: Cryptography that isn't found, isn't there, or is described wrongly
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: file
+    attributes:
+      label: The file
+      description: >-
+        The smallest source or file that shows it, or where to download it. Please don't
+        attach anything you can't share, or a private key that is used anywhere.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What is really in there
+      placeholder: AES-256-GCM, called in Vault.seal()
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What oyzu-cbom says
+      description: The command you ran, and what it printed or left out.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: Did AI help you find or write this?
+      description: That's fine. Say which tool, and check first that the problem is real.
+  - type: checkboxes
+    id: person
+    attributes:
+      label: Before you send it
+      options:
+        - label: I am a person, I saw this happen myself, and I wrote this report
+          required: true

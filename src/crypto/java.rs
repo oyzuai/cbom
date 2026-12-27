@@ -8,6 +8,7 @@ mod class;
 mod commands;
 pub(super) mod dex;
 mod flow;
+mod kotlin;
 mod libraries;
 mod mapping;
 mod names;
@@ -51,6 +52,11 @@ const LIBRARIES: &[&str] = &[
     "org/spongycastle/",
     "com/google/crypto/tink/",
     "org/conscrypt/",
+    "com/appmattus/crypto/",
+    "com/ionspin/kotlin/crypto/",
+    "com/soywiz/krypto/",
+    "korlibs/crypto/",
+    "org/kotlincrypto/",
 ];
 
 /// What a key derivation takes a hash from.
@@ -409,7 +415,8 @@ fn read_classes(
     for index in 0..tables.count() {
         let (mut class, starts) = tables.read_class(index).ok_or_else(why)?;
         let original = libraries.and_then(|libraries| libraries.class(class.name));
-        if original.is_some() || library(class.name).is_some() {
+        let own = original.as_deref().unwrap_or(class.name);
+        if library(own).is_some() {
             has_library = true;
             continue;
         }
@@ -453,6 +460,10 @@ fn read_classes(
         reader.derives(into).ok_or(SPENT)?;
         // The shrinker puts short methods into those that call them.
         has_library |= libraries.is_some_and(|known| !known.within(class.name).is_empty());
+        // The code that opens an address can be among them.
+        if libraries.is_some_and(|known| known.connects(class.name)) {
+            into.missed(file.path, ADDRESS);
+        }
     }
     if has_library {
         into.missed(file.path, LIBRARY);
@@ -823,7 +834,14 @@ fn is_inside(owner: &str, name: &str) -> bool {
 const OPEN: &[(&str, &[&str], usize)] = &[
     (
         "java/net/URL",
-        &["URL.getContent", "URL.openConnection", "URL.openStream"],
+        &[
+            "URL.getContent",
+            "URL.openConnection",
+            "URL.openStream",
+            // Kotlin adds these.
+            "URL.readBytes",
+            "URL.readText",
+        ],
         0,
     ),
     ("java/net/http/HttpRequest", &["HttpRequest.newBuilder"], 0),
@@ -1004,14 +1022,27 @@ fn opened(owner: &str, name: &str) -> Option<(usize, &'static str)> {
 }
 
 /// The same for a call in a class, where the types of its arguments are known.
-fn opens(owner: &str, name: &str, call: &Call) -> Option<Asked> {
+fn opens(owner: &str, name: &str, call: &Call, libraries: Option<&Libraries>) -> Option<Asked> {
     let (argument, symbol) = opened(owner, name)?;
     let kinds = types(call.kind)?.0;
     let own = call.arguments.len() - kinds.len();
     // Volley's can have the kind of request in front.
     let is_second = argument == own && name == "<init>" && kinds.first() == Some(&"I");
     let argument = argument + usize::from(is_second);
-    if argument >= own && !kinds.get(argument - own).is_some_and(|kind| is_text(kind)) {
+    let is_address = |kind: &str| {
+        // The shrinker gave the types of libraries other names, too.
+        let class = kind
+            .strip_prefix('L')
+            .and_then(|kind| kind.strip_suffix(';'));
+        let known = libraries.zip(class);
+        let known = known.and_then(|(libraries, class)| libraries.class(class));
+        known.map_or(is_text(kind), |class| is_text(&format!("L{class};")))
+    };
+    if argument >= own
+        && !kinds
+            .get(argument - own)
+            .is_some_and(|kind| is_address(kind))
+    {
         return None;
     }
     Some(Asked {
@@ -1031,16 +1062,19 @@ const ADDRESS_BUILDERS: &[&str] = &[
     "org/springframework/web/util/UriComponentsBuilder",
 ];
 
+const WEB_CLIENT: &str = "org/springframework/web/reactive/function/client/WebClient";
+
 /// The classes of libraries that open addresses or put them together, except for
 /// Apache's requests.
 fn connecting() -> impl Iterator<Item = &'static str> {
     const MORE: &[&str] = &[
         "android/net/Uri",
+        "io/ktor/client/HttpClient",
         "javax/net/ssl/HttpsURLConnection",
         "okhttp3/HttpUrl",
         "okhttp3/HttpUrl$Companion",
         "org/springframework/web/util/UriComponents",
-        "org/springframework/web/reactive/function/client/WebClient",
+        WEB_CLIENT,
     ];
     let all = OPEN.iter().map(|(class, ..)| class);
     all.chain(ADDRESS_BUILDERS).chain(MORE).copied()
@@ -1061,6 +1095,8 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
             1..=2,
         )
         | ("java/lang/String", "valueOf", 1)
+        // What libraries add to it in Kotlin.
+        | ("java/lang/String", "toHttpUrl" | "toHttpUrlOrNull" | "toUri", 1)
         | ("java/util/Objects", "requireNonNull", 1..=2)
         | ("java/util/Objects", "toString", 1)
         | ("java/lang/Object", "clone" | "toString", 1)
@@ -1200,6 +1236,14 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
+    /// See `passes`, by what the library calls it.
+    fn passes(&self, call: &Call) -> Option<(usize, bool)> {
+        let known = self.libraries;
+        let name = known.and_then(|known| known.method(call.owner, call.name));
+        let name = name.unwrap_or(call.name);
+        passes(&self.original(call.owner), name, call.arguments.len())
+    }
+
     /// Of naming one place, which has all of these in it.
     fn cost(&self) -> usize {
         let source = self.class.named.source.as_ref().map_or(0, String::len);
@@ -1303,7 +1347,8 @@ impl<'a, 'b> Reading<'a, 'b> {
 
     /// Whether a method is the body of a function without a name.
     fn is_inner(&self, owner: &str, name: &str) -> bool {
-        owner == self.class.name && name.starts_with("lambda$")
+        // `lambda$login$0` from Java, `login$lambda$0` from Kotlin.
+        owner == self.class.name && (name.starts_with("lambda$") || name.contains("$lambda$"))
     }
 
     /// The body of a function without a name gets what it uses of the method
@@ -1473,8 +1518,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                     if is_inside(call.owner, call.name) {
                         continue;
                     }
-                    if let Some((index, open)) = passes(call.owner, call.name, call.arguments.len())
-                    {
+                    if let Some((index, open)) = self.passes(call) {
                         from.open |= open;
                         let before = waiting.len();
                         waiting.extend(call.arguments[index].sources());
@@ -1956,17 +2000,16 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             let asked = asks(&owner, called, call.kind, call.arguments.len())
                 .filter(|_| !libraries::is_own(self.class.name, &owner));
-            if let Some(mut asked) = asked.or_else(|| opens(&owner, called, call)) {
+            let opens = |owner: &str, name| opens(owner, name, call, self.libraries);
+            let asked = asked.or_else(|| opens(&owner, called)).or_else(|| {
+                let (owner, name) = self.libraries?.moved(call.owner, call.name)?;
+                opens(&owner, name)
+            });
+            if let Some(mut asked) = asked {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
                     if let Some(kinds) = parameters.kinds.get(at) {
-                        // Android wants one for pairs too, and it says nothing.
-                        others.extend(kinds.iter().filter_map(|kind| match kind {
-                            Some(KeyKind::Pair) => None,
-                            Some(KeyKind::Aes) => Some(BLOCK),
-                            Some(KeyKind::Triple) => Some(TRIPLE),
-                            None => Some(UNTOLD),
-                        }));
+                        others = modes(kinds);
                         let Some(on) = others.pop() else { continue };
                         asked.on = on;
                     }
@@ -2493,7 +2536,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             let Some(call) = method.flow.calls.get(at) else {
                 continue;
             };
-            match passes(call.owner, call.name, call.arguments.len()) {
+            match self.passes(call) {
                 // It has the array that it gives back from somewhere else.
                 Some((index, _)) if call.name != "clone" => {
                     let from = self.from(into, method, &call.arguments[index], Spot::default());
@@ -3125,6 +3168,21 @@ enum KeyKind {
     Triple,
     /// A public and a private one.
     Pair,
+}
+
+/// What a mode is one of, for each key that gets it.
+fn modes(kinds: &BTreeSet<Option<KeyKind>>) -> Vec<&'static str> {
+    if kinds.is_empty() {
+        return vec![UNTOLD];
+    }
+    let of = |kind: &Option<KeyKind>| match kind {
+        // Android wants one for these too, and it says nothing.
+        Some(KeyKind::Pair) => None,
+        Some(KeyKind::Aes) => Some(BLOCK),
+        Some(KeyKind::Triple) => Some(TRIPLE),
+        None => Some(UNTOLD),
+    };
+    kinds.iter().filter_map(of).collect()
 }
 
 /// What is said of a key beside the call that names its algorithm, by the places
