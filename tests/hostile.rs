@@ -8421,6 +8421,21 @@ fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
     }
 }
 
+#[test]
+fn headers_without_an_end_take_no_long_time() {
+    for part in [
+        "__has_include<",
+        "__has_include(((((((((",
+        "__has_embed /* */ <",
+    ] {
+        for end in ["\n", ">\n", "*/\n"] {
+            let source = part.repeat(limit::size(4_000_000) / part.len()) + end;
+            let said = is_cheap_as("a.c", source.as_bytes(), false);
+            assert!(!said.contains("too much work"), "{part}: {said}");
+        }
+    }
+}
+
 /// Compilers see a call here, and it is found or the file isn't read completely. What is
 /// fine for all of them stays read completely.
 #[test]
@@ -8483,6 +8498,28 @@ fn quotes_that_start_elsewhere_hide_nothing() {
             "a.h",
             "const char *s = R\"(a)\", *t = R\"(\n\"a\")\";".into(),
             "all",
+        ),
+        // What older compilers of C skip or drop goes on in the next line.
+        (
+            "a.h",
+            format!("#if 0\nR\"(\n#endif\n{call}\n#if 0\n)\"\n#endif"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("DROP(R\"(\n) {call} DROP((\n)\")\n)"),
+            "part",
+        ),
+        ("a.h", format!("DROP(R\"(\n)\" \") {call} \");"), "part"),
+        (
+            "a.h",
+            "const char *s = R\"(\nvoid main() { it's = \"x; }\n/* )\";".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            format!("{call}\nconst char *s = R\"(\nvoid main() {{ color = 1.0; }}\n)\";"),
+            "found",
         ),
         (
             "a.c",

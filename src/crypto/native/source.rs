@@ -86,6 +86,8 @@ const STORAGE: &[&str] = &[
 /// How far back a declaration is followed.
 const MAX_HEAD: usize = 256;
 const MAX_SCOPE_NAME: usize = 1_000;
+/// More than the name of a header has, with what is in front of it.
+const MAX_HEADER: usize = 5_000;
 
 /// Whether a file is in one of these languages, by the end of its name. `m` is
 /// also that of MATLAB and others.
@@ -178,40 +180,36 @@ enum Dialect {
     Cpp,
     /// A header can be for each of them.
     Either,
+    /// C without the raw texts of C++, to which `R"(` is a name and a text.
+    Plain,
 }
 
-/// Whether the name of a header is next that has `/*` in it: `#include <a/*b>`.
-fn has_comment_in_name(mut rest: &str) -> bool {
+/// Whether the name of a header is next that has `/*` in it: `#include <a/*b>`. Also if
+/// it goes on for longer than any name, so asking until the first `true` takes no long time.
+fn has_comment_in_name(rest: &[u8]) -> bool {
+    let end = rest.len().min(MAX_HEADER);
+    let is_cut = end < rest.len();
+    let mut rest = &rest[..end];
     loop {
-        rest = rest.trim_start_matches([' ', '\t', '\x0b', '\x0c', '(']);
-        let Some(comment) = rest.strip_prefix("/*") else {
+        let is_space = |byte: &u8| b" \t\x0b\x0c(".contains(byte);
+        let start = rest.iter().position(|byte| !is_space(byte));
+        rest = &rest[start.unwrap_or(rest.len())..];
+        if !rest.starts_with(b"/*") {
             break;
-        };
-        let Some((_, behind)) = comment.split_once("*/") else {
-            return false;
-        };
-        rest = behind;
-    }
-    let Some(name) = rest.strip_prefix('<') else {
-        return false;
-    };
-    let end = name.find(['>', '\n']).unwrap_or(name.len());
-    name[..end].contains("/*")
-}
-
-/// Whether a raw text ends elsewhere for a compiler that knows none, and so takes it for a
-/// name and a text. One that goes on in the next line is an error there.
-fn ends_elsewhere(text: &[u8]) -> bool {
-    let mut at = 1;
-    while let Some(byte) = text.get(at) {
-        match byte {
-            b'\n' => return false,
-            b'"' => return at + 1 < text.len(),
-            b'\\' => at += 2,
-            _ => at += 1,
         }
+        let Some(end) = rest[2..].windows(2).position(|two| two == b"*/") else {
+            return is_cut;
+        };
+        rest = &rest[end + 4..];
     }
-    true
+    match rest {
+        [] | [b'/'] => is_cut,
+        [b'<', name @ ..] => match name.iter().position(|byte| b">\n".contains(byte)) {
+            Some(end) => name[..end].windows(2).any(|two| two == b"/*"),
+            None => is_cut || name.windows(2).any(|two| two == b"/*"),
+        },
+        _ => false,
+    }
 }
 
 /// `None` if a comment or text doesn't end. No more than [`MAX_TOKENS`].
@@ -278,7 +276,7 @@ fn tokens<'a>(
                 directive = true;
                 at += end;
                 let is_header = matches!(word, "include" | "include_next" | "import" | "embed");
-                if is_header && has_comment_in_name(&source[at..]) {
+                if is_header && !reasons.contains(QUOTES) && has_comment_in_name(&bytes[at..]) {
                     reasons.insert(QUOTES);
                 }
             }
@@ -297,7 +295,9 @@ fn tokens<'a>(
                         }
                         Some(byte) if *byte == quote => break,
                         // Such as an apostrophe in what an `#error` says.
-                        Some(b'\n') | None if directive || quote == b'\'' => {
+                        Some(b'\n') | None
+                            if directive || quote == b'\'' || kind == Dialect::Plain =>
+                        {
                             end -= 1;
                             break;
                         }
@@ -369,17 +369,17 @@ fn tokens<'a>(
                 let is_glued = quoted == at;
                 at += end;
                 if matches!(word, "__has_include" | "__has_include_next" | "__has_embed")
-                    && has_comment_in_name(&source[at..])
+                    && !reasons.contains(QUOTES)
+                    && has_comment_in_name(&bytes[at..])
                 {
                     reasons.insert(QUOTES);
                 }
                 let is_raw = matches!(word, "R" | "LR" | "uR" | "UR" | "u8R");
-                if is_raw && bytes.get(at) == Some(&b'"') {
+                if is_raw && kind != Dialect::Plain && bytes.get(at) == Some(&b'"') {
                     // R"mark(text)mark"
                     if is_glued {
                         reasons.insert(QUOTES);
                     }
-                    let from = at;
                     let open = source[at..].find('(').filter(|open| *open < 20)?;
                     let end = format!("){}\"", &source[at + 1..at + open]);
                     let inside = &source[at + open + 1..];
@@ -387,9 +387,7 @@ fn tokens<'a>(
                     line += inside.matches('\n').count() as u32;
                     at += open + 1 + inside.len() + end.len();
                     quoted = at;
-                    if kind == Dialect::C
-                        || kind == Dialect::Either && ends_elsewhere(&bytes[from..at])
-                    {
+                    if kind != Dialect::Cpp {
                         reasons.insert(RAW);
                     }
                     // Compilers leave these as they are, so it can end elsewhere.
@@ -491,11 +489,41 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         Some((_, "h" | "inl")) => Dialect::Either,
         _ => Dialect::Cpp,
     };
-    let mut reasons = BTreeSet::new();
+    let (mut reasons, whole) = read_as(into, file, &source, &breaks, kind).ok_or(DAMAGED)?;
     if source.contains("??/") {
         reasons.insert(TRIGRAPHS);
     }
-    let all = tokens(&source, &breaks, kind, &mut reasons).ok_or(DAMAGED)?;
+    // Raw texts are common in the headers of C++, and only matter if C has more to show.
+    if kind == Dialect::Either && whole.is_some() && reasons.contains(RAW) {
+        let mut other = into.empty();
+        let same = match read_as(&mut other, file, &source, &breaks, Dialect::Plain) {
+            Some((others, whole)) => {
+                whole.is_some() && others.is_subset(&reasons) && into.has_all_of(&other)
+            }
+            // No compiler of C takes a comment that doesn't end.
+            None => true,
+        };
+        if same {
+            reasons.remove(RAW);
+        }
+    }
+    for reason in reasons {
+        into.missed(file.path, reason);
+    }
+    whole.ok_or(crate::SPENT.into())
+}
+
+/// What one kind of compiler sees: why that isn't all, and `None` if it takes too much
+/// work. `None` for both if the source ends in the middle.
+fn read_as(
+    into: &mut Cryptography,
+    file: &File,
+    source: &str,
+    breaks: &[usize],
+    kind: Dialect,
+) -> Option<(BTreeSet<&'static str>, Option<()>)> {
+    let mut reasons = BTreeSet::new();
+    let all = tokens(source, breaks, kind, &mut reasons)?;
     let mut reader = Reader {
         into,
         file,
@@ -526,10 +554,7 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
             }
         }
     }
-    for reason in reasons {
-        into.missed(file.path, reason);
-    }
-    whole.ok_or(crate::SPENT.into())
+    Some((reasons, whole))
 }
 
 fn place(
