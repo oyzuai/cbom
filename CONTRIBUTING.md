@@ -43,13 +43,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-If you have [oyzu](https://github.com/oyzuai/oyzu), it builds the project too, and puts the
+If you have [oyzu](https://oyzu.ai), it builds the project too, and puts the
 program under `dist/`. This is up to you: plain cargo does everything. oyzu runs on x86-64
 only, so use cargo on ARM machines such as a Mac with Apple silicon.
 
 ```sh
 oyzu config set --global plugins.preview true   # once: oyzu 0.4.0 has Rust as a preview
-oyzu build
+oyzu build         # the program
+oyzu build --full  # with the format, lint and tests
 ```
 
 While you work, run only the tests for your part, such as `cargo test --test python`. If you

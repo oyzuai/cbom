@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/oyzuai/cbom/actions/workflows/checks.yml?query=branch%3Amain"><img alt="Checks" src="https://github.com/oyzuai/cbom/actions/workflows/checks.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/oyzuai/cbom/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/oyzuai/cbom"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/oyzuai/cbom"></a>
 </p>
 
@@ -40,12 +41,30 @@ product uses, or to find the dependency that still calls MD5.
 - **It tells you what it couldn't read.** Parts it couldn't open or make sense of are listed
   next to the finds, and [COVERAGE.md](COVERAGE.md) names the gaps we know of.
 
+## Why we care
+
+We live in an unprecedented time, and security is everything. We all share the
+responsibility to make our software safer, and the first step is knowing what cryptography
+your app actually supports.
+
 ## Quick start
 
-Install it with [Rust](https://rustup.rs) 1.99 or later:
+On Linux or macOS, download it and put it on your path:
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
+name=oyzu-cbom-0.1.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
+curl -fL https://github.com/oyzuai/cbom/releases/download/v0.1.0/$name.tar.gz | tar -xz
+sudo mkdir -p /usr/local/bin && sudo install $name/oyzu-cbom /usr/local/bin/
+```
+
+For Windows, take the zip from the
+[latest release](https://github.com/oyzuai/cbom/releases/latest). It is one program with
+nothing else to install. Every release is signed, and
+[one command checks your download](https://github.com/oyzuai/cbom/blob/main/release/README.md#verify-a-download).
+With [Rust](https://rustup.rs) 1.99 or later you can build it yourself instead:
+
+```sh
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.1.0 oyzu-cbom
 ```
 
 Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
@@ -84,11 +103,6 @@ oyzu-cbom scan --source .                            # only the source
 oyzu-cbom scan --format sarif --output crypto.sarif ./server
 ```
 
-> [!NOTE]
-> The first release, with programs for Linux, macOS and Windows, is on its way. It will be
-> signed, and [you can verify what you download](release/README.md#verify-a-download). Until
-> then, oyzu-cbom is built from source as above.
-
 ## What it reads
 
 | Kind | Formats |
@@ -114,12 +128,13 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - run: cargo install --locked --git https://github.com/oyzuai/cbom oyzu-cbom
-  - run: oyzu-cbom scan --source . --format sarif --output crypto.sarif
-  - uses: github/codeql-action/upload-sarif@v4
+  - uses: oyzuai/cbom@v0.1.0
     with:
-      sarif_file: crypto.sarif
+      code-scanning: true
 ```
+
+It runs on Linux, macOS and Windows. Add `artifact: dist/server` to scan what the job has
+built. The CBOM is written to `cbom.cdx.json`.
 
 oyzu-cbom reports and leaves the verdict to you, so a scan that finds MD5 still exits with 0.
 A rule of your own is one `jq` command. This one fails if any code calls MD5, RC4 or 3DES:
@@ -139,18 +154,24 @@ The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scoreboard-dark.svg">
-  <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 7">
+  <img src="docs/scoreboard-light.svg" width="720" alt="Algorithms found in seven Java and Python projects, of 58 that are there: oyzu-cbom 51, CBOMkit 20, cdxgen 16">
 </picture>
 
 We picked seven projects that oyzu-cbom had never been tried on, listed their cryptography
-by reading the source, and ran each tool once. These are the first results, before we fixed
-anything we had missed. We made that list ourselves, so [SCOREBOARD.md](SCOREBOARD.md) shows
+by reading the source, and ran the tools. These are our first results, before we fixed anything
+we had missed; cdxgen was run again with its current version. We made that list ourselves, so [SCOREBOARD.md](SCOREBOARD.md) shows
 every miss, how to run it again, and where each algorithm is in the source.
 
-The other two are good at things that oyzu-cbom doesn't do.
+CBOMkit and cdxgen are good at things that oyzu-cbom doesn't do.
 [CBOMkit](https://github.com/cbomkit/cbomkit) checks a CBOM against your policies and finds
-passwords and API tokens. [cdxgen](https://github.com/CycloneDX/cdxgen) lists all of your
+passwords and API tokens. [cdxgen](https://github.com/cdxgen/cdxgen) lists all of your
 dependencies in an SBOM, and works best on a full checkout that it can build.
+
+Two newer tests cover more tools and more languages. In ten finished products, from an Android
+app to a container image, oyzu-cbom found the most of 21 tools. In the source code of 17 test
+programs that somebody else made, OQS Scanner with its helpers found more than we did. [How
+oyzu-cbom compares](docs/comparison.md) has the numbers, what we miss, and when another tool
+is the better choice.
 
 ## Documentation
 
@@ -158,6 +179,7 @@ dependencies in an SBOM, and works best on a full checkout that it can build.
 | --- | --- |
 | [Reading the output](docs/output.md) | What each word and property in a CBOM means |
 | [Coverage](COVERAGE.md) | What is found in each kind of artifact, and where the gaps are |
+| [How it compares](docs/comparison.md) | What 21 tools find in the same programs, and which one fits your need |
 | [How it works](docs/design.md) | How artifacts are unpacked and read, and the limits that keep it safe |
 | [Settings and scripts](docs/settings.md) | How configuration files are read |
 | [Source and builds](docs/source.md) | How source is matched to what ships |

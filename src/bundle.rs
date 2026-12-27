@@ -4,13 +4,14 @@
 //! its assemblies behind it. The layout is that of the .NET SDK, versions 1
 //! (.NET Core 3), 2 (.NET 5) and 6 (.NET 6 and later).
 
+use crate::{mark, turned};
 use object::{Object, ObjectSection};
 
 /// Marks where the program keeps the place of the files packed into it.
-const MARK: [u8; 32] = [
+static MARK: [u8; 32] = turned(&[
     0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
     0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
-];
+]);
 const MAX_FILES: u32 = 100_000;
 /// A program has one.
 const MAX_MARKS: usize = 4;
@@ -35,7 +36,7 @@ pub fn places(bytes: &[u8]) -> Vec<u64> {
     {
         return Vec::new();
     }
-    let search = aho_corasick::AhoCorasick::new([MARK]).expect("one fixed mark");
+    let search = aho_corasick::AhoCorasick::new([mark(&MARK)]).expect("one fixed mark");
     let place = |at: usize| Some(u64::from_le_bytes(*bytes[..at].last_chunk()?));
     let found = search.find_iter(bytes).map(|found| found.start());
     found.filter_map(place).take(MAX_MARKS).collect()

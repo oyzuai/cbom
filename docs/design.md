@@ -23,6 +23,17 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Chrome extensions put a CRX2 or CRX3 header before the ZIP. The walk shows the
+header as `(signature)` and opens the ZIP at the package's own path. Firefox
+XPI, VS Code VSIX, and Lambda deployment and layer ZIPs go through the same
+ZIP reader.
+
+The cryptography reader lists the public keys and signing algorithms declared
+in CRX headers. It also reads signer algorithms and certificates in Firefox's
+`META-INF` PKCS #7 and COSE signatures and in VS Code's `.signature.p7s` files.
+PKCS #7 signatures use the same certificate and key reader as other signed files.
+These findings describe the signing metadata carried with the package.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of
@@ -458,6 +469,11 @@ there. Code that was built into its caller, or that can't panic, can leave nothi
 so a Rust program is always reported as read in part. The list of packages that
 `cargo auditable` writes names the crates, and says nothing of the project's own code.
 What is in C in such a program, or taken from a library, is read as in any native one.
+
+This program has all of those marks in it, since it looks for them. It keeps them with each
+bit turned (`turned` in `lib.rs`), or it would find every algorithm in itself, and take
+itself for a packed program. `tests/itself.rs` scans the program for that. A new mark has
+to be kept in the same way.
 
 Rust source, also in a crate, is read by its words and signs and not compiled
 (`crypto/rust/source.rs`). Every path in it is led back through the `use` lines and

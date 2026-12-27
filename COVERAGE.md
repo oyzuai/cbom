@@ -11,6 +11,17 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – |
+| Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – |
+| Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | Firefox XPI, PKCS #7 and COSE in META-INF and minified Web Crypto | Yes | – | 4 of 4 | 5 of 5 | – | – | – | 2 of 2 | – |
+| Browser and editor extensions | Unsigned Firefox XPI without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Browser and editor extensions | VS Code VSIX, .signature.p7s and minified Web Crypto | Yes | – | 3 of 3 | 2 of 2 | – | – | – | 1 of 1 | – |
+| Browser and editor extensions | Unsigned VS Code VSIX without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP with a Node.js handler | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda deployment ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP with a module under python/ | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Serverless functions | AWS Lambda layer ZIP without cryptography | Yes | – | – | – | – | – | – | – | – |
 | Go | Program for Linux on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program for Linux on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – |
@@ -33,6 +44,49 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Clojure | Jar with Clojure source only | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – |
+| Groovy | Groovy 3.0.22 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 computed method name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 method pointer | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 closure delegation | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 untyped protocol property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – |
+| Groovy | Groovy 4.0.24 URL text property | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Groovy | Groovy 4.0.24 text converted to a URL | Yes | – | – | – | – | – | 1 of 1 | – | – |
+| Groovy | Groovy 4.0.24 command extension | Yes | – | 1 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 JCA factory with invokedynamic | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4 ordinary dynamic calls | In part, and it says so | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 JCA factory reached through a Var | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 constructor with a runtime curve | In part, and it says so | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 reflective instance method | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – |
+| Clojure | Clojure 1.12.0 reflective field assignment | In part, and it says so | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 reflective factory with an unknown receiver | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 clean reflective getter | Yes | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 mapped JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 lazy value | Yes | 1 of 1 | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 structural method lookup | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – |
+| Scala | Scala 2.13.15 clean compiled class | Yes | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – |
@@ -167,6 +221,34 @@ the lists under the table say what is known to go wrong.
 
 ## Not found
 
+- SHA-512. The source in the jar has no compiled class.
+  In: Clojure (Jar with Clojure source only).
+- DES-ECB. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 JCA factory); Groovy (Groovy 2.5.23 interpolated cipher name); Groovy (Groovy 3.0.22 JCA factory); Groovy (Groovy 3.0.22 interpolated cipher name).
+- EC-P-192. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 curve constructor); Groovy (Groovy 3.0.22 curve constructor).
+- MD5. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 digest extension); Groovy (Groovy 3.0.22 digest extension).
+- TLS. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 URL text property).
+- DES-ECB. The method name is chosen at run time.
+  In: Groovy (Groovy 4.0.24 computed method name).
+- DES-ECB. The method pointer may be invoked elsewhere.
+  In: Groovy (Groovy 4.0.24 method pointer).
+- DES-ECB. The closure delegate is chosen at run time.
+  In: Groovy (Groovy 4.0.24 closure delegation).
+- TLS. The receiver type is unknown.
+  In: Groovy (Groovy 4.0.24 untyped protocol property); Clojure (Clojure 1.12.0 reflective instance method).
+- DES-ECB. The compiler invokes the current value of a Clojure Var.
+  In: Clojure (Clojure 1.12.0 JCA factory reached through a Var).
+- DES-ECB. The reflective receiver type is unknown.
+  In: Clojure (Clojure 1.12.0 reflective factory with an unknown receiver).
+- DES-ECB. The cipher mode is supplied when it runs.
+  In: Scala (Scala 2.13.15 interpolated cipher name).
+- DES-ECB. The argument passes through the collection library.
+  In: Scala (Scala 2.13.15 mapped JCA factory).
+- TLS. The structural receiver type is unknown.
+  In: Scala (Scala 2.13.15 structural method lookup).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
@@ -272,7 +354,9 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
-| Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
+| Scala | Jars with JVM classes | **Started** | Not yet |
+| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
+| Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
@@ -310,8 +394,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Mac apps | app, dmg, pkg | **Started** | – |
 | Android apps | apk, aab, aar | **Started** | – |
 | iOS apps | ipa, xcframework | **Started** | – |
-| Browser and editor extensions | crx, xpi, vsix | Not yet | – |
-| Serverless functions | zip, layers | Not yet | – |
+| Browser and editor extensions | CRX2, CRX3, XPI, VSIX | **Started** | – |
+| Serverless functions | AWS Lambda deployment and layer ZIPs | **Started** | – |
 | Disk images and firmware | iso, SquashFS, ext4, FAT, qcow2, vmdk, vhdx, vdi, UEFI | **Started** | – |
 | Models and notebooks | ONNX, pickle, ipynb | Not yet | – |
 
@@ -344,12 +428,16 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
-- That the check of certificates is off is told in C and C++ for libcurl, and in Rust
-  for `reqwest`, `ureq` and `isahc`, and not yet for OpenSSL, rustls and others.
-  It isn't told in the files of Apache, npm and Git (#46), nor in Java source if the code of
-  the check is in a variable or in another method (#111).
-- nginx doesn't check the certificate of a server behind it unless it is told to.
-  That is only listed where `proxy_ssl_verify off` is written (#46).
+- In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
+  mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
+  (#46). A client with OpenSSL that never asks for the check has none either, and that
+  isn't told. Nor is it if a file gives a variable or member the function of Boost that
+  compares names, and another file gives it something else.
+- That the check is off isn't told in Java source if the code of the check is in a
+  variable or in another method (#111).
+- nginx and Apache don't check the certificate of a server behind them unless they are
+  told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
+  `none` or `optional_no_ca`, is written (#46).
 - In C and C++ source, a call can be taken for a declaration if the braces of its
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't
@@ -367,6 +455,14 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
+  arrays. An unknown receiver or an argument chosen at run time can leave the call open.
+- Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
+  call. The indices into those arrays are not followed. Ordinary dynamic method
+  names need a relevant argument or a class reference when the receiver is unknown.
+- Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are not read as address or command uses yet. Known
+  cryptographic names in Scala structural method lookups are reported as open.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,
@@ -381,8 +477,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
 - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
-  PHP, Ruby, Perl, Lua, shell scripts and the settings that YAML, Dockerfiles and the
-  like have. A library that leaves the check out by itself isn't told, nor what a
+  PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
+  Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
   Python function hands on with `**options`.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
@@ -422,6 +518,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
   macro is followed only within its own file. A call outside of any function

@@ -1,18 +1,14 @@
 //! PHP, Ruby, Perl and Lua: how names are followed, and files that are made to
 //! fool this tool or to take up its time.
 
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::{
-    fs,
-    io::Write,
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::{fs, io::Write, path::Path, process::Command, time::Instant};
 
 fn scan(name: &str, bytes: &[u8]) -> Value {
     let mut detector = Cryptography::new([]);
@@ -325,7 +321,7 @@ fn is_cheap(name: &str, bytes: &[u8]) {
     let took = start.elapsed();
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{name}: {said}");
-    assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+    assert!(took < limit::seconds(30), "{name}: {took:?}");
     let size = fs::metadata(&out).unwrap().len();
     assert!(size < 4 << 20, "{name}: an answer of {size} bytes");
     fs::remove_file(path).unwrap();

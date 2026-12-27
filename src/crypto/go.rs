@@ -26,7 +26,7 @@ use table::{
 /// In every Go program, so without it the names were taken out.
 const NAMES: &str = "runtime.main";
 /// Before the version and the list of modules.
-const BUILD: &[u8] = b"\xff Go buildinf:";
+static BUILD: [u8; 14] = crate::turned(b"\xff Go buildinf:");
 
 /// Everything that is looked for, in this order.
 static WANTED: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
@@ -45,7 +45,7 @@ static SEARCH: LazyLock<AhoCorasick> =
     LazyLock::new(|| AhoCorasick::new(WANTED.iter()).expect("the names are fixed and few"));
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
-    crate::contains(bytes, BUILD)
+    crate::contains(bytes, &crate::mark(&BUILD))
 }
 
 /// What the program says about its own build.
@@ -69,7 +69,10 @@ impl Build {
     /// The version and the modules, each with its length before it. That is
     /// how Go writes them since 1.18.
     fn texts(bytes: &[u8]) -> Option<Self> {
-        let at = AhoCorasick::new([BUILD]).ok()?.find(bytes)?.start();
+        let at = AhoCorasick::new([crate::mark(&BUILD)])
+            .ok()?
+            .find(bytes)?
+            .start();
         let info = bytes.get(at..)?;
         if info.get(15)? & 2 == 0 {
             return None;
